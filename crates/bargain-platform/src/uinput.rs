@@ -43,7 +43,9 @@ pub struct KeyAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CopyTiming {
     pub pre_release_ms: u64,
+    pub modifier_settle_ms: u64,
     pub key_hold_ms: u64,
+    pub post_key_ms: u64,
     pub post_release_ms: u64,
 }
 
@@ -51,19 +53,38 @@ impl Default for CopyTiming {
     fn default() -> Self {
         Self {
             pre_release_ms: 15,
+            modifier_settle_ms: 12,
             key_hold_ms: 20,
+            post_key_ms: 6,
             post_release_ms: 15,
         }
     }
 }
 
-/// Builds a modifier-clean `Ctrl+C` sequence that releases any held modifiers,
-/// sends `LeftCtrl+C`, and optionally restores previously held modifiers.
+/// Picks a `Control` keycode that avoids colliding with the user's held `Ctrl`.
+///
+/// Prefers `RightCtrl` (distinct from `LeftCtrl` so a racing physical/remote
+/// `LeftCtrl` release cannot cancel the synthetic copy chord into a bare `C`).
+/// Always leaves `Alt` on `LeftAlt` because `RightAlt` is `AltGr` on EU layouts.
+#[must_use]
+pub fn choose_copy_ctrl_key(held_modifiers: &[ModifierKey]) -> ModifierKey {
+    if held_modifiers.contains(&ModifierKey::RightCtrl)
+        && !held_modifiers.contains(&ModifierKey::LeftCtrl)
+    {
+        ModifierKey::LeftCtrl
+    } else {
+        ModifierKey::RightCtrl
+    }
+}
+
+/// Builds a modifier-clean copy sequence that releases any held modifiers,
+/// sends `Ctrl+C` using a non-colliding `Ctrl` key, and optionally restores modifiers.
 #[must_use]
 pub fn build_copy_sequence(
     held_modifiers: &[ModifierKey],
     restore_modifiers: bool,
 ) -> Vec<KeyAction> {
+    let ctrl = choose_copy_ctrl_key(held_modifiers);
     let mut actions = Vec::with_capacity(held_modifiers.len() * 2 + 4);
     for &modifier in held_modifiers {
         actions.push(KeyAction {
@@ -72,7 +93,7 @@ pub fn build_copy_sequence(
         });
     }
     actions.push(KeyAction {
-        key: InputKey::Modifier(ModifierKey::LeftCtrl),
+        key: InputKey::Modifier(ctrl),
         pressed: true,
     });
     actions.push(KeyAction {
@@ -84,7 +105,7 @@ pub fn build_copy_sequence(
         pressed: false,
     });
     actions.push(KeyAction {
-        key: InputKey::Modifier(ModifierKey::LeftCtrl),
+        key: InputKey::Modifier(ctrl),
         pressed: false,
     });
     if restore_modifiers {
@@ -104,6 +125,7 @@ pub fn build_advanced_copy_sequence(
     held_modifiers: &[ModifierKey],
     restore_modifiers: bool,
 ) -> Vec<KeyAction> {
+    let ctrl = choose_copy_ctrl_key(held_modifiers);
     let mut actions = Vec::with_capacity(held_modifiers.len() * 2 + 6);
     for &modifier in held_modifiers {
         actions.push(KeyAction {
@@ -112,7 +134,7 @@ pub fn build_advanced_copy_sequence(
         });
     }
     actions.push(KeyAction {
-        key: InputKey::Modifier(ModifierKey::LeftCtrl),
+        key: InputKey::Modifier(ctrl),
         pressed: true,
     });
     actions.push(KeyAction {
@@ -132,7 +154,7 @@ pub fn build_advanced_copy_sequence(
         pressed: false,
     });
     actions.push(KeyAction {
-        key: InputKey::Modifier(ModifierKey::LeftCtrl),
+        key: InputKey::Modifier(ctrl),
         pressed: false,
     });
     if restore_modifiers {
@@ -215,8 +237,9 @@ impl UinputInjector {
         timing: CopyTiming,
         restore_modifiers: bool,
     ) -> Result<(), PlatformError> {
+        let ctrl_key = choose_copy_ctrl_key(held_modifiers);
         let actions = build_copy_sequence(held_modifiers, restore_modifiers);
-        self.emit_copy_actions(&actions, held_modifiers.len(), timing)
+        self.emit_copy_actions(&actions, held_modifiers.len(), ctrl_key, timing)
     }
 
     /// Emits a modifier-clean `Ctrl+Alt+C` so PoE 2 includes advanced `(min-max)` roll ranges.
@@ -229,17 +252,22 @@ impl UinputInjector {
         timing: CopyTiming,
         restore_modifiers: bool,
     ) -> Result<(), PlatformError> {
+        let ctrl_key = choose_copy_ctrl_key(held_modifiers);
         let actions = build_advanced_copy_sequence(held_modifiers, restore_modifiers);
-        self.emit_copy_actions(&actions, held_modifiers.len(), timing)
+        self.emit_copy_actions(&actions, held_modifiers.len(), ctrl_key, timing)
     }
 
     fn emit_copy_actions(
         &mut self,
         actions: &[KeyAction],
         release_count: usize,
+        ctrl_key: ModifierKey,
         timing: CopyTiming,
     ) -> Result<(), PlatformError> {
         for (idx, action) in actions.iter().enumerate() {
+            if action.key == InputKey::C && action.pressed && timing.modifier_settle_ms > 0 {
+                thread::sleep(Duration::from_millis(timing.modifier_settle_ms));
+            }
             let code = input_key_to_code(action.key);
             let value = i32::from(action.pressed);
             let event = InputEvent::new(EventType::KEY.0, code.0, value);
@@ -251,7 +279,9 @@ impl UinputInjector {
                 thread::sleep(Duration::from_millis(timing.pre_release_ms));
             } else if action.key == InputKey::C && action.pressed && timing.key_hold_ms > 0 {
                 thread::sleep(Duration::from_millis(timing.key_hold_ms));
-            } else if action.key == InputKey::Modifier(ModifierKey::LeftCtrl)
+            } else if action.key == InputKey::C && !action.pressed && timing.post_key_ms > 0 {
+                thread::sleep(Duration::from_millis(timing.post_key_ms));
+            } else if action.key == InputKey::Modifier(ctrl_key)
                 && !action.pressed
                 && idx >= release_count
                 && timing.post_release_ms > 0
@@ -309,17 +339,17 @@ mod tests {
             pressed: false
         }));
         assert!(before_c.contains(&KeyAction {
-            key: InputKey::Modifier(ModifierKey::LeftCtrl),
+            key: InputKey::Modifier(ModifierKey::RightCtrl),
             pressed: true
         }));
 
         let ctrl_presses = seq
             .iter()
-            .filter(|a| a.key == InputKey::Modifier(ModifierKey::LeftCtrl) && a.pressed)
+            .filter(|a| a.key == InputKey::Modifier(ModifierKey::RightCtrl) && a.pressed)
             .count();
         let ctrl_releases = seq
             .iter()
-            .filter(|a| a.key == InputKey::Modifier(ModifierKey::LeftCtrl) && !a.pressed)
+            .filter(|a| a.key == InputKey::Modifier(ModifierKey::RightCtrl) && !a.pressed)
             .count();
         let c_presses = seq
             .iter()
@@ -342,9 +372,26 @@ mod tests {
         assert_eq!(
             seq.last(),
             Some(&KeyAction {
-                key: InputKey::Modifier(ModifierKey::LeftCtrl),
+                key: InputKey::Modifier(ModifierKey::RightCtrl),
                 pressed: false,
             })
+        );
+    }
+
+    #[test]
+    fn choose_copy_ctrl_key_avoids_colliding_with_held_ctrl() {
+        assert_eq!(choose_copy_ctrl_key(&[]), ModifierKey::RightCtrl);
+        assert_eq!(
+            choose_copy_ctrl_key(&[ModifierKey::LeftCtrl]),
+            ModifierKey::RightCtrl
+        );
+        assert_eq!(
+            choose_copy_ctrl_key(&[ModifierKey::RightCtrl]),
+            ModifierKey::LeftCtrl
+        );
+        assert_eq!(
+            choose_copy_ctrl_key(&[ModifierKey::LeftCtrl, ModifierKey::RightCtrl]),
+            ModifierKey::RightCtrl
         );
     }
 
@@ -359,7 +406,7 @@ mod tests {
                     pressed: false,
                 },
                 KeyAction {
-                    key: InputKey::Modifier(ModifierKey::LeftCtrl),
+                    key: InputKey::Modifier(ModifierKey::RightCtrl),
                     pressed: true,
                 },
                 KeyAction {
@@ -379,7 +426,7 @@ mod tests {
                     pressed: false,
                 },
                 KeyAction {
-                    key: InputKey::Modifier(ModifierKey::LeftCtrl),
+                    key: InputKey::Modifier(ModifierKey::RightCtrl),
                     pressed: false,
                 },
             ]
