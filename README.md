@@ -4,6 +4,16 @@ Native Path of Exile 2 price checker for Linux (Wayland / Hyprland & `zwlr_layer
 
 No Electron, no Tauri/WebKitGTK, no .NET — pure Rust with strict crate boundaries and zero automated trading.
 
+## Screenshots
+
+| Rare Item (`PRE`/`SUF`, `+`/`−` Filters & `Hideout`) | Unique Item (`poe2scout` Sparkline & Fixed/NOT Mods) |
+| :---: | :---: |
+| <img src="docs/screenshots/rare-item.png" width="380" alt="Rare item price check popup" /> | <img src="docs/screenshots/unique-item.png" width="380" alt="Unique item price check popup" /> |
+
+| Currency (`poe.ninja` 7d Trend & Ange's Currency Exchange) |
+| :---: |
+| <img src="docs/screenshots/currency.png" width="380" alt="Currency price check popup" /> |
+
 ## Features
 
 - **In-Game Price-Check Overlay (`bargain_poe2`):** Wayland layer-shell popup positioned at the cursor on Hyprland (with generic `zwlr_layer_shell_v1` fallback for Sway/River/Niri). Defaults to **Instant Buyout** (`securable`) listings with bordered **Hideout** travel buttons, footer `Instant` status toggle (`Instant` / `All Online` / `Online` / `Any`), **Craft of Exile (`CoE`)** export button, relative listing ages, and a brief `No item` mini-toast.
