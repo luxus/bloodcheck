@@ -8,6 +8,7 @@ pub mod error;
 pub mod hyprland;
 pub mod ipc;
 pub mod process;
+pub mod settings;
 pub mod steam;
 pub mod uinput;
 
@@ -25,6 +26,7 @@ pub use process::{
     GamescopeInfo, ProcStat, detect_gamescope, detect_gamescope_in, find_running_gamescope_poe2,
     find_running_gamescope_poe2_in, parse_proc_environ_var, parse_proc_stat,
 };
+pub use settings::{AppSettings, SettingsStore};
 pub use steam::{discover_poe2_client_txt, parse_library_folders_vdf, poe2_client_txt_candidates};
 pub use uinput::{
     CopyTiming, InputKey, KeyAction, ModifierKey, UinputInjector, build_copy_sequence,

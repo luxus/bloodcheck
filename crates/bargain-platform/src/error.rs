@@ -24,6 +24,8 @@ pub enum PlatformError {
     Timeout,
     /// Clipboard changed after `Ctrl+C`, but did not contain PoE 2 item text.
     NoItemCopied,
+    /// Reading or writing persistent user settings failed.
+    SettingsIo(String),
 }
 
 impl fmt::Display for PlatformError {
@@ -43,6 +45,7 @@ impl fmt::Display for PlatformError {
             Self::IpcSocket(detail) => write!(f, "trigger IPC socket error: {detail}"),
             Self::Timeout => write!(f, "platform operation timed out"),
             Self::NoItemCopied => write!(f, "clipboard did not contain PoE 2 item text"),
+            Self::SettingsIo(detail) => write!(f, "settings I/O error: {detail}"),
         }
     }
 }

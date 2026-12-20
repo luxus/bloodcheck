@@ -14,10 +14,17 @@ use bargain_trade::{CredentialsStore, TradeClient, TradeError};
 
 use crate::query_builder::build_search_request;
 
-/// Daemon startup flags for the interactive Phase 1 spike overlay.
+/// Daemon startup flags for `bargain_poe2`.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "CLI boolean flags map directly to independent daemon startup switches"
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DaemonOptions {
     pub show_on_start: bool,
+    pub open_settings: bool,
+    pub demo_item: bool,
+    pub enable_tray: bool,
     pub auto_exit_secs: Option<u64>,
     pub enable_portal: bool,
     pub allow_unfocused: bool,
@@ -54,6 +61,9 @@ where
     let Some(first) = iter.next() else {
         return Ok(CliMode::Daemon(DaemonOptions {
             show_on_start: false,
+            open_settings: false,
+            demo_item: false,
+            enable_tray: true,
             auto_exit_secs: None,
             enable_portal: true,
             allow_unfocused: false,
@@ -151,6 +161,9 @@ where
 {
     let mut opts = DaemonOptions {
         show_on_start: false,
+        open_settings: false,
+        demo_item: false,
+        enable_tray: true,
         auto_exit_secs: None,
         enable_portal: true,
         allow_unfocused: false,
@@ -159,6 +172,9 @@ where
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--show-on-start" => opts.show_on_start = true,
+            "--open-settings" => opts.open_settings = true,
+            "--demo-item" => opts.demo_item = true,
+            "--no-tray" => opts.enable_tray = false,
             "--no-portal" => opts.enable_portal = false,
             "--allow-unfocused" => opts.allow_unfocused = true,
             "--auto-exit-secs" => {
@@ -181,7 +197,7 @@ where
 /// Prints short CLI usage help to stderr.
 pub fn print_help() {
     eprintln!(
-        "usage:\n  bargain_poe2 [--show-on-start] [--auto-exit-secs N] [--no-portal] [--allow-unfocused]\n  bargain_poe2 trigger <price-check|toggle|ping|quit> [--delay-ms N]\n  bargain_poe2 parse [--file PATH]\n  bargain_poe2 search --league <NAME> [--file PATH]\n  bargain_poe2 probe"
+        "usage:\n  bargain_poe2 [--show-on-start] [--demo-item] [--open-settings] [--no-tray] [--auto-exit-secs N] [--no-portal] [--allow-unfocused]\n  bargain_poe2 trigger <price-check|toggle|ping|quit> [--delay-ms N]\n  bargain_poe2 parse [--file PATH]\n  bargain_poe2 search --league <NAME> [--file PATH]\n  bargain_poe2 probe"
     );
 }
 

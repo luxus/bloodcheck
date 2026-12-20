@@ -9,22 +9,91 @@ use bargain_trade::{
 
 const DEFAULT_MIN_TOLERANCE: f64 = 0.9;
 
+/// Item-level filter toggles controlled from the overlay UI.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "four independent orthogonal toggle pills in the price-check header"
+)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemFilterSpec {
+    pub match_base_type: bool,
+    pub match_ilvl: bool,
+    pub match_defences_or_dps: bool,
+    pub match_corrupted: bool,
+    pub min_roll_tolerance: f64,
+}
+
+impl Default for ItemFilterSpec {
+    fn default() -> Self {
+        Self {
+            match_base_type: true,
+            match_ilvl: true,
+            match_defences_or_dps: true,
+            match_corrupted: true,
+            min_roll_tolerance: DEFAULT_MIN_TOLERANCE,
+        }
+    }
+}
+
+/// Per-modifier filter specification produced from interactive mod rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModFilterSpec {
+    pub stat_id: String,
+    pub enabled: bool,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+}
+
 /// Builds a conservative `trade2` search request from a parsed PoE 2 item.
 #[must_use]
 pub fn build_search_request(item: &ParsedItem) -> TradeSearchRequest {
-    let mut name = None;
-    let mut item_type = None;
+    let item_filters = ItemFilterSpec {
+        match_base_type: matches!(
+            item.rarity,
+            Some(Rarity::Unique | Rarity::Normal | Rarity::Currency | Rarity::Gem)
+        ),
+        ..ItemFilterSpec::default()
+    };
 
-    match item.rarity {
-        Some(Rarity::Unique) => {
-            name.clone_from(&item.name);
-            item_type.clone_from(&item.base_type);
-        }
-        Some(Rarity::Normal | Rarity::Currency | Rarity::Gem) => {
-            item_type.clone_from(&item.base_type);
-        }
-        _ => {}
-    }
+    let mod_filters: Vec<ModFilterSpec> = item
+        .modifiers
+        .iter()
+        .filter_map(|m| {
+            let id = m.stat_id.as_ref()?;
+            let min = m
+                .values
+                .first()
+                .map(|v| suggest_min_value(v.value, item_filters.min_roll_tolerance));
+            Some(ModFilterSpec {
+                stat_id: id.clone(),
+                enabled: true,
+                min,
+                max: None,
+            })
+        })
+        .collect();
+
+    build_search_request_with_filters(item, &item_filters, &mod_filters)
+}
+
+/// Builds a `trade2` search request honoring explicit item-level and modifier filter selections.
+#[must_use]
+pub fn build_search_request_with_filters(
+    item: &ParsedItem,
+    item_filters: &ItemFilterSpec,
+    mod_filters: &[ModFilterSpec],
+) -> TradeSearchRequest {
+    let name = if matches!(item.rarity, Some(Rarity::Unique)) {
+        item.name.clone()
+    } else {
+        None
+    };
+
+    let item_type = if item_filters.match_base_type {
+        item.base_type.clone()
+    } else {
+        None
+    };
 
     let type_filters = Some(FilterSection {
         filters: TypeFilters {
@@ -43,15 +112,24 @@ pub fn build_search_request(item: &ParsedItem) -> TradeSearchRequest {
                 }),
                 _ => None,
             }),
-            ilvl: item.item_level.map(|lvl| FilterRange {
-                min: Some(f64::from(lvl)),
-                max: None,
-            }),
+            ilvl: if item_filters.match_ilvl {
+                item.item_level.map(|lvl| FilterRange {
+                    min: Some(f64::from(lvl)),
+                    max: None,
+                })
+            } else {
+                None
+            },
             quality: None,
         },
     });
 
-    let equipment_filters = build_equipment_filters(item);
+    let equipment_filters = if item_filters.match_defences_or_dps {
+        build_equipment_filters(item, item_filters.min_roll_tolerance)
+    } else {
+        None
+    };
+
     let map_filters = item.waystone.tier.map(|tier| FilterSection {
         filters: MapFilters {
             map_tier: Some(FilterRange {
@@ -63,22 +141,25 @@ pub fn build_search_request(item: &ParsedItem) -> TradeSearchRequest {
         },
     });
 
-    let misc_filters = build_misc_filters(item);
+    let misc_filters = build_misc_filters(item, item_filters.match_corrupted);
 
-    let stat_filters: Vec<TradeStatFilter> = item
-        .modifiers
+    let stat_filters: Vec<TradeStatFilter> = mod_filters
         .iter()
-        .filter_map(|m| {
-            let id = m.stat_id.as_ref()?;
-            let value = m.values.first().map(|v| FilterRange {
-                min: Some(suggest_min_value(v.value, DEFAULT_MIN_TOLERANCE)),
-                max: None,
-            });
-            Some(TradeStatFilter {
-                id: id.clone(),
+        .filter(|m| m.enabled && !m.stat_id.is_empty())
+        .map(|m| {
+            let value = if m.min.is_some() || m.max.is_some() {
+                Some(FilterRange {
+                    min: m.min,
+                    max: m.max,
+                })
+            } else {
+                None
+            };
+            TradeStatFilter {
+                id: m.stat_id.clone(),
                 value,
                 disabled: false,
-            })
+            }
         })
         .collect();
 
@@ -107,21 +188,30 @@ pub fn build_search_request(item: &ParsedItem) -> TradeSearchRequest {
     })
 }
 
-fn build_equipment_filters(item: &ParsedItem) -> Option<FilterSection<EquipmentFilters>> {
+fn build_equipment_filters(
+    item: &ParsedItem,
+    tolerance: f64,
+) -> Option<FilterSection<EquipmentFilters>> {
+    let tol = if tolerance.is_finite() {
+        tolerance.clamp(0.5, 1.0)
+    } else {
+        DEFAULT_MIN_TOLERANCE
+    };
+
     let dps = item.weapon.total_dps().map(|v| FilterRange {
-        min: Some(suggest_min_value(v, DEFAULT_MIN_TOLERANCE)),
+        min: Some(suggest_min_value(v, tol)),
         max: None,
     });
     let ev = item.armour.evasion.map(|v| FilterRange {
-        min: Some(suggest_min_value(f64::from(v), DEFAULT_MIN_TOLERANCE)),
+        min: Some(suggest_min_value(f64::from(v), tol)),
         max: None,
     });
     let ar = item.armour.armour.map(|v| FilterRange {
-        min: Some(suggest_min_value(f64::from(v), DEFAULT_MIN_TOLERANCE)),
+        min: Some(suggest_min_value(f64::from(v), tol)),
         max: None,
     });
     let es = item.armour.energy_shield.map(|v| FilterRange {
-        min: Some(suggest_min_value(f64::from(v), DEFAULT_MIN_TOLERANCE)),
+        min: Some(suggest_min_value(f64::from(v), tol)),
         max: None,
     });
     let spirit = item.armour.spirit.map(|v| FilterRange {
@@ -147,8 +237,11 @@ fn build_equipment_filters(item: &ParsedItem) -> Option<FilterSection<EquipmentF
     })
 }
 
-fn build_misc_filters(item: &ParsedItem) -> Option<FilterSection<MiscFilters>> {
-    let corrupted = if item.flags.corrupted {
+fn build_misc_filters(
+    item: &ParsedItem,
+    match_corrupted: bool,
+) -> Option<FilterSection<MiscFilters>> {
+    let corrupted = if match_corrupted && item.flags.corrupted {
         Some(FilterOption {
             option: "true".to_owned(),
         })

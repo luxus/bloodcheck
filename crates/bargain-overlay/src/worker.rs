@@ -1,38 +1,65 @@
-//! Background worker loops for trigger IPC, platform probing, uinput copy, and clipboard reads.
+//! Background worker loops for IPC triggers, uinput copy, parsing, `trade2` API, and settings.
 
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use bargain_parser::parse_raw_sections;
+use bargain_parser::parse_item_default;
 use bargain_platform::{
-    ClipboardTarget, CopyTiming, HyprlandClient, OverlayRect, PlatformError, TriggerCommand,
-    TriggerServer, UinputInjector, WaylandClipboard, X11Clipboard, copy_item_with_sentinel,
-    detect_gamescope, is_poe2_window, placement_for_cursor,
+    AppSettings, ClipboardTarget, CopyTiming, HyprlandClient, OverlayRect, PlatformError,
+    SettingsStore, TriggerCommand, TriggerServer, UinputInjector, WaylandClipboard, X11Clipboard,
+    copy_item_with_sentinel, detect_gamescope, is_poe2_window, placement_for_cursor,
 };
-use rune::{AppHandle, OverlayHandle, OverlayPlacement};
+use bargain_trade::{
+    CredentialsStore, TradeClient, TradeCredentials, TradeError, TradeSearchRequest,
+    trade2_browser_url,
+};
+use rune::{AppHandle, OverlayHandle, OverlayPlacement, Tray};
 
-use crate::state::{AppState, OverlayState, SpikePhase};
+use crate::state::{
+    ActiveCheck, AppState, OverlayState, PriceCheckPhase, SearchOutcome, sample_demo_active,
+};
+use crate::tray::build_tray_menu;
 
-pub const OVERLAY_WIDTH: f32 = 420.0;
-pub const OVERLAY_HEIGHT: f32 = 240.0;
+pub const OVERLAY_WIDTH: f32 = 520.0;
+pub const OVERLAY_HEIGHT: f32 = 640.0;
 
 const COPY_TIMEOUT: Duration = Duration::from_millis(450);
 const COPY_POLL_INTERVAL: Duration = Duration::from_millis(12);
-const PREVIEW_LIMIT: usize = 58;
 
-/// Origin of a price-check trigger for spike latency logging.
+/// Origin of a price-check trigger for diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TriggerSource {
     UnixSocket,
     Portal,
+    Tray,
 }
 
-/// Messages processed by the background price-check worker thread.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Messages processed by the background price-check and trade worker thread.
 pub enum WorkerCommand {
     PriceCheck(TriggerSource),
+    SearchItem {
+        seq: u64,
+        league: String,
+        request: Box<TradeSearchRequest>,
+    },
+    SaveSettings {
+        settings: AppSettings,
+        credentials: TradeCredentials,
+    },
+    FetchLeagues,
+    ShowDemo,
     ToggleOverlay,
     Quit,
+}
+
+/// Runtime context passed into the background price-check worker thread.
+pub struct WorkerContext {
+    pub overlay: OverlayHandle<OverlayState>,
+    pub app: AppHandle<AppState>,
+    pub tray: Option<Tray>,
+    pub initial_settings: AppSettings,
+    pub initial_credentials: TradeCredentials,
+    pub allow_unfocused: bool,
 }
 
 /// Worker body: accepts commands on the local Unix trigger socket and forwards them.
@@ -69,13 +96,19 @@ pub fn run_trigger_server(
     }
 }
 
-/// Worker body: executes Hyprland queries, Gamescope detection, uinput copy, and overlay updates.
-pub fn run_price_check_worker(
-    rx: Receiver<WorkerCommand>,
-    overlay: &OverlayHandle<OverlayState>,
-    app: &AppHandle<AppState>,
-    allow_unfocused: bool,
-) {
+/// Worker body: executes Hyprland queries, uinput copy, `trade2` requests, and settings I/O.
+pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("bargain_poe2 tokio runtime init failed: {err}");
+            return;
+        }
+    };
+
     let mut injector = match UinputInjector::new() {
         Ok(dev) => Some(dev),
         Err(err) => {
@@ -83,56 +116,167 @@ pub fn run_price_check_worker(
             None
         }
     };
+
+    let WorkerContext {
+        overlay,
+        app,
+        tray,
+        initial_settings,
+        initial_credentials,
+        allow_unfocused,
+    } = ctx;
+
+    let mut settings = initial_settings;
+    let mut trade_client = build_trade_client(initial_credentials);
     let mut visible = false;
+    let mut next_seq: u64 = 1;
 
     for cmd in rx {
-        match cmd {
-            WorkerCommand::Quit => {
-                app.quit();
-                break;
-            }
-            WorkerCommand::ToggleOverlay => {
-                visible = !visible;
-                if visible {
-                    if let Ok(client) = HyprlandClient::from_env()
-                        && let (Ok(cursor), Ok(monitors)) = (client.cursor_pos(), client.monitors())
-                    {
-                        let (_, rect) =
-                            placement_for_cursor(cursor, &monitors, OVERLAY_WIDTH, OVERLAY_HEIGHT);
-                        overlay.set_placement(Some(to_placement(rect)));
+        if matches!(cmd, WorkerCommand::Quit) {
+            app.quit();
+            break;
+        }
+        dispatch_command(
+            cmd,
+            &mut settings,
+            &mut trade_client,
+            &mut injector,
+            &runtime,
+            &overlay,
+            &app,
+            tray.as_ref(),
+            allow_unfocused,
+            &mut visible,
+            &mut next_seq,
+        );
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "worker dispatcher borrows loop-local runtime state directly without wrapper allocation"
+)]
+fn dispatch_command(
+    cmd: WorkerCommand,
+    settings: &mut AppSettings,
+    trade_client: &mut Option<TradeClient>,
+    injector: &mut Option<UinputInjector>,
+    runtime: &tokio::runtime::Runtime,
+    overlay: &OverlayHandle<OverlayState>,
+    app: &AppHandle<AppState>,
+    tray: Option<&Tray>,
+    allow_unfocused: bool,
+    visible: &mut bool,
+    next_seq: &mut u64,
+) {
+    match cmd {
+        WorkerCommand::Quit => {}
+        WorkerCommand::ShowDemo => {
+            *visible = true;
+            let rect = current_placement_rect();
+            overlay.set_placement(Some(to_placement(rect)));
+            let demo = sample_demo_active(&settings.league);
+            let seq = *next_seq;
+            overlay.update(move |state, _| {
+                state.request_seq = seq;
+                state.phase = PriceCheckPhase::Active(Box::new(demo));
+            });
+            overlay.show();
+        }
+        WorkerCommand::ToggleOverlay => {
+            *visible = !*visible;
+            if *visible {
+                let rect = current_placement_rect();
+                overlay.set_placement(Some(to_placement(rect)));
+                let league = settings.league.clone();
+                overlay.update(move |state, _| {
+                    if matches!(state.phase, PriceCheckPhase::Hidden) {
+                        state.phase =
+                            PriceCheckPhase::Active(Box::new(sample_demo_active(&league)));
                     }
-                    overlay.update(|state, _| {
-                        state.phase = SpikePhase::Showing {
-                            summary: "Spike toggled via Unix trigger IPC".into(),
-                            raw_preview:
-                                "Click the filter field to verify on-demand keyboard focus.".into(),
-                            sections_count: 0,
-                            latency_ms: 0,
-                            target_label: "toggle".into(),
-                        };
-                    });
-                    overlay.show();
-                } else {
-                    overlay.update(|state, _| state.dismiss());
-                }
+                });
+                overlay.show();
+            } else {
+                overlay.update(|state, _| state.dismiss());
             }
-            WorkerCommand::PriceCheck(source) => {
-                visible = true;
-                handle_price_check(source, &mut injector, overlay, allow_unfocused);
-            }
+        }
+        WorkerCommand::PriceCheck(source) => {
+            *visible = true;
+            *next_seq = next_seq.wrapping_add(1);
+            handle_price_check(
+                source,
+                *next_seq,
+                injector,
+                settings,
+                trade_client.as_ref(),
+                runtime,
+                overlay,
+                allow_unfocused,
+            );
+        }
+        WorkerCommand::SearchItem {
+            seq,
+            league,
+            request,
+        } => {
+            *next_seq = (*next_seq).max(seq);
+            execute_search_update(
+                seq,
+                &league,
+                &request,
+                settings.max_fetch_listings,
+                trade_client.as_ref(),
+                runtime,
+                overlay,
+            );
+        }
+        WorkerCommand::SaveSettings {
+            settings: new_settings,
+            credentials: new_credentials,
+        } => {
+            handle_save_settings(
+                new_settings,
+                new_credentials,
+                settings,
+                trade_client,
+                tray,
+                app,
+            );
+        }
+        WorkerCommand::FetchLeagues => {
+            handle_fetch_leagues(trade_client.as_ref(), runtime, app);
         }
     }
 }
 
+fn build_trade_client(credentials: TradeCredentials) -> Option<TradeClient> {
+    match TradeClient::new(credentials) {
+        Ok(client) => Some(client),
+        Err(err) => {
+            eprintln!("bargain_poe2 trade client init failed: {err}");
+            None
+        }
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "worker handler borrows runtime, client, overlay, and settings directly without wrapper allocation"
+)]
 fn handle_price_check(
     source: TriggerSource,
+    seq: u64,
     injector: &mut Option<UinputInjector>,
+    settings: &AppSettings,
+    trade_client: Option<&TradeClient>,
+    runtime: &tokio::runtime::Runtime,
     overlay: &OverlayHandle<OverlayState>,
     allow_unfocused: bool,
 ) {
     let started = Instant::now();
     overlay.update(move |state, _| {
-        state.phase = SpikePhase::Copying { source };
+        state.request_seq = seq;
+        state.phase = PriceCheckPhase::Copying { source };
     });
 
     let (target_label, clipboard_target, rect, poe2_focused, active_class) = resolve_context();
@@ -141,59 +285,271 @@ fn handle_price_check(
     if !poe2_focused && !allow_unfocused {
         let latency_ms = started.elapsed().as_millis();
         eprintln!(
-            "spike price-check skipped: GameNotFocused active_class={active_class} latency_ms={latency_ms} source={source:?}"
+            "price-check skipped: GameNotFocused active_class={active_class} latency_ms={latency_ms} source={source:?}"
         );
         overlay.update(move |state, _| {
-            state.phase = SpikePhase::GameNotFocused { active_class };
+            if state.request_seq == seq {
+                state.phase = PriceCheckPhase::GameNotFocused { active_class };
+            }
         });
         overlay.show();
         return;
     }
 
-    let copy_result = perform_copy(injector, &clipboard_target);
-    let latency_ms = started.elapsed().as_millis();
+    let copy_result = perform_copy(injector, &clipboard_target, settings.restore_clipboard);
+    let copy_ms = started.elapsed().as_millis();
 
-    match copy_result {
-        Ok(text) => {
-            let sections = parse_raw_sections(&text);
-            let sections_count = sections.len();
-            let raw_preview = truncate_preview(&text, PREVIEW_LIMIT);
-            let summary = format!("poe2_focused={poe2_focused} · {source:?}");
-            eprintln!(
-                "spike price-check ok: latency_ms={latency_ms} source={source:?} target={target_label} poe2_focused={poe2_focused} sections={sections_count} rect=({:.0},{:.0} {:.0}x{:.0})",
-                rect.x, rect.y, rect.width, rect.height
-            );
+    let raw_text = match copy_result {
+        Ok(text) => text,
+        Err(PlatformError::NoItemCopied) => {
             overlay.update(move |state, _| {
-                state.phase = SpikePhase::Showing {
-                    summary,
-                    raw_preview,
-                    sections_count,
-                    latency_ms,
-                    target_label,
-                };
+                if state.request_seq == seq {
+                    state.phase = PriceCheckPhase::NoItem {
+                        detail: format!("Clipboard did not contain PoE 2 item ({target_label})"),
+                    };
+                }
+            });
+            overlay.show();
+            return;
+        }
+        Err(PlatformError::Timeout) => {
+            overlay.update(move |state, _| {
+                if state.request_seq == seq {
+                    state.phase = PriceCheckPhase::NoItem {
+                        detail: format!(
+                            "Copy timed out after {copy_ms} ms ({target_label}). Hover an item in PoE 2."
+                        ),
+                    };
+                }
+            });
+            overlay.show();
+            return;
+        }
+        Err(err) => {
+            let message = format!("{err} (target={target_label})");
+            eprintln!("price-check copy err: latency_ms={copy_ms} err={message}");
+            overlay.update(move |state, _| {
+                if state.request_seq == seq {
+                    state.phase = PriceCheckPhase::Error { message };
+                }
+            });
+            overlay.show();
+            return;
+        }
+    };
+
+    let item = match parse_item_default(&raw_text) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            overlay.update(move |state, _| {
+                if state.request_seq == seq {
+                    state.phase = PriceCheckPhase::NoItem {
+                        detail: format!("Parse error: {err}"),
+                    };
+                }
+            });
+            overlay.show();
+            return;
+        }
+    };
+
+    let active = ActiveCheck::new(
+        item,
+        settings.league.clone(),
+        target_label,
+        copy_ms,
+        settings.min_roll_tolerance,
+    );
+    let request = active.build_request();
+    let league = settings.league.clone();
+
+    overlay.update(move |state, _| {
+        if state.request_seq == seq {
+            state.phase = PriceCheckPhase::Active(Box::new(active));
+        }
+    });
+    overlay.show();
+
+    execute_search_update(
+        seq,
+        &league,
+        &request,
+        settings.max_fetch_listings,
+        trade_client,
+        runtime,
+        overlay,
+    );
+}
+
+fn execute_search_update(
+    seq: u64,
+    league: &str,
+    request: &TradeSearchRequest,
+    max_fetch_listings: usize,
+    trade_client: Option<&TradeClient>,
+    runtime: &tokio::runtime::Runtime,
+    overlay: &OverlayHandle<OverlayState>,
+) {
+    let fallback_url = trade2_browser_url(league, None);
+    let Some(client) = trade_client else {
+        let outcome = SearchOutcome::Failed {
+            message: "HTTP trade client is unavailable (check credentials / User-Agent)".into(),
+            browser_url: fallback_url,
+        };
+        apply_search_outcome(overlay, seq, 0, outcome);
+        return;
+    };
+
+    let started = Instant::now();
+    let res = runtime.block_on(client.search_and_fetch(league, request, max_fetch_listings));
+    let elapsed_ms = started.elapsed().as_millis();
+
+    let outcome = match res {
+        Ok(result) => SearchOutcome::Results(result),
+        Err(TradeError::CloudflareChallenge { search_url }) => SearchOutcome::CloudflareChallenge {
+            search_url: search_url.unwrap_or(fallback_url),
+        },
+        Err(TradeError::RateLimited {
+            retry_after_secs, ..
+        }) => SearchOutcome::RateLimited {
+            retry_after_secs,
+            browser_url: fallback_url,
+        },
+        Err(TradeError::SessionExpired) => SearchOutcome::SessionExpired {
+            browser_url: fallback_url,
+        },
+        Err(err) => SearchOutcome::Failed {
+            message: err.to_string(),
+            browser_url: fallback_url,
+        },
+    };
+
+    apply_search_outcome(overlay, seq, elapsed_ms, outcome);
+}
+
+fn apply_search_outcome(
+    overlay: &OverlayHandle<OverlayState>,
+    seq: u64,
+    elapsed_ms: u128,
+    outcome: SearchOutcome,
+) {
+    overlay.update(move |state, _| {
+        if state.request_seq == seq
+            && let PriceCheckPhase::Active(active) = &mut state.phase
+        {
+            active.search_ms = Some(elapsed_ms);
+            active.outcome = outcome;
+        }
+    });
+}
+
+fn handle_save_settings(
+    new_settings: AppSettings,
+    new_credentials: TradeCredentials,
+    settings: &mut AppSettings,
+    trade_client: &mut Option<TradeClient>,
+    tray: Option<&Tray>,
+    app: &AppHandle<AppState>,
+) {
+    if let Err(err) = SettingsStore::save_default(&new_settings) {
+        let msg = format!("Failed to save settings: {err}");
+        app.update(move |state, _| {
+            state.saving = false;
+            state.status_message = Some((msg, true));
+        });
+        return;
+    }
+
+    if let Err(err) = CredentialsStore::save_default(&new_credentials) {
+        let msg = format!("Failed to save credentials: {err}");
+        app.update(move |state, _| {
+            state.saving = false;
+            state.status_message = Some((msg, true));
+        });
+        return;
+    }
+
+    let next_client = match TradeClient::new(new_credentials) {
+        Ok(client) => client,
+        Err(err) => {
+            let msg = format!("Saved, but trade client failed: {err}");
+            app.update(move |state, _| {
+                state.saving = false;
+                state.status_message = Some((msg, true));
+            });
+            return;
+        }
+    };
+
+    *settings = new_settings;
+    *trade_client = Some(next_client);
+    if let Some(tray_handle) = tray {
+        tray_handle.set_menu(build_tray_menu(&settings.league));
+        tray_handle.set_tooltip(format!("bargain_poe2 ({})", settings.league));
+    }
+
+    let league = settings.league.clone();
+    app.update(move |state, _| {
+        state.saving = false;
+        state.status_message = Some((format!("Saved settings for league \"{league}\"."), false));
+    });
+}
+
+fn handle_fetch_leagues(
+    trade_client: Option<&TradeClient>,
+    runtime: &tokio::runtime::Runtime,
+    app: &AppHandle<AppState>,
+) {
+    let Some(client) = trade_client else {
+        app.update(|state, _| {
+            state.leagues_loading = false;
+            state.status_message = Some(("Trade client unavailable.".into(), true));
+        });
+        return;
+    };
+
+    match runtime.block_on(client.fetch_leagues()) {
+        Ok(leagues) => {
+            let names: Vec<String> = leagues.into_iter().map(|l| l.id).collect();
+            let count = names.len();
+            app.update(move |state, _| {
+                state.leagues_loading = false;
+                state.available_leagues = names;
+                state.status_message = Some((format!("Loaded {count} leagues."), false));
             });
         }
         Err(err) => {
-            let message = format!("{err} (target={target_label}, poe2_focused={poe2_focused})");
-            eprintln!(
-                "spike price-check err: latency_ms={latency_ms} source={source:?} target={target_label} err={err}"
-            );
-            overlay.update(move |state, _| {
-                state.phase = SpikePhase::Error {
-                    message,
-                    latency_ms,
-                };
+            let msg = format!("Failed to load leagues: {err}");
+            app.update(move |state, _| {
+                state.leagues_loading = false;
+                state.status_message = Some((msg, true));
             });
         }
     }
+}
 
-    overlay.show();
+fn current_placement_rect() -> OverlayRect {
+    let default_rect = OverlayRect {
+        x: 120.0,
+        y: 80.0,
+        width: OVERLAY_WIDTH,
+        height: OVERLAY_HEIGHT,
+    };
+    let Ok(client) = HyprlandClient::from_env() else {
+        return default_rect;
+    };
+    match (client.cursor_pos(), client.monitors()) {
+        (Ok(cursor), Ok(monitors)) => {
+            placement_for_cursor(cursor, &monitors, OVERLAY_WIDTH, OVERLAY_HEIGHT).1
+        }
+        _ => default_rect,
+    }
 }
 
 fn resolve_context() -> (String, ClipboardTarget, OverlayRect, bool, String) {
     let default_rect = OverlayRect {
         x: 120.0,
-        y: 120.0,
+        y: 80.0,
         width: OVERLAY_WIDTH,
         height: OVERLAY_HEIGHT,
     };
@@ -244,7 +600,6 @@ fn resolve_context() -> (String, ClipboardTarget, OverlayRect, bool, String) {
     }
 
     let poe2_focused = is_poe2_window(&win);
-
     let mode = if win.xwayland { "XWayland" } else { "Wayland" };
     (
         format!("HostWayland ({mode}, class={})", win.class),
@@ -258,6 +613,7 @@ fn resolve_context() -> (String, ClipboardTarget, OverlayRect, bool, String) {
 fn perform_copy(
     injector: &mut Option<UinputInjector>,
     target: &ClipboardTarget,
+    restore_clipboard: bool,
 ) -> Result<String, PlatformError> {
     if injector.is_none() {
         *injector = Some(UinputInjector::new()?);
@@ -274,7 +630,7 @@ fn perform_copy(
                 || dev.send_copy(&[], CopyTiming::default(), false),
                 COPY_TIMEOUT,
                 COPY_POLL_INTERVAL,
-                true,
+                restore_clipboard,
             )
             .map(|out| out.text)
         }
@@ -285,7 +641,7 @@ fn perform_copy(
                 || dev.send_copy(&[], CopyTiming::default(), false),
                 COPY_TIMEOUT,
                 COPY_POLL_INTERVAL,
-                true,
+                restore_clipboard,
             )
             .map(|out| out.text)
         }
@@ -299,13 +655,4 @@ fn to_placement(rect: OverlayRect) -> OverlayPlacement {
         width: rect.width,
         height: rect.height,
     }
-}
-
-fn truncate_preview(text: &str, max_chars: usize) -> String {
-    let single_line = text.replace(['\r', '\n'], " · ");
-    let mut out: String = single_line.chars().take(max_chars).collect();
-    if single_line.chars().count() > max_chars {
-        out.push('…');
-    }
-    out
 }

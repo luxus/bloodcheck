@@ -1,0 +1,347 @@
+//! Persistent XDG user settings store with `0700`/`0600` modes and atomic writes.
+
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::PlatformError;
+
+const MAX_SETTINGS_BYTES: u64 = 16 * 1024;
+const O_NOFOLLOW_FLAG: i32 = 0o400_000;
+const O_NONBLOCK_FLAG: i32 = 0o4_000;
+
+/// User preferences persisted in `$XDG_CONFIG_HOME/bargain_poe2/settings.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AppSettings {
+    #[serde(default = "default_league")]
+    pub league: String,
+    #[serde(default = "default_hotkey")]
+    pub hotkey: String,
+    #[serde(default)]
+    pub client_txt_path: Option<String>,
+    #[serde(default = "default_true")]
+    pub restore_clipboard: bool,
+    #[serde(default = "default_min_roll_tolerance")]
+    pub min_roll_tolerance: f64,
+    #[serde(default = "default_max_fetch_listings")]
+    pub max_fetch_listings: usize,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            league: default_league(),
+            hotkey: default_hotkey(),
+            client_txt_path: None,
+            restore_clipboard: default_true(),
+            min_roll_tolerance: default_min_roll_tolerance(),
+            max_fetch_listings: default_max_fetch_listings(),
+        }
+    }
+}
+
+impl AppSettings {
+    /// Normalizes user-supplied values to safe, valid bounds.
+    #[must_use]
+    pub fn sanitized(mut self) -> Self {
+        let league = self.league.trim();
+        self.league = if league.is_empty() {
+            default_league()
+        } else {
+            league.to_owned()
+        };
+
+        let hotkey = self.hotkey.trim();
+        self.hotkey = if hotkey.is_empty() {
+            default_hotkey()
+        } else {
+            hotkey.to_owned()
+        };
+
+        self.client_txt_path = self.client_txt_path.and_then(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        });
+
+        self.min_roll_tolerance = if self.min_roll_tolerance.is_finite() {
+            self.min_roll_tolerance.clamp(0.5, 1.0)
+        } else {
+            default_min_roll_tolerance()
+        };
+
+        self.max_fetch_listings = self.max_fetch_listings.clamp(5, 40);
+        self
+    }
+}
+
+fn default_league() -> String {
+    "Standard".to_owned()
+}
+
+fn default_hotkey() -> String {
+    "ctrl+d".to_owned()
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+const fn default_min_roll_tolerance() -> f64 {
+    0.9
+}
+
+const fn default_max_fetch_listings() -> usize {
+    20
+}
+
+/// XDG-config-backed settings store enforcing `0700` directory and `0600` file modes.
+pub struct SettingsStore;
+
+impl SettingsStore {
+    /// Resolves `$XDG_CONFIG_HOME/bargain_poe2/settings.json` (fallback `~/.config`).
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::SettingsIo`] if neither `XDG_CONFIG_HOME` nor `HOME` is set.
+    pub fn default_path() -> Result<PathBuf, PlatformError> {
+        if let Some(cfg) = env::var_os("XDG_CONFIG_HOME") {
+            return Ok(PathBuf::from(cfg)
+                .join("bargain_poe2")
+                .join("settings.json"));
+        }
+        if let Some(home) = env::var_os("HOME") {
+            return Ok(PathBuf::from(home)
+                .join(".config")
+                .join("bargain_poe2")
+                .join("settings.json"));
+        }
+        Err(PlatformError::SettingsIo(
+            "neither XDG_CONFIG_HOME nor HOME is set".into(),
+        ))
+    }
+
+    /// Loads settings from `path`, refusing symlinks, special files, and oversized payloads.
+    ///
+    /// Returns `Ok(None)` when the file does not exist.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::SettingsIo`] on symlink, non-regular file, size, or JSON errors.
+    pub fn load_from(path: &Path) -> Result<Option<AppSettings>, PlatformError> {
+        let symlink_meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => {
+                return Err(PlatformError::SettingsIo(format!(
+                    "stat {}: {err}",
+                    path.display()
+                )));
+            }
+        };
+
+        if symlink_meta.file_type().is_symlink() {
+            return Err(PlatformError::SettingsIo(format!(
+                "{} is a symlink (refusing to follow)",
+                path.display()
+            )));
+        }
+        if !symlink_meta.is_file() {
+            return Err(PlatformError::SettingsIo(format!(
+                "{} is not a regular file",
+                path.display()
+            )));
+        }
+
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NOFOLLOW_FLAG | O_NONBLOCK_FLAG)
+            .open(path)
+            .map_err(|err| PlatformError::SettingsIo(format!("open {}: {err}", path.display())))?;
+
+        let meta = file
+            .metadata()
+            .map_err(|err| PlatformError::SettingsIo(format!("fstat {}: {err}", path.display())))?;
+        if !meta.is_file() {
+            return Err(PlatformError::SettingsIo(format!(
+                "{} is not a regular file",
+                path.display()
+            )));
+        }
+
+        let mut buf = Vec::new();
+        file.take(MAX_SETTINGS_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|err| PlatformError::SettingsIo(format!("read {}: {err}", path.display())))?;
+        if buf.len() as u64 > MAX_SETTINGS_BYTES {
+            return Err(PlatformError::SettingsIo(format!(
+                "settings file exceeded {MAX_SETTINGS_BYTES} bytes"
+            )));
+        }
+
+        let settings: AppSettings = serde_json::from_slice(&buf)
+            .map_err(|err| PlatformError::SettingsIo(format!("parse JSON: {err}")))?;
+        Ok(Some(settings.sanitized()))
+    }
+
+    /// Writes settings atomically to `path` with `0700` parent directory and `0600` file mode.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::SettingsIo`] on serialization or filesystem failures.
+    pub fn save_to(path: &Path, settings: &AppSettings) -> Result<(), PlatformError> {
+        let normalized = settings.clone().sanitized();
+        let parent = path
+            .parent()
+            .ok_or_else(|| PlatformError::SettingsIo("settings path has no parent".into()))?;
+        fs::create_dir_all(parent).map_err(|err| {
+            PlatformError::SettingsIo(format!("mkdir {}: {err}", parent.display()))
+        })?;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).map_err(|err| {
+            PlatformError::SettingsIo(format!("chmod {}: {err}", parent.display()))
+        })?;
+
+        let serialized = serde_json::to_vec_pretty(&normalized)
+            .map_err(|err| PlatformError::SettingsIo(format!("serialize JSON: {err}")))?;
+
+        let tmp_path = parent.join(format!(".settings.tmp.{}", std::process::id()));
+        let mut tmp = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(O_NOFOLLOW_FLAG)
+            .open(&tmp_path)
+            .map_err(|err| {
+                PlatformError::SettingsIo(format!("create temp {}: {err}", tmp_path.display()))
+            })?;
+
+        let write_result = (|| -> Result<(), PlatformError> {
+            tmp.write_all(&serialized)
+                .map_err(|err| PlatformError::SettingsIo(format!("write temp: {err}")))?;
+            tmp.sync_all()
+                .map_err(|err| PlatformError::SettingsIo(format!("sync temp: {err}")))?;
+            fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
+                .map_err(|err| PlatformError::SettingsIo(format!("chmod temp: {err}")))?;
+            drop(tmp);
+            fs::rename(&tmp_path, path)
+                .map_err(|err| PlatformError::SettingsIo(format!("rename temp: {err}")))?;
+            Ok(())
+        })();
+
+        if write_result.is_err() {
+            let _ = fs::remove_file(&tmp_path);
+        }
+        write_result
+    }
+
+    /// Loads settings from the default XDG config path.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::SettingsIo`] on path or file errors.
+    pub fn load_default() -> Result<Option<AppSettings>, PlatformError> {
+        let path = Self::default_path()?;
+        Self::load_from(&path)
+    }
+
+    /// Saves settings atomically to the default XDG config path.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::SettingsIo`] on path or file errors.
+    pub fn save_default(settings: &AppSettings) -> Result<(), PlatformError> {
+        let path = Self::default_path()?;
+        Self::save_to(&path, settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[test]
+    fn round_trip_preserves_false_bool_and_sets_private_modes() {
+        let dir = tempdir().unwrap();
+        let cfg_dir = dir.path().join("bargain_poe2");
+        let path = cfg_dir.join("settings.json");
+
+        let input = AppSettings {
+            league: "Dawn of the Hunt".into(),
+            hotkey: "ctrl+d".into(),
+            client_txt_path: Some("/home/player/poe2/logs/Client.txt".into()),
+            restore_clipboard: false,
+            min_roll_tolerance: 0.85,
+            max_fetch_listings: 15,
+        };
+
+        SettingsStore::save_to(&path, &input).unwrap();
+        let dir_mode = fs::metadata(&cfg_dir).unwrap().permissions().mode() & 0o777;
+        let file_mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
+
+        let loaded = SettingsStore::load_from(&path).unwrap().unwrap();
+        assert_eq!(loaded, input);
+        assert!(!loaded.restore_clipboard);
+    }
+
+    #[test]
+    fn load_returns_none_when_missing() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("missing.json");
+        assert_eq!(SettingsStore::load_from(&path).unwrap(), None);
+    }
+
+    #[test]
+    fn load_refuses_symlinks_and_oversized_files() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("real.json");
+        let link = dir.path().join("link.json");
+        fs::write(&target, b"{}").unwrap();
+        symlink(&target, &link).unwrap();
+
+        let err = SettingsStore::load_from(&link).unwrap_err();
+        assert!(err.to_string().contains("symlink"));
+
+        let big = dir.path().join("big.json");
+        let payload = vec![b' '; usize::try_from(MAX_SETTINGS_BYTES).unwrap() + 1];
+        fs::write(&big, payload).unwrap();
+        let err = SettingsStore::load_from(&big).unwrap_err();
+        assert!(err.to_string().contains("exceeded"));
+    }
+
+    #[test]
+    fn sanitized_clamps_bounds_and_defaults_empty_strings() {
+        let out = AppSettings {
+            league: "   ".into(),
+            hotkey: String::new(),
+            client_txt_path: Some("  ".into()),
+            restore_clipboard: true,
+            min_roll_tolerance: f64::NAN,
+            max_fetch_listings: 999,
+        }
+        .sanitized();
+
+        assert_eq!(out.league, "Standard");
+        assert_eq!(out.hotkey, "ctrl+d");
+        assert_eq!(out.client_txt_path, None);
+        assert!((out.min_roll_tolerance - 0.9).abs() < f64::EPSILON);
+        assert_eq!(out.max_fetch_listings, 40);
+
+        let clamped_low = AppSettings {
+            min_roll_tolerance: 0.1,
+            max_fetch_listings: 1,
+            ..AppSettings::default()
+        }
+        .sanitized();
+        assert!((clamped_low.min_roll_tolerance - 0.5).abs() < f64::EPSILON);
+        assert_eq!(clamped_low.max_fetch_listings, 5);
+    }
+}
