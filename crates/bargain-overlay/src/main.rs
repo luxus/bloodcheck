@@ -18,8 +18,8 @@ use std::thread;
 use std::time::Duration;
 
 use bargain_platform::{
-    AppSettings, HotkeyConfig, SettingsStore, TriggerServer, check_evdev_keyboards_readable,
-    discover_poe2_client_txt,
+    AppSettings, HotkeyConfig, HyprlandClient, HyprlandHotkeyManager, SettingsStore, TriggerServer,
+    check_evdev_keyboards_readable, discover_poe2_client_txt,
 };
 use bargain_trade::{CredentialsStore, TradeCredentials};
 use rune::{
@@ -199,9 +199,51 @@ struct HotkeySetup {
     active_label: String,
     cfg_tx: Option<mpsc::Sender<HotkeyConfig>>,
     evdev_start: Option<EvdevStart>,
+    hyprland_hotkeys: Option<HyprlandHotkeyManager>,
+}
+
+fn try_setup_hyprland_hotkeys(settings: &AppSettings) -> Option<HyprlandHotkeyManager> {
+    let client = HyprlandClient::from_env().ok()?;
+    let exe_path = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(err) => {
+            eprintln!("bargain_poe2 hyprland bind skipped (current_exe): {err}");
+            return None;
+        }
+    };
+    let mut mgr = match HyprlandHotkeyManager::new(client, &exe_path) {
+        Ok(mgr) => mgr,
+        Err(err) => {
+            eprintln!("bargain_poe2 hyprland bind skipped: {err}");
+            return None;
+        }
+    };
+    match mgr.apply_settings(settings) {
+        Ok(count) => {
+            eprintln!("bargain_poe2 Hyprland IPC hotkeys active ({count} chord(s))");
+            Some(mgr)
+        }
+        Err(err) => {
+            eprintln!("bargain_poe2 Hyprland IPC bind failed (falling back): {err}");
+            None
+        }
+    }
 }
 
 fn setup_hotkey_backend(settings: &AppSettings, enable_portal: bool) -> HotkeySetup {
+    if settings.hotkey_backend == "auto"
+        && let Some(mgr) = try_setup_hyprland_hotkeys(settings)
+    {
+        return HotkeySetup {
+            use_portal: false,
+            active_label: "Active: Hyprland IPC (dynamic binds — physical & virtual keyboards)"
+                .to_owned(),
+            cfg_tx: None,
+            evdev_start: None,
+            hyprland_hotkeys: Some(mgr),
+        };
+    }
+
     let evdev_available = check_evdev_keyboards_readable();
     let use_evdev = settings.hotkey_backend == "auto" && evdev_available;
     let use_portal = enable_portal
@@ -209,7 +251,7 @@ fn setup_hotkey_backend(settings: &AppSettings, enable_portal: bool) -> HotkeySe
             || (settings.hotkey_backend == "auto" && !evdev_available));
 
     let active_label = if use_evdev {
-        "Active: evdev (direct — Hyprland, KDE, GNOME, Sway)".to_owned()
+        "Active: evdev (direct — KDE, GNOME, Sway)".to_owned()
     } else if use_portal {
         "Active: XDG Desktop Portal (restart after changing chords)".to_owned()
     } else if settings.hotkey_backend == "manual" {
@@ -230,6 +272,7 @@ fn setup_hotkey_backend(settings: &AppSettings, enable_portal: bool) -> HotkeySe
         active_label,
         cfg_tx,
         evdev_start,
+        hyprland_hotkeys: None,
     }
 }
 
@@ -334,6 +377,7 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
         tray,
         log_path_tx,
         hotkey_cfg_tx: hotkey_setup.cfg_tx,
+        hyprland_hotkeys: hotkey_setup.hyprland_hotkeys,
         initial_settings: settings,
         initial_credentials: credentials,
         allow_unfocused: opts.allow_unfocused,

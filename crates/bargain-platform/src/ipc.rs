@@ -17,6 +17,9 @@ const MAX_LINE_BYTES: u64 = 256;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TriggerCommand {
     PriceCheck,
+    PriceCheckHold,
+    PriceCheckHoldRelease,
+    PriceCheckLocked,
     ToggleOverlay,
     Settings,
     Ping,
@@ -29,6 +32,9 @@ impl TriggerCommand {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim() {
             "price-check" => Some(Self::PriceCheck),
+            "price-check-hold" => Some(Self::PriceCheckHold),
+            "price-check-hold-release" => Some(Self::PriceCheckHoldRelease),
+            "price-check-locked" => Some(Self::PriceCheckLocked),
             "toggle" => Some(Self::ToggleOverlay),
             "settings" => Some(Self::Settings),
             "ping" => Some(Self::Ping),
@@ -42,6 +48,9 @@ impl TriggerCommand {
     pub const fn as_wire(self) -> &'static str {
         match self {
             Self::PriceCheck => "price-check",
+            Self::PriceCheckHold => "price-check-hold",
+            Self::PriceCheckHoldRelease => "price-check-hold-release",
+            Self::PriceCheckLocked => "price-check-locked",
             Self::ToggleOverlay => "toggle",
             Self::Settings => "settings",
             Self::Ping => "ping",
@@ -264,5 +273,16 @@ mod tests {
             Some(TriggerCommand::Settings)
         );
         assert_eq!(TriggerCommand::Settings.as_wire(), "settings");
+        for (wire, expected) in [
+            ("price-check-hold", TriggerCommand::PriceCheckHold),
+            (
+                "price-check-hold-release",
+                TriggerCommand::PriceCheckHoldRelease,
+            ),
+            ("price-check-locked", TriggerCommand::PriceCheckLocked),
+        ] {
+            assert_eq!(TriggerCommand::parse(wire), Some(expected));
+            assert_eq!(expected.as_wire(), wire);
+        }
     }
 }

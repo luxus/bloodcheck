@@ -26,8 +26,8 @@ pub use hotkeys::{
     check_evdev_keyboards_readable, parse_hotkey_spec,
 };
 pub use hyprland::{
-    ActiveWindow, CursorPos, HyprlandClient, MonitorInfo, OverlayRect, is_poe2_window,
-    placement_for_cursor, translate_to_output,
+    ActiveWindow, CursorPos, HyprlandClient, HyprlandHotkeyManager, MonitorInfo, OverlayRect,
+    format_hyprland_shortcut, is_poe2_window, placement_for_cursor, translate_to_output,
 };
 pub use ipc::{TriggerCommand, TriggerServer, default_socket_path, send_trigger, send_trigger_at};
 pub use log_tail::ClientLogTailer;

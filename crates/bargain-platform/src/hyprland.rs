@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::error::PlatformError;
+use crate::settings::AppSettings;
 
 const IPC_TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_RESPONSE_BYTES: u64 = 256 * 1024;
@@ -136,6 +137,40 @@ impl HyprlandClient {
     pub fn monitors(&self) -> Result<Vec<MonitorInfo>, PlatformError> {
         let body = self.request("j/monitors")?;
         parse_monitors(&body)
+    }
+
+    /// Executes a Hyprland `keyword` command (legacy Hyprland ≤0.56 dynamic binds).
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::HyprlandUnavailable`] on transport errors or
+    /// [`PlatformError::HyprlandProtocol`] when Hyprland does not respond with `"ok"`.
+    pub fn keyword(&self, expr: &str) -> Result<(), PlatformError> {
+        let reply = self.request(&format!("keyword {expr}"))?;
+        let trimmed = reply.trim();
+        if trimmed == "ok" {
+            Ok(())
+        } else {
+            Err(PlatformError::HyprlandProtocol(format!(
+                "keyword `{expr}` failed: {trimmed}"
+            )))
+        }
+    }
+
+    /// Executes a Hyprland Lua snippet via `eval` (Hyprland 0.57+ IPC).
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::HyprlandUnavailable`] on transport errors or
+    /// [`PlatformError::HyprlandProtocol`] when Hyprland does not respond with `"ok"`.
+    pub fn eval_lua(&self, script: &str) -> Result<(), PlatformError> {
+        let reply = self.request(&format!("eval {script}"))?;
+        let trimmed = reply.trim();
+        if trimmed == "ok" {
+            Ok(())
+        } else {
+            Err(PlatformError::HyprlandProtocol(format!(
+                "eval failed: {trimmed}"
+            )))
+        }
     }
 
     fn request(&self, command: &str) -> Result<String, PlatformError> {
@@ -294,6 +329,303 @@ pub fn placement_for_cursor(
     (Some(mon.name.clone()), rect)
 }
 
+/// Converts a canonical `rune::Shortcut` string into Hyprland `(mods, key)` syntax.
+#[must_use]
+pub fn format_hyprland_shortcut(spec: &str) -> Option<(String, String)> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+    let mut super_key = false;
+    let mut key: Option<String> = None;
+
+    for token in trimmed.split('+') {
+        let part = token.trim().to_ascii_lowercase();
+        if part.is_empty() {
+            return None;
+        }
+        match part.as_str() {
+            "ctrl" | "control" => ctrl = true,
+            "alt" | "option" => alt = true,
+            "shift" => shift = true,
+            "super" | "meta" | "logo" | "cmd" => super_key = true,
+            other => {
+                if key.is_some() {
+                    return None;
+                }
+                key = Some(hyprland_key_name(other)?);
+            }
+        }
+    }
+
+    let mut mods = Vec::new();
+    if ctrl {
+        mods.push("CTRL");
+    }
+    if alt {
+        mods.push("ALT");
+    }
+    if shift {
+        mods.push("SHIFT");
+    }
+    if super_key {
+        mods.push("SUPER");
+    }
+    Some((mods.join(" "), key?))
+}
+
+fn hyprland_key_name(name: &str) -> Option<String> {
+    if let Some(letter) = name.strip_prefix("key").or(Some(name))
+        && letter.len() == 1
+        && letter.as_bytes()[0].is_ascii_alphabetic()
+    {
+        return Some(letter.to_ascii_uppercase());
+    }
+    if let Some(digit) = name.strip_prefix("digit").or(Some(name))
+        && digit.len() == 1
+        && digit.as_bytes()[0].is_ascii_digit()
+    {
+        return Some(digit.to_owned());
+    }
+    if let Some(num_str) = name.strip_prefix('f')
+        && let Ok(num) = num_str.parse::<u8>()
+        && (1..=24).contains(&num)
+    {
+        return Some(format!("F{num}"));
+    }
+
+    let mapped = match name {
+        "escape" | "esc" => "Escape",
+        "enter" | "return" => "Return",
+        "space" => "space",
+        "tab" => "Tab",
+        "backspace" => "BackSpace",
+        "delete" => "Delete",
+        "insert" => "Insert",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "Prior",
+        "pagedown" => "Next",
+        "left" | "arrowleft" => "Left",
+        "right" | "arrowright" => "Right",
+        "up" | "arrowup" => "Up",
+        "down" | "arrowdown" => "Down",
+        "printscreen" | "print" | "prtsc" => "Print",
+        "minus" | "-" => "minus",
+        "equal" | "=" => "equal",
+        "comma" | "," => "comma",
+        "period" | "." => "period",
+        "slash" | "/" => "slash",
+        "semicolon" | ";" => "semicolon",
+        "quote" | "'" => "apostrophe",
+        "bracketleft" | "[" => "bracketleft",
+        "bracketright" | "]" => "bracketright",
+        "backslash" | "\\" => "backslash",
+        "backquote" | "`" => "grave",
+        _ => return None,
+    };
+    Some(mapped.to_owned())
+}
+
+/// Formats a canonical shortcut spec as Hyprland 0.57+ Lua chord syntax (e.g. `"CTRL + ALT + D"`).
+#[must_use]
+pub fn format_hyprland_lua_chord(spec: &str) -> Option<String> {
+    let (mods, key) = format_hyprland_shortcut(spec)?;
+    if mods.is_empty() {
+        Some(key)
+    } else {
+        Some(format!("{} + {key}", mods.replace(' ', " + ")))
+    }
+}
+
+const LUA_UNBIND_SCRIPT: &str = "if _G.__bargain_poe2_binds then for _, b in ipairs(_G.__bargain_poe2_binds) do pcall(function() b:remove() end) end; _G.__bargain_poe2_binds = {} end";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BindMode {
+    LuaEval,
+    LegacyKeyword,
+}
+
+/// Manages dynamic global keybinds registered directly via Hyprland's IPC socket.
+///
+/// Uses Hyprland 0.57+ Lua `eval` (`hl.bind` / `b:remove()`) so only binds owned by
+/// `bargain_poe2` are touched, with automatic fallback to legacy `keyword` on older
+/// Hyprland versions. Works for both physical keyboards and Wayland virtual keyboards.
+pub struct HyprlandHotkeyManager {
+    client: HyprlandClient,
+    exe_path: String,
+    mode: BindMode,
+    registered: Vec<(String, String)>,
+}
+
+impl HyprlandHotkeyManager {
+    /// Creates a dynamic Hyprland bind manager invoking `exe_path trigger ...`.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::HyprlandProtocol`] if `exe_path` contains invalid characters
+    /// for a Hyprland `exec` expression or Lua string literal.
+    pub fn new(client: HyprlandClient, exe_path: &Path) -> Result<Self, PlatformError> {
+        let raw = exe_path.to_str().ok_or_else(|| {
+            PlatformError::HyprlandProtocol("binary path is not valid UTF-8".into())
+        })?;
+        if raw.is_empty()
+            || raw
+                .chars()
+                .any(|c| matches!(c, '\r' | '\n' | '\0' | ',' | ';' | '\'' | '"' | '\\'))
+        {
+            return Err(PlatformError::HyprlandProtocol(format!(
+                "binary path contains characters unsupported in Hyprland binds: {raw}"
+            )));
+        }
+        Ok(Self {
+            client,
+            exe_path: raw.to_owned(),
+            mode: BindMode::LuaEval,
+            registered: Vec::new(),
+        })
+    }
+
+    /// Replaces all dynamic binds owned by this manager using `settings`.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::HyprlandUnavailable`] or [`PlatformError::HyprlandProtocol`]
+    /// if registering any bind fails.
+    pub fn apply_settings(&mut self, settings: &AppSettings) -> Result<usize, PlatformError> {
+        if self.mode == BindMode::LuaEval {
+            let (script, count) = self.build_lua_apply_script(settings);
+            match self.client.eval_lua(&script) {
+                Ok(()) => return Ok(count),
+                Err(PlatformError::HyprlandProtocol(msg)) if msg.contains("unknown request") => {
+                    self.mode = BindMode::LegacyKeyword;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        self.apply_legacy_keyword(settings)
+    }
+
+    /// Unbinds every shortcut previously registered by this manager (best-effort).
+    pub fn unbind_all(&mut self) {
+        match self.mode {
+            BindMode::LuaEval => {
+                let _ = self.client.eval_lua(LUA_UNBIND_SCRIPT);
+            }
+            BindMode::LegacyKeyword => {
+                for (mods, key) in self.registered.drain(..) {
+                    let _ = self.client.keyword(&format!("unbind {mods}, {key}"));
+                }
+            }
+        }
+    }
+
+    fn build_lua_apply_script(&self, settings: &AppSettings) -> (String, usize) {
+        let exe = if self.exe_path.contains(char::is_whitespace) {
+            format!("'{}'", self.exe_path)
+        } else {
+            self.exe_path.clone()
+        };
+
+        let mut entries = Vec::new();
+        let mut count = 0usize;
+
+        if let Some(spec) = settings.hotkey_hold.as_deref()
+            && let Some(chord) = format_hyprland_lua_chord(spec)
+        {
+            entries.push(format!(
+                "hl.bind(\"{chord}\", hl.dsp.exec_cmd(\"{exe} trigger price-check-hold\"), {{ non_consuming = true, description = \"bargain_poe2: Price Check (Hold)\" }})"
+            ));
+            entries.push(format!(
+                "hl.bind(\"{chord}\", hl.dsp.exec_cmd(\"{exe} trigger price-check-hold-release\"), {{ non_consuming = true, release = true, description = \"bargain_poe2: Price Check (Hold release)\" }})"
+            ));
+            count += 1;
+        }
+
+        if let Some(spec) = settings.hotkey_locked.as_deref()
+            && let Some(chord) = format_hyprland_lua_chord(spec)
+        {
+            entries.push(format!(
+                "hl.bind(\"{chord}\", hl.dsp.exec_cmd(\"{exe} trigger price-check-locked\"), {{ non_consuming = true, description = \"bargain_poe2: Price Check (Keep Open)\" }})"
+            ));
+            count += 1;
+        }
+
+        if let Some(spec) = settings.hotkey_settings.as_deref()
+            && let Some(chord) = format_hyprland_lua_chord(spec)
+        {
+            entries.push(format!(
+                "hl.bind(\"{chord}\", hl.dsp.exec_cmd(\"{exe} trigger settings\"), {{ description = \"bargain_poe2: Open Settings\" }})"
+            ));
+            count += 1;
+        }
+
+        let script = format!(
+            "if _G.__bargain_poe2_binds then for _, b in ipairs(_G.__bargain_poe2_binds) do pcall(function() b:remove() end) end end; _G.__bargain_poe2_binds = {{ {} }}",
+            entries.join(", ")
+        );
+        (script, count)
+    }
+
+    fn apply_legacy_keyword(&mut self, settings: &AppSettings) -> Result<usize, PlatformError> {
+        self.unbind_all();
+        let exe = if self.exe_path.contains(char::is_whitespace) {
+            format!("\"{}\"", self.exe_path)
+        } else {
+            self.exe_path.clone()
+        };
+        let mut count = 0usize;
+
+        if let Some(spec) = settings.hotkey_hold.as_deref()
+            && let Some((mods, key)) = format_hyprland_shortcut(spec)
+        {
+            self.client.keyword(&format!(
+                "bindn {mods}, {key}, exec, {exe} trigger price-check-hold"
+            ))?;
+            self.client.keyword(&format!(
+                "bindrn {mods}, {key}, exec, {exe} trigger price-check-hold-release"
+            ))?;
+            self.record_registered(mods, key);
+            count += 1;
+        }
+
+        if let Some(spec) = settings.hotkey_locked.as_deref()
+            && let Some((mods, key)) = format_hyprland_shortcut(spec)
+        {
+            self.client.keyword(&format!(
+                "bindn {mods}, {key}, exec, {exe} trigger price-check-locked"
+            ))?;
+            self.record_registered(mods, key);
+            count += 1;
+        }
+
+        if let Some(spec) = settings.hotkey_settings.as_deref()
+            && let Some((mods, key)) = format_hyprland_shortcut(spec)
+        {
+            self.client
+                .keyword(&format!("bind {mods}, {key}, exec, {exe} trigger settings"))?;
+            self.record_registered(mods, key);
+            count += 1;
+        }
+
+        Ok(count)
+    }
+
+    fn record_registered(&mut self, mods: String, key: String) {
+        if !self.registered.iter().any(|(m, k)| m == &mods && k == &key) {
+            self.registered.push((mods, key));
+        }
+    }
+}
+
+impl Drop for HyprlandHotkeyManager {
+    fn drop(&mut self) {
+        self.unbind_all();
+    }
+}
+
 fn monitor_contains(mon: &MonitorInfo, cursor: CursorPos) -> bool {
     if mon.width == 0 || mon.height == 0 {
         return false;
@@ -410,5 +742,167 @@ mod tests {
         };
         assert!(is_poe2_window(&wayland_win));
         assert!(!is_poe2_window(&other_win));
+    }
+
+    #[test]
+    fn formats_hyprland_shortcuts_accurately() {
+        assert_eq!(
+            format_hyprland_shortcut("ctrl+d"),
+            Some(("CTRL".into(), "D".into()))
+        );
+        assert_eq!(format_hyprland_lua_chord("ctrl+d"), Some("CTRL + D".into()));
+        assert_eq!(
+            format_hyprland_shortcut("ctrl+alt+d"),
+            Some(("CTRL ALT".into(), "D".into()))
+        );
+        assert_eq!(
+            format_hyprland_lua_chord("ctrl+alt+d"),
+            Some("CTRL + ALT + D".into())
+        );
+        assert_eq!(format_hyprland_lua_chord("f5"), Some("F5".into()));
+        assert_eq!(
+            format_hyprland_shortcut("super+shift+f12"),
+            Some(("SHIFT SUPER".into(), "F12".into()))
+        );
+        assert_eq!(
+            format_hyprland_shortcut("ctrl+space"),
+            Some(("CTRL".into(), "space".into()))
+        );
+        assert_eq!(
+            format_hyprland_shortcut("ctrl+printscreen"),
+            Some(("CTRL".into(), "Print".into()))
+        );
+        assert_eq!(format_hyprland_shortcut(""), None);
+        assert_eq!(format_hyprland_shortcut("ctrl+alt"), None);
+        assert_eq!(format_hyprland_shortcut("ctrl+unknownkey"), None);
+    }
+
+    #[test]
+    fn hotkey_manager_uses_lua_eval_and_cleans_up_on_drop() {
+        use std::os::unix::net::UnixListener;
+        use std::sync::{Arc, Mutex};
+        use std::thread;
+
+        let dir = tempfile::tempdir().unwrap();
+        let sock_path = dir.path().join(".socket.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_srv = Arc::clone(&seen);
+
+        let srv = thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap();
+                seen_srv
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8(buf[..n].to_vec()).unwrap());
+                stream.write_all(b"ok").unwrap();
+            }
+        });
+
+        let client = HyprlandClient::from_socket_path(&sock_path);
+        let mut mgr =
+            HyprlandHotkeyManager::new(client, Path::new("/opt/bargain_poe2/bin")).unwrap();
+        assert_eq!(mgr.apply_settings(&AppSettings::default()).unwrap(), 3);
+
+        let rebound = AppSettings {
+            hotkey_hold: Some("alt+f".into()),
+            hotkey_locked: None,
+            hotkey_settings: None,
+            ..AppSettings::default()
+        };
+        assert_eq!(mgr.apply_settings(&rebound).unwrap(), 1);
+        drop(mgr);
+        srv.join().unwrap();
+
+        let cmds = seen.lock().unwrap().clone();
+        assert!(cmds[0].starts_with("eval if _G.__bargain_poe2_binds"));
+        assert!(cmds[0].contains("hl.bind(\"CTRL + D\", hl.dsp.exec_cmd(\"/opt/bargain_poe2/bin trigger price-check-hold\"), { non_consuming = true"));
+        assert!(cmds[0].contains("hl.bind(\"CTRL + D\", hl.dsp.exec_cmd(\"/opt/bargain_poe2/bin trigger price-check-hold-release\"), { non_consuming = true, release = true"));
+        assert!(cmds[0].contains("hl.bind(\"CTRL + ALT + D\", hl.dsp.exec_cmd(\"/opt/bargain_poe2/bin trigger price-check-locked\"), { non_consuming = true"));
+        assert!(cmds[0].contains("hl.bind(\"CTRL + ALT + S\", hl.dsp.exec_cmd(\"/opt/bargain_poe2/bin trigger settings\")"));
+        assert!(cmds[1].contains("b:remove()"));
+        assert!(cmds[1].contains("hl.bind(\"ALT + F\""));
+        assert_eq!(cmds[2], format!("eval {LUA_UNBIND_SCRIPT}"));
+    }
+
+    #[test]
+    fn hotkey_manager_falls_back_to_legacy_keyword_when_eval_unknown() {
+        use std::os::unix::net::UnixListener;
+        use std::sync::{Arc, Mutex};
+        use std::thread;
+
+        let dir = tempfile::tempdir().unwrap();
+        let sock_path = dir.path().join(".socket.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_srv = Arc::clone(&seen);
+
+        let srv = thread::spawn(move || {
+            for idx in 0..11 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap();
+                seen_srv
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8(buf[..n].to_vec()).unwrap());
+                let reply = if idx == 0 {
+                    b"unknown request".as_slice()
+                } else {
+                    b"ok".as_slice()
+                };
+                stream.write_all(reply).unwrap();
+            }
+        });
+
+        let client = HyprlandClient::from_socket_path(&sock_path);
+        let mut mgr =
+            HyprlandHotkeyManager::new(client, Path::new("/opt/bargain_poe2/bin")).unwrap();
+        let settings = AppSettings::default();
+        assert_eq!(mgr.apply_settings(&settings).unwrap(), 3);
+
+        let rebound = AppSettings {
+            hotkey_hold: Some("alt+f".into()),
+            hotkey_locked: None,
+            hotkey_settings: None,
+            ..settings
+        };
+        assert_eq!(mgr.apply_settings(&rebound).unwrap(), 1);
+        drop(mgr);
+        srv.join().unwrap();
+
+        let cmds = seen.lock().unwrap().clone();
+        assert!(cmds[0].starts_with("eval "));
+        assert_eq!(
+            cmds[1],
+            "keyword bindn CTRL, D, exec, /opt/bargain_poe2/bin trigger price-check-hold"
+        );
+        assert_eq!(
+            cmds[2],
+            "keyword bindrn CTRL, D, exec, /opt/bargain_poe2/bin trigger price-check-hold-release"
+        );
+        assert_eq!(
+            cmds[3],
+            "keyword bindn CTRL ALT, D, exec, /opt/bargain_poe2/bin trigger price-check-locked"
+        );
+        assert_eq!(
+            cmds[4],
+            "keyword bind CTRL ALT, S, exec, /opt/bargain_poe2/bin trigger settings"
+        );
+        assert_eq!(cmds[5], "keyword unbind CTRL, D");
+        assert_eq!(cmds[6], "keyword unbind CTRL ALT, D");
+        assert_eq!(cmds[7], "keyword unbind CTRL ALT, S");
+        assert_eq!(
+            cmds[8],
+            "keyword bindn ALT, F, exec, /opt/bargain_poe2/bin trigger price-check-hold"
+        );
+        assert_eq!(
+            cmds[9],
+            "keyword bindrn ALT, F, exec, /opt/bargain_poe2/bin trigger price-check-hold-release"
+        );
+        assert_eq!(cmds[10], "keyword unbind ALT, F");
     }
 }

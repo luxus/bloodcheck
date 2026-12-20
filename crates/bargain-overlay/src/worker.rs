@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 use bargain_parser::{ClientLogEvent, parse_client_log_line, parse_item_default};
 use bargain_platform::{
     AppSettings, ClientLogTailer, ClipboardBackend, ClipboardTarget, CompositorKind, CopyTiming,
-    EvdevHotkeyListener, HotkeyConfig, HotkeyEvent, HyprlandClient, ModifierKey, OverlayRect,
-    PlatformError, SettingsStore, TriggerCommand, TriggerServer, UinputInjector, WaylandClipboard,
-    X11Clipboard, copy_item_with_sentinel, detect_compositor, detect_gamescope, is_poe2_window,
-    placement_for_cursor,
+    EvdevHotkeyListener, HotkeyConfig, HotkeyEvent, HyprlandClient, HyprlandHotkeyManager,
+    ModifierKey, OverlayRect, PlatformError, SettingsStore, TriggerCommand, TriggerServer,
+    UinputInjector, WaylandClipboard, X11Clipboard, copy_item_with_sentinel, detect_compositor,
+    detect_gamescope, is_poe2_window, placement_for_cursor,
 };
 use bargain_trade::{
     CredentialsStore, TradeClient, TradeCredentials, TradeError, TradeSearchRequest,
@@ -36,6 +36,7 @@ const MAX_RECENT_WHISPERS: usize = 5;
 /// Origin of a price-check trigger for diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TriggerSource {
+    HyprlandBind,
     Evdev,
     UnixSocket,
     Portal,
@@ -63,6 +64,11 @@ pub enum WorkerCommand {
         hotkey_locked: Option<String>,
         hotkey_settings: Option<String>,
         hotkey_backend: String,
+    },
+    UpdatePreferences {
+        league: Option<String>,
+        listing_status: Option<String>,
+        restore_clipboard: Option<bool>,
     },
     SearchItem {
         seq: u64,
@@ -93,6 +99,7 @@ pub struct WorkerContext {
     pub tray: Option<Tray>,
     pub log_path_tx: Sender<Option<PathBuf>>,
     pub hotkey_cfg_tx: Option<Sender<HotkeyConfig>>,
+    pub hyprland_hotkeys: Option<HyprlandHotkeyManager>,
     pub initial_settings: AppSettings,
     pub initial_credentials: TradeCredentials,
     pub allow_unfocused: bool,
@@ -110,6 +117,38 @@ pub fn run_trigger_server(
                 if worker_tx
                     .send(WorkerCommand::PriceCheck {
                         source: TriggerSource::UnixSocket,
+                        mode: TriggerMode::Locked,
+                        held_modifiers: Vec::new(),
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Ok(TriggerCommand::PriceCheckHold) => {
+                if worker_tx
+                    .send(WorkerCommand::PriceCheck {
+                        source: TriggerSource::HyprlandBind,
+                        mode: TriggerMode::Hold,
+                        held_modifiers: Vec::new(),
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Ok(TriggerCommand::PriceCheckHoldRelease) => {
+                if worker_tx
+                    .send(WorkerCommand::PriceCheckHoldRelease)
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Ok(TriggerCommand::PriceCheckLocked) => {
+                if worker_tx
+                    .send(WorkerCommand::PriceCheck {
+                        source: TriggerSource::HyprlandBind,
                         mode: TriggerMode::Locked,
                         held_modifiers: Vec::new(),
                     })
@@ -277,6 +316,7 @@ pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
         tray,
         log_path_tx,
         hotkey_cfg_tx,
+        mut hyprland_hotkeys,
         initial_settings,
         initial_credentials,
         allow_unfocused,
@@ -306,6 +346,7 @@ pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
             tray.as_ref(),
             &log_path_tx,
             hotkey_cfg_tx.as_ref(),
+            hyprland_hotkeys.as_mut(),
             allow_unfocused,
             &mut visible,
             &mut next_seq,
@@ -331,6 +372,7 @@ fn dispatch_command(
     tray: Option<&Tray>,
     log_path_tx: &Sender<Option<PathBuf>>,
     hotkey_cfg_tx: Option<&Sender<HotkeyConfig>>,
+    hyprland_hotkeys: Option<&mut HyprlandHotkeyManager>,
     allow_unfocused: bool,
     visible: &mut bool,
     next_seq: &mut u64,
@@ -376,6 +418,21 @@ fn dispatch_command(
                 hotkey_backend,
                 settings,
                 hotkey_cfg_tx,
+                hyprland_hotkeys,
+                app,
+            );
+        }
+        WorkerCommand::UpdatePreferences {
+            league,
+            listing_status,
+            restore_clipboard,
+        } => {
+            handle_update_preferences(
+                league,
+                listing_status,
+                restore_clipboard,
+                settings,
+                tray,
                 app,
             );
         }
@@ -431,6 +488,7 @@ fn dispatch_command(
                 tray,
                 log_path_tx,
                 hotkey_cfg_tx,
+                hyprland_hotkeys,
                 app,
             );
         }
@@ -672,6 +730,10 @@ fn build_trade_client(credentials: TradeCredentials) -> Option<TradeClient> {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "hotkey update borrows settings, optional evdev/hyprland managers, and app handle"
+)]
 fn handle_update_hotkeys(
     hotkey_hold: Option<String>,
     hotkey_locked: Option<String>,
@@ -679,6 +741,7 @@ fn handle_update_hotkeys(
     hotkey_backend: String,
     settings: &mut AppSettings,
     hotkey_cfg_tx: Option<&Sender<HotkeyConfig>>,
+    hyprland_hotkeys: Option<&mut HyprlandHotkeyManager>,
     app: &AppHandle<AppState>,
 ) {
     let backend_changed = settings.hotkey_backend != hotkey_backend;
@@ -700,21 +763,82 @@ fn handle_update_hotkeys(
     }
 
     *settings = updated;
-    let live_reloaded = if let Some(tx) = hotkey_cfg_tx {
-        tx.send(HotkeyConfig::from_settings(settings)).is_ok()
-    } else {
-        false
-    };
+    let (live_reloaded, reload_err) = reload_hotkeys(settings, hotkey_cfg_tx, hyprland_hotkeys);
 
-    let status_text = if backend_changed {
-        "Shortcut backend saved — restart bargain_poe2 to switch backends.".to_owned()
+    let (status_text, is_error) = if let Some(err) = reload_err {
+        (format!("Shortcuts saved, but reload failed: {err}"), true)
+    } else if backend_changed {
+        (
+            "Shortcut backend saved — restart bargain_poe2 to switch backends.".to_owned(),
+            false,
+        )
     } else if live_reloaded {
-        "Shortcuts updated and active.".to_owned()
+        ("Shortcuts updated and active.".to_owned(), false)
     } else {
-        "Shortcuts saved — restart bargain_poe2 for portal shortcuts to update.".to_owned()
+        (
+            "Shortcuts saved — restart bargain_poe2 for portal shortcuts to update.".to_owned(),
+            false,
+        )
     };
     app.update(move |state, _| {
-        state.status_message = Some((status_text, false));
+        state.status_message = Some((status_text, is_error));
+    });
+}
+
+fn reload_hotkeys(
+    settings: &AppSettings,
+    hotkey_cfg_tx: Option<&Sender<HotkeyConfig>>,
+    hyprland_hotkeys: Option<&mut HyprlandHotkeyManager>,
+) -> (bool, Option<PlatformError>) {
+    if let Some(mgr) = hyprland_hotkeys {
+        return match mgr.apply_settings(settings) {
+            Ok(_) => (true, None),
+            Err(err) => (false, Some(err)),
+        };
+    }
+    if let Some(tx) = hotkey_cfg_tx {
+        return (tx.send(HotkeyConfig::from_settings(settings)).is_ok(), None);
+    }
+    (false, None)
+}
+
+fn handle_update_preferences(
+    league: Option<String>,
+    listing_status: Option<String>,
+    restore_clipboard: Option<bool>,
+    settings: &mut AppSettings,
+    tray: Option<&Tray>,
+    app: &AppHandle<AppState>,
+) {
+    let mut updated = settings.clone();
+    if let Some(next_league) = league {
+        updated.league = next_league;
+    }
+    if let Some(next_status) = listing_status {
+        updated.listing_status = next_status;
+    }
+    if let Some(next_restore) = restore_clipboard {
+        updated.restore_clipboard = next_restore;
+    }
+    let updated = updated.sanitized();
+
+    if let Err(err) = SettingsStore::save_default(&updated) {
+        let msg = format!("Failed to save settings: {err}");
+        app.update(move |state, _| {
+            state.status_message = Some((msg, true));
+        });
+        return;
+    }
+
+    *settings = updated;
+    if let Some(tray_handle) = tray {
+        tray_handle.set_menu(build_tray_menu(&settings.league));
+        tray_handle.set_tooltip(format!("bargain_poe2 ({})", settings.league));
+    }
+
+    let league = settings.league.clone();
+    app.update(move |state, _| {
+        state.status_message = Some((format!("Active league: \"{league}\" (saved)."), false));
     });
 }
 
@@ -740,7 +864,7 @@ fn handle_price_check(
         resolve_context(poe2_log_focused);
 
     if !poe2_focused && !allow_unfocused {
-        if source == TriggerSource::Evdev {
+        if matches!(source, TriggerSource::Evdev | TriggerSource::HyprlandBind) {
             return false;
         }
         let latency_ms = started.elapsed().as_millis();
@@ -936,6 +1060,7 @@ fn handle_save_settings(
     tray: Option<&Tray>,
     log_path_tx: &Sender<Option<PathBuf>>,
     hotkey_cfg_tx: Option<&Sender<HotkeyConfig>>,
+    hyprland_hotkeys: Option<&mut HyprlandHotkeyManager>,
     app: &AppHandle<AppState>,
 ) {
     if let Err(err) = SettingsStore::save_default(&new_settings) {
@@ -972,8 +1097,9 @@ fn handle_save_settings(
     *credentials = new_credentials;
     *trade_client = Some(next_client);
     let _ = log_path_tx.send(settings.client_txt_path.as_ref().map(PathBuf::from));
-    if let Some(tx) = hotkey_cfg_tx {
-        let _ = tx.send(HotkeyConfig::from_settings(settings));
+    let (_, reload_err) = reload_hotkeys(settings, hotkey_cfg_tx, hyprland_hotkeys);
+    if let Some(err) = reload_err {
+        eprintln!("bargain_poe2 shortcut reload warning: {err}");
     }
     if let Some(tray_handle) = tray {
         tray_handle.set_menu(build_tray_menu(&settings.league));

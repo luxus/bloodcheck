@@ -91,7 +91,8 @@ fn league_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
                     .single_line()
                     .placeholder("Standard", p.faint())
                     .color(p.text())
-                    .on_edit(|s: &mut AppState| &mut s.league),
+                    .on_edit(|s: &mut AppState| &mut s.league)
+                    .on_submit(|s: &mut AppState, _| s.commit_league_input()),
             ),
             p,
             p.m.radii.md,
@@ -415,7 +416,7 @@ fn integration_section(state: &AppState, p: Paint) -> El {
     )
     .label("Listing status")
     .on_pick(|s: &mut AppState, idx, _| {
-        listing_status_from_index(idx).clone_into(&mut s.listing_status);
+        s.apply_listing_status(listing_status_from_index(idx));
     })
     .build(p);
 
@@ -436,7 +437,7 @@ fn integration_section(state: &AppState, p: Paint) -> El {
             SettingsRow::new("restore-clip", "Restore clipboard")
                 .description("Put your previous clipboard contents back after Ctrl+C.")
                 .switch(state.restore_clipboard, |s: &mut AppState, on| {
-                    s.restore_clipboard = on;
+                    s.apply_restore_clipboard(on);
                 })
                 .build(p),
         )

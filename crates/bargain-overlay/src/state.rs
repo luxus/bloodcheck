@@ -551,9 +551,59 @@ impl AppState {
         self.league_picker.open(&options, current);
     }
 
-    /// Selects a league pill inside the Settings window.
+    /// Selects a league inside the Settings window and persists immediately.
     pub fn select_league(&mut self, league: &str) {
-        self.league = TextEdit::new(league);
+        let trimmed = league.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.league = TextEdit::new(trimmed);
+        self.dispatch_preferences(Some(trimmed.to_owned()), None, None);
+    }
+
+    /// Commits the manually typed league name immediately (e.g. on pressing Enter).
+    pub fn commit_league_input(&mut self) {
+        let trimmed = self.league.text.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.league = TextEdit::new(trimmed.clone());
+        self.dispatch_preferences(Some(trimmed), None, None);
+    }
+
+    /// Updates and immediately persists the default `trade2` listing status filter.
+    pub fn apply_listing_status(&mut self, status: &str) {
+        let normalized = normalize_listing_status(status).to_owned();
+        self.listing_status.clone_from(&normalized);
+        self.dispatch_preferences(None, Some(normalized), None);
+    }
+
+    /// Updates and immediately persists clipboard restoration after `Ctrl+C`.
+    pub fn apply_restore_clipboard(&mut self, enabled: bool) {
+        self.restore_clipboard = enabled;
+        self.dispatch_preferences(None, None, Some(enabled));
+    }
+
+    fn dispatch_preferences(
+        &mut self,
+        league: Option<String>,
+        listing_status: Option<String>,
+        restore_clipboard: Option<bool>,
+    ) {
+        let Some(tx) = &self.worker_tx else {
+            self.status_message = Some(("Worker thread unavailable".into(), true));
+            return;
+        };
+        if tx
+            .send(WorkerCommand::UpdatePreferences {
+                league,
+                listing_status,
+                restore_clipboard,
+            })
+            .is_err()
+        {
+            self.status_message = Some(("Worker thread stopped".into(), true));
+        }
     }
 
     /// Copies the auto-discovered `Client.txt` path into the input box.
