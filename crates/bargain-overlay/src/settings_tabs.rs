@@ -1,8 +1,8 @@
 //! Sidekick-inspired `Chat Commands` and `Regex Hotkeys` Settings tab builders.
 
 use anomaly_rune_ui::{
-    Button, ButtonSize, ButtonTone, Callout, Paint, SettingsRow, SettingsSection, ShortcutRecorder,
-    SurfaceLevel, page, surface,
+    Button, ButtonSize, ButtonTone, Callout, Paint, SettingsRow, ShortcutRecorder, SurfaceLevel,
+    page, surface,
 };
 use rune::{El, col, el, row, spacer, text, text_input};
 
@@ -40,7 +40,7 @@ pub fn chat_commands_tab(state: &AppState, p: Paint) -> El {
 
     let reference_card =
         crate::themes::themed_surface(ref_rows, p, SurfaceLevel::Card, p.m.radii.lg);
-    let reference = SettingsSection::new("chat-common", "Common Commands")
+    let reference = crate::themes::ThemedSection::new("chat-common", "Common Commands")
         .caption("Executed via clipboard + Enter / Ctrl+V")
         .below(reference_card)
         .build(p);

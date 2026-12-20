@@ -2,8 +2,8 @@
 
 use anomaly_rune_ui::{
     Button, ButtonSize, ButtonTone, Callout, DensityProfile, NavItem, Paint, Picker, PickerStyle,
-    Reserved, Segmented, SettingsRow, SettingsSection, SettingsShell, ShellStyle, ShortcutRecorder,
-    nav_group, page, surface,
+    Reserved, Segmented, SettingsRow, SettingsShell, ShellStyle, ShortcutRecorder, nav_group, page,
+    surface,
 };
 use bargain_parser::whisper_reply_templates;
 use rune::{Cx, El, col, el, row, secret_input, spacer, text, text_input};
@@ -204,7 +204,7 @@ fn league_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
     .on_press(AppState::force_reload_economy)
     .build(p);
 
-    SettingsSection::new("league", "Trade League")
+    crate::themes::ThemedSection::new("league", "Trade League")
         .row(
             SettingsRow::new("league-active", "Active league")
                 .description("Used for trade2 queries and browser links.")
@@ -289,7 +289,7 @@ fn credentials_section(state: &AppState, p: Paint) -> El {
             .color(p.muted())
     };
 
-    SettingsSection::new("session", "Session & Cloudflare")
+    crate::themes::ThemedSection::new("session", "Session & Cloudflare")
         .accessory(paste_curl_btn)
         .row(
             SettingsRow::new("poesessid", "POESESSID")
@@ -341,7 +341,7 @@ fn shortcuts_section(state: &AppState, p: Paint) -> El {
     })
     .build(p);
 
-    SettingsSection::new("shortcuts", "Shortcuts")
+    crate::themes::ThemedSection::new("shortcuts", "Shortcuts")
         .caption("Click chord to record · Esc cancels")
         .row(
             SettingsRow::new("hotkey-backend-row", "Shortcut backend")
@@ -503,7 +503,7 @@ fn integration_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
     })
     .build(p);
 
-    SettingsSection::new("integration", "Price Check & Appearance")
+    crate::themes::ThemedSection::new("integration", "Price Check & Appearance")
         .row(
             SettingsRow::new("listing-status", "Listing status")
                 .description("Instant targets PoE 2 asynchronous buyout listings (securable).")
@@ -656,7 +656,7 @@ fn activity_section(state: &AppState, p: Paint) -> El {
         .as_deref()
         .unwrap_or("Waiting for Client.txt events…");
 
-    let mut section = SettingsSection::new("activity", "Activity & Whispers").row(
+    let mut section = crate::themes::ThemedSection::new("activity", "Activity & Whispers").row(
         SettingsRow::new("current-zone", "Current zone")
             .description(zone_copy)
             .build(p),

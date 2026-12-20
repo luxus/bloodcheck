@@ -4,9 +4,9 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use anomaly_rune_ui::color::{mix_srgb, srgb};
-use anomaly_rune_ui::{DensityProfile, Paint, PickerOption, SurfaceLevel, kit, surface};
+use anomaly_rune_ui::{DensityProfile, Paint, PickerOption, SurfaceLevel, caption, kit, surface};
 use bargain_platform::normalize_theme;
-use rune::{Color, El};
+use rune::{Color, El, col, el, row};
 use rune_kit::{CheckboxColors, Kit, StateColors};
 
 use crate::state::AppState;
@@ -200,6 +200,101 @@ pub fn themed_surface(element: El, p: Paint, level: SurfaceLevel, radius: f32) -
         .continuous_corners()
         .fill(fill)
         .border_gradient(surface::RIM, top, bottom)
+}
+
+/// Drop-in replacement for `anomaly_rune_ui::SettingsSection` whose card fill follows the
+/// active theme's `layer_01` instead of hardcoded neutral `#1b1b1d` / `#f7f7f8`.
+pub struct ThemedSection {
+    key: String,
+    title: String,
+    caption: Option<String>,
+    accessory: Option<El>,
+    rows: Vec<El>,
+    below: Vec<El>,
+}
+
+impl ThemedSection {
+    /// Starts a themed settings section.
+    #[must_use]
+    pub fn new(key: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            title: title.into(),
+            caption: None,
+            accessory: None,
+            rows: Vec::new(),
+            below: Vec::new(),
+        }
+    }
+
+    /// Optional control aligned to the right of the section label.
+    #[must_use]
+    pub fn accessory(mut self, accessory: El) -> Self {
+        self.accessory = Some(accessory);
+        self
+    }
+
+    /// Optional muted caption aligned to the right of the section label.
+    #[must_use]
+    pub fn caption(mut self, copy: impl Into<String>) -> Self {
+        self.caption = Some(copy.into());
+        self
+    }
+
+    /// Appends one row inside the themed card.
+    #[must_use]
+    pub fn row(mut self, item: El) -> Self {
+        self.rows.push(item);
+        self
+    }
+
+    /// Appends free content below the card.
+    #[must_use]
+    pub fn below(mut self, content: El) -> Self {
+        self.below.push(content);
+        self
+    }
+
+    /// Builds the section element using `themed_surface` for the card background.
+    #[must_use]
+    pub fn build(self, p: Paint) -> El {
+        let accessory = self
+            .accessory
+            .or_else(|| self.caption.map(|copy| caption(p, copy)));
+        let header = row()
+            .key("header")
+            .h(anomaly_rune_ui::theme::SECTION_LABEL_LINE)
+            .mx(p.m.row_px)
+            .gap(8.0)
+            .center_y()
+            .child(p.section_label(&self.title).grow(1.0))
+            .children(accessory);
+
+        let mut root = col().key(self.key).gap(p.m.label_gap).child(header);
+        if !self.rows.is_empty() {
+            let radius = p.m.radii.lg;
+            let last = self.rows.len().saturating_sub(1);
+            let mut card = col().key("card").w_full();
+            for (index, item) in self.rows.into_iter().enumerate() {
+                if index > 0 {
+                    card = card.child(
+                        el().key(format!("sep{index}"))
+                            .w_full()
+                            .px(p.m.row_px)
+                            .child(el().w_full().h(p.hair.max(0.5)).fill(p.k.c.border_muted)),
+                    );
+                }
+                let top = if index == 0 { radius } else { 0.0 };
+                let bottom = if index == last { radius } else { 0.0 };
+                card = card.child(
+                    item.corners([top, top, bottom, bottom])
+                        .continuous_corners(),
+                );
+            }
+            root = root.child(themed_surface(card, p, SurfaceLevel::Card, radius));
+        }
+        root.children(self.below)
+    }
 }
 
 fn derive_state(card: Color, signal: Color, dark: bool) -> StateColors {
