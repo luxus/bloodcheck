@@ -1,292 +1,40 @@
-//! PoE 2 visual palette (linear sRGB), typography tokens, formatting helpers, and safe URL opening.
+//! Shared `anomaly-rune-ui` semantic helpers, formatting utilities, and safe URL opening.
 
+use anomaly_rune_ui::color::srgb;
+use anomaly_rune_ui::{Paint, Tone};
 use bargain_parser::{ModifierOrigin, Rarity};
 use bargain_trade::validate_url;
-use rune::{Color, TextStyle, Tx};
+use rune::{Color, Tx};
 
 pub const ALLOWED_BROWSER_HOSTS: &[&str] = &["www.pathofexile.com", "poe2scout.com"];
 
-// Linear sRGB values decoded from sRGB hex codes (Rune `Color` stores linear light).
-// #100E0C (a=0.96)
-pub const BG_CARD: Color = Color {
-    r: 0.0052,
-    g: 0.0044,
-    b: 0.0037,
-    a: 0.96,
-};
-// #181512 (a=0.96)
-pub const BG_PANEL: Color = Color {
-    r: 0.0091,
-    g: 0.0075,
-    b: 0.0060,
-    a: 0.96,
-};
-// #1E1A16 (a=0.92)
-pub const BG_ROW_ALT: Color = Color {
-    r: 0.0130,
-    g: 0.0103,
-    b: 0.0080,
-    a: 0.92,
-};
-// #0B0A08
-pub const BG_INPUT: Color = Color {
-    r: 0.0033,
-    g: 0.0030,
-    b: 0.0024,
-    a: 1.0,
-};
-// #0E0C0A
-pub const BG_WINDOW: Color = Color {
-    r: 0.0044,
-    g: 0.0037,
-    b: 0.0030,
-    a: 1.0,
-};
-
-// #A68449 (antique gold)
-pub const BORDER_GOLD: Color = Color {
-    r: 0.3813,
-    g: 0.2307,
-    b: 0.0666,
-    a: 0.92,
-};
-// #3B3226
-pub const BORDER_SUBTLE: Color = Color {
-    r: 0.0437,
-    g: 0.0319,
-    b: 0.0194,
-    a: 0.95,
-};
-
-// #EFE5D1
-pub const TEXT_MAIN: Color = Color {
-    r: 0.8632,
-    g: 0.7835,
-    b: 0.6376,
-    a: 1.0,
-};
-// #B3A58C
-pub const TEXT_MUTED: Color = Color {
-    r: 0.4508,
-    g: 0.3763,
-    b: 0.2623,
-    a: 1.0,
-};
-// #7D7260
-pub const TEXT_DIM: Color = Color {
-    r: 0.2051,
-    g: 0.1683,
-    b: 0.1169,
-    a: 1.0,
-};
-// #E8B856
-pub const TEXT_AMBER: Color = Color {
-    r: 0.8070,
-    g: 0.4793,
-    b: 0.0931,
-    a: 1.0,
-};
-// #86D18B
-pub const TEXT_OK: Color = Color {
-    r: 0.2384,
-    g: 0.6376,
-    b: 0.2582,
-    a: 1.0,
-};
-// #E56C63
-pub const TEXT_ERROR: Color = Color {
-    r: 0.7835,
-    g: 0.1499,
-    b: 0.1248,
-    a: 1.0,
-};
-
-// #2B241B
-pub const BTN_BG: Color = Color {
-    r: 0.0242,
-    g: 0.0176,
-    b: 0.0110,
-    a: 1.0,
-};
-// #3D3224
-pub const BTN_HOVER: Color = Color {
-    r: 0.0467,
-    g: 0.0319,
-    b: 0.0176,
-    a: 1.0,
-};
-// #5E431E
-pub const BTN_PRIMARY_BG: Color = Color {
-    r: 0.1119,
-    g: 0.0561,
-    b: 0.0130,
-    a: 1.0,
-};
-// #7A5828
-pub const BTN_PRIMARY_HOVER: Color = Color {
-    r: 0.1946,
-    g: 0.0976,
-    b: 0.0212,
-    a: 1.0,
-};
-// #3E301B
-pub const PILL_ACTIVE_BG: Color = Color {
-    r: 0.0482,
-    g: 0.0296,
-    b: 0.0110,
-    a: 1.0,
-};
-// #1D1A16
-pub const PILL_OFF_BG: Color = Color {
-    r: 0.0123,
-    g: 0.0103,
-    b: 0.0080,
-    a: 1.0,
-};
-// #33220B
-pub const BANNER_WARN_BG: Color = Color {
-    r: 0.0331,
-    g: 0.0160,
-    b: 0.0033,
-    a: 0.96,
-};
-// #331311
-pub const BANNER_ERR_BG: Color = Color {
-    r: 0.0331,
-    g: 0.0065,
-    b: 0.0056,
-    a: 0.96,
-};
-// #142B16
-pub const BANNER_OK_BG: Color = Color {
-    r: 0.0070,
-    g: 0.0242,
-    b: 0.0080,
-    a: 0.96,
-};
-
-pub const FONT_TITLE: TextStyle = TextStyle::new(16.0, 600.0);
-pub const FONT_SECTION: TextStyle = TextStyle::new(11.5, 600.0);
-pub const FONT_BODY: TextStyle = TextStyle::new(12.0, 400.0);
-pub const FONT_MONO: TextStyle = TextStyle::new(11.5, 500.0);
-pub const FONT_DETAIL: TextStyle = TextStyle::new(10.5, 400.0);
-pub const FONT_BADGE: TextStyle = TextStyle::new(9.5, 600.0);
-pub const FONT_BUTTON: TextStyle = TextStyle::new(11.0, 500.0);
-pub const FONT_STAT_VALUE: TextStyle = TextStyle::new(14.0, 600.0);
-
-/// Returns the PoE 2 rarity accent color for an item header.
+/// Returns the PoE 2 rarity accent color decoded via `anomaly-rune-ui`.
 #[must_use]
-pub const fn rarity_color(rarity: Option<Rarity>) -> Color {
+pub fn rarity_color(p: Paint, rarity: Option<Rarity>) -> Color {
     match rarity {
-        // #F2D16B (Rare gold)
-        Some(Rarity::Rare) => Color {
-            r: 0.8879,
-            g: 0.6376,
-            b: 0.1470,
-            a: 1.0,
-        },
-        // #DE7833 (Unique copper/orange)
-        Some(Rarity::Unique) => Color {
-            r: 0.7231,
-            g: 0.1878,
-            b: 0.0331,
-            a: 1.0,
-        },
-        // #889EFF (Magic blue)
-        Some(Rarity::Magic) => Color {
-            r: 0.2462,
-            g: 0.3419,
-            b: 1.0,
-            a: 1.0,
-        },
-        // #CCB380 (Currency beige)
-        Some(Rarity::Currency) => Color {
-            r: 0.6038,
-            g: 0.4508,
-            b: 0.2159,
-            a: 1.0,
-        },
-        // #41C2B8 (Gem teal)
-        Some(Rarity::Gem) => Color {
-            r: 0.0529,
-            g: 0.5395,
-            b: 0.4793,
-            a: 1.0,
-        },
-        _ => TEXT_MAIN,
+        Some(Rarity::Rare) => srgb(0x00F2_D16B),
+        Some(Rarity::Unique) => srgb(0x00DE_7833),
+        Some(Rarity::Magic) => srgb(0x0088_9EFF),
+        Some(Rarity::Currency) => srgb(0x00CC_B380),
+        Some(Rarity::Gem) => srgb(0x0041_C2B8),
+        _ => p.text(),
     }
 }
 
-/// Returns a short origin badge label and accent color for a parsed modifier.
+/// Returns a short origin badge label and semantic `anomaly-rune-ui` tone.
 #[must_use]
-pub const fn origin_badge(origin: ModifierOrigin) -> (&'static str, Color) {
+pub const fn origin_badge(origin: ModifierOrigin) -> (&'static str, Tone) {
     match origin {
-        ModifierOrigin::Implicit => (
-            "IMP",
-            Color {
-                r: 0.2462,
-                g: 0.4621,
-                b: 0.8388,
-                a: 1.0,
-            },
-        ),
-        ModifierOrigin::Rune => (
-            "RUNE",
-            Color {
-                r: 0.1946,
-                g: 0.6724,
-                b: 0.6172,
-                a: 1.0,
-            },
-        ),
-        ModifierOrigin::Fractured => (
-            "FRAC",
-            Color {
-                r: 0.8070,
-                g: 0.4910,
-                b: 0.0976,
-                a: 1.0,
-            },
-        ),
-        ModifierOrigin::Desecrated => (
-            "DESC",
-            Color {
-                r: 0.3005,
-                g: 0.6308,
-                b: 0.1301,
-                a: 1.0,
-            },
-        ),
-        ModifierOrigin::Enchant | ModifierOrigin::Corrupted => (
-            "ENCH",
-            Color {
-                r: 0.6867,
-                g: 0.1946,
-                b: 0.2307,
-                a: 1.0,
-            },
-        ),
-        ModifierOrigin::Crafted => (
-            "CRFT",
-            Color {
-                r: 0.4300,
-                g: 0.5776,
-                b: 0.8879,
-                a: 1.0,
-            },
-        ),
+        ModifierOrigin::Implicit => ("IMP", Tone::Accent),
+        ModifierOrigin::Rune => ("RUNE", Tone::Accent),
+        ModifierOrigin::Fractured => ("FRAC", Tone::Warning),
+        ModifierOrigin::Desecrated => ("DESC", Tone::Success),
+        ModifierOrigin::Enchant | ModifierOrigin::Corrupted => ("ENCH", Tone::Danger),
+        ModifierOrigin::Crafted => ("CRFT", Tone::Muted),
         ModifierOrigin::Explicit
         | ModifierOrigin::Prefix
         | ModifierOrigin::Suffix
-        | ModifierOrigin::Mutated => (
-            "EXP",
-            Color {
-                r: 0.4179,
-                g: 0.3712,
-                b: 0.2918,
-                a: 1.0,
-            },
-        ),
+        | ModifierOrigin::Mutated => ("EXP", Tone::Muted),
     }
 }
 

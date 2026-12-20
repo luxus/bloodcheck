@@ -2,6 +2,7 @@
 
 use std::sync::mpsc::Sender;
 
+use anomaly_rune_ui::PickerState;
 use bargain_parser::{
     ModifierOrigin, ParsedItem, ParsedModifier, parse_item_default, suggest_min_value,
 };
@@ -232,9 +233,15 @@ pub enum PriceCheckPhase {
 }
 
 /// Top-level app state backing the Settings window (`App::open()`).
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "four independent orthogonal settings flags: theme polarity, loading, restore clipboard, saving"
+)]
 pub struct AppState {
     pub worker_tx: Option<Sender<WorkerCommand>>,
     pub app: Option<AppHandle<Self>>,
+    pub dark: bool,
+    pub league_picker: PickerState,
     pub league: TextEdit,
     pub available_leagues: Vec<String>,
     pub leagues_loading: bool,
@@ -258,6 +265,8 @@ impl AppState {
         Self {
             worker_tx: None,
             app: None,
+            dark: true,
+            league_picker: PickerState::default(),
             league: TextEdit::new("Standard"),
             available_leagues: Vec::new(),
             leagues_loading: false,
@@ -293,6 +302,8 @@ impl AppState {
         Self {
             worker_tx: Some(worker_tx),
             app: None,
+            dark: true,
+            league_picker: PickerState::default(),
             league: TextEdit::new(settings.league.clone()),
             available_leagues: Vec::new(),
             leagues_loading: false,

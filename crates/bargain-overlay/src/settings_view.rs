@@ -1,387 +1,341 @@
-//! Settings window UI hosted as the app's main window (`AppHandle::open()`).
+//! Settings window UI built on `anomaly-rune-ui` (`DensityProfile::Utility`).
 
+use anomaly_rune_ui::{
+    Button, ButtonSize, ButtonTone, Callout, DensityProfile, Paint, Picker, PickerOption,
+    PickerStyle, SettingsRow, SettingsSection, page, surface,
+};
 use rune::{Cx, El, ScrollSpec, col, el, row, secret_input, spacer, text, text_input};
 
 use crate::state::AppState;
-use crate::theme::{
-    BANNER_ERR_BG, BANNER_OK_BG, BG_INPUT, BG_PANEL, BG_WINDOW, BORDER_GOLD, BORDER_SUBTLE, BTN_BG,
-    BTN_HOVER, BTN_PRIMARY_BG, BTN_PRIMARY_HOVER, FONT_BADGE, FONT_BODY, FONT_BUTTON, FONT_DETAIL,
-    FONT_SECTION, FONT_TITLE, PILL_ACTIVE_BG, PILL_OFF_BG, TEXT_AMBER, TEXT_DIM, TEXT_ERROR,
-    TEXT_MAIN, TEXT_MUTED, TEXT_OK, clip_line,
-};
 
 /// Top-level Rune view builder for the `bargain_poe2` Settings window.
 #[must_use]
-pub fn settings_view(state: &AppState, _: &mut Cx<AppState>) -> El {
-    let body = col()
+pub fn settings_view(state: &AppState, cx: &mut Cx<AppState>) -> El {
+    let p = Paint::from_cx(cx, Some(state.dark), DensityProfile::Utility);
+    let mut layer = Vec::new();
+
+    let header = col()
+        .key("settings-header")
         .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .child(settings_header())
-        .child(league_section(state))
-        .child(credentials_section(state))
-        .child(integration_section(state))
-        .child(status_and_footer(state));
+        .gap(2.0)
+        .px(p.m.gutter)
+        .child(text("bargain_poe2").font(p.headline()).color(p.text()))
+        .child(
+            text("Path of Exile 2 price checker for Linux & Hyprland")
+                .font(p.description())
+                .color(p.muted()),
+        );
+
+    let sections = vec![
+        league_section(state, p, &mut layer),
+        credentials_section(state, p),
+        integration_section(state, p),
+        footer_section(state, p),
+    ];
+
+    let body =
+        col()
+            .w_full()
+            .py(18.0)
+            .gap(16.0)
+            .child(header)
+            .child(page(p, "settings-page", sections));
 
     el().w_full()
         .h_full()
         .min_h(0.0)
-        .fill(BG_WINDOW)
-        .scroll(ScrollSpec::default())
-        .child(body)
+        .fill(p.k.c.surface_base)
+        .child(
+            el().w_full()
+                .h_full()
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(body),
+        )
+        .children(layer)
 }
 
-fn settings_header() -> El {
-    col()
-        .w_full()
-        .gap(3.0)
-        .child(
-            text("bargain_poe2 · Settings")
-                .font(FONT_TITLE)
-                .color(TEXT_AMBER),
-        )
-        .child(
-            text("Native Path of Exile 2 price checker for Linux / Hyprland")
-                .font(FONT_DETAIL)
-                .color(TEXT_MUTED),
-        )
-}
-
-fn league_section(state: &AppState) -> El {
+fn league_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
     let load_label = if state.leagues_loading {
         "Loading…"
     } else {
         "Load Leagues"
     };
+    let load_btn = Button::new(load_label)
+        .key("load-leagues")
+        .tone(ButtonTone::Neutral)
+        .size(ButtonSize::Small)
+        .disabled(state.leagues_loading)
+        .on_press(AppState::request_fetch_leagues)
+        .build(p);
 
-    let mut section = col()
-        .w_full()
-        .gap(8.0)
-        .padding(12.0)
-        .radius(8.0)
-        .fill(BG_PANEL)
-        .border(1.0, BORDER_SUBTLE)
-        .child(text("League").font(FONT_SECTION).color(TEXT_MAIN))
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(
-                    el().grow(1.0)
-                        .min_w(0.0)
-                        .padding(7.0)
-                        .radius(5.0)
-                        .fill(BG_INPUT)
-                        .border(1.0, BORDER_SUBTLE)
-                        .child(
-                            text_input(&state.league, FONT_BODY)
-                                .key("settings-league")
-                                .label("League")
-                                .single_line()
-                                .placeholder("Standard", TEXT_DIM)
-                                .color(TEXT_MAIN)
-                                .on_edit(|s: &mut AppState| &mut s.league),
-                        ),
-                )
-                .child(settings_button(load_label, |s: &mut AppState| {
-                    s.request_fetch_leagues();
-                })),
+    let league_input = surface::control_field(
+        el().w(220.0).px(8.0).py(5.0).child(
+            text_input(&state.league, p.row_title())
+                .key("settings-league")
+                .label("Active league")
+                .single_line()
+                .placeholder("Standard", p.faint())
+                .color(p.text())
+                .on_edit(|s: &mut AppState| &mut s.league),
+        ),
+        p,
+        p.m.radii.md,
+        false,
+    );
+
+    let mut section = SettingsSection::new("league", "Trade League")
+        .accessory(load_btn)
+        .row(
+            SettingsRow::new("league-input", "Active league")
+                .description("Used for GGG trade2 queries and browser links.")
+                .control(league_input)
+                .build(p),
         );
 
     if !state.available_leagues.is_empty() {
-        let mut pills = row().w_full().gap(6.0);
-        for league in state.available_leagues.iter().take(5) {
-            let selected = state.league.text.trim() == league.as_str();
-            let chosen = league.clone();
-            let bg = if selected {
-                PILL_ACTIVE_BG
+        let options: Vec<PickerOption> = state
+            .available_leagues
+            .iter()
+            .map(|id| PickerOption::new(id.clone(), id.clone()))
+            .collect();
+        let current = {
+            let trimmed = state.league.text.trim();
+            if trimmed.is_empty() {
+                None
             } else {
-                PILL_OFF_BG
-            };
-            let border = if selected { BORDER_GOLD } else { BORDER_SUBTLE };
-            let fg = if selected { TEXT_AMBER } else { TEXT_MUTED };
-            pills = pills.child(
-                el().padding(5.0)
-                    .radius(5.0)
-                    .fill(bg)
-                    .border(1.0, border)
-                    .hit()
-                    .on_press(move |s: &mut AppState| s.select_league(&chosen))
-                    .child(text(clip_line(league, 18)).font(FONT_BADGE).color(fg)),
-            );
-        }
-        section = section.child(pills);
+                Some(trimmed)
+            }
+        };
+        let picker = Picker::new(
+            "league-picker",
+            &options,
+            current,
+            &state.league_picker,
+            |s: &mut AppState| &mut s.league_picker,
+        )
+        .style(PickerStyle::Field)
+        .width(220.0)
+        .label("Available leagues")
+        .on_choose(|s: &mut AppState, id, _| s.select_league(id))
+        .build(p, layer);
+
+        section = section.row(
+            SettingsRow::new("league-pick", "Available leagues")
+                .description("Pick from the list fetched from trade2.")
+                .control(picker)
+                .build(p),
+        );
     }
 
-    section
+    section.build(p)
 }
 
-fn secret_field_row(
+fn secret_control(
     key: &'static str,
     label: &'static str,
     placeholder: &'static str,
     secret: &rune::SecretInput,
     on_edit: fn(&mut AppState) -> &mut rune::SecretInput,
     on_toggle: fn(&mut AppState),
+    p: Paint,
 ) -> El {
-    let toggle_label = if secret.is_revealed() { "Hide" } else { "Show" };
-    row()
-        .w_full()
-        .gap(8.0)
-        .child(
-            el().grow(1.0)
-                .min_w(0.0)
-                .padding(7.0)
-                .radius(5.0)
-                .fill(BG_INPUT)
-                .border(1.0, BORDER_SUBTLE)
-                .child(
-                    secret_input(secret, FONT_BODY)
-                        .key(key)
-                        .label(label)
-                        .placeholder(placeholder, TEXT_DIM)
-                        .color(TEXT_MAIN)
-                        .on_secret_edit(on_edit),
-                ),
-        )
-        .child(settings_button(toggle_label, on_toggle))
-}
-
-fn credentials_section(state: &AppState) -> El {
-    col()
-        .w_full()
-        .gap(8.0)
-        .padding(12.0)
-        .radius(8.0)
-        .fill(BG_PANEL)
-        .border(1.0, BORDER_SUBTLE)
-        .child(
-            text("Session & Cloudflare (stored locally with mode 0600)")
-                .font(FONT_SECTION)
-                .color(TEXT_MAIN),
-        )
-        .child(text("POESESSID cookie").font(FONT_DETAIL).color(TEXT_MUTED))
-        .child(secret_field_row(
-            "settings-poesessid",
-            "POESESSID cookie",
-            "paste POESESSID from browser",
-            &state.poesessid,
-            |s| &mut s.poesessid,
-            AppState::toggle_poesessid_visibility,
-        ))
-        .child(
-            text("cf_clearance cookie (optional, helps after browser solve)")
-                .font(FONT_DETAIL)
-                .color(TEXT_MUTED),
-        )
-        .child(secret_field_row(
-            "settings-cf-clearance",
-            "cf_clearance cookie",
-            "paste cf_clearance cookie",
-            &state.cf_clearance,
-            |s| &mut s.cf_clearance,
-            AppState::toggle_cf_clearance_visibility,
-        ))
-        .child(
-            text("User-Agent header")
-                .font(FONT_DETAIL)
-                .color(TEXT_MUTED),
-        )
-        .child(
-            el().w_full()
-                .padding(7.0)
-                .radius(5.0)
-                .fill(BG_INPUT)
-                .border(1.0, BORDER_SUBTLE)
-                .child(
-                    text_input(&state.user_agent, FONT_DETAIL)
-                        .key("settings-user-agent")
-                        .label("User-Agent header")
-                        .single_line()
-                        .placeholder("bargain_poe2/0.1", TEXT_DIM)
-                        .color(TEXT_MAIN)
-                        .on_edit(|s: &mut AppState| &mut s.user_agent),
-                ),
-        )
-        .child(
-            text("Saved to $XDG_STATE_HOME/bargain_poe2/credentials.json (0700 dir, 0600 file).")
-                .font(FONT_BADGE)
-                .color(TEXT_DIM),
-        )
-}
-
-fn integration_section(state: &AppState) -> El {
-    let mut client_row = row().w_full().gap(8.0).child(
-        el().grow(1.0)
-            .min_w(0.0)
-            .padding(7.0)
-            .radius(5.0)
-            .fill(BG_INPUT)
-            .border(1.0, BORDER_SUBTLE)
-            .child(
-                text_input(&state.client_txt_path, FONT_DETAIL)
-                    .key("settings-client-txt")
-                    .label("Client.txt path")
-                    .single_line()
-                    .placeholder("/home/player/.local/share/Steam/.../Client.txt", TEXT_DIM)
-                    .color(TEXT_MAIN)
-                    .on_edit(|s: &mut AppState| &mut s.client_txt_path),
-            ),
+    let field = surface::control_field(
+        el().w(220.0).px(8.0).py(5.0).child(
+            secret_input(secret, p.row_title())
+                .key(key)
+                .label(label)
+                .placeholder(placeholder, p.faint())
+                .color(p.text())
+                .on_secret_edit(on_edit),
+        ),
+        p,
+        p.m.radii.md,
+        false,
     );
+    let toggle = Button::new(if secret.is_revealed() { "Hide" } else { "Show" })
+        .key(format!("{key}-toggle"))
+        .tone(ButtonTone::Ghost)
+        .size(ButtonSize::Small)
+        .on_press(on_toggle)
+        .build(p);
+    row().gap(6.0).center_y().child(field).child(toggle)
+}
+
+fn credentials_section(state: &AppState, p: Paint) -> El {
+    let ua_field = surface::control_field(
+        el().w(240.0).px(8.0).py(5.0).child(
+            text_input(&state.user_agent, p.description())
+                .key("settings-user-agent")
+                .label("User-Agent header")
+                .single_line()
+                .placeholder("bargain_poe2/0.1", p.faint())
+                .color(p.text())
+                .on_edit(|s: &mut AppState| &mut s.user_agent),
+        ),
+        p,
+        p.m.radii.md,
+        false,
+    );
+
+    SettingsSection::new("session", "Session & Cloudflare")
+        .caption("Stored locally at $XDG_STATE_HOME/bargain_poe2/credentials.json (0700 dir, 0600 file).")
+        .row(
+            SettingsRow::new("poesessid", "POESESSID")
+                .description("Browser session cookie for authenticated searches.")
+                .control(secret_control(
+                    "settings-poesessid",
+                    "POESESSID cookie",
+                    "paste POESESSID",
+                    &state.poesessid,
+                    |s| &mut s.poesessid,
+                    AppState::toggle_poesessid_visibility,
+                    p,
+                ))
+                .build(p),
+        )
+        .row(
+            SettingsRow::new("cf-clearance", "cf_clearance")
+                .description("Optional cookie after solving Cloudflare in browser.")
+                .control(secret_control(
+                    "settings-cf-clearance",
+                    "cf_clearance cookie",
+                    "paste cf_clearance",
+                    &state.cf_clearance,
+                    |s| &mut s.cf_clearance,
+                    AppState::toggle_cf_clearance_visibility,
+                    p,
+                ))
+                .build(p),
+        )
+        .row(
+            SettingsRow::new("user-agent", "User-Agent")
+                .description("HTTP User-Agent sent to pathofexile.com.")
+                .control(ua_field)
+                .build(p),
+        )
+        .build(p)
+}
+
+fn integration_section(state: &AppState, p: Paint) -> El {
+    let tolerance_field = surface::control_field(
+        el().w(72.0).px(8.0).py(5.0).child(
+            text_input(&state.min_roll_tolerance, p.tabular(p.row_title()))
+                .key("settings-tolerance")
+                .label("Default minimum roll percentage")
+                .single_line()
+                .color(p.text())
+                .on_edit(|s: &mut AppState| &mut s.min_roll_tolerance),
+        ),
+        p,
+        p.m.radii.md,
+        false,
+    );
+
+    let client_input = surface::control_field(
+        el().w(200.0).px(8.0).py(5.0).child(
+            text_input(&state.client_txt_path, p.description())
+                .key("settings-client-txt")
+                .label("Client.txt path")
+                .single_line()
+                .placeholder("/home/player/.../Client.txt", p.faint())
+                .color(p.text())
+                .on_edit(|s: &mut AppState| &mut s.client_txt_path),
+        ),
+        p,
+        p.m.radii.md,
+        false,
+    );
+    let mut client_ctrl = row().gap(6.0).center_y().child(client_input);
     if state.detected_client_txt.is_some() {
-        client_row = client_row.child(settings_button("Use detected", |s: &mut AppState| {
-            s.use_detected_client_txt();
-        }));
-    }
-
-    col()
-        .w_full()
-        .gap(8.0)
-        .padding(12.0)
-        .radius(8.0)
-        .fill(BG_PANEL)
-        .border(1.0, BORDER_SUBTLE)
-        .child(
-            text("Price Check & Hyprland Integration")
-                .font(FONT_SECTION)
-                .color(TEXT_MAIN),
-        )
-        .child(tolerance_and_clipboard_row(state))
-        .child(
-            text("Path of Exile 2 Client.txt path")
-                .font(FONT_DETAIL)
-                .color(TEXT_MUTED),
-        )
-        .child(client_row)
-        .child(
-            text("Hyprland bind snippet:")
-                .font(FONT_DETAIL)
-                .color(TEXT_MUTED),
-        )
-        .child(
-            el().w_full()
-                .padding(7.0)
-                .radius(5.0)
-                .fill(BG_INPUT)
-                .border(1.0, BORDER_SUBTLE)
-                .child(
-                    text("bind = CTRL, D, exec, bargain_poe2 trigger price-check")
-                        .font(FONT_DETAIL)
-                        .color(TEXT_AMBER),
-                ),
-        )
-}
-
-fn tolerance_and_clipboard_row(state: &AppState) -> El {
-    let restore_label = if state.restore_clipboard {
-        "✓ Restore clipboard after Ctrl+C"
-    } else {
-        "  Restore clipboard after Ctrl+C"
-    };
-    let restore_bg = if state.restore_clipboard {
-        PILL_ACTIVE_BG
-    } else {
-        PILL_OFF_BG
-    };
-
-    row()
-        .w_full()
-        .gap(12.0)
-        .child(
-            col()
-                .gap(4.0)
-                .child(
-                    text("Default min roll (%)")
-                        .font(FONT_DETAIL)
-                        .color(TEXT_MUTED),
-                )
-                .child(
-                    el().w(90.0)
-                        .padding(6.0)
-                        .radius(5.0)
-                        .fill(BG_INPUT)
-                        .border(1.0, BORDER_SUBTLE)
-                        .child(
-                            text_input(&state.min_roll_tolerance, FONT_BODY)
-                                .key("settings-tolerance")
-                                .label("Default minimum roll percentage")
-                                .single_line()
-                                .color(TEXT_MAIN)
-                                .on_edit(|s: &mut AppState| &mut s.min_roll_tolerance),
-                        ),
-                ),
-        )
-        .child(
-            col()
-                .gap(4.0)
-                .child(text("Clipboard").font(FONT_DETAIL).color(TEXT_MUTED))
-                .child(
-                    el().padding(7.0)
-                        .radius(5.0)
-                        .fill(restore_bg)
-                        .border(1.0, BORDER_SUBTLE)
-                        .hit()
-                        .on_press(|s: &mut AppState| {
-                            s.restore_clipboard = !s.restore_clipboard;
-                        })
-                        .child(text(restore_label).font(FONT_DETAIL).color(TEXT_MAIN)),
-                ),
-        )
-}
-
-fn status_and_footer(state: &AppState) -> El {
-    let mut footer = col().w_full().gap(8.0);
-    if let Some((msg, is_error)) = &state.status_message {
-        let (bg, fg) = if *is_error {
-            (BANNER_ERR_BG, TEXT_ERROR)
-        } else {
-            (BANNER_OK_BG, TEXT_OK)
-        };
-        footer = footer.child(
-            el().key("settings-status")
-                .w_full()
-                .padding(8.0)
-                .radius(6.0)
-                .fill(bg)
-                .border(1.0, fg)
-                .child(text(clip_line(msg, 80)).font(FONT_DETAIL).color(fg)),
+        client_ctrl = client_ctrl.child(
+            Button::new("Detect")
+                .key("use-detected-client-txt")
+                .tone(ButtonTone::Ghost)
+                .size(ButtonSize::Small)
+                .on_press(AppState::use_detected_client_txt)
+                .build(p),
         );
     }
 
-    let save_label = if state.saving { "Saving…" } else { "Save" };
+    SettingsSection::new("integration", "Price Check & Hyprland")
+        .row(
+            SettingsRow::new("tolerance", "Default min roll (%)")
+                .description("Pre-fills modifier minimum filters from the item's roll.")
+                .control(tolerance_field)
+                .build(p),
+        )
+        .row(
+            SettingsRow::new("restore-clip", "Restore clipboard")
+                .description("Put your previous clipboard contents back after Ctrl+C.")
+                .switch(state.restore_clipboard, |s: &mut AppState, on| {
+                    s.restore_clipboard = on;
+                })
+                .build(p),
+        )
+        .row(
+            SettingsRow::new("client-txt", "Client.txt path")
+                .description("PoE 2 log file for optional zone and trade watchers.")
+                .control(client_ctrl)
+                .build(p),
+        )
+        .row(
+            SettingsRow::new("hyprland-bind", "Hyprland shortcut")
+                .description("bind = CTRL, D, exec, bargain_poe2 trigger price-check")
+                .control(surface::mini_caps(p, "hotkey-caps", &["Ctrl", "D"], 20.0))
+                .build(p),
+        )
+        .row(
+            SettingsRow::new("dark-mode", "Dark appearance")
+                .description("Toggle between dark and light OpenCode surface tones.")
+                .switch(state.dark, |s: &mut AppState, on| s.dark = on)
+                .build(p),
+        )
+        .build(p)
+}
 
-    footer.child(
+fn footer_section(state: &AppState, p: Paint) -> El {
+    let mut wrap = col().w_full().gap(12.0).px(p.m.gutter);
+    if let Some((msg, is_error)) = &state.status_message {
+        let callout = if *is_error {
+            Callout::danger("settings-status", "Error")
+        } else {
+            Callout::success("settings-status", "Status")
+        }
+        .role("status")
+        .description(msg.clone())
+        .build(p);
+        wrap = wrap.child(callout);
+    }
+
+    let save_btn = Button::new(if state.saving { "Saving…" } else { "Save" })
+        .key("settings-save")
+        .tone(ButtonTone::Primary)
+        .disabled(state.saving)
+        .on_press(AppState::submit_save)
+        .build(p);
+
+    let close_btn = Button::new("Close")
+        .key("settings-close")
+        .tone(ButtonTone::Neutral)
+        .on_press(|s: &mut AppState| s.hide_window())
+        .build(p);
+
+    let quit_btn = Button::new("Quit Daemon")
+        .key("settings-quit")
+        .tone(ButtonTone::Danger)
+        .on_press(|s: &mut AppState| s.quit_daemon())
+        .build(p);
+
+    wrap.child(
         row()
             .key("settings-actions")
             .w_full()
             .gap(8.0)
-            .child(
-                el().padding(8.0)
-                    .radius(6.0)
-                    .fill(BTN_PRIMARY_BG)
-                    .hover(BTN_PRIMARY_HOVER)
-                    .border(1.0, BORDER_GOLD)
-                    .hit()
-                    .on_press(|s: &mut AppState| s.submit_save())
-                    .child(text(save_label).font(FONT_BUTTON).color(TEXT_MAIN)),
-            )
-            .child(settings_button("Close", |s: &mut AppState| {
-                s.hide_window();
-            }))
+            .center_y()
+            .child(save_btn)
+            .child(close_btn)
             .child(spacer())
-            .child(settings_button("Quit Daemon", |s: &mut AppState| {
-                s.quit_daemon();
-            })),
+            .child(quit_btn),
     )
-}
-
-fn settings_button(label: &'static str, on_press: fn(&mut AppState)) -> El {
-    el().padding(7.0)
-        .radius(6.0)
-        .fill(BTN_BG)
-        .hover(BTN_HOVER)
-        .border(1.0, BORDER_SUBTLE)
-        .hit()
-        .child(text(label).font(FONT_BUTTON).color(TEXT_MAIN))
-        .on_press(on_press)
 }

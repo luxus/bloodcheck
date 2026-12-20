@@ -1,122 +1,150 @@
-//! Wayland layer-shell price-check popup UI rendered with `anomalyco/rune`.
+//! Wayland layer-shell price-check popup built on `anomaly-rune-ui` (`DensityProfile::Vault`).
 
+use anomaly_rune_ui::{
+    Button, ButtonSize, ButtonTone, Callout, DensityProfile, Paint, StatusPill, SurfaceLevel, Tone,
+    surface,
+};
 use bargain_parser::ParsedItem;
 use bargain_trade::{PriceCheckResult, PriceDistribution, TradeListing};
-use rune::{Color, Cx, El, ScrollSpec, col, edit_access_opt, el, row, spacer, text, text_input};
+use rune::{Cx, El, ScrollSpec, col, edit_access_opt, el, row, spacer, text, text_input};
 
 use crate::state::{ActiveCheck, ModFilterRow, OverlayState, PriceCheckPhase, SearchOutcome};
 use crate::theme::{
-    BANNER_ERR_BG, BANNER_WARN_BG, BG_CARD, BG_INPUT, BG_PANEL, BG_ROW_ALT, BORDER_GOLD,
-    BORDER_SUBTLE, BTN_BG, BTN_HOVER, BTN_PRIMARY_BG, BTN_PRIMARY_HOVER, FONT_BADGE, FONT_BODY,
-    FONT_BUTTON, FONT_DETAIL, FONT_MONO, FONT_SECTION, FONT_STAT_VALUE, FONT_TITLE, PILL_ACTIVE_BG,
-    PILL_OFF_BG, TEXT_AMBER, TEXT_DIM, TEXT_ERROR, TEXT_MAIN, TEXT_MUTED, TEXT_OK, clip_line,
-    compact_indexed, format_amount, origin_badge, rarity_color, safe_open_url, short_currency,
+    clip_line, compact_indexed, format_amount, origin_badge, rarity_color, safe_open_url,
+    short_currency,
 };
 
 /// Top-level Rune view builder for the `bargain_poe2-overlay` layer-shell surface.
 #[must_use]
-pub fn overlay_view(state: &OverlayState, _: &mut Cx<OverlayState>) -> El {
+pub fn overlay_view(state: &OverlayState, cx: &mut Cx<OverlayState>) -> El {
+    let p = Paint::from_cx(cx, Some(true), DensityProfile::Vault);
+
     let body = match &state.phase {
         PriceCheckPhase::Hidden => el(),
-        PriceCheckPhase::Copying { source } => simple_status_card(
-            "bargain_poe2",
-            "Copying hovered PoE 2 item…",
-            &format!("Trigger: {source:?}"),
-            TEXT_MUTED,
+        PriceCheckPhase::Copying { source } => status_popup(
+            p,
+            "Copying item…",
+            Some(
+                Callout::info("copying", "Waiting for PoE 2 clipboard")
+                    .description(format!("Sent Ctrl+C via trigger {source:?}."))
+                    .build(p),
+            ),
+            true,
             false,
         ),
-        PriceCheckPhase::GameNotFocused { active_class } => simple_status_card(
+        PriceCheckPhase::GameNotFocused { active_class } => status_popup(
+            p,
             "bargain_poe2",
-            "Path of Exile 2 is not focused",
-            &format!("Active window: {active_class} — Ctrl+C skipped for safety."),
-            TEXT_AMBER,
+            Some(
+                Callout::warning("unfocused", "Path of Exile 2 is not focused")
+                    .description(format!("Active window: {active_class}. Ctrl+C skipped."))
+                    .build(p),
+            ),
+            false,
             false,
         ),
-        PriceCheckPhase::NoItem { detail } => simple_status_card(
+        PriceCheckPhase::NoItem { detail } => status_popup(
+            p,
             "No item copied",
-            "Hover an item in PoE 2 and press the hotkey again.",
-            detail,
-            TEXT_MUTED,
+            Some(
+                Callout::info("no-item", "Hover an item in PoE 2")
+                    .description(detail.clone())
+                    .build(p),
+            ),
+            false,
             true,
         ),
-        PriceCheckPhase::Error { message } => {
-            simple_status_card("Price check error", message, "", TEXT_ERROR, true)
-        }
-        PriceCheckPhase::Active(active) => active_popup(state, active),
+        PriceCheckPhase::Error { message } => status_popup(
+            p,
+            "Price check error",
+            Some(
+                Callout::danger("copy-err", "Unable to check item")
+                    .description(message.clone())
+                    .build(p),
+            ),
+            false,
+            true,
+        ),
+        PriceCheckPhase::Active(active) => active_popup(state, active, p),
     };
 
     el().w_full().h_full().child(body)
 }
 
-fn simple_status_card(
+fn status_popup(
+    p: Paint,
     title: &str,
-    headline: &str,
-    detail: &str,
-    headline_color: Color,
+    callout: Option<El>,
+    pulsing: bool,
     show_settings: bool,
 ) -> El {
-    let mut actions = row().w_full().gap(8.0).child(spacer());
+    let mut actions = row()
+        .key("status-actions")
+        .w_full()
+        .gap(8.0)
+        .child(spacer());
     if show_settings {
-        actions = actions.child(small_button("Settings", |s: &mut OverlayState| {
-            s.open_settings();
-        }));
+        actions = actions.child(
+            Button::new("Settings")
+                .key("status-settings")
+                .tone(ButtonTone::Neutral)
+                .size(ButtonSize::Small)
+                .on_press(OverlayState::open_settings)
+                .build(p),
+        );
     }
-    actions = actions.child(small_button("Close", |s: &mut OverlayState| {
-        s.dismiss();
-    }));
+    actions = actions.child(
+        Button::new("Close")
+            .key("status-close")
+            .tone(ButtonTone::Ghost)
+            .size(ButtonSize::Small)
+            .on_press(OverlayState::dismiss)
+            .build(p),
+    );
 
-    col()
+    let mut head = row().w_full().gap(8.0).center_y();
+    if pulsing {
+        head = head.child(p.pulsing_dot(Tone::Accent));
+    }
+    head = head
+        .child(text(title).font(p.strong()).color(p.text()))
+        .child(spacer())
+        .child(close_button(p));
+
+    let card = col()
         .w_full()
         .h_full()
-        .padding(16.0)
-        .gap(10.0)
-        .radius(10.0)
-        .fill(BG_CARD)
-        .border(1.0, BORDER_GOLD)
+        .padding(14.0)
+        .gap(12.0)
         .hit()
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(text(title).font(FONT_TITLE).color(TEXT_MAIN))
-                .child(spacer())
-                .child(icon_close_button()),
-        )
-        .child(
-            text(clip_line(headline, 72))
-                .font(FONT_BODY)
-                .color(headline_color),
-        )
-        .child(
-            text(clip_line(detail, 110))
-                .font(FONT_DETAIL)
-                .color(TEXT_MUTED),
-        )
+        .child(head)
+        .children(callout)
         .child(spacer())
-        .child(actions)
+        .child(actions);
+
+    surface::apply(card, p, SurfaceLevel::Overlay, p.m.radii.xl)
 }
 
-fn active_popup(state: &OverlayState, active: &ActiveCheck) -> El {
-    col()
+fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
+    let card = col()
         .w_full()
         .h_full()
         .min_h(0.0)
         .padding(12.0)
         .gap(8.0)
-        .radius(10.0)
-        .fill(BG_CARD)
-        .border(1.0, BORDER_GOLD)
         .hit()
-        .child(header_bar(active))
-        .child(properties_and_toggles_bar(active))
-        .child(modifiers_section(active))
-        .child(outcome_section(active))
-        .child(footer_bar(state, active))
+        .child(header_bar(active, p))
+        .child(properties_and_toggles_bar(active, p))
+        .child(modifiers_card(active, p))
+        .child(outcome_card(active, p))
+        .child(footer_bar(state, active, p));
+
+    surface::apply(card, p, SurfaceLevel::Overlay, p.m.radii.xl)
 }
 
-fn header_bar(active: &ActiveCheck) -> El {
+fn header_bar(active: &ActiveCheck, p: Paint) -> El {
     let item = &active.item;
-    let title_color = rarity_color(item.rarity);
+    let title_color = rarity_color(p, item.rarity);
     let primary_title = item
         .name
         .as_deref()
@@ -127,107 +155,145 @@ fn header_bar(active: &ActiveCheck) -> El {
         _ => item.item_class.clone(),
     };
 
-    let mut meta = row().gap(6.0);
+    let mut meta = row().gap(4.0).center_y();
     if let Some(ilvl) = item.item_level {
-        meta = meta.child(badge(&format!("ilvl {ilvl}"), TEXT_MUTED, PILL_OFF_BG));
+        meta = meta.child(
+            StatusPill::new(format!("ilvl {ilvl}"))
+                .key("pill-ilvl")
+                .tone(Tone::Muted)
+                .compact(true)
+                .tabular(true)
+                .build(p),
+        );
     }
     if let Some(quality) = item.quality
         && quality > 0
     {
-        meta = meta.child(badge(&format!("Q+{quality}%"), TEXT_OK, PILL_OFF_BG));
+        meta = meta.child(
+            StatusPill::new(format!("Q+{quality}%"))
+                .key("pill-qual")
+                .tone(Tone::Success)
+                .compact(true)
+                .tabular(true)
+                .build(p),
+        );
     }
     if item.flags.corrupted {
-        meta = meta.child(badge("CORRUPTED", TEXT_ERROR, BANNER_ERR_BG));
+        meta = meta.child(
+            StatusPill::new("Corrupted")
+                .key("pill-corrupt")
+                .tone(Tone::Danger)
+                .compact(true)
+                .build(p),
+        );
     }
-    meta = meta.child(badge(
-        &clip_line(&active.league, 20),
-        TEXT_AMBER,
-        PILL_OFF_BG,
-    ));
+    meta = meta.child(
+        StatusPill::new(clip_line(&active.league, 18))
+            .key("pill-league")
+            .tone(Tone::Warning)
+            .compact(true)
+            .build(p),
+    );
 
-    col()
+    let panel = col()
         .w_full()
         .gap(4.0)
-        .padding(8.0)
-        .radius(7.0)
-        .fill(BG_PANEL)
-        .border(1.0, BORDER_SUBTLE)
+        .padding(10.0)
         .child(
             row()
                 .w_full()
                 .gap(8.0)
+                .center_y()
                 .child(
                     text(clip_line(primary_title, 34))
-                        .font(FONT_TITLE)
+                        .font(p.strong())
                         .color(title_color),
                 )
                 .child(spacer())
-                .child(small_button("Settings", |s: &mut OverlayState| {
-                    s.open_settings();
-                }))
-                .child(icon_close_button()),
+                .child(
+                    Button::new("Settings")
+                        .key("popup-settings")
+                        .tone(ButtonTone::Ghost)
+                        .size(ButtonSize::Small)
+                        .on_press(OverlayState::open_settings)
+                        .build(p),
+                )
+                .child(close_button(p)),
         )
         .child(
             row()
                 .w_full()
                 .gap(8.0)
+                .center_y()
                 .child(
-                    text(clip_line(&subtitle, 30))
-                        .font(FONT_DETAIL)
-                        .color(TEXT_MUTED),
+                    text(clip_line(&subtitle, 28))
+                        .font(p.description())
+                        .color(p.muted()),
                 )
                 .child(spacer())
                 .child(meta),
-        )
+        );
+
+    surface::apply(panel, p, SurfaceLevel::Card, p.m.radii.lg)
 }
 
-fn properties_and_toggles_bar(active: &ActiveCheck) -> El {
+fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> El {
     let summary = format_item_summary(&active.item);
     let f = active.item_filters;
 
-    let mut pills = row().gap(5.0);
+    let mut pills = row().gap(4.0).center_y();
     if active.item.base_type.is_some() {
-        pills = pills.child(filter_pill(
+        pills = pills.child(toggle_pill(
+            "toggle-base",
             "Base",
             f.match_base_type,
-            |s: &mut OverlayState| {
-                s.toggle_base_type();
-            },
+            OverlayState::toggle_base_type,
+            p,
         ));
     }
     if active.item.item_level.is_some() {
-        pills = pills.child(filter_pill("ilvl", f.match_ilvl, |s: &mut OverlayState| {
-            s.toggle_ilvl();
-        }));
+        pills = pills.child(toggle_pill(
+            "toggle-ilvl",
+            "ilvl",
+            f.match_ilvl,
+            OverlayState::toggle_ilvl,
+            p,
+        ));
     }
     if has_defences_or_dps(&active.item) {
-        pills = pills.child(filter_pill(
+        pills = pills.child(toggle_pill(
+            "toggle-def",
             "Def/DPS",
             f.match_defences_or_dps,
-            |s: &mut OverlayState| s.toggle_defences(),
+            OverlayState::toggle_defences,
+            p,
         ));
     }
     if active.item.flags.corrupted {
-        pills = pills.child(filter_pill(
+        pills = pills.child(toggle_pill(
+            "toggle-corrupt",
             "Corrupt",
             f.match_corrupted,
-            |s: &mut OverlayState| s.toggle_corrupted(),
+            OverlayState::toggle_corrupted,
+            p,
         ));
     }
 
     row()
         .w_full()
         .gap(8.0)
+        .px(2.0)
+        .center_y()
         .child(
             text(clip_line(&summary, 36))
-                .font(FONT_DETAIL)
-                .color(TEXT_MUTED),
+                .font(p.tabular(p.description()))
+                .color(p.muted()),
         )
         .child(spacer())
         .child(pills)
 }
 
-fn modifiers_section(active: &ActiveCheck) -> El {
+fn modifiers_card(active: &ActiveCheck, p: Paint) -> El {
     let enabled_count = active.mods.iter().filter(|m| m.enabled).count();
     let total_count = active.mods.len();
 
@@ -236,13 +302,13 @@ fn modifiers_section(active: &ActiveCheck) -> El {
         list = list.child(
             el().padding(8.0).child(
                 text("No modifier filters parsed for this item.")
-                    .font(FONT_DETAIL)
-                    .color(TEXT_DIM),
+                    .font(p.description())
+                    .color(p.faint()),
             ),
         );
     } else {
         for (idx, row_state) in active.mods.iter().enumerate() {
-            list = list.child(mod_filter_row(idx, row_state));
+            list = list.child(mod_filter_row(idx, row_state, p));
         }
     }
 
@@ -253,32 +319,73 @@ fn modifiers_section(active: &ActiveCheck) -> El {
         .scroll(ScrollSpec::default())
         .child(list);
 
-    col()
+    let panel = col()
         .w_full()
         .gap(6.0)
-        .padding(8.0)
-        .radius(7.0)
-        .fill(BG_PANEL)
-        .border(1.0, BORDER_SUBTLE)
+        .padding(10.0)
         .child(
             row()
                 .w_full()
                 .gap(8.0)
-                .child(
-                    text(format!("Modifiers ({enabled_count}/{total_count} active)"))
-                        .font(FONT_SECTION)
-                        .color(TEXT_MAIN),
-                )
+                .center_y()
+                .child(p.section_label(&format!("Modifiers ({enabled_count}/{total_count})")))
                 .child(spacer())
-                .child(primary_button("Search", |s: &mut OverlayState| {
-                    s.trigger_research();
-                })),
+                .child(
+                    Button::new("Search")
+                        .key("mod-search")
+                        .tone(ButtonTone::Primary)
+                        .size(ButtonSize::Small)
+                        .on_press(OverlayState::trigger_research)
+                        .build(p),
+                ),
         )
-        .child(scroll_list)
+        .child(scroll_list);
+
+    surface::apply(panel, p, SurfaceLevel::Card, p.m.radii.lg)
 }
 
-fn mod_filter_row(idx: usize, mod_row: &ModFilterRow) -> El {
-    let (badge_label, badge_color) = origin_badge(mod_row.origin);
+fn bound_input(idx: usize, is_min: bool, edit: &rune::TextEdit, mod_text: &str, p: Paint) -> El {
+    let (key, placeholder, label) = if is_min {
+        (
+            format!("mod-min-{idx}"),
+            "min",
+            format!("Minimum value for {mod_text}"),
+        )
+    } else {
+        (
+            format!("mod-max-{idx}"),
+            "max",
+            format!("Maximum value for {mod_text}"),
+        )
+    };
+
+    let field = surface::control_field(
+        el().w(44.0).px(5.0).py(2.0).child(
+            text_input(edit, p.tabular(p.meta()))
+                .key(key)
+                .label(label)
+                .single_line()
+                .placeholder(placeholder, p.faint())
+                .color(p.text())
+                .on_edit_opt(edit_access_opt(move |s: &mut OverlayState| {
+                    if is_min {
+                        s.mod_min_edit_mut(idx)
+                    } else {
+                        s.mod_max_edit_mut(idx)
+                    }
+                }))
+                .on_submit(|s: &mut OverlayState, _| s.trigger_research()),
+        ),
+        p,
+        p.m.radii.sm,
+        false,
+    );
+
+    field.hit().on_press(OverlayState::request_keys)
+}
+
+fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
+    let (badge_label, badge_tone) = origin_badge(mod_row.origin);
     let can_toggle = mod_row.stat_id.is_some();
     let check_label = if !can_toggle {
         "?"
@@ -287,186 +394,130 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow) -> El {
     } else {
         " "
     };
-    let check_bg = if mod_row.enabled {
-        PILL_ACTIVE_BG
-    } else {
-        PILL_OFF_BG
-    };
-    let check_border = if mod_row.enabled {
-        BORDER_GOLD
-    } else {
-        BORDER_SUBTLE
-    };
-    let text_color = if mod_row.enabled { TEXT_MAIN } else { TEXT_DIM };
 
-    let min_box = el()
-        .w(42.0)
-        .padding(3.0)
-        .radius(4.0)
-        .fill(BG_INPUT)
-        .border(1.0, BORDER_SUBTLE)
-        .hit()
-        .on_press(|s: &mut OverlayState| s.request_keys())
-        .child(
-            text_input(&mod_row.min_edit, FONT_DETAIL)
-                .key(format!("mod-min-{idx}"))
-                .label(format!("Minimum value for {}", mod_row.text))
-                .single_line()
-                .placeholder("min", TEXT_DIM)
-                .color(TEXT_MAIN)
-                .on_edit_opt(edit_access_opt(move |s: &mut OverlayState| {
-                    s.mod_min_edit_mut(idx)
-                }))
-                .on_submit(|s: &mut OverlayState, _| s.trigger_research()),
-        );
+    let checkbox = surface::control_field(
+        el().size(20.0, 20.0).center().child(
+            text(check_label).font(p.meta()).color(if mod_row.enabled {
+                p.text()
+            } else {
+                p.faint()
+            }),
+        ),
+        p,
+        p.m.radii.sm,
+        mod_row.enabled,
+    )
+    .hit()
+    .on_press(move |s: &mut OverlayState| s.toggle_mod(idx));
 
-    let max_box = el()
-        .w(42.0)
-        .padding(3.0)
-        .radius(4.0)
-        .fill(BG_INPUT)
-        .border(1.0, BORDER_SUBTLE)
-        .hit()
-        .on_press(|s: &mut OverlayState| s.request_keys())
-        .child(
-            text_input(&mod_row.max_edit, FONT_DETAIL)
-                .key(format!("mod-max-{idx}"))
-                .label(format!("Maximum value for {}", mod_row.text))
-                .single_line()
-                .placeholder("max", TEXT_DIM)
-                .color(TEXT_MAIN)
-                .on_edit_opt(edit_access_opt(move |s: &mut OverlayState| {
-                    s.mod_max_edit_mut(idx)
-                }))
-                .on_submit(|s: &mut OverlayState, _| s.trigger_research()),
-        );
-
-    let row_bg = if idx.is_multiple_of(2) {
-        BG_PANEL
-    } else {
-        BG_ROW_ALT
-    };
+    let badge = StatusPill::new(badge_label)
+        .key(format!("mod-badge-{idx}"))
+        .tone(badge_tone)
+        .compact(true)
+        .build(p);
 
     row()
+        .key(format!("mod-row-{idx}"))
         .w_full()
         .gap(5.0)
-        .padding(4.0)
-        .radius(4.0)
-        .fill(row_bg)
-        .child(
-            el().w(20.0)
-                .h(20.0)
-                .radius(4.0)
-                .fill(check_bg)
-                .border(1.0, check_border)
-                .hit()
-                .on_press(move |s: &mut OverlayState| s.toggle_mod(idx))
-                .child(text(check_label).font(FONT_DETAIL).color(TEXT_MAIN)),
-        )
-        .child(badge(badge_label, badge_color, PILL_OFF_BG))
+        .py(2.0)
+        .center_y()
+        .child(checkbox)
+        .child(badge)
         .child(
             el().grow(1.0).min_w(0.0).child(
-                text(clip_line(&mod_row.text, 44))
-                    .font(FONT_DETAIL)
-                    .color(text_color),
+                text(clip_line(&mod_row.text, 40))
+                    .font(p.description())
+                    .color(if mod_row.enabled { p.text() } else { p.faint() }),
             ),
         )
-        .child(min_box)
-        .child(max_box)
+        .child(bound_input(idx, true, &mod_row.min_edit, &mod_row.text, p))
+        .child(bound_input(idx, false, &mod_row.max_edit, &mod_row.text, p))
 }
 
-fn outcome_section(active: &ActiveCheck) -> El {
+fn outcome_card(active: &ActiveCheck, p: Paint) -> El {
     let content = match &active.outcome {
-        SearchOutcome::Searching { .. } => col()
+        SearchOutcome::Searching { .. } => row()
             .w_full()
-            .padding(14.0)
-            .gap(6.0)
-            .radius(7.0)
-            .fill(BG_PANEL)
-            .border(1.0, BORDER_SUBTLE)
+            .gap(8.0)
+            .padding(12.0)
+            .center_y()
+            .child(p.pulsing_dot(Tone::Accent))
             .child(
                 text("Searching GGG trade2…")
-                    .font(FONT_BODY)
-                    .color(TEXT_AMBER),
-            )
-            .child(
-                text("Rate-limited queue active. Adjust filters above if needed.")
-                    .font(FONT_DETAIL)
-                    .color(TEXT_MUTED),
+                    .font(p.strong())
+                    .color(p.text()),
             ),
-        SearchOutcome::Results(result) => results_panel(result),
-        SearchOutcome::CloudflareChallenge { search_url } => {
-            let url = search_url.clone();
-            banner_card(
-                "Cloudflare verification required (HTTP 403)",
-                "Solve the challenge in your browser or update cf_clearance in Settings.",
-                BANNER_WARN_BG,
-                TEXT_AMBER,
-                Some(("Im Browser öffnen", url)),
-                true,
-                false,
-            )
-        }
+        SearchOutcome::Results(result) => results_panel(result, p),
+        SearchOutcome::CloudflareChallenge { search_url } => banner_panel(
+            Callout::warning("cf-banner", "Cloudflare verification required (HTTP 403)")
+                .description(
+                    "Solve the challenge in your browser or update cf_clearance in Settings.",
+                )
+                .build(p),
+            Some(("Im Browser öffnen", search_url.clone())),
+            true,
+            false,
+            p,
+        ),
         SearchOutcome::RateLimited {
             retry_after_secs,
             browser_url,
-        } => {
-            let url = browser_url.clone();
-            banner_card(
-                &format!("Rate limited by GGG (wait {retry_after_secs}s)"),
-                "Retry in a moment or open this search directly in your browser.",
-                BANNER_WARN_BG,
-                TEXT_AMBER,
-                Some(("Open in Browser", url)),
-                false,
-                true,
+        } => banner_panel(
+            Callout::warning(
+                "rl-banner",
+                format!("Rate limited by GGG (wait {retry_after_secs}s)"),
             )
-        }
-        SearchOutcome::SessionExpired { browser_url } => {
-            let url = browser_url.clone();
-            banner_card(
-                "Session expired or unauthorized (HTTP 401)",
-                "Update your POESESSID cookie in Settings.",
-                BANNER_ERR_BG,
-                TEXT_ERROR,
-                Some(("Open in Browser", url)),
-                true,
-                false,
-            )
-        }
+            .description("Retry shortly or open this search directly in your browser.")
+            .build(p),
+            Some(("Open in Browser", browser_url.clone())),
+            false,
+            true,
+            p,
+        ),
+        SearchOutcome::SessionExpired { browser_url } => banner_panel(
+            Callout::danger("auth-banner", "Session expired (HTTP 401)")
+                .description("Update your POESESSID cookie in Settings.")
+                .build(p),
+            Some(("Open in Browser", browser_url.clone())),
+            true,
+            false,
+            p,
+        ),
         SearchOutcome::Failed {
             message,
             browser_url,
-        } => {
-            let url = browser_url.clone();
-            banner_card(
-                "Trade search failed",
-                message,
-                BANNER_ERR_BG,
-                TEXT_ERROR,
-                Some(("Open in Browser", url)),
-                false,
-                true,
-            )
-        }
+        } => banner_panel(
+            Callout::danger("err-banner", "Trade search failed")
+                .description(message.clone())
+                .build(p),
+            Some(("Open in Browser", browser_url.clone())),
+            false,
+            true,
+            p,
+        ),
     };
 
-    col().w_full().grow(1.0).min_h(0.0).child(content)
+    let card = col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(10.0)
+        .child(content);
+    surface::apply(card, p, SurfaceLevel::Card, p.m.radii.lg)
 }
 
-fn results_panel(result: &PriceCheckResult) -> El {
-    let mut rows = col().w_full().gap(3.0);
+fn results_panel(result: &PriceCheckResult, p: Paint) -> El {
+    let mut rows = col().w_full().gap(2.0);
     if result.listings.is_empty() {
         rows = rows.child(
-            el().padding(10.0).child(
-                text("No matching listings found. Try disabling a modifier filter.")
-                    .font(FONT_DETAIL)
-                    .color(TEXT_MUTED),
-            ),
+            Callout::info("no-listings", "No matching listings")
+                .description("Try disabling a modifier filter or lowering min rolls.")
+                .build(p),
         );
     } else {
         for (idx, listing) in result.listings.iter().enumerate() {
-            rows = rows.child(listing_row(idx, listing));
+            rows = rows.child(listing_row(idx, listing, p));
         }
     }
 
@@ -477,202 +528,229 @@ fn results_panel(result: &PriceCheckResult) -> El {
         .scroll(ScrollSpec::default())
         .child(rows);
 
-    let mut panel = col()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(6.0)
-        .padding(8.0)
-        .radius(7.0)
-        .fill(BG_PANEL)
-        .border(1.0, BORDER_SUBTLE);
-
+    let mut panel = col().w_full().grow(1.0).min_h(0.0).gap(6.0);
     if let Some(dist) = &result.distribution {
-        panel = panel.child(distribution_card(dist, result.total));
+        panel = panel.child(distribution_strip(dist, result.total, p));
     } else {
         panel = panel.child(
             text(format!("{} total matches", result.total))
-                .font(FONT_DETAIL)
-                .color(TEXT_MUTED),
+                .font(p.tabular(p.description()))
+                .color(p.muted()),
         );
     }
-
     panel.child(scroll_rows)
 }
 
-fn distribution_card(dist: &PriceDistribution, total: usize) -> El {
+fn distribution_strip(dist: &PriceDistribution, total: usize, p: Paint) -> El {
     let cur = short_currency(&dist.currency);
-    col()
+    let inner = col()
         .w_full()
         .gap(4.0)
-        .padding(7.0)
-        .radius(6.0)
-        .fill(BG_INPUT)
-        .border(1.0, BORDER_SUBTLE)
+        .padding(8.0)
         .child(
             row()
                 .w_full()
                 .gap(8.0)
+                .center_y()
                 .child(
                     text(format!("{} {cur}", format_amount(dist.median)))
-                        .font(FONT_STAT_VALUE)
-                        .color(TEXT_AMBER),
+                        .font(p.tabular(p.headline()))
+                        .color(p.text()),
                 )
+                .child(text("median").font(p.meta()).color(p.muted()))
+                .child(spacer())
                 .child(
-                    text(format!("median  ({} sampled / {total} total)", dist.count))
-                        .font(FONT_DETAIL)
-                        .color(TEXT_MUTED),
+                    StatusPill::new(format!("{} / {total} listings", dist.count))
+                        .key("dist-count")
+                        .tone(Tone::Muted)
+                        .compact(true)
+                        .tabular(true)
+                        .build(p),
                 ),
         )
         .child(
             row()
                 .w_full()
                 .gap(12.0)
-                .child(stat_chip("min", &format_amount(dist.min), cur))
-                .child(stat_chip("p25", &format_amount(dist.p25), cur))
-                .child(stat_chip("p75", &format_amount(dist.p75), cur))
-                .child(stat_chip("max", &format_amount(dist.max), cur)),
-        )
+                .child(stat_chip("min", &format_amount(dist.min), cur, p))
+                .child(stat_chip("p25", &format_amount(dist.p25), cur, p))
+                .child(stat_chip("p75", &format_amount(dist.p75), cur, p))
+                .child(stat_chip("max", &format_amount(dist.max), cur, p)),
+        );
+
+    surface::apply(inner, p, SurfaceLevel::Panel, p.m.radii.md)
 }
 
-fn stat_chip(label: &str, value: &str, cur: &str) -> El {
+fn stat_chip(label: &str, value: &str, cur: &str, p: Paint) -> El {
     row()
         .gap(3.0)
-        .child(text(label).font(FONT_BADGE).color(TEXT_DIM))
+        .center_y()
+        .child(text(label).font(p.meta()).color(p.faint()))
         .child(
             text(format!("{value} {cur}"))
-                .font(FONT_DETAIL)
-                .color(TEXT_MAIN),
+                .font(p.tabular(p.meta()))
+                .color(p.text()),
         )
 }
 
-fn listing_row(idx: usize, listing: &TradeListing) -> El {
+fn listing_row(idx: usize, listing: &TradeListing, p: Paint) -> El {
     let cur = short_currency(&listing.currency);
     let price_str = format!("{} {cur}", format_amount(listing.amount));
-    let bg = if idx.is_multiple_of(2) {
-        BG_PANEL
-    } else {
-        BG_ROW_ALT
-    };
 
-    let mut left = row().gap(6.0).child(
-        el().w(74.0)
-            .child(text(price_str).font(FONT_MONO).color(TEXT_AMBER)),
+    let mut left = row().gap(6.0).center_y().child(
+        el().w(72.0)
+            .child(text(price_str).font(p.tabular(p.strong())).color(p.text())),
     );
     if listing.listed_times > 1 {
-        left = left.child(badge(
-            &format!("×{}", listing.listed_times),
-            TEXT_OK,
-            PILL_OFF_BG,
-        ));
+        left = left.child(
+            StatusPill::new(format!("×{}", listing.listed_times))
+                .key(format!("dup-{idx}"))
+                .tone(Tone::Success)
+                .compact(true)
+                .tabular(true)
+                .build(p),
+        );
     }
 
-    row()
+    let mut line = row()
+        .key(format!("listing-{idx}"))
         .w_full()
         .gap(8.0)
-        .padding(5.0)
-        .radius(4.0)
-        .fill(bg)
+        .px(6.0)
+        .py(4.0)
+        .radius(p.m.radii.sm)
+        .center_y()
         .child(left)
         .child(
             el().grow(1.0).min_w(0.0).child(
                 text(clip_line(&listing.account_name, 22))
-                    .font(FONT_DETAIL)
-                    .color(TEXT_MAIN),
+                    .font(p.description())
+                    .color(p.muted()),
             ),
         )
         .child(
             text(compact_indexed(listing.indexed.as_deref()))
-                .font(FONT_BADGE)
-                .color(TEXT_DIM),
-        )
+                .font(p.tabular(p.meta()))
+                .color(p.faint()),
+        );
+    if !idx.is_multiple_of(2) {
+        line = line.fill(p.k.c.layer_01);
+    }
+    line
 }
 
-fn banner_card(
-    title: &str,
-    detail: &str,
-    bg: Color,
-    accent: Color,
+fn banner_panel(
+    callout: El,
     browser_cta: Option<(&'static str, String)>,
     show_settings: bool,
     show_retry: bool,
+    p: Paint,
 ) -> El {
-    let mut actions = row().w_full().gap(8.0);
+    let mut actions = row().w_full().gap(8.0).center_y();
     if let Some((label, url)) = browser_cta {
         actions = actions.child(
-            el().padding(7.0)
-                .radius(6.0)
-                .fill(BTN_PRIMARY_BG)
-                .hover(BTN_PRIMARY_HOVER)
-                .border(1.0, BORDER_GOLD)
-                .hit()
-                .child(text(label).font(FONT_BUTTON).color(TEXT_MAIN))
-                .on_press(move |_: &mut OverlayState, tx: &mut rune::Tx| {
-                    safe_open_url(tx, &url);
-                }),
+            Button::new(label)
+                .key("banner-browser")
+                .tone(ButtonTone::Primary)
+                .size(ButtonSize::Small)
+                .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &url))
+                .build(p),
         );
     }
     if show_settings {
-        actions = actions.child(small_button("Settings öffnen", |s: &mut OverlayState| {
-            s.open_settings();
-        }));
+        actions = actions.child(
+            Button::new("Settings öffnen")
+                .key("banner-settings")
+                .tone(ButtonTone::Neutral)
+                .size(ButtonSize::Small)
+                .on_press(OverlayState::open_settings)
+                .build(p),
+        );
     }
     if show_retry {
-        actions = actions.child(small_button("Retry", |s: &mut OverlayState| {
-            s.trigger_research();
-        }));
+        actions = actions.child(
+            Button::new("Retry")
+                .key("banner-retry")
+                .tone(ButtonTone::Neutral)
+                .size(ButtonSize::Small)
+                .on_press(OverlayState::trigger_research)
+                .build(p),
+        );
     }
 
-    col()
-        .w_full()
-        .gap(8.0)
-        .padding(12.0)
-        .radius(7.0)
-        .fill(bg)
-        .border(1.0, accent)
-        .child(text(clip_line(title, 56)).font(FONT_SECTION).color(accent))
-        .child(
-            text(clip_line(detail, 120))
-                .font(FONT_DETAIL)
-                .color(TEXT_MAIN),
-        )
-        .child(actions)
+    col().w_full().gap(10.0).child(callout).child(actions)
 }
 
-fn footer_bar(state: &OverlayState, active: &ActiveCheck) -> El {
+fn footer_bar(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
     let browser_url = active.outcome.browser_url().to_owned();
     let timing = match active.search_ms {
         Some(ms) => format!("copy {}ms · search {ms}ms", active.copy_ms),
         None => format!(
             "copy {}ms · {}",
             active.copy_ms,
-            clip_line(&active.target_label, 22)
+            clip_line(&active.target_label, 20)
         ),
     };
 
-    let mut bar = row().w_full().gap(6.0);
+    let mut bar = row().w_full().gap(6.0).center_y();
     bar = bar.child(
-        el().padding(6.0)
-            .radius(5.0)
-            .fill(BTN_BG)
-            .hover(BTN_HOVER)
-            .border(1.0, BORDER_SUBTLE)
-            .hit()
-            .child(text("Open in Browser").font(FONT_BUTTON).color(TEXT_MAIN))
-            .on_press(move |_: &mut OverlayState, tx: &mut rune::Tx| {
-                safe_open_url(tx, &browser_url);
-            }),
+        Button::new("Open in Browser")
+            .key("footer-browser")
+            .tone(ButtonTone::Neutral)
+            .size(ButtonSize::Small)
+            .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &browser_url))
+            .build(p),
     );
-    bar = bar.child(small_button("Re-search", |s: &mut OverlayState| {
-        s.trigger_research();
-    }));
+    bar = bar.child(
+        Button::new("Re-search")
+            .key("footer-research")
+            .tone(ButtonTone::Ghost)
+            .size(ButtonSize::Small)
+            .on_press(OverlayState::trigger_research)
+            .build(p),
+    );
     bar = bar.child(spacer());
     if state.keys_active {
-        bar = bar.child(small_button("Keys: On", |s: &mut OverlayState| {
-            s.release_keys();
-        }));
+        bar = bar.child(
+            Button::new("Keys: On")
+                .key("footer-keys")
+                .tone(ButtonTone::Neutral)
+                .size(ButtonSize::Small)
+                .on_press(OverlayState::release_keys)
+                .build(p),
+        );
     }
-    bar.child(text(timing).font(FONT_BADGE).color(TEXT_DIM))
+    bar.child(text(timing).font(p.tabular(p.meta())).color(p.faint()))
+        .child(surface::mini_caps(p, "esc-hint", &["Esc"], 18.0))
+}
+
+fn toggle_pill(
+    key: &'static str,
+    label: &'static str,
+    active: bool,
+    on_press: fn(&mut OverlayState),
+    p: Paint,
+) -> El {
+    Button::new(label)
+        .key(key)
+        .tone(if active {
+            ButtonTone::Primary
+        } else {
+            ButtonTone::GhostMuted
+        })
+        .size(ButtonSize::Small)
+        .on_press(on_press)
+        .build(p)
+}
+
+fn close_button(p: Paint) -> El {
+    Button::new("×")
+        .key("popup-close")
+        .label("Close overlay")
+        .tone(ButtonTone::GhostMuted)
+        .size(ButtonSize::Small)
+        .on_press(OverlayState::dismiss)
+        .build(p)
 }
 
 fn format_item_summary(item: &ParsedItem) -> String {
@@ -711,60 +789,4 @@ fn has_defences_or_dps(item: &ParsedItem) -> bool {
         || item.armour.evasion.is_some()
         || item.armour.energy_shield.is_some()
         || item.armour.spirit.is_some()
-}
-
-fn badge(label: &str, fg: Color, bg: Color) -> El {
-    el().padding(3.0)
-        .radius(4.0)
-        .fill(bg)
-        .border(1.0, BORDER_SUBTLE)
-        .child(text(label).font(FONT_BADGE).color(fg))
-}
-
-fn filter_pill(label: &'static str, active: bool, on_press: fn(&mut OverlayState)) -> El {
-    let bg = if active { PILL_ACTIVE_BG } else { PILL_OFF_BG };
-    let border = if active { BORDER_GOLD } else { BORDER_SUBTLE };
-    let fg = if active { TEXT_AMBER } else { TEXT_DIM };
-
-    el().padding(4.0)
-        .radius(5.0)
-        .fill(bg)
-        .border(1.0, border)
-        .hit()
-        .child(text(label).font(FONT_BADGE).color(fg))
-        .on_press(on_press)
-}
-
-fn primary_button(label: &'static str, on_press: fn(&mut OverlayState)) -> El {
-    el().padding(6.0)
-        .radius(5.0)
-        .fill(BTN_PRIMARY_BG)
-        .hover(BTN_PRIMARY_HOVER)
-        .border(1.0, BORDER_GOLD)
-        .hit()
-        .child(text(label).font(FONT_BUTTON).color(TEXT_MAIN))
-        .on_press(on_press)
-}
-
-fn small_button(label: &'static str, on_press: fn(&mut OverlayState)) -> El {
-    el().padding(6.0)
-        .radius(5.0)
-        .fill(BTN_BG)
-        .hover(BTN_HOVER)
-        .border(1.0, BORDER_SUBTLE)
-        .hit()
-        .child(text(label).font(FONT_BUTTON).color(TEXT_MAIN))
-        .on_press(on_press)
-}
-
-fn icon_close_button() -> El {
-    el().w(24.0)
-        .h(24.0)
-        .radius(5.0)
-        .fill(BTN_BG)
-        .hover(BTN_HOVER)
-        .border(1.0, BORDER_SUBTLE)
-        .hit()
-        .child(text("×").font(FONT_TITLE).color(TEXT_MAIN))
-        .on_press(|s: &mut OverlayState| s.dismiss())
 }
