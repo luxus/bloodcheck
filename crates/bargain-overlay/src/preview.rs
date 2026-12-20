@@ -7,6 +7,7 @@ use std::sync::mpsc;
 use rune::render::cpu_boot::{self, Target};
 use rune::{Env, Pixels, Runtime};
 
+use crate::macros::{RegexHotkeyRow, SettingsTab, recorder_from_spec};
 use crate::popup_view::{TOAST_HEIGHT, TOAST_WIDTH, overlay_view};
 use crate::settings_view::settings_view;
 use crate::state::{
@@ -18,7 +19,9 @@ use crate::state::{
 #[must_use]
 pub fn default_preview_size(view: &str) -> Option<(f32, f32)> {
     match view {
-        "settings" => Some((737.0, 459.0)),
+        "settings" | "settings-chat" | "settings-regex" | "settings-account" => {
+            Some((860.0, 620.0))
+        }
         "popup" => Some((520.0, 680.0)),
         "popup-currency" => Some((520.0, 285.0)),
         "popup-unique" => Some((520.0, 750.0)),
@@ -31,10 +34,39 @@ pub fn default_preview_size(view: &str) -> Option<(f32, f32)> {
 pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) -> ExitCode {
     let png = match view {
         "settings" => {
-            let mut state = AppState::placeholder();
-            state.league = rune::TextEdit::new("Conquerors of Wraeclast");
-            "645 economy · 511 uniques · updated just now (auto: start & 24h)"
-                .clone_into(&mut state.economy_status);
+            let mut state = preview_settings_state();
+            state.active_tab = SettingsTab::General;
+            render_view(state, settings_view, width, height, scale)
+        }
+        "settings-chat" => {
+            let mut state = preview_settings_state();
+            state.active_tab = SettingsTab::ChatCommands;
+            render_view(state, settings_view, width, height, scale)
+        }
+        "settings-regex" => {
+            let mut state = preview_settings_state();
+            state.active_tab = SettingsTab::RegexHotkeys;
+            state.regex_hotkeys = vec![
+                RegexHotkeyRow {
+                    id: "rx_1".into(),
+                    label: rune::TextEdit::new("Good Waystones"),
+                    pattern: rune::TextEdit::new(r"!elem|!no regen|!temporal"),
+                    hotkey: recorder_from_spec(Some("ctrl+f1")),
+                    paste: true,
+                },
+                RegexHotkeyRow {
+                    id: "rx_2".into(),
+                    label: rune::TextEdit::new("Currency & Uniques"),
+                    pattern: rune::TextEdit::new("divine|mirror|headhunter"),
+                    hotkey: recorder_from_spec(None),
+                    paste: false,
+                },
+            ];
+            render_view(state, settings_view, width, height, scale)
+        }
+        "settings-account" => {
+            let mut state = preview_settings_state();
+            state.active_tab = SettingsTab::Account;
             render_view(state, settings_view, width, height, scale)
         }
         "popup" => {
@@ -74,7 +106,7 @@ pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) 
         ),
         other => {
             eprintln!(
-                "unknown preview view `{other}` (expected: settings | popup | popup-currency | popup-unique | toast)"
+                "unknown preview view `{other}` (expected: settings | settings-chat | settings-regex | settings-account | popup | popup-currency | popup-unique | toast)"
             );
             return ExitCode::FAILURE;
         }
@@ -93,6 +125,14 @@ pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) 
             ExitCode::FAILURE
         }
     }
+}
+
+fn preview_settings_state() -> AppState {
+    let mut state = AppState::placeholder();
+    state.league = rune::TextEdit::new("Conquerors of Wraeclast");
+    "645 economy · 511 uniques · updated just now (auto: start & 24h)"
+        .clone_into(&mut state.economy_status);
+    state
 }
 
 fn render_overlay(

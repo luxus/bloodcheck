@@ -5,6 +5,8 @@
 mod cli;
 mod economy_worker;
 mod filter_state;
+mod macro_worker;
+mod macros;
 mod native_host;
 mod popup_footer;
 mod popup_header;
@@ -12,6 +14,7 @@ mod popup_view;
 #[cfg(debug_assertions)]
 mod preview;
 mod query_builder;
+mod settings_tabs;
 mod settings_view;
 mod state;
 mod theme;
@@ -328,7 +331,7 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
 
     let mut app = App::new(AppSpec::new(
         "bargain_poe2 — Settings",
-        (600.0, 720.0),
+        (860.0, 620.0),
         AppState::placeholder,
         settings_view,
     ))
@@ -414,7 +417,7 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
 fn main() -> ExitCode {
     match parse_args(std::env::args().skip(1)) {
         Ok(CliMode::Daemon(opts)) => run_daemon(opts),
-        Ok(CliMode::Trigger { cmd, delay_ms }) => run_trigger(cmd, delay_ms),
+        Ok(CliMode::Trigger { cmd, delay_ms }) => run_trigger(&cmd, delay_ms),
         Ok(CliMode::Parse { file }) => run_parse(file.as_ref()),
         Ok(CliMode::Search { league, file }) => run_search(&league, file.as_ref()),
         Ok(CliMode::ImportCurl { file, clipboard }) => run_import_curl(file.as_ref(), clipboard),

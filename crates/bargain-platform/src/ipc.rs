@@ -9,17 +9,20 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::error::PlatformError;
+use crate::settings::is_valid_macro_id;
 
 const SOCKET_TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_LINE_BYTES: u64 = 256;
 
 /// Commands accepted over the local `bargain_poe2` trigger socket.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TriggerCommand {
     PriceCheck,
     PriceCheckHold,
     PriceCheckHoldRelease,
     PriceCheckLocked,
+    ChatCommand(String),
+    RegexHotkey(String),
     ToggleOverlay,
     Settings,
     ReloadCredentials,
@@ -31,7 +34,14 @@ impl TriggerCommand {
     /// Parses a CLI or socket command string.
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim() {
+        let trimmed = raw.trim();
+        if let Some(id) = trimmed.strip_prefix("chat:") {
+            return is_valid_macro_id(id).then(|| Self::ChatCommand(id.to_owned()));
+        }
+        if let Some(id) = trimmed.strip_prefix("regex:") {
+            return is_valid_macro_id(id).then(|| Self::RegexHotkey(id.to_owned()));
+        }
+        match trimmed {
             "price-check" => Some(Self::PriceCheck),
             "price-check-hold" => Some(Self::PriceCheckHold),
             "price-check-hold-release" => Some(Self::PriceCheckHoldRelease),
@@ -47,17 +57,19 @@ impl TriggerCommand {
 
     /// Wire representation written over the Unix socket.
     #[must_use]
-    pub const fn as_wire(self) -> &'static str {
+    pub fn as_wire(&self) -> String {
         match self {
-            Self::PriceCheck => "price-check",
-            Self::PriceCheckHold => "price-check-hold",
-            Self::PriceCheckHoldRelease => "price-check-hold-release",
-            Self::PriceCheckLocked => "price-check-locked",
-            Self::ToggleOverlay => "toggle",
-            Self::Settings => "settings",
-            Self::ReloadCredentials => "reload-credentials",
-            Self::Ping => "ping",
-            Self::Quit => "quit",
+            Self::PriceCheck => "price-check".to_owned(),
+            Self::PriceCheckHold => "price-check-hold".to_owned(),
+            Self::PriceCheckHoldRelease => "price-check-hold-release".to_owned(),
+            Self::PriceCheckLocked => "price-check-locked".to_owned(),
+            Self::ChatCommand(id) => format!("chat:{id}"),
+            Self::RegexHotkey(id) => format!("regex:{id}"),
+            Self::ToggleOverlay => "toggle".to_owned(),
+            Self::Settings => "settings".to_owned(),
+            Self::ReloadCredentials => "reload-credentials".to_owned(),
+            Self::Ping => "ping".to_owned(),
+            Self::Quit => "quit".to_owned(),
         }
     }
 }
@@ -192,7 +204,7 @@ impl Drop for TriggerServer {
 ///
 /// # Errors
 /// Returns [`PlatformError::IpcSocket`] or [`PlatformError::Timeout`].
-pub fn send_trigger(cmd: TriggerCommand) -> Result<String, PlatformError> {
+pub fn send_trigger(cmd: &TriggerCommand) -> Result<String, PlatformError> {
     let path = default_socket_path()?;
     send_trigger_at(&path, cmd)
 }
@@ -201,7 +213,7 @@ pub fn send_trigger(cmd: TriggerCommand) -> Result<String, PlatformError> {
 ///
 /// # Errors
 /// Returns [`PlatformError::IpcSocket`] or [`PlatformError::Timeout`].
-pub fn send_trigger_at(path: &Path, cmd: TriggerCommand) -> Result<String, PlatformError> {
+pub fn send_trigger_at(path: &Path, cmd: &TriggerCommand) -> Result<String, PlatformError> {
     let mut stream = UnixStream::connect(path)
         .map_err(|err| PlatformError::IpcSocket(format!("connect {}: {err}", path.display())))?;
     stream
@@ -251,11 +263,11 @@ mod tests {
         });
 
         assert_eq!(
-            send_trigger_at(&sock, TriggerCommand::Ping).unwrap(),
+            send_trigger_at(&sock, &TriggerCommand::Ping).unwrap(),
             "pong"
         );
         assert_eq!(
-            send_trigger_at(&sock, TriggerCommand::PriceCheck).unwrap(),
+            send_trigger_at(&sock, &TriggerCommand::PriceCheck).unwrap(),
             "ok"
         );
         assert_eq!(
@@ -284,9 +296,21 @@ mod tests {
             ),
             ("price-check-locked", TriggerCommand::PriceCheckLocked),
             ("reload-credentials", TriggerCommand::ReloadCredentials),
+            (
+                "chat:hideout",
+                TriggerCommand::ChatCommand("hideout".into()),
+            ),
+            ("regex:maps_1", TriggerCommand::RegexHotkey("maps_1".into())),
         ] {
-            assert_eq!(TriggerCommand::parse(wire), Some(expected));
+            assert_eq!(TriggerCommand::parse(wire), Some(expected.clone()));
             assert_eq!(expected.as_wire(), wire);
         }
+        assert_eq!(TriggerCommand::parse("chat:"), None);
+        assert_eq!(TriggerCommand::parse("chat:../evil"), None);
+        assert_eq!(TriggerCommand::parse("regex:a;b"), None);
+        assert_eq!(
+            TriggerCommand::parse(&format!("chat:{}", "a".repeat(49))),
+            None
+        );
     }
 }

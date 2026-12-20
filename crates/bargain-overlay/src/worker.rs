@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 
 use bargain_parser::{ClientLogEvent, parse_client_log_line, parse_item_default};
 use bargain_platform::{
-    AppSettings, ClientLogTailer, ClipboardBackend, EvdevHotkeyListener, HotkeyConfig, HotkeyEvent,
-    HyprlandHotkeyManager, ModifierKey, OverlayRect, PlatformError, SettingsStore, TriggerCommand,
-    TriggerServer, UinputInjector, WaylandClipboard, looks_like_poe2_item,
+    AppSettings, ChatCommand, ClientLogTailer, ClipboardBackend, EvdevHotkeyListener, HotkeyConfig,
+    HotkeyEvent, HyprlandHotkeyManager, ModifierKey, OverlayRect, PlatformError, RegexHotkey,
+    SettingsStore, TriggerCommand, TriggerServer, UinputInjector, WaylandClipboard,
+    looks_like_poe2_item,
 };
 use bargain_trade::{
     CredentialsStore, DEFAULT_ECONOMY_TTL_SECS, EconomySnapshot, TradeClient, TradeCredentials,
@@ -20,6 +21,7 @@ use crate::economy_worker::{
     EconomyManager, handle_travel_to_hideout, perform_copy, placement_rect_for_item,
     placement_rect_with_size, resolve_context,
 };
+use crate::macro_worker::{handle_update_hotkeys, reload_hotkeys};
 use crate::popup_view::{TOAST_HEIGHT, TOAST_WIDTH};
 use crate::state::{
     ActiveCheck, AppState, OverlayState, PreferencePatch, PriceCheckPhase, SearchOutcome,
@@ -97,6 +99,18 @@ pub enum WorkerCommand {
         retry_overlay_search: bool,
     },
     ReloadCredentials,
+    ChatCommand {
+        id: String,
+        held_modifiers: Vec<ModifierKey>,
+    },
+    RegexHotkey {
+        id: String,
+        held_modifiers: Vec<ModifierKey>,
+    },
+    UpdateMacros {
+        chat_commands: Vec<ChatCommand>,
+        regex_hotkeys: Vec<RegexHotkey>,
+    },
     CopyText(String),
     ClientLog(ClientLogEvent),
     ShowDemo,
@@ -126,71 +140,41 @@ pub fn run_trigger_server(
     app: &AppHandle<AppState>,
 ) {
     loop {
-        match server.accept_command() {
-            Ok(TriggerCommand::PriceCheck) => {
-                if worker_tx
-                    .send(WorkerCommand::PriceCheck {
-                        source: TriggerSource::UnixSocket,
-                        mode: TriggerMode::Locked,
-                        held_modifiers: Vec::new(),
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            Ok(TriggerCommand::PriceCheckHold) => {
-                if worker_tx
-                    .send(WorkerCommand::PriceCheck {
-                        source: TriggerSource::HyprlandBind,
-                        mode: TriggerMode::Hold,
-                        held_modifiers: Vec::new(),
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
+        let cmd = match server.accept_command() {
+            Ok(TriggerCommand::PriceCheck) => WorkerCommand::PriceCheck {
+                source: TriggerSource::UnixSocket,
+                mode: TriggerMode::Locked,
+                held_modifiers: Vec::new(),
+            },
+            Ok(TriggerCommand::PriceCheckHold) => WorkerCommand::PriceCheck {
+                source: TriggerSource::HyprlandBind,
+                mode: TriggerMode::Hold,
+                held_modifiers: Vec::new(),
+            },
             Ok(TriggerCommand::PriceCheckHoldRelease) => {
                 // Hide immediately on the UI thread even if an HTTP search is in flight.
                 overlay.update(|state, _| {
                     let _ = state.release_hold();
                 });
-                if worker_tx
-                    .send(WorkerCommand::PriceCheckHoldRelease)
-                    .is_err()
-                {
-                    break;
-                }
+                WorkerCommand::PriceCheckHoldRelease
             }
-            Ok(TriggerCommand::PriceCheckLocked) => {
-                if worker_tx
-                    .send(WorkerCommand::PriceCheck {
-                        source: TriggerSource::HyprlandBind,
-                        mode: TriggerMode::Locked,
-                        held_modifiers: Vec::new(),
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            Ok(TriggerCommand::ToggleOverlay) => {
-                if worker_tx.send(WorkerCommand::ToggleOverlay).is_err() {
-                    break;
-                }
-            }
-            Ok(TriggerCommand::Settings) => {
-                if worker_tx.send(WorkerCommand::OpenSettings).is_err() {
-                    break;
-                }
-            }
-            Ok(TriggerCommand::ReloadCredentials) => {
-                if worker_tx.send(WorkerCommand::ReloadCredentials).is_err() {
-                    break;
-                }
-            }
-            Ok(TriggerCommand::Ping) => {}
+            Ok(TriggerCommand::PriceCheckLocked) => WorkerCommand::PriceCheck {
+                source: TriggerSource::HyprlandBind,
+                mode: TriggerMode::Locked,
+                held_modifiers: Vec::new(),
+            },
+            Ok(TriggerCommand::ChatCommand(id)) => WorkerCommand::ChatCommand {
+                id,
+                held_modifiers: Vec::new(),
+            },
+            Ok(TriggerCommand::RegexHotkey(id)) => WorkerCommand::RegexHotkey {
+                id,
+                held_modifiers: Vec::new(),
+            },
+            Ok(TriggerCommand::ToggleOverlay) => WorkerCommand::ToggleOverlay,
+            Ok(TriggerCommand::Settings) => WorkerCommand::OpenSettings,
+            Ok(TriggerCommand::ReloadCredentials) => WorkerCommand::ReloadCredentials,
+            Ok(TriggerCommand::Ping) => continue,
             Ok(TriggerCommand::Quit) => {
                 let _ = worker_tx.send(WorkerCommand::Quit);
                 app.quit();
@@ -198,7 +182,11 @@ pub fn run_trigger_server(
             }
             Err(err) => {
                 eprintln!("bargain_poe2 trigger server: {err}");
+                continue;
             }
+        };
+        if worker_tx.send(cmd).is_err() {
+            break;
         }
     }
 }
@@ -256,6 +244,14 @@ fn forward_hotkey_event(event: HotkeyEvent, worker_tx: &Sender<WorkerCommand>) -
             held_modifiers,
         },
         HotkeyEvent::OpenSettings => WorkerCommand::OpenSettings,
+        HotkeyEvent::ChatCommand(id) => WorkerCommand::ChatCommand {
+            id,
+            held_modifiers: Vec::new(),
+        },
+        HotkeyEvent::RegexHotkey(id) => WorkerCommand::RegexHotkey {
+            id,
+            held_modifiers: Vec::new(),
+        },
     };
     worker_tx.send(cmd).is_ok()
 }
@@ -365,6 +361,7 @@ pub fn run_price_check_worker(rx: &Receiver<WorkerCommand>, ctx: WorkerContext) 
     let mut visible = false;
     let mut next_seq: u64 = 1;
     let mut poe2_log_focused: Option<bool> = None;
+    let mut last_whisper_sender: Option<String> = None;
     let mut pending_search: Option<(Instant, u64)> = None;
     let mut auto_dismiss: Option<(Instant, u64)> = None;
     let mut next_economy_sync = Instant::now() + Duration::from_secs(DEFAULT_ECONOMY_TTL_SECS);
@@ -423,6 +420,7 @@ pub fn run_price_check_worker(rx: &Receiver<WorkerCommand>, ctx: WorkerContext) 
             &mut visible,
             &mut next_seq,
             &mut poe2_log_focused,
+            &mut last_whisper_sender,
             &mut pending_search,
             &mut auto_dismiss,
             &mut next_economy_sync,
@@ -479,6 +477,7 @@ fn dispatch_command(
     visible: &mut bool,
     next_seq: &mut u64,
     poe2_log_focused: &mut Option<bool>,
+    last_whisper_sender: &mut Option<String>,
     pending_search: &mut Option<(Instant, u64)>,
     auto_dismiss: &mut Option<(Instant, u64)>,
     next_economy_sync: &mut Instant,
@@ -680,8 +679,51 @@ fn dispatch_command(
         WorkerCommand::ReloadCredentials => {
             crate::native_host::handle_reload_credentials(credentials, trade_client, overlay, app);
         }
+        WorkerCommand::ChatCommand { id, held_modifiers } => {
+            crate::macro_worker::handle_chat_command(
+                &id,
+                &held_modifiers,
+                settings,
+                last_whisper_sender.as_deref(),
+                injector,
+                allow_unfocused,
+                *poe2_log_focused,
+            );
+        }
+        WorkerCommand::RegexHotkey { id, held_modifiers } => {
+            crate::macro_worker::handle_regex_hotkey(
+                &id,
+                &held_modifiers,
+                settings,
+                injector,
+                overlay,
+                next_seq,
+                auto_dismiss,
+                allow_unfocused,
+                *poe2_log_focused,
+            );
+        }
+        WorkerCommand::UpdateMacros {
+            chat_commands,
+            regex_hotkeys,
+        } => crate::macro_worker::handle_update_macros(
+            chat_commands,
+            regex_hotkeys,
+            settings,
+            hotkey_cfg_tx,
+            hyprland_hotkeys,
+            app,
+        ),
         WorkerCommand::ClientLog(event) => {
-            handle_client_log(event, settings, tray, overlay, app, poe2_log_focused);
+            handle_client_log(
+                event,
+                settings,
+                tray,
+                overlay,
+                app,
+                poe2_log_focused,
+                last_whisper_sender,
+            );
         }
     }
 }
@@ -864,6 +906,7 @@ fn handle_client_log(
     overlay: &OverlayHandle<OverlayState>,
     app: &AppHandle<AppState>,
     poe2_log_focused: &mut Option<bool>,
+    last_whisper_sender: &mut Option<String>,
 ) {
     match event {
         ClientLogEvent::WindowFocusGained => *poe2_log_focused = Some(true),
@@ -877,6 +920,7 @@ fn handle_client_log(
             });
         }
         ClientLogEvent::IncomingWhisper { from, message } => {
+            *last_whisper_sender = Some(from.clone());
             let notice = WhisperNotice {
                 sender: from,
                 message,
@@ -902,78 +946,6 @@ fn build_trade_client(credentials: TradeCredentials) -> Option<TradeClient> {
             None
         }
     }
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "hotkey update borrows settings, optional evdev/hyprland managers, and app handle"
-)]
-fn handle_update_hotkeys(
-    hotkey_hold: Option<String>,
-    hotkey_locked: Option<String>,
-    hotkey_settings: Option<String>,
-    hotkey_backend: String,
-    settings: &mut AppSettings,
-    hotkey_cfg_tx: Option<&Sender<HotkeyConfig>>,
-    hyprland_hotkeys: Option<&mut HyprlandHotkeyManager>,
-    app: &AppHandle<AppState>,
-) {
-    let backend_changed = settings.hotkey_backend != hotkey_backend;
-    let updated = AppSettings {
-        hotkey_hold,
-        hotkey_locked,
-        hotkey_settings,
-        hotkey_backend,
-        ..settings.clone()
-    }
-    .sanitized();
-
-    if let Err(err) = SettingsStore::save_default(&updated) {
-        let msg = format!("Failed to save shortcuts: {err}");
-        app.update(move |state, _| {
-            state.status_message = Some((msg, true));
-        });
-        return;
-    }
-
-    *settings = updated;
-    let (live_reloaded, reload_err) = reload_hotkeys(settings, hotkey_cfg_tx, hyprland_hotkeys);
-
-    let (status_text, is_error) = if let Some(err) = reload_err {
-        (format!("Shortcuts saved, but reload failed: {err}"), true)
-    } else if backend_changed {
-        (
-            "Shortcut backend saved — restart bargain_poe2 to switch backends.".to_owned(),
-            false,
-        )
-    } else if live_reloaded {
-        ("Shortcuts updated and active.".to_owned(), false)
-    } else {
-        (
-            "Shortcuts saved — restart bargain_poe2 for portal shortcuts to update.".to_owned(),
-            false,
-        )
-    };
-    app.update(move |state, _| {
-        state.status_message = Some((status_text, is_error));
-    });
-}
-
-fn reload_hotkeys(
-    settings: &AppSettings,
-    hotkey_cfg_tx: Option<&Sender<HotkeyConfig>>,
-    hyprland_hotkeys: Option<&mut HyprlandHotkeyManager>,
-) -> (bool, Option<PlatformError>) {
-    if let Some(mgr) = hyprland_hotkeys {
-        return match mgr.apply_settings(settings) {
-            Ok(_) => (true, None),
-            Err(err) => (false, Some(err)),
-        };
-    }
-    if let Some(tx) = hotkey_cfg_tx {
-        return (tx.send(HotkeyConfig::from_settings(settings)).is_ok(), None);
-    }
-    (false, None)
 }
 
 fn handle_update_preferences(

@@ -1,13 +1,15 @@
 //! Settings window UI built on `anomaly-rune-ui` (`DensityProfile::Utility`).
 
 use anomaly_rune_ui::{
-    Button, ButtonSize, ButtonTone, Callout, DensityProfile, Paint, Picker, PickerStyle, Reserved,
-    Segmented, SettingsRow, SettingsSection, ShortcutRecorder, page, surface,
+    Button, ButtonSize, ButtonTone, Callout, DensityProfile, NavItem, Paint, Picker, PickerStyle,
+    Reserved, Segmented, SettingsRow, SettingsSection, SettingsShell, ShellStyle, ShortcutRecorder,
+    nav_group, page, surface,
 };
 use bargain_parser::whisper_reply_templates;
-use rune::{Cx, El, ScrollSpec, col, el, row, secret_input, spacer, text, text_input};
-use rune_kit::ScrollBarStyle;
+use rune::{Cx, El, col, el, row, secret_input, spacer, text, text_input};
 
+use crate::macros::SettingsTab;
+use crate::settings_tabs::{chat_commands_tab, regex_hotkeys_tab};
 use crate::state::{
     AppState, auto_search_from_preset, auto_search_preset_index, hotkey_backend_from_index,
     hotkey_backend_index, listing_status_from_index, listing_status_index,
@@ -23,59 +25,108 @@ const HYPRLAND_BIND_SNIPPET: &str = "bind = CTRL, D, exec, bargain_poe2 trigger 
 pub fn settings_view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let p = Paint::from_cx(cx, Some(state.dark), DensityProfile::Utility);
     let mut layer = Vec::new();
+    let style = ShellStyle::FloatingPanel;
 
-    let header = col()
-        .key("settings-header")
+    let body = match state.active_tab {
+        SettingsTab::General => {
+            let mut sections = vec![
+                league_section(state, p, &mut layer),
+                integration_section(state, p),
+            ];
+            if state.current_zone.is_some() || !state.recent_whispers.is_empty() {
+                sections.push(activity_section(state, p));
+            }
+            sections.push(footer_section(state, p));
+            page(p, "general-page", sections)
+        }
+        SettingsTab::Shortcuts => page(
+            p,
+            "shortcuts-page",
+            [shortcuts_section(state, p), footer_section(state, p)],
+        ),
+        SettingsTab::ChatCommands => col()
+            .w_full()
+            .gap(16.0)
+            .child(chat_commands_tab(state, p))
+            .child(footer_section(state, p)),
+        SettingsTab::RegexHotkeys => col()
+            .w_full()
+            .gap(16.0)
+            .child(regex_hotkeys_tab(state, p))
+            .child(footer_section(state, p)),
+        SettingsTab::Account => page(
+            p,
+            "account-page",
+            [credentials_section(state, p), footer_section(state, p)],
+        ),
+    };
+
+    let sidebar_head = col()
+        .key("settings-brand")
         .w_full()
+        .px(p.m.sidebar_px)
+        .pb(10.0)
         .gap(2.0)
         .child(text("bargain_poe2").font(p.headline()).color(p.text()))
         .child(
-            text("Path of Exile 2 price checker for Linux & Hyprland")
+            text("PoE 2 Price Checker")
                 .font(p.description())
                 .color(p.muted()),
         );
 
-    let mut sections = vec![
-        league_section(state, p, &mut layer),
-        credentials_section(state, p),
-        shortcuts_section(state, p),
-        integration_section(state, p),
+    let nav_items = [
+        nav_group(p, "nav-group-settings", "SETTINGS"),
+        NavItem::new("nav-general", p.k.glyph.dash, "General")
+            .shell(style)
+            .selected(state.active_tab == SettingsTab::General)
+            .on_press(|s: &mut AppState| s.set_active_tab(SettingsTab::General))
+            .build(p),
+        NavItem::new("nav-shortcuts", p.k.glyph.triangle_right, "Shortcuts")
+            .shell(style)
+            .selected(state.active_tab == SettingsTab::Shortcuts)
+            .on_press(|s: &mut AppState| s.set_active_tab(SettingsTab::Shortcuts))
+            .build(p),
+        NavItem::new("nav-chat", p.k.glyph.caret_right, "Chat Commands")
+            .shell(style)
+            .selected(state.active_tab == SettingsTab::ChatCommands)
+            .on_press(|s: &mut AppState| s.set_active_tab(SettingsTab::ChatCommands))
+            .build(p),
+        NavItem::new("nav-regex", p.k.glyph.search, "Regex Hotkeys")
+            .shell(style)
+            .selected(state.active_tab == SettingsTab::RegexHotkeys)
+            .on_press(|s: &mut AppState| s.set_active_tab(SettingsTab::RegexHotkeys))
+            .build(p),
+        nav_group(p, "nav-group-account", "CONNECTION"),
+        NavItem::new("nav-account", p.k.glyph.lock, "Account")
+            .shell(style)
+            .selected(state.active_tab == SettingsTab::Account)
+            .on_press(|s: &mut AppState| s.set_active_tab(SettingsTab::Account))
+            .build(p),
     ];
-    if state.current_zone.is_some() || !state.recent_whispers.is_empty() {
-        sections.push(activity_section(state, p));
-    }
-    sections.push(footer_section(state, p));
 
-    let body = col()
-        .w_full()
-        .pl(16.0)
-        .pr(22.0)
-        .py(18.0)
-        .gap(16.0)
-        .child(header)
-        .child(page(p, "settings-page", sections));
+    let sidebar_foot = el()
+        .key("sidebar-version")
+        .px(p.m.sidebar_px)
+        .pt(8.0)
+        .child(
+            text(format!("v{}", env!("CARGO_PKG_VERSION")))
+                .font(p.description())
+                .color(p.faint()),
+        );
 
-    let scroll_style = ScrollBarStyle::from_kit(p.k).always_visible();
-    let viewport = scroll_style.fill_viewport(
-        col()
-            .key("settings-scroll")
-            .w_full()
-            .grow(1.0)
-            .shrink()
-            .min_h(0.0)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(body),
-    );
+    let shell = SettingsShell::new(state.active_tab.title(), body)
+        .style(style)
+        .sidebar(&state.sidebar, |s: &mut AppState| &mut s.sidebar)
+        .head(sidebar_head)
+        .nav(nav_items)
+        .foot(sidebar_foot)
+        .build(p);
 
-    col()
-        .key("settings-root")
+    el().key("settings-root")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .fill(p.k.c.surface_base)
-        .child(viewport)
+        .child(shell)
         .children(layer)
 }
 

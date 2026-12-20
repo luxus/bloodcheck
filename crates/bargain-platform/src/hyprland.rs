@@ -564,6 +564,32 @@ impl HyprlandHotkeyManager {
             count += 1;
         }
 
+        for cmd in &settings.chat_commands {
+            if crate::settings::is_valid_macro_id(&cmd.id)
+                && let Some(spec) = cmd.hotkey.as_deref()
+                && let Some(chord) = format_hyprland_lua_chord(spec)
+            {
+                let id = &cmd.id;
+                entries.push(format!(
+                    "hl.bind(\"{chord}\", function() if not __bargain_is_poe2() then return {{ ok = false }} end; hl.exec_cmd(\"{exe} trigger chat:{id}\"); return {{ ok = true }} end, {{ auto_consuming = true, description = \"bargain_poe2: Chat {id}\" }})"
+                ));
+                count += 1;
+            }
+        }
+
+        for rx in &settings.regex_hotkeys {
+            if crate::settings::is_valid_macro_id(&rx.id)
+                && let Some(spec) = rx.hotkey.as_deref()
+                && let Some(chord) = format_hyprland_lua_chord(spec)
+            {
+                let id = &rx.id;
+                entries.push(format!(
+                    "hl.bind(\"{chord}\", function() if not __bargain_is_poe2() then return {{ ok = false }} end; hl.exec_cmd(\"{exe} trigger regex:{id}\"); return {{ ok = true }} end, {{ auto_consuming = true, description = \"bargain_poe2: Regex {id}\" }})"
+                ));
+                count += 1;
+            }
+        }
+
         let script = format!(
             "{LUA_POE2_CHECK_FN} if _G.__bargain_poe2_hold_timer then pcall(function() _G.__bargain_poe2_hold_timer:set_enabled(false) end); _G.__bargain_poe2_hold_timer = nil end; if _G.__bargain_poe2_binds then for _, b in ipairs(_G.__bargain_poe2_binds) do pcall(function() b:remove() end) end end; _G.__bargain_poe2_binds = {{ {} }}",
             entries.join(", ")
@@ -610,6 +636,34 @@ impl HyprlandHotkeyManager {
                 .keyword(&format!("bind {mods}, {key}, exec, {exe} trigger settings"))?;
             self.record_registered(mods, key);
             count += 1;
+        }
+
+        for cmd in &settings.chat_commands {
+            if crate::settings::is_valid_macro_id(&cmd.id)
+                && let Some(spec) = cmd.hotkey.as_deref()
+                && let Some((mods, key)) = format_hyprland_shortcut(spec)
+            {
+                self.client.keyword(&format!(
+                    "bindn {mods}, {key}, exec, {exe} trigger chat:{}",
+                    cmd.id
+                ))?;
+                self.record_registered(mods, key);
+                count += 1;
+            }
+        }
+
+        for rx in &settings.regex_hotkeys {
+            if crate::settings::is_valid_macro_id(&rx.id)
+                && let Some(spec) = rx.hotkey.as_deref()
+                && let Some((mods, key)) = format_hyprland_shortcut(spec)
+            {
+                self.client.keyword(&format!(
+                    "bindn {mods}, {key}, exec, {exe} trigger regex:{}",
+                    rx.id
+                ))?;
+                self.record_registered(mods, key);
+                count += 1;
+            }
         }
 
         Ok(count)
@@ -794,7 +848,7 @@ mod tests {
         let srv = thread::spawn(move || {
             for _ in 0..3 {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 2048];
+                let mut buf = [0u8; 8192];
                 let n = stream.read(&mut buf).unwrap();
                 seen_srv
                     .lock()
@@ -807,12 +861,14 @@ mod tests {
         let client = HyprlandClient::from_socket_path(&sock_path);
         let mut mgr =
             HyprlandHotkeyManager::new(client, Path::new("/opt/bargain_poe2/bin")).unwrap();
-        assert_eq!(mgr.apply_settings(&AppSettings::default()).unwrap(), 3);
+        assert_eq!(mgr.apply_settings(&AppSettings::default()).unwrap(), 5);
 
         let rebound = AppSettings {
             hotkey_hold: Some("alt+f".into()),
             hotkey_locked: None,
             hotkey_settings: None,
+            chat_commands: Vec::new(),
+            regex_hotkeys: Vec::new(),
             ..AppSettings::default()
         };
         assert_eq!(mgr.apply_settings(&rebound).unwrap(), 1);
@@ -834,6 +890,8 @@ mod tests {
         ));
         assert!(cmds[0].contains("hl.bind(\"CTRL + ALT + D\", function() if not __bargain_is_poe2() then return { ok = false } end; hl.exec_cmd(\"/opt/bargain_poe2/bin trigger price-check-locked\"); return { ok = true } end, { auto_consuming = true"));
         assert!(cmds[0].contains("hl.bind(\"CTRL + ALT + S\", hl.dsp.exec_cmd(\"/opt/bargain_poe2/bin trigger settings\")"));
+        assert!(cmds[0].contains("hl.bind(\"F5\", function() if not __bargain_is_poe2() then return { ok = false } end; hl.exec_cmd(\"/opt/bargain_poe2/bin trigger chat:hideout\"); return { ok = true } end, { auto_consuming = true"));
+        assert!(cmds[0].contains("trigger chat:leave"));
         assert!(cmds[1].contains("b:remove()"));
         assert!(cmds[1].contains("hl.bind(\"ALT + F\""));
         assert_eq!(cmds[2], format!("eval {LUA_UNBIND_SCRIPT}"));
@@ -854,7 +912,7 @@ mod tests {
         let srv = thread::spawn(move || {
             for idx in 0..11 {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 2048];
+                let mut buf = [0u8; 8192];
                 let n = stream.read(&mut buf).unwrap();
                 seen_srv
                     .lock()
@@ -872,7 +930,11 @@ mod tests {
         let client = HyprlandClient::from_socket_path(&sock_path);
         let mut mgr =
             HyprlandHotkeyManager::new(client, Path::new("/opt/bargain_poe2/bin")).unwrap();
-        let settings = AppSettings::default();
+        let settings = AppSettings {
+            chat_commands: Vec::new(),
+            regex_hotkeys: Vec::new(),
+            ..AppSettings::default()
+        };
         assert_eq!(mgr.apply_settings(&settings).unwrap(), 3);
 
         let rebound = AppSettings {

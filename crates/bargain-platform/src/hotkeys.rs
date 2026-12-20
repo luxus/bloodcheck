@@ -27,18 +27,37 @@ pub struct HotkeyBinding {
     pub key: KeyCode,
 }
 
+/// Action bound to a custom chat command or regex hotkey.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MacroAction {
+    ChatCommand(String),
+    RegexHotkey(String),
+}
+
 /// Active global shortcut bindings loaded from [`AppSettings`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HotkeyConfig {
     pub price_check_hold: Option<HotkeyBinding>,
     pub price_check_locked: Option<HotkeyBinding>,
     pub open_settings: Option<HotkeyBinding>,
+    pub macros: Vec<(HotkeyBinding, MacroAction)>,
 }
 
 impl HotkeyConfig {
-    /// Parses all three optional hotkey specs from [`AppSettings`].
+    /// Parses all core and custom macro hotkey specs from [`AppSettings`].
     #[must_use]
     pub fn from_settings(settings: &AppSettings) -> Self {
+        let mut macros = Vec::new();
+        for cmd in &settings.chat_commands {
+            if let Some(binding) = cmd.hotkey.as_deref().and_then(parse_hotkey_spec) {
+                macros.push((binding, MacroAction::ChatCommand(cmd.id.clone())));
+            }
+        }
+        for rx in &settings.regex_hotkeys {
+            if let Some(binding) = rx.hotkey.as_deref().and_then(parse_hotkey_spec) {
+                macros.push((binding, MacroAction::RegexHotkey(rx.id.clone())));
+            }
+        }
         Self {
             price_check_hold: settings.hotkey_hold.as_deref().and_then(parse_hotkey_spec),
             price_check_locked: settings
@@ -49,6 +68,7 @@ impl HotkeyConfig {
                 .hotkey_settings
                 .as_deref()
                 .and_then(parse_hotkey_spec),
+            macros,
         }
     }
 }
@@ -60,6 +80,8 @@ pub enum HotkeyEvent {
     PriceCheckHoldReleased,
     PriceCheckLocked { held_modifiers: Vec<ModifierKey> },
     OpenSettings,
+    ChatCommand(String),
+    RegexHotkey(String),
 }
 
 /// Parses a canonical shortcut spec (e.g. `"ctrl+alt+d"`) into a [`HotkeyBinding`].
@@ -247,7 +269,7 @@ impl HotkeyMatcher {
     }
 
     /// Replaces the active shortcut configuration, releasing any active hold session.
-    pub const fn set_config(&mut self, config: HotkeyConfig) -> Option<HotkeyEvent> {
+    pub fn set_config(&mut self, config: HotkeyConfig) -> Option<HotkeyEvent> {
         self.config = config;
         if self.hold_active {
             self.hold_active = false;
@@ -321,6 +343,15 @@ impl HotkeyMatcher {
             return Some(HotkeyEvent::OpenSettings);
         }
 
+        for (binding, action) in &self.config.macros {
+            if code == binding.key && self.modifiers_match(*binding) {
+                return Some(match action {
+                    MacroAction::ChatCommand(id) => HotkeyEvent::ChatCommand(id.clone()),
+                    MacroAction::RegexHotkey(id) => HotkeyEvent::RegexHotkey(id.clone()),
+                });
+            }
+        }
+
         None
     }
 
@@ -383,7 +414,7 @@ impl EvdevHotkeyListener {
     }
 
     /// Hot-reloads shortcut bindings without restarting the listener or grabbing devices.
-    pub const fn set_config(&mut self, config: HotkeyConfig) -> Option<HotkeyEvent> {
+    pub fn set_config(&mut self, config: HotkeyConfig) -> Option<HotkeyEvent> {
         self.matcher.set_config(config)
     }
 
@@ -540,6 +571,29 @@ mod tests {
         assert_eq!(
             matcher.handle_key(KeyCode::KEY_S, 1),
             Some(HotkeyEvent::OpenSettings)
+        );
+    }
+
+    #[test]
+    fn matcher_emits_chat_command_and_regex_hotkeys() {
+        let mut settings = AppSettings::default();
+        settings.regex_hotkeys.push(crate::settings::RegexHotkey {
+            id: "maps".into(),
+            label: "Maps".into(),
+            pattern: "!reflect".into(),
+            hotkey: Some("alt+r".into()),
+            paste: false,
+        });
+        let mut matcher = HotkeyMatcher::new(HotkeyConfig::from_settings(&settings));
+        assert_eq!(
+            matcher.handle_key(KeyCode::KEY_F5, 1),
+            Some(HotkeyEvent::ChatCommand("hideout".into()))
+        );
+        assert_eq!(matcher.handle_key(KeyCode::KEY_F5, 0), None);
+        matcher.handle_key(KeyCode::KEY_LEFTALT, 1);
+        assert_eq!(
+            matcher.handle_key(KeyCode::KEY_R, 1),
+            Some(HotkeyEvent::RegexHotkey("maps".into()))
         );
     }
 }

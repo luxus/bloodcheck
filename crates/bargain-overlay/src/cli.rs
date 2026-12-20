@@ -539,7 +539,7 @@ fn sleep_before_trigger(delay_ms: u64) {
 }
 
 /// Sends a trigger command to the running daemon and prints the response.
-pub fn run_trigger(cmd: TriggerCommand, delay_ms: Option<u64>) -> ExitCode {
+pub fn run_trigger(cmd: &TriggerCommand, delay_ms: Option<u64>) -> ExitCode {
     if let Some(ms) = delay_ms
         && ms > 0
     {

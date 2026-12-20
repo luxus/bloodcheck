@@ -25,11 +25,13 @@ pub enum ModifierKey {
     RightMeta,
 }
 
-/// Keys emitted in a synthetic copy sequence.
+/// Keys emitted in a synthetic copy/paste/chat sequence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InputKey {
     Modifier(ModifierKey),
     C,
+    V,
+    Enter,
 }
 
 /// Single key press or release step in a synthetic sequence.
@@ -168,6 +170,96 @@ pub fn build_advanced_copy_sequence(
     actions
 }
 
+/// Builds a modifier-clean `Ctrl+V` sequence for pasting regex or chat text.
+#[must_use]
+pub fn build_paste_sequence(
+    held_modifiers: &[ModifierKey],
+    restore_modifiers: bool,
+) -> Vec<KeyAction> {
+    let ctrl = choose_copy_ctrl_key(held_modifiers);
+    let mut actions = Vec::with_capacity(held_modifiers.len() * 2 + 4);
+    for &modifier in held_modifiers {
+        actions.push(KeyAction {
+            key: InputKey::Modifier(modifier),
+            pressed: false,
+        });
+    }
+    actions.push(KeyAction {
+        key: InputKey::Modifier(ctrl),
+        pressed: true,
+    });
+    actions.push(KeyAction {
+        key: InputKey::V,
+        pressed: true,
+    });
+    actions.push(KeyAction {
+        key: InputKey::V,
+        pressed: false,
+    });
+    actions.push(KeyAction {
+        key: InputKey::Modifier(ctrl),
+        pressed: false,
+    });
+    if restore_modifiers {
+        for &modifier in held_modifiers {
+            actions.push(KeyAction {
+                key: InputKey::Modifier(modifier),
+                pressed: true,
+            });
+        }
+    }
+    actions
+}
+
+/// Builds a modifier-clean chat macro sequence: `Enter`, `Ctrl+V`, and optionally `Enter`.
+#[must_use]
+pub fn build_chat_sequence(held_modifiers: &[ModifierKey], submit: bool) -> Vec<KeyAction> {
+    let ctrl = choose_copy_ctrl_key(held_modifiers);
+    let extra = if submit { 2 } else { 0 };
+    let mut actions = Vec::with_capacity(held_modifiers.len() + 6 + extra);
+    for &modifier in held_modifiers {
+        actions.push(KeyAction {
+            key: InputKey::Modifier(modifier),
+            pressed: false,
+        });
+    }
+    actions.push(KeyAction {
+        key: InputKey::Enter,
+        pressed: true,
+    });
+    actions.push(KeyAction {
+        key: InputKey::Enter,
+        pressed: false,
+    });
+    actions.push(KeyAction {
+        key: InputKey::Modifier(ctrl),
+        pressed: true,
+    });
+    actions.push(KeyAction {
+        key: InputKey::V,
+        pressed: true,
+    });
+    actions.push(KeyAction {
+        key: InputKey::V,
+        pressed: false,
+    });
+    actions.push(KeyAction {
+        key: InputKey::Modifier(ctrl),
+        pressed: false,
+    });
+    if submit {
+        actions.push(KeyAction {
+            key: InputKey::Enter,
+            pressed: true,
+        });
+        actions.push(KeyAction {
+            key: InputKey::Enter,
+            pressed: false,
+        });
+    }
+    actions
+}
+
 /// Checks whether the current process can open `/dev/uinput` for writing.
 ///
 /// # Errors
@@ -212,6 +304,8 @@ impl UinputInjector {
             KeyCode::KEY_LEFTMETA,
             KeyCode::KEY_RIGHTMETA,
             KeyCode::KEY_C,
+            KeyCode::KEY_V,
+            KeyCode::KEY_ENTER,
         ] {
             keys.insert(key);
         }
@@ -257,6 +351,35 @@ impl UinputInjector {
         self.emit_copy_actions(&actions, held_modifiers.len(), ctrl_key, timing)
     }
 
+    /// Emits a modifier-clean `Ctrl+V` into the currently focused window.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::UinputIo`] if writing events to `/dev/uinput` fails.
+    pub fn send_paste(
+        &mut self,
+        held_modifiers: &[ModifierKey],
+        timing: CopyTiming,
+    ) -> Result<(), PlatformError> {
+        let ctrl_key = choose_copy_ctrl_key(held_modifiers);
+        let actions = build_paste_sequence(held_modifiers, false);
+        self.emit_copy_actions(&actions, held_modifiers.len(), ctrl_key, timing)
+    }
+
+    /// Emits `Enter`, `Ctrl+V`, and optionally `Enter` to paste and submit a PoE 2 chat command.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::UinputIo`] if writing events to `/dev/uinput` fails.
+    pub fn send_chat_command(
+        &mut self,
+        held_modifiers: &[ModifierKey],
+        submit: bool,
+        timing: CopyTiming,
+    ) -> Result<(), PlatformError> {
+        let ctrl_key = choose_copy_ctrl_key(held_modifiers);
+        let actions = build_chat_sequence(held_modifiers, submit);
+        self.emit_copy_actions(&actions, held_modifiers.len(), ctrl_key, timing)
+    }
+
     fn emit_copy_actions(
         &mut self,
         actions: &[KeyAction],
@@ -265,7 +388,11 @@ impl UinputInjector {
         timing: CopyTiming,
     ) -> Result<(), PlatformError> {
         for (idx, action) in actions.iter().enumerate() {
-            if action.key == InputKey::C && action.pressed && timing.modifier_settle_ms > 0 {
+            let is_primary = matches!(action.key, InputKey::C | InputKey::V | InputKey::Enter);
+            if matches!(action.key, InputKey::C | InputKey::V)
+                && action.pressed
+                && timing.modifier_settle_ms > 0
+            {
                 thread::sleep(Duration::from_millis(timing.modifier_settle_ms));
             }
             let code = input_key_to_code(action.key);
@@ -277,9 +404,9 @@ impl UinputInjector {
 
             if idx + 1 == release_count && timing.pre_release_ms > 0 {
                 thread::sleep(Duration::from_millis(timing.pre_release_ms));
-            } else if action.key == InputKey::C && action.pressed && timing.key_hold_ms > 0 {
+            } else if is_primary && action.pressed && timing.key_hold_ms > 0 {
                 thread::sleep(Duration::from_millis(timing.key_hold_ms));
-            } else if action.key == InputKey::C && !action.pressed && timing.post_key_ms > 0 {
+            } else if is_primary && !action.pressed && timing.post_key_ms > 0 {
                 thread::sleep(Duration::from_millis(timing.post_key_ms));
             } else if action.key == InputKey::Modifier(ctrl_key)
                 && !action.pressed
@@ -305,6 +432,8 @@ fn input_key_to_code(key: InputKey) -> KeyCode {
         InputKey::Modifier(ModifierKey::LeftMeta) => KeyCode::KEY_LEFTMETA,
         InputKey::Modifier(ModifierKey::RightMeta) => KeyCode::KEY_RIGHTMETA,
         InputKey::C => KeyCode::KEY_C,
+        InputKey::V => KeyCode::KEY_V,
+        InputKey::Enter => KeyCode::KEY_ENTER,
     }
 }
 
@@ -430,6 +559,41 @@ mod tests {
                     pressed: false,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn paste_and_chat_sequences_emit_expected_keys() {
+        let paste = build_paste_sequence(&[ModifierKey::LeftAlt], false);
+        assert_eq!(paste.len(), 5);
+        assert!(paste.contains(&KeyAction {
+            key: InputKey::V,
+            pressed: true,
+        }));
+
+        let chat_submit = build_chat_sequence(&[ModifierKey::LeftCtrl], true);
+        assert_eq!(
+            chat_submit
+                .iter()
+                .filter(|a| a.key == InputKey::Enter && a.pressed)
+                .count(),
+            2
+        );
+        assert_eq!(
+            chat_submit
+                .iter()
+                .filter(|a| a.key == InputKey::V && a.pressed)
+                .count(),
+            1
+        );
+
+        let chat_no_submit = build_chat_sequence(&[], false);
+        assert_eq!(
+            chat_no_submit
+                .iter()
+                .filter(|a| a.key == InputKey::Enter && a.pressed)
+                .count(),
+            1
         );
     }
 }

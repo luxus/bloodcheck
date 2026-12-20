@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::Sender;
 
-use anomaly_rune_ui::{PickerOption, PickerState, ShortcutRecorderState};
+use anomaly_rune_ui::{PickerOption, PickerState, ShortcutRecorderState, SidebarState};
 use bargain_parser::{ParsedItem, PreselectMode, build_preselect_plan, parse_item_default};
 use bargain_platform::{
     AppSettings, normalize_auto_search_mode, normalize_hotkey_backend, normalize_listing_status,
@@ -26,6 +26,7 @@ pub use crate::filter_state::{
     preselect_mode_from_index, preselect_mode_index, primary_currency_from_index,
     primary_currency_index, stat_fill_mode_from_index, stat_fill_mode_index,
 };
+use crate::macros::{ChatCommandRow, RegexHotkeyRow, SettingsTab, default_chat_command_rows};
 use crate::query_builder::{ModFilterSpec, build_search_request_with_filters};
 use crate::worker::WorkerCommand;
 
@@ -241,6 +242,12 @@ pub struct AppState {
     pub listing_status: String,
     pub current_zone: Option<String>,
     pub recent_whispers: Vec<WhisperNotice>,
+    pub active_tab: SettingsTab,
+    pub sidebar: SidebarState,
+    pub chat_commands: Vec<ChatCommandRow>,
+    pub regex_hotkeys: Vec<RegexHotkeyRow>,
+    pub text_fallback: TextEdit,
+    pub recorder_fallback: ShortcutRecorderState,
 }
 
 impl AppState {
@@ -281,6 +288,12 @@ impl AppState {
             listing_status: "securable".to_owned(),
             current_zone: None,
             recent_whispers: Vec::new(),
+            active_tab: SettingsTab::General,
+            sidebar: SidebarState::new(210.0),
+            chat_commands: default_chat_command_rows(),
+            regex_hotkeys: Vec::new(),
+            text_fallback: TextEdit::new(""),
+            recorder_fallback: ShortcutRecorderState::new(None),
         }
     }
 
@@ -333,6 +346,20 @@ impl AppState {
             listing_status: settings.listing_status.clone(),
             current_zone: None,
             recent_whispers: Vec::new(),
+            active_tab: SettingsTab::General,
+            sidebar: SidebarState::new(210.0),
+            chat_commands: settings
+                .chat_commands
+                .iter()
+                .map(ChatCommandRow::from_config)
+                .collect(),
+            regex_hotkeys: settings
+                .regex_hotkeys
+                .iter()
+                .map(RegexHotkeyRow::from_config)
+                .collect(),
+            text_fallback: TextEdit::new(""),
+            recorder_fallback: ShortcutRecorderState::new(None),
         }
     }
 
@@ -363,6 +390,8 @@ impl AppState {
             stat_fill_percent,
             primary_currency: self.primary_currency.clone(),
             preselect_mode: self.preselect_mode.clone(),
+            chat_commands: self.chat_command_configs(),
+            regex_hotkeys: self.regex_hotkey_configs(),
         }
         .sanitized();
 
@@ -854,6 +883,13 @@ impl OverlayState {
                 holes: vec![[0.0, 0.0, width, height]],
                 bands: [0.0; 4],
             }));
+        }
+    }
+
+    /// Disables the fullscreen outside-press catcher (used for auto-dismissing mini-toasts).
+    pub fn disable_outside(&self) {
+        if let Some(handle) = &self.overlay {
+            handle.set_outside(None);
         }
     }
 

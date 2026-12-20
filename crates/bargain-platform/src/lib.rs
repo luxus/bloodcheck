@@ -22,7 +22,7 @@ pub use clipboard::{
 pub use compositor::{CompositorKind, detect_compositor, detect_compositor_from_vars};
 pub use error::PlatformError;
 pub use hotkeys::{
-    EvdevHotkeyListener, HotkeyBinding, HotkeyConfig, HotkeyEvent, HotkeyMatcher,
+    EvdevHotkeyListener, HotkeyBinding, HotkeyConfig, HotkeyEvent, HotkeyMatcher, MacroAction,
     check_evdev_keyboards_readable, parse_hotkey_spec,
 };
 pub use hyprland::{
@@ -36,12 +36,12 @@ pub use process::{
     find_running_gamescope_poe2_in, parse_proc_environ_var, parse_proc_stat,
 };
 pub use settings::{
-    AppSettings, SettingsStore, normalize_auto_search_mode, normalize_hotkey_backend,
-    normalize_listing_status, normalize_preselect_mode, normalize_primary_currency,
-    normalize_stat_fill_mode,
+    AppSettings, ChatCommand, RegexHotkey, SettingsStore, default_chat_commands, is_valid_macro_id,
+    normalize_auto_search_mode, normalize_hotkey_backend, normalize_listing_status,
+    normalize_preselect_mode, normalize_primary_currency, normalize_stat_fill_mode,
 };
 pub use steam::{discover_poe2_client_txt, parse_library_folders_vdf, poe2_client_txt_candidates};
 pub use uinput::{
     CopyTiming, InputKey, KeyAction, ModifierKey, UinputInjector, build_advanced_copy_sequence,
-    build_copy_sequence, check_uinput_writable,
+    build_chat_sequence, build_copy_sequence, build_paste_sequence, check_uinput_writable,
 };

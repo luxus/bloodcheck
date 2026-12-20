@@ -76,7 +76,7 @@ fn handle_native_message(msg: &Value) -> Value {
         Some("ping") => json!({
             "ok": true,
             "version": env!("CARGO_PKG_VERSION"),
-            "daemon_running": send_trigger(TriggerCommand::Ping).is_ok(),
+            "daemon_running": send_trigger(&TriggerCommand::Ping).is_ok(),
         }),
         Some("sync") => handle_sync_message(msg),
         _ => json!({ "ok": false, "error": "unsupported message type" }),
@@ -116,7 +116,7 @@ fn handle_sync_message(msg: &Value) -> Value {
         return json!({ "ok": false, "error": format!("failed to save credentials: {err}") });
     }
 
-    let daemon_notified = send_trigger(TriggerCommand::ReloadCredentials).is_ok();
+    let daemon_notified = send_trigger(&TriggerCommand::ReloadCredentials).is_ok();
     json!({
         "ok": true,
         "daemon_notified": daemon_notified,

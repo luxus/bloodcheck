@@ -10,9 +10,82 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PlatformError;
 
-const MAX_SETTINGS_BYTES: u64 = 16 * 1024;
+const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
+const MAX_MACRO_ENTRIES: usize = 32;
+const MAX_MACRO_ID_LEN: usize = 48;
 const O_NOFOLLOW_FLAG: i32 = 0o400_000;
 const O_NONBLOCK_FLAG: i32 = 0o4_000;
+
+/// User-configured in-game chat command bound to an optional global shortcut.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatCommand {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub hotkey: Option<String>,
+    #[serde(default = "default_true")]
+    pub submit: bool,
+}
+
+/// User-configured regex string with one-click copy, optional shortcut, and optional auto-paste.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegexHotkey {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub pattern: String,
+    #[serde(default)]
+    pub hotkey: Option<String>,
+    #[serde(default)]
+    pub paste: bool,
+}
+
+/// Default PoE 2 chat commands modeled after Sidekick's built-in presets.
+#[must_use]
+pub fn default_chat_commands() -> Vec<ChatCommand> {
+    vec![
+        ChatCommand {
+            id: "hideout".to_owned(),
+            command: "/hideout".to_owned(),
+            hotkey: Some("f5".to_owned()),
+            submit: true,
+        },
+        ChatCommand {
+            id: "leave".to_owned(),
+            command: "/leave".to_owned(),
+            hotkey: Some("f4".to_owned()),
+            submit: true,
+        },
+        ChatCommand {
+            id: "exit".to_owned(),
+            command: "/exit".to_owned(),
+            hotkey: None,
+            submit: true,
+        },
+        ChatCommand {
+            id: "invite_last".to_owned(),
+            command: "/invite @last".to_owned(),
+            hotkey: None,
+            submit: true,
+        },
+        ChatCommand {
+            id: "kick_last".to_owned(),
+            command: "/kick @last".to_owned(),
+            hotkey: None,
+            submit: true,
+        },
+        ChatCommand {
+            id: "last_whisper".to_owned(),
+            command: "@last".to_owned(),
+            hotkey: None,
+            submit: false,
+        },
+    ]
+}
 
 /// User preferences persisted in `$XDG_CONFIG_HOME/bargain_poe2/settings.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -49,6 +122,10 @@ pub struct AppSettings {
     pub primary_currency: String,
     #[serde(default = "default_preselect_mode")]
     pub preselect_mode: String,
+    #[serde(default = "default_chat_commands")]
+    pub chat_commands: Vec<ChatCommand>,
+    #[serde(default)]
+    pub regex_hotkeys: Vec<RegexHotkey>,
 }
 
 impl Default for AppSettings {
@@ -70,6 +147,8 @@ impl Default for AppSettings {
             stat_fill_percent: default_stat_fill_percent(),
             primary_currency: default_primary_currency(),
             preselect_mode: default_preselect_mode(),
+            chat_commands: default_chat_commands(),
+            regex_hotkeys: Vec::new(),
         }
     }
 }
@@ -114,6 +193,8 @@ impl AppSettings {
         self.primary_currency = normalize_primary_currency(&self.primary_currency).to_owned();
         self.preselect_mode = normalize_preselect_mode(&self.preselect_mode).to_owned();
         self.min_roll_tolerance = self.effective_min_tolerance();
+        self.chat_commands = sanitize_chat_commands(self.chat_commands);
+        self.regex_hotkeys = sanitize_regex_hotkeys(self.regex_hotkeys);
         self
     }
 
@@ -158,6 +239,81 @@ fn sanitize_optional_hotkey(raw: Option<String>) -> Option<String> {
             Some(trimmed)
         }
     })
+}
+
+/// Validates a macro entry identifier (`[a-zA-Z0-9_-]`, 1..=48 bytes) for safe IPC/bind dispatch.
+#[must_use]
+pub fn is_valid_macro_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_MACRO_ID_LEN
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn make_unique_macro_id(raw: &str, prefix: &str, seq: usize, used: &mut Vec<String>) -> String {
+    let cleaned: String = raw
+        .trim()
+        .bytes()
+        .filter(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+        .take(MAX_MACRO_ID_LEN)
+        .map(char::from)
+        .collect();
+    let base = if cleaned.is_empty() {
+        format!("{prefix}_{seq}")
+    } else {
+        cleaned
+    };
+    let mut candidate = base.clone();
+    let mut suffix = 2usize;
+    while used.iter().any(|existing| existing == &candidate) {
+        let tail = format!("_{suffix}");
+        let keep = MAX_MACRO_ID_LEN.saturating_sub(tail.len());
+        let head: String = base.chars().take(keep).collect();
+        candidate = format!("{head}{tail}");
+        suffix += 1;
+    }
+    used.push(candidate.clone());
+    candidate
+}
+
+fn sanitize_chat_commands(entries: Vec<ChatCommand>) -> Vec<ChatCommand> {
+    let mut used = Vec::with_capacity(entries.len().min(MAX_MACRO_ENTRIES));
+    let mut out = Vec::with_capacity(entries.len().min(MAX_MACRO_ENTRIES));
+    for (idx, entry) in entries.into_iter().take(MAX_MACRO_ENTRIES).enumerate() {
+        let id = make_unique_macro_id(&entry.id, "cmd", idx + 1, &mut used);
+        let command = entry.command.replace(['\r', '\n', '\0'], "");
+        let command = command.trim().to_owned();
+        let hotkey = sanitize_optional_hotkey(entry.hotkey);
+        out.push(ChatCommand {
+            id,
+            command,
+            hotkey,
+            submit: entry.submit,
+        });
+    }
+    out
+}
+
+fn sanitize_regex_hotkeys(entries: Vec<RegexHotkey>) -> Vec<RegexHotkey> {
+    let mut used = Vec::with_capacity(entries.len().min(MAX_MACRO_ENTRIES));
+    let mut out = Vec::with_capacity(entries.len().min(MAX_MACRO_ENTRIES));
+    for (idx, entry) in entries.into_iter().take(MAX_MACRO_ENTRIES).enumerate() {
+        let id = make_unique_macro_id(&entry.id, "rx", idx + 1, &mut used);
+        let label = entry.label.replace(['\r', '\n', '\0'], "");
+        let label = label.trim().to_owned();
+        let pattern = entry.pattern.replace(['\r', '\n', '\0'], "");
+        let pattern = pattern.trim().to_owned();
+        let hotkey = sanitize_optional_hotkey(entry.hotkey);
+        out.push(RegexHotkey {
+            id,
+            label,
+            pattern,
+            hotkey,
+            paste: entry.paste,
+        });
+    }
+    out
 }
 
 fn default_league() -> String {
@@ -457,6 +613,14 @@ mod tests {
             stat_fill_percent: 15,
             primary_currency: "chaos".into(),
             preselect_mode: "all".into(),
+            chat_commands: default_chat_commands(),
+            regex_hotkeys: vec![RegexHotkey {
+                id: "maps_good".into(),
+                label: "Good maps".into(),
+                pattern: r"!elem|!no regen".into(),
+                hotkey: Some("ctrl+f1".into()),
+                paste: true,
+            }],
         };
 
         SettingsStore::save_to(&path, &input).unwrap();
@@ -538,6 +702,27 @@ mod tests {
             stat_fill_percent: 99,
             primary_currency: "invalid".into(),
             preselect_mode: "invalid".into(),
+            chat_commands: vec![
+                ChatCommand {
+                    id: "bad id!".into(),
+                    command: "  /hideout\n".into(),
+                    hotkey: Some("  F5 ".into()),
+                    submit: true,
+                },
+                ChatCommand {
+                    id: "bad id!".into(),
+                    command: "/leave".into(),
+                    hotkey: Some("   ".into()),
+                    submit: false,
+                },
+            ],
+            regex_hotkeys: vec![RegexHotkey {
+                id: String::new(),
+                label: "  Maps\r\n".into(),
+                pattern: "  !reflect\n".into(),
+                hotkey: Some("CTRL+9".into()),
+                paste: true,
+            }],
         }
         .sanitized();
 
@@ -556,6 +741,18 @@ mod tests {
         assert_eq!(out.stat_fill_percent, 50);
         assert_eq!(out.primary_currency, "exalted");
         assert_eq!(out.preselect_mode, "smart");
+        assert_eq!(out.chat_commands.len(), 2);
+        assert_eq!(out.chat_commands[0].id, "badid");
+        assert_eq!(out.chat_commands[0].command, "/hideout");
+        assert_eq!(out.chat_commands[0].hotkey.as_deref(), Some("f5"));
+        assert_eq!(out.chat_commands[1].id, "badid_2");
+        assert_eq!(out.chat_commands[1].hotkey, None);
+        assert_eq!(out.regex_hotkeys.len(), 1);
+        assert_eq!(out.regex_hotkeys[0].id, "rx_1");
+        assert_eq!(out.regex_hotkeys[0].label, "Maps");
+        assert_eq!(out.regex_hotkeys[0].pattern, "!reflect");
+        assert_eq!(out.regex_hotkeys[0].hotkey.as_deref(), Some("ctrl+9"));
+        assert!(out.regex_hotkeys[0].paste);
 
         let clamped_low = AppSettings {
             auto_search_delay_ms: 1,
