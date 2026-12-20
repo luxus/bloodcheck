@@ -23,8 +23,8 @@ function renderStatus(status) {
   );
   setPill(
     "cf",
-    status.has_cf_clearance ? "present" : "missing",
-    status.has_cf_clearance ? "ok" : "warn",
+    status.has_cf_clearance ? "present" : "optional",
+    status.has_cf_clearance ? "ok" : "muted",
   );
   if (!status.host_ok) {
     setPill("daemon", "host error", "err");

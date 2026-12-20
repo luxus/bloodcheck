@@ -10,8 +10,8 @@
     "storage"
   ],
   "host_permissions": [
-    "https://www.pathofexile.com/*",
-    "https://pathofexile2.com/*"
+    "https://*.pathofexile.com/*",
+    "https://*.pathofexile2.com/*"
   ],
   "background": {
     "service_worker": "background.js"

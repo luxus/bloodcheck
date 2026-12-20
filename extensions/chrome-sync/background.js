@@ -15,6 +15,37 @@ function isWatchedDomain(domain) {
 }
 
 async function getCookieValue(name) {
+  let matches = [];
+  try {
+    matches = await chrome.cookies.getAll({ name, partitionKey: {} });
+  } catch {
+    try {
+      matches = await chrome.cookies.getAll({ name });
+    } catch {
+      matches = [];
+    }
+  }
+  const candidates = matches
+    .filter(
+      (c) =>
+        isWatchedDomain(c.domain) &&
+        typeof c.value === "string" &&
+        c.value.trim().length > 0,
+    )
+    .sort((a, b) => {
+      const aPrimary = (a.domain || "").toLowerCase().includes("pathofexile.com")
+        ? 1
+        : 0;
+      const bPrimary = (b.domain || "").toLowerCase().includes("pathofexile.com")
+        ? 1
+        : 0;
+      if (aPrimary !== bPrimary) return bPrimary - aPrimary;
+      return (b.expirationDate || 0) - (a.expirationDate || 0);
+    });
+  if (candidates.length > 0) {
+    return candidates[0].value.trim();
+  }
+
   for (const url of SYNC_URLS) {
     try {
       const cookie = await chrome.cookies.get({ url, name });
