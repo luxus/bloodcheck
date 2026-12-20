@@ -307,6 +307,8 @@ pub struct PriceCheckResult {
     pub browser_url: String,
     pub listings: Vec<TradeListing>,
     pub distribution: Option<PriceDistribution>,
+    #[serde(default)]
+    pub session_authenticated: bool,
 }
 
 /// Builds the browser fallback URL for a `trade2` search.

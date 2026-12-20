@@ -1,5 +1,6 @@
 //! Strict HTTPS `trade2` client with trust boundaries, rate limiting, and Cloudflare detection.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use reqwest::header::{COOKIE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER, USER_AGENT};
@@ -87,6 +88,7 @@ pub struct TradeClient {
     credentials: TradeCredentials,
     limiter: Mutex<RateLimiter>,
     auto_retry_429: bool,
+    last_response_authenticated: AtomicBool,
 }
 
 impl TradeClient {
@@ -151,6 +153,7 @@ impl TradeClient {
             credentials,
             limiter: Mutex::new(RateLimiter::new()),
             auto_retry_429: false,
+            last_response_authenticated: AtomicBool::new(false),
         })
     }
 
@@ -328,6 +331,8 @@ impl TradeClient {
         let listings = group_listings(&raw_entries);
         let distribution = summarize_listings_preferred(&listings, preferred_currency);
         let browser_url = trade2_browser_url(league, Some(&search_resp.id));
+        let session_authenticated = self.last_response_authenticated.load(Ordering::Relaxed)
+            || listings.iter().any(|l| l.hideout_token.is_some());
 
         Ok(PriceCheckResult {
             query_id: search_resp.id,
@@ -335,6 +340,7 @@ impl TradeClient {
             browser_url,
             listings,
             distribution,
+            session_authenticated,
         })
     }
 
@@ -486,6 +492,15 @@ impl TradeClient {
 
             let status = resp.status();
             let header_pairs = collect_header_pairs(resp.headers());
+            if header_pairs
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("x-rate-limit-rules"))
+            {
+                self.last_response_authenticated.store(
+                    has_account_rate_limit_rule(&header_pairs),
+                    Ordering::Relaxed,
+                );
+            }
             let cf_mitigated = resp
                 .headers()
                 .get("cf-mitigated")
@@ -622,4 +637,35 @@ fn encode_segment(raw: &str) -> String {
         }
     }
     out
+}
+
+fn has_account_rate_limit_rule(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("x-rate-limit-rules")
+            && value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("account"))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_account_rate_limit_rule;
+
+    #[test]
+    fn detects_account_rate_limit_rule() {
+        assert!(has_account_rate_limit_rule(&[(
+            "x-rate-limit-rules".into(),
+            "Account".into(),
+        )]));
+        assert!(has_account_rate_limit_rule(&[(
+            "X-Rate-Limit-Rules".into(),
+            "Ip, Account".into(),
+        )]));
+        assert!(!has_account_rate_limit_rule(&[(
+            "x-rate-limit-rules".into(),
+            "Ip".into(),
+        )]));
+        assert!(!has_account_rate_limit_rule(&[]));
+    }
 }

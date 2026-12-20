@@ -233,7 +233,7 @@ fn credentials_section(state: &AppState, p: Paint) -> El {
         .description(msg.clone())
         .build(p)
     } else {
-        text("Browser: F12 → Network → Copy as cURL on pathofexile.com, then Paste cURL. Saved mode 0600.")
+        text("Sign in on pathofexile.com/trade2 → F12 → Network → Copy as cURL → Paste cURL. Saved mode 0600.")
             .font(p.description())
             .color(p.muted())
     };
@@ -242,7 +242,7 @@ fn credentials_section(state: &AppState, p: Paint) -> El {
         .accessory(paste_curl_btn)
         .row(
             SettingsRow::new("poesessid", "POESESSID")
-                .description("Browser session cookie for authenticated searches.")
+                .description("Signed-in session cookie (required for Hideout travel; guest cookies are rejected).")
                 .control(secret_control(
                     "settings-poesessid",
                     "POESESSID cookie",

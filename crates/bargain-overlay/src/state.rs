@@ -748,7 +748,7 @@ impl AppState {
 /// State owned by the transparent Wayland layer-shell overlay surface.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "three independent overlay flags: keyboard grab active, hold-to-peek active, user-pinned"
+    reason = "independent overlay flags: keyboard grab, hold-to-peek, user-pinned, saved POESESSID"
 )]
 pub struct OverlayState {
     pub phase: PriceCheckPhase,
@@ -756,6 +756,7 @@ pub struct OverlayState {
     pub keys_active: bool,
     pub hold_active: bool,
     pub hold_pinned: bool,
+    pub has_poesessid: bool,
     pub popup_height: f32,
     pub worker_tx: Sender<WorkerCommand>,
     pub app: Option<AppHandle<AppState>>,
@@ -773,6 +774,7 @@ impl OverlayState {
             keys_active: false,
             hold_active: false,
             hold_pinned: false,
+            has_poesessid: false,
             popup_height: crate::worker::OVERLAY_HEIGHT,
             worker_tx,
             app,
@@ -1141,6 +1143,10 @@ fn demo_iso_ago(secs_ago: u64) -> String {
 
 /// Builds an offline demo [`ActiveCheck`] using a realistic PoE 2 rare item and listings.
 #[must_use]
+#[allow(
+    clippy::too_many_lines,
+    reason = "offline demo fixture with sample listings"
+)]
 pub fn sample_demo_active(league: &str, listing_status: &str) -> ActiveCheck {
     let item = parse_item_default(DEMO_ITEM_TEXT).unwrap_or_else(|_| ParsedItem {
         item_class: "Body Armours".into(),
@@ -1170,6 +1176,7 @@ pub fn sample_demo_active(league: &str, listing_status: &str) -> ActiveCheck {
         query_id: "demo-preview".into(),
         total: 42,
         browser_url,
+        session_authenticated: true,
         distribution: Some(PriceDistribution {
             currency: "exalted".into(),
             count: 6,
@@ -1377,6 +1384,7 @@ pub fn sample_demo_unique(league: &str, listing_status: &str) -> ActiveCheck {
         query_id: "demo-unique".into(),
         total: 142,
         browser_url,
+        session_authenticated: true,
         distribution: Some(PriceDistribution {
             currency: "exalted".into(),
             count: 3,

@@ -193,7 +193,13 @@ fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
     if !active.mods.is_empty() {
         card = card.child(modifiers_card(state, active, p));
     }
-    card = card.child(outcome_card(active, p));
+    let show_outcome =
+        !matches!(active.outcome, SearchOutcome::ManualReady { .. }) || pure_currency;
+    if show_outcome {
+        card = card.child(outcome_card(active, state.has_poesessid, p));
+    } else {
+        card = card.child(spacer());
+    }
 
     if let Some(whisper) = &state.recent_whisper {
         card = card.child(whisper_strip(whisper, p));
@@ -683,10 +689,10 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
     r
 }
 
-fn outcome_card(active: &ActiveCheck, p: Paint) -> El {
+fn outcome_card(active: &ActiveCheck, has_poesessid: bool, p: Paint) -> El {
     let content = match &active.outcome {
         SearchOutcome::Waiting { delay_ms, .. } => waiting_panel(*delay_ms, p),
-        SearchOutcome::ManualReady { browser_url } => {
+        SearchOutcome::ManualReady { .. } => {
             if is_pure_currency(active) {
                 let ninja_url = active
                     .economy
@@ -694,7 +700,7 @@ fn outcome_card(active: &ActiveCheck, p: Paint) -> El {
                     .and_then(|e| e.details_url.as_deref());
                 currency_exchange_panel(ninja_url, p)
             } else {
-                manual_ready_panel(browser_url, p)
+                el()
             }
         }
         SearchOutcome::Searching { .. } => row()
@@ -709,7 +715,9 @@ fn outcome_card(active: &ActiveCheck, p: Paint) -> El {
                     .font(p.strong())
                     .color(p.text()),
             ),
-        SearchOutcome::Results(result) => results_panel(result, active.travel_status.as_ref(), p),
+        SearchOutcome::Results(result) => {
+            results_panel(result, active.travel_status.as_ref(), has_poesessid, p)
+        }
         SearchOutcome::CloudflareChallenge { search_url } => banner_panel(
             Callout::warning("cf-banner", "Cloudflare verification required (HTTP 403)")
                 .description(
@@ -804,44 +812,6 @@ fn waiting_panel(delay_ms: u64, p: Paint) -> El {
         )
 }
 
-fn manual_ready_panel(browser_url: &str, p: Paint) -> El {
-    let url = browser_url.to_owned();
-    col()
-        .key("outcome-manual-ready")
-        .w_full()
-        .gap(10.0)
-        .padding(8.0)
-        .child(
-            text("Adjust filters above, then click Search.")
-                .font(p.description())
-                .color(p.muted()),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    Button::new("Search")
-                        .key("manual-search")
-                        .tone(ButtonTone::Primary)
-                        .size(ButtonSize::Small)
-                        .on_press(OverlayState::trigger_research)
-                        .build(p),
-                )
-                .child(
-                    Button::new("Open in Browser")
-                        .key("manual-browser")
-                        .tone(ButtonTone::Neutral)
-                        .size(ButtonSize::Small)
-                        .on_press_tx(move |_: &mut OverlayState, tx| {
-                            safe_open_url(tx, &url);
-                        })
-                        .build(p),
-                ),
-        )
-}
-
 fn currency_exchange_panel(ninja_url: Option<&str>, p: Paint) -> El {
     let mut actions = row().w_full().gap(8.0).center_y();
     if let Some(url) = ninja_url {
@@ -877,7 +847,12 @@ fn currency_exchange_panel(ninja_url: Option<&str>, p: Paint) -> El {
         .child(actions)
 }
 
-fn results_panel(result: &PriceCheckResult, travel_status: Option<&TravelStatus>, p: Paint) -> El {
+fn results_panel(
+    result: &PriceCheckResult,
+    travel_status: Option<&TravelStatus>,
+    has_poesessid: bool,
+    p: Paint,
+) -> El {
     let mut rows = col().w_full().gap(2.0);
     let has_any_hideout = result
         .listings
@@ -928,9 +903,13 @@ fn results_panel(result: &PriceCheckResult, travel_status: Option<&TravelStatus>
                     .w_full()
                     .gap(5.0)
                     .child(
-                        text("Hideout travel needs POESESSID (Paste cURL from pathofexile.com)")
-                            .font(p.meta())
-                            .color(p.tone(Tone::Warning)),
+                        text(match (has_poesessid, result.session_authenticated) {
+                            (true, false) => "Saved POESESSID rejected by GGG (guest or expired) — sign in on pathofexile.com/trade2, Copy as cURL, then Paste cURL",
+                            (true, true) => "GGG returned no hideout token for this listing — open in Browser",
+                            (false, _) => "Hideout travel needs a signed-in POESESSID — Copy as cURL on pathofexile.com/trade2, then Paste cURL",
+                        })
+                        .font(p.meta())
+                        .color(p.tone(Tone::Warning)),
                     )
                     .child(
                         row()

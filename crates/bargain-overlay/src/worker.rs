@@ -627,6 +627,11 @@ fn dispatch_command(
                 hyprland_hotkeys,
                 app,
             );
+            let has_sess = credentials
+                .poesessid
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            overlay.update(move |s, _| s.has_poesessid = has_sess);
             if !settings.league.eq_ignore_ascii_case(&prev_league) {
                 economy.load_cached_and_maybe_refresh(&settings.league, false, worker_tx, app);
             }
@@ -765,6 +770,11 @@ fn handle_import_curl(
 
     *credentials = merged.clone();
     *trade_client = Some(next_client);
+    let has_sess = credentials
+        .poesessid
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    overlay.update(move |s, _| s.has_poesessid = has_sess);
 
     let sess_state = if credentials.poesessid.is_some() {
         "set"

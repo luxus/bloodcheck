@@ -352,10 +352,12 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
         state.app = Some(app_for_state);
     });
 
-    let overlay = app.overlay(
-        build_overlay_spec(),
-        OverlayState::new(Some(app_handle.clone()), worker_tx.clone()),
-    );
+    let mut overlay_state = OverlayState::new(Some(app_handle.clone()), worker_tx.clone());
+    overlay_state.has_poesessid = credentials
+        .poesessid
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let overlay = app.overlay(build_overlay_spec(), overlay_state);
     let overlay_for_state = overlay.clone();
     overlay.update(move |state, _| {
         state.overlay = Some(overlay_for_state);
