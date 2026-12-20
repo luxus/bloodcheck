@@ -29,6 +29,8 @@ pub struct AppSettings {
     pub min_roll_tolerance: f64,
     #[serde(default = "default_max_fetch_listings")]
     pub max_fetch_listings: usize,
+    #[serde(default = "default_listing_status")]
+    pub listing_status: String,
 }
 
 impl Default for AppSettings {
@@ -40,6 +42,7 @@ impl Default for AppSettings {
             restore_clipboard: default_true(),
             min_roll_tolerance: default_min_roll_tolerance(),
             max_fetch_listings: default_max_fetch_listings(),
+            listing_status: default_listing_status(),
         }
     }
 }
@@ -78,7 +81,19 @@ impl AppSettings {
         };
 
         self.max_fetch_listings = self.max_fetch_listings.clamp(5, 40);
+        self.listing_status = normalize_listing_status(&self.listing_status).to_owned();
         self
+    }
+}
+
+/// Validates a `trade2` status option, falling back to `"securable"` (Instant Buyout).
+#[must_use]
+pub fn normalize_listing_status(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "available" => "available",
+        "online" => "online",
+        "any" => "any",
+        _ => "securable",
     }
 }
 
@@ -100,6 +115,10 @@ const fn default_min_roll_tolerance() -> f64 {
 
 const fn default_max_fetch_listings() -> usize {
     20
+}
+
+fn default_listing_status() -> String {
+    "securable".to_owned()
 }
 
 /// XDG-config-backed settings store enforcing `0700` directory and `0600` file modes.
@@ -279,6 +298,7 @@ mod tests {
             restore_clipboard: false,
             min_roll_tolerance: 0.85,
             max_fetch_listings: 15,
+            listing_status: "available".into(),
         };
 
         SettingsStore::save_to(&path, &input).unwrap();
@@ -326,6 +346,7 @@ mod tests {
             restore_clipboard: true,
             min_roll_tolerance: f64::NAN,
             max_fetch_listings: 999,
+            listing_status: "invalid".into(),
         }
         .sanitized();
 
@@ -334,6 +355,7 @@ mod tests {
         assert_eq!(out.client_txt_path, None);
         assert!((out.min_roll_tolerance - 0.9).abs() < f64::EPSILON);
         assert_eq!(out.max_fetch_listings, 40);
+        assert_eq!(out.listing_status, "securable");
 
         let clamped_low = AppSettings {
             min_roll_tolerance: 0.1,

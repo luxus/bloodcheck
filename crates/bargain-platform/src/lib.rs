@@ -3,6 +3,8 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod auth_browser;
+pub mod cdp;
 pub mod clipboard;
 pub mod compositor;
 pub mod error;
@@ -14,6 +16,11 @@ pub mod settings;
 pub mod steam;
 pub mod uinput;
 
+pub use auth_browser::{
+    AuthBrowserConfig, AuthBrowserOutcome, default_auth_profile_dir, discover_chromium_browser,
+    extract_poe_cookies, is_trade_page_ready, run_auth_browser_session,
+};
+pub use cdp::{CdpClient, parse_devtools_active_port};
 pub use clipboard::{
     ClipboardBackend, ClipboardTarget, CopyOutcome, WaylandClipboard, X11Clipboard,
     copy_item_with_sentinel, looks_like_poe2_item, make_sentinel,
@@ -30,7 +37,7 @@ pub use process::{
     GamescopeInfo, ProcStat, detect_gamescope, detect_gamescope_in, find_running_gamescope_poe2,
     find_running_gamescope_poe2_in, parse_proc_environ_var, parse_proc_stat,
 };
-pub use settings::{AppSettings, SettingsStore};
+pub use settings::{AppSettings, SettingsStore, normalize_listing_status};
 pub use steam::{discover_poe2_client_txt, parse_library_folders_vdf, poe2_client_txt_candidates};
 pub use uinput::{
     CopyTiming, InputKey, KeyAction, ModifierKey, UinputInjector, build_copy_sequence,

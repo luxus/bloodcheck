@@ -6,9 +6,10 @@ use anomaly_rune_ui::PickerState;
 use bargain_parser::{
     ModifierOrigin, ParsedItem, ParsedModifier, parse_item_default, suggest_min_value,
 };
-use bargain_platform::AppSettings;
+use bargain_platform::{AppSettings, normalize_listing_status};
 use bargain_trade::{
-    PriceCheckResult, PriceDistribution, TradeCredentials, TradeListing, trade2_browser_url,
+    PriceCheckResult, PriceDistribution, TradeCredentials, TradeListing,
+    trade2_browser_url_with_query,
 };
 use rune::{AppHandle, OverlayHandle, SecretInput, SecretVisibility, TextEdit};
 
@@ -78,13 +79,55 @@ impl ModFilterRow {
     }
 }
 
+/// Ordered `trade2` status modes cycled by the overlay pill and Settings segmented control.
+pub const LISTING_STATUSES: &[(&str, &str)] = &[
+    ("securable", "Instant"),
+    ("available", "All Online"),
+    ("online", "Online"),
+    ("any", "Any"),
+];
+
+/// Returns the short UI label for a `trade2` listing status code.
+#[must_use]
+pub fn listing_status_label(status: &str) -> &'static str {
+    match status {
+        "available" => "All Online",
+        "online" => "Online",
+        "any" => "Any",
+        _ => "Instant",
+    }
+}
+
+/// Returns the segmented control index for a `trade2` listing status code.
+#[must_use]
+pub fn listing_status_index(status: &str) -> usize {
+    match status {
+        "available" => 1,
+        "online" => 2,
+        "any" => 3,
+        _ => 0,
+    }
+}
+
+/// Returns the `trade2` status code for a segmented control index.
+#[must_use]
+pub fn listing_status_from_index(index: usize) -> &'static str {
+    match index {
+        1 => "available",
+        2 => "online",
+        3 => "any",
+        _ => "securable",
+    }
+}
+
 /// Toggleable item-level filters shown above the modifier list.
 #[allow(
     clippy::struct_excessive_bools,
     reason = "four independent orthogonal toggle pills in the price-check header"
 )]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ItemFilterToggles {
+    pub listing_status: String,
     pub match_base_type: bool,
     pub match_ilvl: bool,
     pub match_defences_or_dps: bool,
@@ -95,13 +138,14 @@ pub struct ItemFilterToggles {
 impl ItemFilterToggles {
     /// Picks conservative default toggles for a freshly copied PoE 2 item.
     #[must_use]
-    pub fn for_item(item: &ParsedItem, tolerance: f64) -> Self {
+    pub fn for_item(item: &ParsedItem, tolerance: f64, listing_status: &str) -> Self {
         let tol = if tolerance.is_finite() {
             tolerance.clamp(0.5, 1.0)
         } else {
             0.9
         };
         Self {
+            listing_status: normalize_listing_status(listing_status).to_owned(),
             match_base_type: matches!(
                 item.rarity,
                 Some(
@@ -123,8 +167,9 @@ impl ItemFilterToggles {
     }
 
     #[must_use]
-    pub const fn to_spec(self) -> ItemFilterSpec {
+    pub fn to_spec(&self) -> ItemFilterSpec {
         ItemFilterSpec {
+            listing_status: self.listing_status.clone(),
             match_base_type: self.match_base_type,
             match_ilvl: self.match_ilvl,
             match_defences_or_dps: self.match_defences_or_dps,
@@ -193,15 +238,15 @@ impl ActiveCheck {
         target_label: String,
         copy_ms: u128,
         tolerance: f64,
+        listing_status: &str,
     ) -> Self {
-        let item_filters = ItemFilterToggles::for_item(&item, tolerance);
+        let item_filters = ItemFilterToggles::for_item(&item, tolerance, listing_status);
         let mods = item
             .modifiers
             .iter()
             .map(|m| ModFilterRow::from_parsed(m, item_filters.min_roll_tolerance))
             .collect();
-        let browser_url = trade2_browser_url(&league, None);
-        Self {
+        let mut active = Self {
             item,
             league,
             target_label,
@@ -209,8 +254,14 @@ impl ActiveCheck {
             search_ms: None,
             item_filters,
             mods,
-            outcome: SearchOutcome::Searching { browser_url },
-        }
+            outcome: SearchOutcome::Searching {
+                browser_url: String::new(),
+            },
+        };
+        let req = active.build_request();
+        let browser_url = trade2_browser_url_with_query(&active.league, None, Some(&req));
+        active.outcome = SearchOutcome::Searching { browser_url };
+        active
     }
 
     /// Builds a `trade2` search request from the current UI toggle and min/max edits.
@@ -262,7 +313,9 @@ pub struct AppState {
     pub min_roll_tolerance: TextEdit,
     pub status_message: Option<(String, bool)>,
     pub saving: bool,
+    pub auth_in_progress: bool,
     pub max_fetch_listings: usize,
+    pub listing_status: String,
     pub current_zone: Option<String>,
     pub recent_whispers: Vec<WhisperNotice>,
 }
@@ -289,7 +342,9 @@ impl AppState {
             min_roll_tolerance: TextEdit::new("90"),
             status_message: None,
             saving: false,
+            auth_in_progress: false,
             max_fetch_listings: 20,
+            listing_status: "securable".to_owned(),
             current_zone: None,
             recent_whispers: Vec::new(),
         }
@@ -328,7 +383,9 @@ impl AppState {
             min_roll_tolerance: TextEdit::new(format!("{pct:.0}")),
             status_message: None,
             saving: false,
+            auth_in_progress: false,
             max_fetch_listings: settings.max_fetch_listings,
+            listing_status: settings.listing_status.clone(),
             current_zone: None,
             recent_whispers: Vec::new(),
         }
@@ -349,6 +406,7 @@ impl AppState {
             restore_clipboard: self.restore_clipboard,
             min_roll_tolerance: tolerance,
             max_fetch_listings: self.max_fetch_listings,
+            listing_status: self.listing_status.clone(),
         }
         .sanitized();
 
@@ -460,6 +518,31 @@ impl AppState {
         }
     }
 
+    /// Launches the visible Chromium mini-auth helper from the Settings window.
+    pub fn start_auth_browser(&mut self) {
+        if self.auth_in_progress {
+            return;
+        }
+        let Some(tx) = &self.worker_tx else {
+            self.status_message = Some(("Worker thread unavailable".into(), true));
+            return;
+        };
+        self.auth_in_progress = true;
+        self.status_message = Some((
+            "Browser opened — sign in and complete Cloudflare check…".into(),
+            false,
+        ));
+        if tx
+            .send(WorkerCommand::RunAuthBrowser {
+                retry_overlay_search: false,
+            })
+            .is_err()
+        {
+            self.auth_in_progress = false;
+            self.status_message = Some(("Worker thread stopped".into(), true));
+        }
+    }
+
     /// Copies text to the clipboard via the worker thread and updates the status callout.
     pub fn copy_text(&mut self, text: String, confirmation: &'static str) {
         let Some(tx) = &self.worker_tx else {
@@ -483,6 +566,7 @@ pub struct OverlayState {
     pub app: AppHandle<AppState>,
     pub overlay: Option<OverlayHandle<Self>>,
     pub recent_whisper: Option<WhisperNotice>,
+    pub auth_in_progress: bool,
 }
 
 impl OverlayState {
@@ -497,6 +581,28 @@ impl OverlayState {
             app,
             overlay: None,
             recent_whisper: None,
+            auth_in_progress: false,
+        }
+    }
+
+    /// Starts the interactive Chromium mini-auth helper and retries the active search afterward.
+    pub fn start_auth_browser(&mut self) {
+        if self.auth_in_progress {
+            return;
+        }
+        self.auth_in_progress = true;
+        let _ = self.worker_tx.send(WorkerCommand::RunAuthBrowser {
+            retry_overlay_search: true,
+        });
+    }
+
+    /// Cycles Instant Buyout / All Online / Online / Any and immediately re-searches.
+    pub fn cycle_listing_status(&mut self) {
+        if let PriceCheckPhase::Active(active) = &mut self.phase {
+            let next_idx = (listing_status_index(&active.item_filters.listing_status) + 1)
+                % LISTING_STATUSES.len();
+            listing_status_from_index(next_idx).clone_into(&mut active.item_filters.listing_status);
+            self.trigger_research();
         }
     }
 
@@ -598,14 +704,11 @@ impl OverlayState {
     pub fn trigger_research(&mut self) {
         self.release_keys();
         let next_seq = self.request_seq.wrapping_add(1);
-        let (league, request, browser_url) = match &self.phase {
-            PriceCheckPhase::Active(active) => (
-                active.league.clone(),
-                active.build_request(),
-                active.outcome.browser_url().to_owned(),
-            ),
+        let (league, request) = match &self.phase {
+            PriceCheckPhase::Active(active) => (active.league.clone(), active.build_request()),
             _ => return,
         };
+        let browser_url = trade2_browser_url_with_query(&league, None, Some(&request));
         self.request_seq = next_seq;
         if let PriceCheckPhase::Active(active) = &mut self.phase {
             active.search_ms = None;
@@ -631,7 +734,7 @@ pub fn parse_optional_f64(raw: &str) -> Option<f64> {
 
 /// Builds an offline demo [`ActiveCheck`] using a realistic PoE 2 rare item and listings.
 #[must_use]
-pub fn sample_demo_active(league: &str) -> ActiveCheck {
+pub fn sample_demo_active(league: &str, listing_status: &str) -> ActiveCheck {
     let item = parse_item_default(DEMO_ITEM_TEXT).unwrap_or_else(|_| ParsedItem {
         item_class: "Body Armours".into(),
         rarity: Some(bargain_parser::Rarity::Rare),
@@ -648,12 +751,14 @@ pub fn sample_demo_active(league: &str) -> ActiveCheck {
         "Demo (offline preview)".into(),
         38,
         0.9,
+        listing_status,
     );
+    let browser_url = trade2_browser_url_with_query(league, None, Some(&active.build_request()));
     active.search_ms = Some(184);
     active.outcome = SearchOutcome::Results(PriceCheckResult {
         query_id: "demo-preview".into(),
         total: 42,
-        browser_url: trade2_browser_url(league, None),
+        browser_url,
         distribution: Some(PriceDistribution {
             currency: "exalted".into(),
             count: 6,

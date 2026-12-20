@@ -2,12 +2,12 @@
 
 use anomaly_rune_ui::{
     Button, ButtonSize, ButtonTone, Callout, DensityProfile, Paint, Picker, PickerOption,
-    PickerStyle, SettingsRow, SettingsSection, page, surface,
+    PickerStyle, Segmented, SettingsRow, SettingsSection, page, surface,
 };
 use bargain_parser::whisper_reply_templates;
 use rune::{Cx, El, ScrollSpec, col, el, row, secret_input, spacer, text, text_input};
 
-use crate::state::AppState;
+use crate::state::{AppState, listing_status_from_index, listing_status_index};
 use crate::theme::clip_line;
 
 const HYPRLAND_BIND_SNIPPET: &str = "bind = CTRL, D, exec, bargain_poe2 trigger price-check";
@@ -30,13 +30,15 @@ pub fn settings_view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 .color(p.muted()),
         );
 
-    let sections = vec![
+    let mut sections = vec![
         league_section(state, p, &mut layer),
         credentials_section(state, p),
         integration_section(state, p),
-        activity_section(state, p),
-        footer_section(state, p),
     ];
+    if state.current_zone.is_some() || !state.recent_whispers.is_empty() {
+        sections.push(activity_section(state, p));
+    }
+    sections.push(footer_section(state, p));
 
     let body =
         col()
@@ -183,7 +185,20 @@ fn credentials_section(state: &AppState, p: Paint) -> El {
         false,
     );
 
+    let auth_btn = Button::new(if state.auth_in_progress {
+        "Waiting for browser…"
+    } else {
+        "Sign in in Browser"
+    })
+    .key("auth-browser-btn")
+    .tone(ButtonTone::Primary)
+    .size(ButtonSize::Small)
+    .disabled(state.auth_in_progress)
+    .on_press(AppState::start_auth_browser)
+    .build(p);
+
     SettingsSection::new("session", "Session & Cloudflare")
+        .accessory(auth_btn)
         .caption("Stored locally at $XDG_STATE_HOME/bargain_poe2/credentials.json (0700 dir, 0600 file).")
         .row(
             SettingsRow::new("poesessid", "POESESSID")
@@ -263,7 +278,24 @@ fn integration_section(state: &AppState, p: Paint) -> El {
         );
     }
 
+    let status_segmented = Segmented::new(
+        "listing-status",
+        &["Instant", "All Online", "Online", "Any"],
+        Some(listing_status_index(&state.listing_status)),
+    )
+    .label("Listing status")
+    .on_pick(|s: &mut AppState, idx, _| {
+        listing_status_from_index(idx).clone_into(&mut s.listing_status);
+    })
+    .build(p);
+
     SettingsSection::new("integration", "Price Check & Hyprland")
+        .row(
+            SettingsRow::new("listing-status", "Listing status")
+                .description("Instant targets PoE 2 asynchronous buyout listings (securable).")
+                .control(status_segmented)
+                .build(p),
+        )
         .row(
             SettingsRow::new("tolerance", "Default min roll (%)")
                 .description("Pre-fills modifier minimum filters from the item's roll.")
@@ -287,25 +319,7 @@ fn integration_section(state: &AppState, p: Paint) -> El {
         .row(
             SettingsRow::new("hyprland-bind", "Hyprland shortcut")
                 .description(HYPRLAND_BIND_SNIPPET)
-                .control(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(surface::mini_caps(p, "hotkey-caps", &["Ctrl", "D"], 20.0))
-                        .child(
-                            Button::new("Copy")
-                                .key("copy-hyprland-bind")
-                                .tone(ButtonTone::Ghost)
-                                .size(ButtonSize::Small)
-                                .on_press(|s: &mut AppState| {
-                                    s.copy_text(
-                                        HYPRLAND_BIND_SNIPPET.to_owned(),
-                                        "Copied Hyprland bind snippet to clipboard.",
-                                    );
-                                })
-                                .build(p),
-                        ),
-                )
+                .control(hyprland_shortcut_control(p))
                 .build(p),
         )
         .row(
@@ -315,6 +329,26 @@ fn integration_section(state: &AppState, p: Paint) -> El {
                 .build(p),
         )
         .build(p)
+}
+
+fn hyprland_shortcut_control(p: Paint) -> El {
+    row()
+        .gap(6.0)
+        .center_y()
+        .child(surface::mini_caps(p, "hotkey-caps", &["Ctrl", "D"], 20.0))
+        .child(
+            Button::new("Copy")
+                .key("copy-hyprland-bind")
+                .tone(ButtonTone::Ghost)
+                .size(ButtonSize::Small)
+                .on_press(|s: &mut AppState| {
+                    s.copy_text(
+                        HYPRLAND_BIND_SNIPPET.to_owned(),
+                        "Copied Hyprland bind snippet to clipboard.",
+                    );
+                })
+                .build(p),
+        )
 }
 
 fn activity_section(state: &AppState, p: Paint) -> El {

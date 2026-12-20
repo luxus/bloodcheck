@@ -14,8 +14,9 @@ const DEFAULT_MIN_TOLERANCE: f64 = 0.9;
     clippy::struct_excessive_bools,
     reason = "four independent orthogonal toggle pills in the price-check header"
 )]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ItemFilterSpec {
+    pub listing_status: String,
     pub match_base_type: bool,
     pub match_ilvl: bool,
     pub match_defences_or_dps: bool,
@@ -26,6 +27,7 @@ pub struct ItemFilterSpec {
 impl Default for ItemFilterSpec {
     fn default() -> Self {
         Self {
+            listing_status: "securable".to_owned(),
             match_base_type: true,
             match_ilvl: true,
             match_defences_or_dps: true,
@@ -174,7 +176,9 @@ pub fn build_search_request_with_filters(
     };
 
     TradeSearchRequest::by_price_asc(TradeQuery {
-        status: TradeStatusFilter::default(),
+        status: TradeStatusFilter {
+            option: item_filters.listing_status.clone(),
+        },
         name,
         item_type,
         stats,

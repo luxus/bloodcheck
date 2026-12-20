@@ -45,7 +45,7 @@ pub struct TradeStatusFilter {
 impl Default for TradeStatusFilter {
     fn default() -> Self {
         Self {
-            option: "online".to_owned(),
+            option: "securable".to_owned(),
         }
     }
 }
@@ -302,13 +302,33 @@ pub struct PriceCheckResult {
 /// Builds the browser fallback URL for a `trade2` search.
 #[must_use]
 pub fn trade2_browser_url(league: &str, query_id: Option<&str>) -> String {
+    trade2_browser_url_with_query(league, query_id, None)
+}
+
+/// Builds the browser fallback URL for a `trade2` search, optionally appending a `?q=` query payload.
+#[must_use]
+pub fn trade2_browser_url_with_query(
+    league: &str,
+    query_id: Option<&str>,
+    request: Option<&TradeSearchRequest>,
+) -> String {
+    const MAX_QUERY_JSON_BYTES: usize = 4096;
     let encoded_league = encode_path_segment(league);
     match query_id {
         Some(id) if !id.is_empty() => format!(
             "https://www.pathofexile.com/trade2/search/poe2/{encoded_league}/{}",
             encode_path_segment(id)
         ),
-        _ => format!("https://www.pathofexile.com/trade2/search/poe2/{encoded_league}"),
+        _ => {
+            let base = format!("https://www.pathofexile.com/trade2/search/poe2/{encoded_league}");
+            if let Some(req) = request
+                && let Ok(json) = serde_json::to_string(req)
+                && json.len() <= MAX_QUERY_JSON_BYTES
+            {
+                return format!("{base}?q={}", encode_path_segment(&json));
+            }
+            base
+        }
     }
 }
 
@@ -417,6 +437,11 @@ mod tests {
             trade2_browser_url("Dawn of the Hunt", Some("abc123")),
             "https://www.pathofexile.com/trade2/search/poe2/Dawn%20of%20the%20Hunt/abc123"
         );
+        assert_eq!(TradeStatusFilter::default().option, "securable");
+        let req = TradeSearchRequest::by_price_asc(TradeQuery::default());
+        let with_q = trade2_browser_url_with_query("Standard", None, Some(&req));
+        assert!(with_q.starts_with("https://www.pathofexile.com/trade2/search/poe2/Standard?q="));
+        assert!(with_q.contains("securable"));
 
         let listings = vec![
             TradeListing {

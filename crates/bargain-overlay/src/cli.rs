@@ -6,9 +6,10 @@ use std::process::ExitCode;
 
 use bargain_parser::parse_item_default;
 use bargain_platform::{
-    ClipboardBackend, HyprlandClient, TriggerCommand, X11Clipboard, check_uinput_writable,
-    detect_gamescope, discover_poe2_client_txt, find_running_gamescope_poe2, is_poe2_window,
-    send_trigger,
+    AppSettings, AuthBrowserConfig, ClipboardBackend, HyprlandClient, SettingsStore,
+    TriggerCommand, X11Clipboard, check_uinput_writable, detect_gamescope,
+    discover_poe2_client_txt, find_running_gamescope_poe2, is_poe2_window,
+    run_auth_browser_session, send_trigger,
 };
 use bargain_trade::{CredentialsStore, TradeClient, TradeError};
 
@@ -44,6 +45,9 @@ pub enum CliMode {
     Search {
         league: String,
         file: Option<PathBuf>,
+    },
+    Auth {
+        league: Option<String>,
     },
     Probe,
     Help,
@@ -101,6 +105,7 @@ where
         }
         "parse" => parse_item_cli_flags(iter),
         "search" => parse_search_cli_flags(iter),
+        "auth" => parse_auth_cli_flags(iter),
         "probe" => Ok(CliMode::Probe),
         "-h" | "--help" => Ok(CliMode::Help),
         _ => parse_daemon_flags(std::iter::once(first).chain(iter)),
@@ -124,6 +129,25 @@ where
         }
     }
     Ok(CliMode::Parse { file })
+}
+
+fn parse_auth_cli_flags<I>(mut iter: I) -> Result<CliMode, String>
+where
+    I: Iterator<Item = String>,
+{
+    let mut league = None;
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--league" => {
+                league = Some(
+                    iter.next()
+                        .ok_or_else(|| "missing value after --league".to_owned())?,
+                );
+            }
+            other => return Err(format!("unknown auth argument `{other}`")),
+        }
+    }
+    Ok(CliMode::Auth { league })
 }
 
 fn parse_search_cli_flags<I>(mut iter: I) -> Result<CliMode, String>
@@ -197,8 +221,84 @@ where
 /// Prints short CLI usage help to stderr.
 pub fn print_help() {
     eprintln!(
-        "usage:\n  bargain_poe2 [--show-on-start] [--demo-item] [--open-settings] [--no-tray] [--auto-exit-secs N] [--no-portal] [--allow-unfocused]\n  bargain_poe2 trigger <price-check|toggle|ping|quit> [--delay-ms N]\n  bargain_poe2 parse [--file PATH]\n  bargain_poe2 search --league <NAME> [--file PATH]\n  bargain_poe2 probe"
+        "usage:\n  bargain_poe2 [--show-on-start] [--demo-item] [--open-settings] [--no-tray] [--auto-exit-secs N] [--no-portal] [--allow-unfocused]\n  bargain_poe2 trigger <price-check|toggle|ping|quit> [--delay-ms N]\n  bargain_poe2 auth [--league <NAME>]\n  bargain_poe2 parse [--file PATH]\n  bargain_poe2 search --league <NAME> [--file PATH]\n  bargain_poe2 probe"
     );
+}
+
+/// Runs the interactive visible Chromium mini-auth helper and persists `0600` credentials.
+pub fn run_auth(league_override: Option<&str>) -> ExitCode {
+    let settings = match SettingsStore::load_default() {
+        Ok(Some(s)) => s,
+        Ok(None) => AppSettings::default(),
+        Err(err) => {
+            eprintln!("settings load warning: {err}");
+            AppSettings::default()
+        }
+    };
+    let existing = match CredentialsStore::load_default() {
+        Ok(Some(c)) => c,
+        Ok(None) => bargain_trade::TradeCredentials::default(),
+        Err(err) => {
+            eprintln!("credentials load warning: {err}");
+            bargain_trade::TradeCredentials::default()
+        }
+    };
+
+    let league = league_override
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&settings.league)
+        .to_owned();
+    eprintln!("Opening browser for interactive pathofexile.com sign-in (league: {league})…");
+
+    let config = AuthBrowserConfig {
+        league,
+        timeout: std::time::Duration::from_secs(300),
+        require_poesessid: false,
+        previous_cf_clearance: existing.cf_clearance.clone(),
+    };
+    let outcome = match run_auth_browser_session(&config) {
+        Ok(out) => out,
+        Err(err) => {
+            eprintln!("auth failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let merged = bargain_trade::TradeCredentials {
+        poesessid: outcome.poesessid.or(existing.poesessid),
+        cf_clearance: outcome.cf_clearance.or(existing.cf_clearance),
+        user_agent: outcome.user_agent,
+    };
+    if let Err(err) = CredentialsStore::save_default(&merged) {
+        eprintln!("failed to save credentials: {err}");
+        return ExitCode::FAILURE;
+    }
+
+    let leagues_count = TradeClient::new(merged.clone()).ok().and_then(|client| {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        rt.block_on(client.fetch_leagues()).ok().map(|l| l.len())
+    });
+
+    let sess_state = if merged.poesessid.is_some() {
+        "set"
+    } else {
+        "unset"
+    };
+    let cf_state = if merged.cf_clearance.is_some() {
+        "set"
+    } else {
+        "unset"
+    };
+    match leagues_count {
+        Some(n) => {
+            println!("auth saved (POESESSID={sess_state}, cf_clearance={cf_state}, leagues={n})");
+        }
+        None => println!("auth saved (POESESSID={sess_state}, cf_clearance={cf_state})"),
+    }
+    ExitCode::SUCCESS
 }
 
 /// Worker body: reads item text from a file or stdin outside the UI event loop.

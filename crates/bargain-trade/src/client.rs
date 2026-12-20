@@ -13,7 +13,7 @@ use crate::error::TradeError;
 use crate::models::{
     ExchangeRequest, ExchangeResponse, LeagueInfo, LeaguesResponse, PriceCheckResult,
     TradeFetchEntry, TradeFetchResponse, TradeSearchRequest, TradeSearchResponse, group_listings,
-    summarize_listings, trade2_browser_url,
+    summarize_listings, trade2_browser_url, trade2_browser_url_with_query,
 };
 use crate::rate_limit::RateLimiter;
 
@@ -218,7 +218,7 @@ impl TradeClient {
     ) -> Result<TradeSearchResponse, TradeError> {
         let encoded_league = encode_segment(league);
         let url = format!("{}/api/trade2/search/{encoded_league}", self.base_url);
-        let browser_url = trade2_browser_url(league, None);
+        let browser_url = trade2_browser_url_with_query(league, None, Some(request));
         self.send_json(
             Method::POST,
             &url,

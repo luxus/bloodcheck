@@ -25,7 +25,8 @@ use rune::{
 };
 
 use crate::cli::{
-    CliMode, DaemonOptions, parse_args, print_help, run_parse, run_probe, run_search, run_trigger,
+    CliMode, DaemonOptions, parse_args, print_help, run_auth, run_parse, run_probe, run_search,
+    run_trigger,
 };
 use crate::popup_view::overlay_view;
 use crate::settings_view::settings_view;
@@ -219,6 +220,7 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
         overlay,
         app: app_handle.clone(),
         tray,
+        worker_tx: worker_tx.clone(),
         log_path_tx,
         initial_settings: settings,
         initial_credentials: credentials,
@@ -249,6 +251,7 @@ fn main() -> ExitCode {
         Ok(CliMode::Trigger { cmd, delay_ms }) => run_trigger(cmd, delay_ms),
         Ok(CliMode::Parse { file }) => run_parse(file.as_ref()),
         Ok(CliMode::Search { league, file }) => run_search(&league, file.as_ref()),
+        Ok(CliMode::Auth { league }) => run_auth(league.as_deref()),
         Ok(CliMode::Probe) => run_probe(),
         Ok(CliMode::Help) => {
             print_help();

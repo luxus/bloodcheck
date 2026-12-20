@@ -10,6 +10,7 @@ use rune::{Cx, El, ScrollSpec, col, edit_access_opt, el, row, spacer, text, text
 
 use crate::state::{
     ActiveCheck, ModFilterRow, OverlayState, PriceCheckPhase, SearchOutcome, WhisperNotice,
+    listing_status_label,
 };
 use crate::theme::{
     clip_line, compact_indexed, format_amount, origin_badge, rarity_color, safe_open_url,
@@ -138,7 +139,7 @@ fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         .child(header_bar(active, p))
         .child(properties_and_toggles_bar(active, p))
         .child(modifiers_card(active, p))
-        .child(outcome_card(active, p));
+        .child(outcome_card(state, active, p));
 
     if let Some(whisper) = &state.recent_whisper {
         card = card.child(whisper_strip(whisper, p));
@@ -303,9 +304,23 @@ fn header_bar(active: &ActiveCheck, p: Paint) -> El {
 
 fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> El {
     let summary = format_item_summary(&active.item);
-    let f = active.item_filters;
+    let f = &active.item_filters;
 
     let mut pills = row().gap(4.0).center_y();
+    let status_lbl = listing_status_label(&f.listing_status);
+    pills = pills.child(
+        Button::new(status_lbl)
+            .key("toggle-listing-status")
+            .label("Cycle listing status (Instant / All Online / Online / Any)")
+            .tone(if f.listing_status == "securable" {
+                ButtonTone::Primary
+            } else {
+                ButtonTone::Neutral
+            })
+            .size(ButtonSize::Small)
+            .on_press(OverlayState::cycle_listing_status)
+            .build(p),
+    );
     if active.item.base_type.is_some() {
         pills = pills.child(toggle_pill(
             "toggle-base",
@@ -499,7 +514,8 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
         .child(bound_input(idx, false, &mod_row.max_edit, &mod_row.text, p))
 }
 
-fn outcome_card(active: &ActiveCheck, p: Paint) -> El {
+fn outcome_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
+    let auth_busy = state.auth_in_progress;
     let content = match &active.outcome {
         SearchOutcome::Searching { .. } => row()
             .w_full()
@@ -515,13 +531,10 @@ fn outcome_card(active: &ActiveCheck, p: Paint) -> El {
         SearchOutcome::Results(result) => results_panel(result, p),
         SearchOutcome::CloudflareChallenge { search_url } => banner_panel(
             Callout::warning("cf-banner", "Cloudflare verification required (HTTP 403)")
-                .description(
-                    "Solve the challenge in your browser or update cf_clearance in Settings.",
-                )
+                .description("Sign in via the visible browser window or open this search directly.")
                 .build(p),
-            Some(("Im Browser öffnen", search_url.clone())),
-            true,
-            false,
+            Some(("Open in Browser", search_url.clone())),
+            BannerMode::AuthOrBrowser { auth_busy },
             p,
         ),
         SearchOutcome::RateLimited {
@@ -535,17 +548,15 @@ fn outcome_card(active: &ActiveCheck, p: Paint) -> El {
             .description("Retry shortly or open this search directly in your browser.")
             .build(p),
             Some(("Open in Browser", browser_url.clone())),
-            false,
-            true,
+            BannerMode::RetryOrBrowser,
             p,
         ),
         SearchOutcome::SessionExpired { browser_url } => banner_panel(
             Callout::danger("auth-banner", "Session expired (HTTP 401)")
-                .description("Update your POESESSID cookie in Settings.")
+                .description("Refresh your session via the browser window or Settings.")
                 .build(p),
             Some(("Open in Browser", browser_url.clone())),
-            true,
-            false,
+            BannerMode::AuthOrBrowser { auth_busy },
             p,
         ),
         SearchOutcome::Failed {
@@ -556,8 +567,7 @@ fn outcome_card(active: &ActiveCheck, p: Paint) -> El {
                 .description(message.clone())
                 .build(p),
             Some(("Open in Browser", browser_url.clone())),
-            false,
-            true,
+            BannerMode::RetryOrBrowser,
             p,
         ),
     };
@@ -703,43 +713,71 @@ fn listing_row(idx: usize, listing: &TradeListing, p: Paint) -> El {
     line
 }
 
+#[derive(Clone, Copy)]
+enum BannerMode {
+    AuthOrBrowser { auth_busy: bool },
+    RetryOrBrowser,
+}
+
 fn banner_panel(
     callout: El,
     browser_cta: Option<(&'static str, String)>,
-    show_settings: bool,
-    show_retry: bool,
+    mode: BannerMode,
     p: Paint,
 ) -> El {
+    let show_auth = matches!(mode, BannerMode::AuthOrBrowser { .. });
     let mut actions = row().w_full().gap(8.0).center_y();
+    if let BannerMode::AuthOrBrowser { auth_busy } = mode {
+        let auth_label = if auth_busy {
+            "Waiting for browser…"
+        } else {
+            "Sign in in Browser"
+        };
+        actions = actions.child(
+            Button::new(auth_label)
+                .key("banner-auth")
+                .tone(ButtonTone::Primary)
+                .size(ButtonSize::Small)
+                .disabled(auth_busy)
+                .on_press(OverlayState::start_auth_browser)
+                .build(p),
+        );
+    }
     if let Some((label, url)) = browser_cta {
         actions = actions.child(
             Button::new(label)
                 .key("banner-browser")
-                .tone(ButtonTone::Primary)
+                .tone(if show_auth {
+                    ButtonTone::Neutral
+                } else {
+                    ButtonTone::Primary
+                })
                 .size(ButtonSize::Small)
                 .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &url))
                 .build(p),
         );
     }
-    if show_settings {
-        actions = actions.child(
-            Button::new("Settings öffnen")
-                .key("banner-settings")
-                .tone(ButtonTone::Neutral)
-                .size(ButtonSize::Small)
-                .on_press(OverlayState::open_settings)
-                .build(p),
-        );
-    }
-    if show_retry {
-        actions = actions.child(
-            Button::new("Retry")
-                .key("banner-retry")
-                .tone(ButtonTone::Neutral)
-                .size(ButtonSize::Small)
-                .on_press(OverlayState::trigger_research)
-                .build(p),
-        );
+    match mode {
+        BannerMode::AuthOrBrowser { .. } => {
+            actions = actions.child(
+                Button::new("Settings")
+                    .key("banner-settings")
+                    .tone(ButtonTone::Ghost)
+                    .size(ButtonSize::Small)
+                    .on_press(OverlayState::open_settings)
+                    .build(p),
+            );
+        }
+        BannerMode::RetryOrBrowser => {
+            actions = actions.child(
+                Button::new("Retry")
+                    .key("banner-retry")
+                    .tone(ButtonTone::Neutral)
+                    .size(ButtonSize::Small)
+                    .on_press(OverlayState::trigger_research)
+                    .build(p),
+            );
+        }
     }
 
     col().w_full().gap(10.0).child(callout).child(actions)

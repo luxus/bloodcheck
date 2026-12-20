@@ -20,6 +20,7 @@ pub use models::{
     TradeFetchResponse, TradeFilters, TradeListing, TradeListingDetails, TradeQuery,
     TradeSearchRequest, TradeSearchResponse, TradeStatFilter, TradeStatGroup, TradeStatusFilter,
     TypeFilters, group_listings, summarize_listings, trade2_browser_url,
+    trade2_browser_url_with_query,
 };
 pub use poe2scout::{
     DEFAULT_POE2SCOUT_BASE_URL, Poe2ScoutClient, ScoutHistoryLog, ScoutHistoryResponse,

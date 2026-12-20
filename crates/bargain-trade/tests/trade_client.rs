@@ -142,12 +142,18 @@ async fn cloudflare_403_returns_browser_fallback_error() {
         .unwrap_err();
     server.await.unwrap();
 
-    assert_eq!(
-        err,
+    match err {
         TradeError::CloudflareChallenge {
-            search_url: Some("https://www.pathofexile.com/trade2/search/poe2/Standard".into()),
+            search_url: Some(url),
+        } => {
+            assert!(
+                url.starts_with("https://www.pathofexile.com/trade2/search/poe2/Standard?q="),
+                "unexpected fallback URL: {url}"
+            );
+            assert!(url.contains("securable"), "missing default status: {url}");
         }
-    );
+        other => panic!("expected CloudflareChallenge with fallback URL, got {other:?}"),
+    }
 }
 
 #[tokio::test]

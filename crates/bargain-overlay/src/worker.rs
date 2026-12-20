@@ -6,14 +6,15 @@ use std::time::{Duration, Instant};
 
 use bargain_parser::{ClientLogEvent, parse_client_log_line, parse_item_default};
 use bargain_platform::{
-    AppSettings, ClientLogTailer, ClipboardBackend, ClipboardTarget, CompositorKind, CopyTiming,
-    HyprlandClient, OverlayRect, PlatformError, SettingsStore, TriggerCommand, TriggerServer,
-    UinputInjector, WaylandClipboard, X11Clipboard, copy_item_with_sentinel, detect_compositor,
-    detect_gamescope, is_poe2_window, placement_for_cursor,
+    AppSettings, AuthBrowserConfig, AuthBrowserOutcome, ClientLogTailer, ClipboardBackend,
+    ClipboardTarget, CompositorKind, CopyTiming, HyprlandClient, OverlayRect, PlatformError,
+    SettingsStore, TriggerCommand, TriggerServer, UinputInjector, WaylandClipboard, X11Clipboard,
+    copy_item_with_sentinel, detect_compositor, detect_gamescope, is_poe2_window,
+    placement_for_cursor, run_auth_browser_session,
 };
 use bargain_trade::{
     CredentialsStore, TradeClient, TradeCredentials, TradeError, TradeSearchRequest,
-    trade2_browser_url,
+    trade2_browser_url_with_query,
 };
 use rune::{AppHandle, OverlayHandle, OverlayPlacement, Tray};
 
@@ -52,6 +53,13 @@ pub enum WorkerCommand {
         credentials: TradeCredentials,
     },
     FetchLeagues,
+    RunAuthBrowser {
+        retry_overlay_search: bool,
+    },
+    AuthBrowserFinished {
+        result: Result<AuthBrowserOutcome, String>,
+        retry_overlay_search: bool,
+    },
     CopyText(String),
     ClientLog(ClientLogEvent),
     ShowDemo,
@@ -64,6 +72,7 @@ pub struct WorkerContext {
     pub overlay: OverlayHandle<OverlayState>,
     pub app: AppHandle<AppState>,
     pub tray: Option<Tray>,
+    pub worker_tx: Sender<WorkerCommand>,
     pub log_path_tx: Sender<Option<PathBuf>>,
     pub initial_settings: AppSettings,
     pub initial_credentials: TradeCredentials,
@@ -181,6 +190,7 @@ pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
         overlay,
         app,
         tray,
+        worker_tx,
         log_path_tx,
         initial_settings,
         initial_credentials,
@@ -188,6 +198,7 @@ pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
     } = ctx;
 
     let mut settings = initial_settings;
+    let mut credentials = initial_credentials.clone();
     let mut trade_client = build_trade_client(initial_credentials);
     let mut visible = false;
     let mut next_seq: u64 = 1;
@@ -201,12 +212,14 @@ pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
         dispatch_command(
             cmd,
             &mut settings,
+            &mut credentials,
             &mut trade_client,
             &mut injector,
             &runtime,
             &overlay,
             &app,
             tray.as_ref(),
+            &worker_tx,
             &log_path_tx,
             allow_unfocused,
             &mut visible,
@@ -223,12 +236,14 @@ pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
 fn dispatch_command(
     cmd: WorkerCommand,
     settings: &mut AppSettings,
+    credentials: &mut TradeCredentials,
     trade_client: &mut Option<TradeClient>,
     injector: &mut Option<UinputInjector>,
     runtime: &tokio::runtime::Runtime,
     overlay: &OverlayHandle<OverlayState>,
     app: &AppHandle<AppState>,
     tray: Option<&Tray>,
+    worker_tx: &Sender<WorkerCommand>,
     log_path_tx: &Sender<Option<PathBuf>>,
     allow_unfocused: bool,
     visible: &mut bool,
@@ -241,7 +256,7 @@ fn dispatch_command(
             *visible = true;
             let rect = current_placement_rect();
             overlay.set_placement(Some(to_placement(rect)));
-            let demo = sample_demo_active(&settings.league);
+            let demo = sample_demo_active(&settings.league, &settings.listing_status);
             let seq = *next_seq;
             overlay.update(move |state, _| {
                 state.request_seq = seq;
@@ -249,23 +264,7 @@ fn dispatch_command(
             });
             overlay.show();
         }
-        WorkerCommand::ToggleOverlay => {
-            *visible = !*visible;
-            if *visible {
-                let rect = current_placement_rect();
-                overlay.set_placement(Some(to_placement(rect)));
-                let league = settings.league.clone();
-                overlay.update(move |state, _| {
-                    if matches!(state.phase, PriceCheckPhase::Hidden) {
-                        state.phase =
-                            PriceCheckPhase::Active(Box::new(sample_demo_active(&league)));
-                    }
-                });
-                overlay.show();
-            } else {
-                overlay.update(|state, _| state.dismiss());
-            }
-        }
+        WorkerCommand::ToggleOverlay => handle_toggle_overlay(visible, settings, overlay),
         WorkerCommand::PriceCheck(source) => {
             *visible = true;
             *next_seq = next_seq.wrapping_add(1);
@@ -305,6 +304,7 @@ fn dispatch_command(
                 new_settings,
                 new_credentials,
                 settings,
+                credentials,
                 trade_client,
                 tray,
                 log_path_tx,
@@ -314,12 +314,169 @@ fn dispatch_command(
         WorkerCommand::FetchLeagues => {
             handle_fetch_leagues(trade_client.as_ref(), runtime, app);
         }
+        WorkerCommand::RunAuthBrowser {
+            retry_overlay_search,
+        } => {
+            spawn_auth_browser_worker(settings, credentials, worker_tx, retry_overlay_search);
+        }
+        WorkerCommand::AuthBrowserFinished {
+            result,
+            retry_overlay_search,
+        } => {
+            handle_auth_finished(
+                result,
+                retry_overlay_search,
+                settings,
+                credentials,
+                trade_client,
+                runtime,
+                overlay,
+                app,
+            );
+        }
         WorkerCommand::CopyText(text) => {
             handle_copy_text(&text);
         }
         WorkerCommand::ClientLog(event) => {
             handle_client_log(event, settings, tray, overlay, app, poe2_log_focused);
         }
+    }
+}
+
+fn handle_toggle_overlay(
+    visible: &mut bool,
+    settings: &AppSettings,
+    overlay: &OverlayHandle<OverlayState>,
+) {
+    *visible = !*visible;
+    if *visible {
+        let rect = current_placement_rect();
+        overlay.set_placement(Some(to_placement(rect)));
+        let league = settings.league.clone();
+        let status = settings.listing_status.clone();
+        overlay.update(move |state, _| {
+            if matches!(state.phase, PriceCheckPhase::Hidden) {
+                state.phase =
+                    PriceCheckPhase::Active(Box::new(sample_demo_active(&league, &status)));
+            }
+        });
+        overlay.show();
+    } else {
+        overlay.update(|state, _| state.dismiss());
+    }
+}
+
+fn spawn_auth_browser_worker(
+    settings: &AppSettings,
+    credentials: &TradeCredentials,
+    worker_tx: &Sender<WorkerCommand>,
+    retry_overlay_search: bool,
+) {
+    let config = AuthBrowserConfig {
+        league: settings.league.clone(),
+        timeout: Duration::from_secs(300),
+        require_poesessid: false,
+        previous_cf_clearance: credentials.cf_clearance.clone(),
+    };
+    let reply_tx = worker_tx.clone();
+    std::thread::spawn(move || {
+        let result = run_auth_browser_session(&config).map_err(|err| err.to_string());
+        let _ = reply_tx.send(WorkerCommand::AuthBrowserFinished {
+            result,
+            retry_overlay_search,
+        });
+    });
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "auth completion handler updates credentials, client, overlay, and settings directly"
+)]
+fn handle_auth_finished(
+    result: Result<AuthBrowserOutcome, String>,
+    retry_overlay_search: bool,
+    settings: &AppSettings,
+    credentials: &mut TradeCredentials,
+    trade_client: &mut Option<TradeClient>,
+    runtime: &tokio::runtime::Runtime,
+    overlay: &OverlayHandle<OverlayState>,
+    app: &AppHandle<AppState>,
+) {
+    overlay.update(|state, _| state.auth_in_progress = false);
+
+    let outcome = match result {
+        Ok(outcome) => outcome,
+        Err(msg) => {
+            app.update(move |state, _| {
+                state.auth_in_progress = false;
+                state.status_message = Some((msg, true));
+            });
+            return;
+        }
+    };
+
+    let merged = TradeCredentials {
+        poesessid: outcome.poesessid.or_else(|| credentials.poesessid.clone()),
+        cf_clearance: outcome
+            .cf_clearance
+            .or_else(|| credentials.cf_clearance.clone()),
+        user_agent: outcome.user_agent,
+    };
+
+    if let Err(err) = CredentialsStore::save_default(&merged) {
+        let msg = format!("Failed to save captured cookies: {err}");
+        app.update(move |state, _| {
+            state.auth_in_progress = false;
+            state.status_message = Some((msg, true));
+        });
+        return;
+    }
+
+    let next_client = match TradeClient::new(merged.clone()) {
+        Ok(client) => client,
+        Err(err) => {
+            let msg = format!("Cookies saved, but trade client failed: {err}");
+            app.update(move |state, _| {
+                state.auth_in_progress = false;
+                state.status_message = Some((msg, true));
+            });
+            return;
+        }
+    };
+
+    *credentials = merged.clone();
+    *trade_client = Some(next_client);
+
+    let sess_state = if credentials.poesessid.is_some() {
+        "set"
+    } else {
+        "missing"
+    };
+    let cf_state = if credentials.cf_clearance.is_some() {
+        "set"
+    } else {
+        "missing"
+    };
+    let status_text = format!(
+        "Browser session saved for \"{}\" (POESESSID={sess_state}, cf_clearance={cf_state}).",
+        settings.league
+    );
+
+    app.update(move |state, _| {
+        state.auth_in_progress = false;
+        state
+            .poesessid
+            .replace_str(merged.poesessid.as_deref().unwrap_or_default());
+        state
+            .cf_clearance
+            .replace_str(merged.cf_clearance.as_deref().unwrap_or_default());
+        state.user_agent = rune::TextEdit::new(merged.user_agent);
+        state.status_message = Some((status_text, false));
+    });
+
+    handle_fetch_leagues(trade_client.as_ref(), runtime, app);
+    if retry_overlay_search {
+        overlay.update(|state, _| state.trigger_research());
     }
 }
 
@@ -481,6 +638,7 @@ fn handle_price_check(
         target_label,
         copy_ms,
         settings.min_roll_tolerance,
+        &settings.listing_status,
     );
     let request = active.build_request();
     let league = settings.league.clone();
@@ -512,7 +670,7 @@ fn execute_search_update(
     runtime: &tokio::runtime::Runtime,
     overlay: &OverlayHandle<OverlayState>,
 ) {
-    let fallback_url = trade2_browser_url(league, None);
+    let fallback_url = trade2_browser_url_with_query(league, None, Some(request));
     let Some(client) = trade_client else {
         let outcome = SearchOutcome::Failed {
             message: "HTTP trade client is unavailable (check credentials / User-Agent)".into(),
@@ -565,10 +723,15 @@ fn apply_search_outcome(
     });
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "save handler updates settings, credentials, client, tray, and log watcher directly"
+)]
 fn handle_save_settings(
     new_settings: AppSettings,
     new_credentials: TradeCredentials,
     settings: &mut AppSettings,
+    credentials: &mut TradeCredentials,
     trade_client: &mut Option<TradeClient>,
     tray: Option<&Tray>,
     log_path_tx: &Sender<Option<PathBuf>>,
@@ -592,7 +755,7 @@ fn handle_save_settings(
         return;
     }
 
-    let next_client = match TradeClient::new(new_credentials) {
+    let next_client = match TradeClient::new(new_credentials.clone()) {
         Ok(client) => client,
         Err(err) => {
             let msg = format!("Saved, but trade client failed: {err}");
@@ -605,6 +768,7 @@ fn handle_save_settings(
     };
 
     *settings = new_settings;
+    *credentials = new_credentials;
     *trade_client = Some(next_client);
     let _ = log_path_tx.send(settings.client_txt_path.as_ref().map(PathBuf::from));
     if let Some(tray_handle) = tray {
