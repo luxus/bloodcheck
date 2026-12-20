@@ -6,12 +6,12 @@ No Electron, no Tauri/WebKitGTK, no .NET — pure Rust with strict crate boundar
 
 ## Features
 
-- **In-Game Price-Check Overlay (`bargain_poe2`):** Wayland layer-shell popup positioned at the cursor on Hyprland (with generic `zwlr_layer_shell_v1` fallback for Sway/River/Niri). Defaults to **Instant Buyout** (`securable`) listings, with one-click switching between `Instant`, `All Online`, `Online`, and `Any`.
-- **Safe Item Copy:** `/dev/uinput` `Ctrl+C` injection with modifier hygiene, host Wayland (`arboard` `wayland-data-control`) + nested Gamescope XWayland (`x11rb`) clipboard bridge, sentinel polling, and optional clipboard restore.
-- **PoE 2 Parser (`bargain-parser`):** Pure Rust parser with embedded `trade2_stats.json`, modifier origin badges (`IMP`, `RUNE`, `FRAC`, `DESC`, `ENCH`, `EXP`), weapon DPS / armour / waystone / gem extraction, and `Client.txt` event parsing.
-- **Trade API Client (`bargain-trade`):** Rate-limited `reqwest` (`rustls-tls`) client for GGG `trade2`, `poe2scout` history, Cloudflare challenge detection (`403` → `"Open in Browser"` with pre-filled `?q=` query URL), and `0700`/`0600` credential storage.
-- **1-Click cURL Credential Import:** Copy any `pathofexile.com` request from your normal browser (**F12 → Network → Copy as cURL**) and click **Paste cURL** in Settings (or run `bargain_poe2 import-curl --clipboard`). No embedded WebView or remote-debugging browser flags that trigger Cloudflare loops.
-- **Unified Settings Window & System Tray:** `anomaly-rune-ui` settings window (`Trade League` picker, **Paste cURL** button, masked `POESESSID`/`cf_clearance` fields, **3 configurable global shortcuts** with 3D `ShortcutRecorder` keycaps, `Listing status` segmented control, `Client.txt` auto-discovery, dark/light toggle) and StatusNotifierItem (SNI) tray icon.
+- **In-Game Price-Check Overlay (`bargain_poe2`):** Wayland layer-shell popup positioned at the cursor on Hyprland (with generic `zwlr_layer_shell_v1` fallback for Sway/River/Niri). Defaults to **Instant Buyout** (`securable`) listings with bordered **Hideout** travel buttons, footer `Instant` status toggle (`Instant` / `All Online` / `Online` / `Any`), **Craft of Exile (`CoE`)** export button, relative listing ages, and a brief `No item` mini-toast.
+- **Safe Item Copy:** `/dev/uinput` copy injection with modifier hygiene, host Wayland (`arboard` `wayland-data-control`) + nested Gamescope XWayland (`x11rb`) clipboard bridge, sentinel polling, and optional clipboard restore.
+- **PoE 2 Parser & Smart Pre-Select (`bargain-parser`):** Pure Rust parser with embedded `trade2_stats.json` (plus 24h sync), modifier origin badges (`ENCH`, `IMP`, `RUNE`, `FRAC`, `DESC`, `EXP`), prefix/suffix sorting with empty affix pseudo filters, smart mod pre-selection (`Smart` / `All` / `None`), 3-state Include/Exclude (`NOT`) filters, searchable fixed unique mods, inline editable `Base`/`ilvl`/`Req`/`Corrupted`/`AR`/`EV`/`ES` chips, and opt-in `Client.txt` event parsing.
+- **Economy Cache & Trade API Client (`bargain-trade`):** Rate-limited `reqwest` (`rustls-tls`) client for GGG `trade2`, cached `poe.ninja` + `poe2scout` pricing and sparklines (synced on start & every 24h), Cloudflare challenge detection (`403` → `"Open in Browser"` with pre-filled `?q=` query URL), passive session auth detection via `X-Rate-Limit-Rules`, and `0700`/`0600` credential storage.
+- **Local Chrome Cookie Sync & Paste cURL:** Includes a local-only Manifest V3 Chrome extension (`extensions/chrome-sync/`, Native Messaging host `io.bargain_poe2.sync`) that automatically syncs `POESESSID`, `cf_clearance`, and `User-Agent` with zero external servers or open TCP ports. Also supports 1-click **Paste cURL** in Settings (or `bargain_poe2 import-curl --clipboard`).
+- **Unified Settings Window & System Tray:** `anomaly-rune-ui` scrollable settings window (compact single-row `Trade League` picker, **Paste cURL**, masked `POESESSID`/`cf_clearance` fields, **3 configurable global shortcuts** with 3D `ShortcutRecorder` keycaps, search trigger/delay modes, economy cache status & force reload, dark/light toggle) and StatusNotifierItem (SNI) tray icon with clipboard price-check action.
 
 ## NixOS Setup
 
@@ -36,7 +36,7 @@ Verify permissions with `test -w /dev/uinput`.
 
 Shortcut backends (selectable under **Settings → Shortcuts → Shortcut backend**):
 
-- **Auto (default):** Uses a passive, non-grabbing `evdev` listener when `/dev/input/event*` keyboards are readable (live hot-reload, works across Hyprland/KDE/GNOME/Sway, automatically skips `bargain_poe2`'s own virtual keyboard). Falls back to XDG Desktop Portal if keyboards aren't readable.
+- **Auto (default):** On Hyprland, registers dynamic IPC binds that consume the chord so PoE 2 never sees it. Otherwise uses a passive, non-grabbing `evdev` listener when `/dev/input/event*` keyboards are readable (live hot-reload across KDE/GNOME/Sway, automatically skips `bargain_poe2`'s own virtual keyboard). Falls back to XDG Desktop Portal if keyboards aren't readable.
 - **Portal:** Uses the XDG Desktop Portal `GlobalShortcuts` interface (restart `bargain_poe2` after editing chords).
 - **Manual:** Disables built-in global listeners so you can bind CLI triggers directly in your compositor config, e.g.:
 
@@ -47,7 +47,15 @@ bind = CTRL ALT, S, exec, bargain_poe2 trigger settings
 
 ## Authentication & Cloudflare Setup
 
-`bargain_poe2` does not embed a WebView or launch Chrome with `--remote-debugging-port` (which triggers Cloudflare Turnstile loops). Instead, use your normal browser session:
+`bargain_poe2` does not embed a WebView or launch Chrome with `--remote-debugging-port` (which triggers Cloudflare Turnstile loops). Instead, use your normal browser session via the local **Chrome Sync extension** or **Paste cURL**:
+
+### Option A: Chrome Native Messaging Sync (recommended)
+
+1. Run `bargain_poe2 install-chrome-host` to register `io.bargain_poe2.sync.json`.
+2. Open `chrome://extensions`, enable **Developer mode**, and **Load unpacked** → `extensions/chrome-sync/`.
+3. Sign in on `https://www.pathofexile.com/trade2` — `POESESSID`, `cf_clearance`, and `User-Agent` sync automatically whenever cookies change.
+
+### Option B: 1-Click Paste cURL
 
 1. Open `https://www.pathofexile.com/trade2` in your normal browser, sign in, and pass Cloudflare normally.
 2. Open DevTools (`F12`) → **Network**, right-click any `pathofexile.com` request → **Copy as cURL**.
@@ -84,8 +92,10 @@ bargain_poe2 trigger quit
 
 # CLI utilities
 bargain_poe2 import-curl --clipboard
+bargain_poe2 install-chrome-host
 bargain_poe2 parse --file /home/player/item.txt
 bargain_poe2 search --league Standard --file /home/player/item.txt
+bargain_poe2 preview --view popup --out /home/player/preview.png --size 520x780 --scale 2  # debug builds
 bargain_poe2 probe
 ```
 
