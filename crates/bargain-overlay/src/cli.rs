@@ -3,8 +3,9 @@
 use std::process::ExitCode;
 
 use bargain_platform::{
-    HyprlandClient, TriggerCommand, check_uinput_writable, detect_gamescope,
-    discover_poe2_client_txt, is_poe2_window, send_trigger,
+    ClipboardBackend, HyprlandClient, TriggerCommand, X11Clipboard, check_uinput_writable,
+    detect_gamescope, discover_poe2_client_txt, find_running_gamescope_poe2, is_poe2_window,
+    send_trigger,
 };
 
 /// Daemon startup flags for the interactive Phase 1 spike overlay.
@@ -204,6 +205,26 @@ pub fn run_probe() -> ExitCode {
             }
         }
         Err(err) => println!("hyprland: {err}"),
+    }
+
+    if let Some(gs) = find_running_gamescope_poe2() {
+        println!(
+            "running_gamescope_poe2: pid={} headless={} inner_display={:?} poe2_pid={:?}",
+            gs.gamescope_pid, gs.headless, gs.inner_display, gs.poe2_pid
+        );
+        if let Some(display) = &gs.inner_display {
+            let mut x11 = X11Clipboard::new(display.clone());
+            match x11.read_text() {
+                Ok(Some(text)) => println!(
+                    "gamescope_x11_clipboard ({display}): readable ({} bytes)",
+                    text.len()
+                ),
+                Ok(None) => println!("gamescope_x11_clipboard ({display}): readable (empty)"),
+                Err(err) => println!("gamescope_x11_clipboard ({display}): {err}"),
+            }
+        }
+    } else {
+        println!("running_gamescope_poe2: none");
     }
 
     let candidates = discover_poe2_client_txt();

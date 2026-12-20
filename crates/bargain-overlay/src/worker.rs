@@ -225,20 +225,25 @@ fn resolve_context() -> (String, ClipboardTarget, OverlayRect, bool, String) {
         );
     };
 
-    let poe2_focused = is_poe2_window(&win);
     let active_class = win.class.clone();
     if let Ok(pid) = u32::try_from(win.pid)
         && let Ok(Some(gs)) = detect_gamescope(pid)
         && let Some(display) = gs.inner_display
     {
+        let focused = is_poe2_window(&win) || gs.poe2_pid.is_some();
         return (
-            format!("GamescopeX11 ({display}, gs_pid={})", gs.gamescope_pid),
+            format!(
+                "GamescopeX11 ({display}, gs_pid={}, headless={})",
+                gs.gamescope_pid, gs.headless
+            ),
             ClipboardTarget::GamescopeX11 { display },
             rect,
-            poe2_focused,
+            focused,
             active_class,
         );
     }
+
+    let poe2_focused = is_poe2_window(&win);
 
     let mode = if win.xwayland { "XWayland" } else { "Wayland" };
     (

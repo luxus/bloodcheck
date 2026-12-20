@@ -22,8 +22,8 @@ pub use hyprland::{
 };
 pub use ipc::{TriggerCommand, TriggerServer, default_socket_path, send_trigger, send_trigger_at};
 pub use process::{
-    GamescopeInfo, ProcStat, detect_gamescope, detect_gamescope_in, parse_proc_environ_var,
-    parse_proc_stat,
+    GamescopeInfo, ProcStat, detect_gamescope, detect_gamescope_in, find_running_gamescope_poe2,
+    find_running_gamescope_poe2_in, parse_proc_environ_var, parse_proc_stat,
 };
 pub use steam::{discover_poe2_client_txt, parse_library_folders_vdf, poe2_client_txt_candidates};
 pub use uinput::{

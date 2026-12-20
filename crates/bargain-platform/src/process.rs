@@ -19,12 +19,14 @@ pub struct ProcStat {
     pub ppid: u32,
 }
 
-/// Detected nested Gamescope ancestor and optional inner XWayland `DISPLAY`.
+/// Detected Gamescope compositor ancestor and optional inner XWayland `DISPLAY`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GamescopeInfo {
     pub gamescope_pid: u32,
     pub inner_display: Option<String>,
     pub poe2_pid: Option<u32>,
+    /// True when Gamescope was launched with `--backend headless` (not nested inside Hyprland).
+    pub headless: bool,
 }
 
 /// Parses `/proc/<pid>/stat`, splitting on the final `)` so command names with
@@ -74,6 +76,40 @@ pub fn detect_gamescope(pid: u32) -> Result<Option<GamescopeInfo>, PlatformError
     detect_gamescope_in(Path::new("/proc"), pid)
 }
 
+/// Scans `/proc` for a running PoE 2 process hosted inside any Gamescope compositor.
+#[must_use]
+pub fn find_running_gamescope_poe2() -> Option<GamescopeInfo> {
+    find_running_gamescope_poe2_in(Path::new("/proc"))
+}
+
+/// Testable variant of [`find_running_gamescope_poe2`] rooted at `proc_root`.
+#[must_use]
+pub fn find_running_gamescope_poe2_in(proc_root: &Path) -> Option<GamescopeInfo> {
+    let stats = read_all_proc_stats(proc_root)?;
+    let mut pids: Vec<u32> = stats.keys().copied().collect();
+    pids.sort_unstable();
+
+    for pid in pids {
+        let Some(stat) = stats.get(&pid) else {
+            continue;
+        };
+        let cmdline = read_proc_cmdline(proc_root, pid);
+        if !is_gamescope_process(&stat.comm, cmdline.as_deref()) {
+            continue;
+        }
+        let (poe2_pid, inner_display) = find_poe2_descendant_display(proc_root, &stats, pid);
+        if poe2_pid.is_some() {
+            return Some(GamescopeInfo {
+                gamescope_pid: pid,
+                inner_display,
+                poe2_pid,
+                headless: is_headless_gamescope(cmdline.as_deref()),
+            });
+        }
+    }
+    None
+}
+
 /// Testable variant of [`detect_gamescope`] rooted at an arbitrary `proc_root`.
 ///
 /// # Errors
@@ -89,6 +125,7 @@ pub fn detect_gamescope_in(
     let mut current = start_pid;
     let mut visited = HashSet::new();
     let mut gamescope_pid = None;
+    let mut gamescope_cmdline = None;
 
     for _ in 0..MAX_PROC_HOPS {
         if current == 0 || !visited.insert(current) {
@@ -97,8 +134,10 @@ pub fn detect_gamescope_in(
         let Some(stat) = read_proc_stat(proc_root, current) else {
             break;
         };
-        if stat.comm == "gamescope" {
+        let cmdline = read_proc_cmdline(proc_root, current);
+        if is_gamescope_process(&stat.comm, cmdline.as_deref()) {
             gamescope_pid = Some(stat.pid);
+            gamescope_cmdline = cmdline;
             break;
         }
         if stat.ppid == current {
@@ -112,7 +151,8 @@ pub fn detect_gamescope_in(
     };
 
     let (poe2_pid, inner_display) = if start_pid == gs_pid {
-        find_poe2_descendant_display(proc_root, gs_pid)
+        let stats = read_all_proc_stats(proc_root).unwrap_or_default();
+        find_poe2_descendant_display(proc_root, &stats, gs_pid)
     } else {
         (Some(start_pid), read_proc_display(proc_root, start_pid))
     };
@@ -121,18 +161,49 @@ pub fn detect_gamescope_in(
         gamescope_pid: gs_pid,
         inner_display,
         poe2_pid,
+        headless: is_headless_gamescope(gamescope_cmdline.as_deref()),
     }))
 }
 
-fn find_poe2_descendant_display(
-    proc_root: &Path,
-    gamescope_pid: u32,
-) -> (Option<u32>, Option<String>) {
-    let Ok(entries) = fs::read_dir(proc_root) else {
-        return (None, None);
-    };
+fn is_gamescope_process(comm: &str, cmdline: Option<&str>) -> bool {
+    if comm == "gamescopereaper" {
+        return false;
+    }
+    if comm == "gamescope" || comm == "gamescope-wl" {
+        return true;
+    }
+    if let Some(cmd) = cmdline
+        && let Some(first_arg) = cmd.split_whitespace().next()
+    {
+        let basename = Path::new(first_arg)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(first_arg);
+        if basename.ends_with("gamescope") {
+            return true;
+        }
+    }
+    false
+}
 
-    let host_display = read_proc_display(proc_root, gamescope_pid);
+fn is_headless_gamescope(cmdline: Option<&str>) -> bool {
+    let Some(cmd) = cmdline else {
+        return false;
+    };
+    let mut args = cmd.split_whitespace();
+    while let Some(arg) = args.next() {
+        if arg == "--backend=headless" {
+            return true;
+        }
+        if arg == "--backend" && args.next() == Some("headless") {
+            return true;
+        }
+    }
+    false
+}
+
+fn read_all_proc_stats(proc_root: &Path) -> Option<HashMap<u32, ProcStat>> {
+    let entries = fs::read_dir(proc_root).ok()?;
     let mut stats: HashMap<u32, ProcStat> = HashMap::new();
     for entry in entries.flatten() {
         let Some(pid) = entry
@@ -146,6 +217,15 @@ fn find_poe2_descendant_display(
             stats.insert(pid, stat);
         }
     }
+    Some(stats)
+}
+
+fn find_poe2_descendant_display(
+    proc_root: &Path,
+    stats: &HashMap<u32, ProcStat>,
+    gamescope_pid: u32,
+) -> (Option<u32>, Option<String>) {
+    let host_display = read_proc_display(proc_root, gamescope_pid);
 
     let mut poe2_same_display: Option<(u32, String)> = None;
     let mut fallback_inner: Option<String> = None;
@@ -155,7 +235,7 @@ fn find_poe2_descendant_display(
     pids.sort_unstable();
 
     for pid in pids {
-        if pid == gamescope_pid || !is_descendant_of(&stats, pid, gamescope_pid) {
+        if pid == gamescope_pid || !is_descendant_of(stats, pid, gamescope_pid) {
             continue;
         }
         let Some(stat) = stats.get(&pid) else {
@@ -287,21 +367,27 @@ mod tests {
     }
 
     #[test]
-    fn detects_gamescope_ancestor_and_cycle_safely() {
+    fn detects_gamescope_wl_reaper_proton_chain_and_headless_flag() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
 
         for (pid, stat, env, cmdline) in [
             (
                 100u32,
-                "100 (gamescope) S 1 1 1\n",
+                "100 (gamescope-wl) S 1 1 1\n",
                 b"DISPLAY=:0\0".as_slice(),
-                b"gamescope\0".as_slice(),
+                b"/usr/bin/punktfunk-gamescope\0--backend\0headless\0-W\x003840\0".as_slice(),
+            ),
+            (
+                110u32,
+                "110 (gamescopereaper) S 100 1 1\n",
+                b"DISPLAY=:0\0".as_slice(),
+                b"/usr/bin/gamescopereaper\0--\0sh\0".as_slice(),
             ),
             (
                 150u32,
-                "150 (pv-adverb) S 100 1 1\n",
-                b"DISPLAY=:0\0".as_slice(),
+                "150 (pv-adverb) S 110 1 1\n",
+                b"DISPLAY=:1\0".as_slice(),
                 b"pv-adverb\0".as_slice(),
             ),
             (
@@ -335,12 +421,22 @@ mod tests {
         assert_eq!(info.gamescope_pid, 100);
         assert_eq!(info.inner_display.as_deref(), Some(":1"));
         assert_eq!(info.poe2_pid, Some(200));
+        assert!(info.headless);
 
-        let from_gs = detect_gamescope_in(root, 100).unwrap().unwrap();
-        assert_eq!(from_gs.gamescope_pid, 100);
-        assert_eq!(from_gs.inner_display.as_deref(), Some(":1"));
-        assert_eq!(from_gs.poe2_pid, Some(200));
+        let scanned = find_running_gamescope_poe2_in(root).unwrap();
+        assert_eq!(scanned, info);
 
         assert_eq!(detect_gamescope_in(root, 300).unwrap(), None);
+    }
+
+    #[test]
+    fn nested_gamescope_reports_headless_false() {
+        assert!(!is_headless_gamescope(Some("gamescope -W 1920 -H 1080 --")));
+        assert!(is_headless_gamescope(Some(
+            "gamescope --backend headless -W 3840"
+        )));
+        assert!(is_headless_gamescope(Some(
+            "gamescope --backend=headless -W 3840"
+        )));
     }
 }
