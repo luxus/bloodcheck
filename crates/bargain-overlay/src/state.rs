@@ -58,6 +58,7 @@ Item Level: 79
 pub enum TravelStatus {
     Pending { listing_id: String },
     Sent { listing_id: String },
+    NeedsAuth { listing_id: String },
     Failed { listing_id: String, message: String },
 }
 
@@ -1054,6 +1055,14 @@ impl OverlayState {
         }
     }
 
+    /// Records that a buyout listing lacks a `hideout_token` because `POESESSID` is missing.
+    pub fn require_hideout_auth(&mut self, listing_id: String) {
+        self.pin_overlay();
+        if let PriceCheckPhase::Active(active) = &mut self.phase {
+            active.travel_status = Some(TravelStatus::NeedsAuth { listing_id });
+        }
+    }
+
     /// Dispatches a manual, user-clicked hideout travel request for one listing row.
     pub fn travel_to_hideout(&mut self, listing_id: String, hideout_token: String) {
         self.pin_overlay();
@@ -1179,6 +1188,7 @@ pub fn sample_demo_active(league: &str, listing_status: &str) -> ActiveCheck {
                 indexed: Some(demo_iso_ago(42)),
                 listed_times: 1,
                 hideout_token: Some("demo-1".into()),
+                has_buyout: true,
             },
             TradeListing {
                 id: "l2".into(),
@@ -1188,6 +1198,7 @@ pub fn sample_demo_active(league: &str, listing_status: &str) -> ActiveCheck {
                 indexed: Some(demo_iso_ago(720)),
                 listed_times: 2,
                 hideout_token: Some("demo-2".into()),
+                has_buyout: true,
             },
             TradeListing {
                 id: "l3".into(),
@@ -1197,6 +1208,7 @@ pub fn sample_demo_active(league: &str, listing_status: &str) -> ActiveCheck {
                 indexed: Some(demo_iso_ago(2_400)),
                 listed_times: 1,
                 hideout_token: Some("demo-3".into()),
+                has_buyout: true,
             },
             TradeListing {
                 id: "l4".into(),
@@ -1206,6 +1218,7 @@ pub fn sample_demo_active(league: &str, listing_status: &str) -> ActiveCheck {
                 indexed: Some(demo_iso_ago(7_200)),
                 listed_times: 1,
                 hideout_token: None,
+                has_buyout: false,
             },
             TradeListing {
                 id: "l5".into(),
@@ -1215,6 +1228,7 @@ pub fn sample_demo_active(league: &str, listing_status: &str) -> ActiveCheck {
                 indexed: Some(demo_iso_ago(18_000)),
                 listed_times: 1,
                 hideout_token: None,
+                has_buyout: false,
             },
             TradeListing {
                 id: "l6".into(),
@@ -1224,6 +1238,7 @@ pub fn sample_demo_active(league: &str, listing_status: &str) -> ActiveCheck {
                 indexed: Some(demo_iso_ago(172_800)),
                 listed_times: 3,
                 hideout_token: None,
+                has_buyout: false,
             },
         ],
     });
@@ -1380,6 +1395,7 @@ pub fn sample_demo_unique(league: &str, listing_status: &str) -> ActiveCheck {
                 indexed: Some(demo_iso_ago(95)),
                 listed_times: 1,
                 hideout_token: Some("demo-u1".into()),
+                has_buyout: true,
             },
             TradeListing {
                 id: "u2".into(),
@@ -1389,6 +1405,7 @@ pub fn sample_demo_unique(league: &str, listing_status: &str) -> ActiveCheck {
                 indexed: Some(demo_iso_ago(2_700)),
                 listed_times: 2,
                 hideout_token: Some("demo-u2".into()),
+                has_buyout: true,
             },
             TradeListing {
                 id: "u3".into(),
@@ -1398,6 +1415,7 @@ pub fn sample_demo_unique(league: &str, listing_status: &str) -> ActiveCheck {
                 indexed: Some(demo_iso_ago(11_400)),
                 listed_times: 1,
                 hideout_token: None,
+                has_buyout: false,
             },
         ],
     });

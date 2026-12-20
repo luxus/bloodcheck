@@ -139,13 +139,17 @@ fn render_view<S: 'static>(
         rt.frame(1.0 / 60.0);
     }
 
-    let scene = cpu_boot::Scene::new(
+    let mut scene = cpu_boot::Scene::new(
         &rt.instances,
         &rt.text.atlas,
         &rt.images,
         (w_px, h_px),
         [0.0; 4],
     );
+    let spatial_nodes = rt.spatial_nodes();
+    if !spatial_nodes.is_empty() {
+        scene = scene.spatial_nodes(spatial_nodes);
+    }
     let mut buf = vec![0u8; (w_px as usize) * (h_px as usize) * 4];
     cpu_boot::paint(&scene, &mut Target::new(&mut buf, w_px, h_px), 1)
         .map_err(|err| format!("cpu_boot paint failed: {err:?}"))?;

@@ -24,7 +24,8 @@ use crate::state::{
     TravelStatus, WhisperNotice,
 };
 use crate::theme::{
-    clip_line, compact_indexed, format_amount, origin_badge, safe_open_url, short_currency,
+    clip_line, compact_indexed, compact_mod_toggle, format_amount, origin_badge, safe_open_url,
+    short_currency,
 };
 
 /// Desired scrollable height for the modifier list card based on parsed modifier count.
@@ -37,8 +38,8 @@ pub fn desired_mods_height(mod_count: usize) -> f32 {
         clippy::cast_precision_loss,
         reason = "modifier count is small and fits exactly in f32 mantissa"
     )]
-    let raw = (mod_count as f32) * 38.0 + 4.0;
-    raw.clamp(72.0, 360.0)
+    let raw = (mod_count as f32) * 28.0 + 8.0;
+    raw.clamp(64.0, 320.0)
 }
 
 /// Computes popup logical height for `mod_count` modifiers, clamped to the active monitor height.
@@ -183,8 +184,8 @@ fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         .on_press(OverlayState::pin_overlay)
         .child(header_bar(active, p));
 
-    if !pure_currency {
-        card = card.child(properties_and_toggles_bar(active, p));
+    if !pure_currency && let Some(bar) = properties_and_toggles_bar(active, p) {
+        card = card.child(bar);
     }
     if let Some(entry) = &active.economy {
         card = card.child(economy_card(entry, &active.primary_currency, p));
@@ -510,27 +511,37 @@ fn modifiers_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
             .child(list),
     );
 
+    let browser_url = active.outcome.browser_url().to_owned();
+    let actions = row()
+        .key("mod-actions")
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(
+            Button::new("Search")
+                .key("mod-search")
+                .tone(ButtonTone::Primary)
+                .size(ButtonSize::Small)
+                .on_press(OverlayState::trigger_research)
+                .build(p),
+        )
+        .child(
+            Button::new("Browser")
+                .key("mod-browser")
+                .label("Open search in Browser")
+                .tone(ButtonTone::Neutral)
+                .size(ButtonSize::Small)
+                .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &browser_url))
+                .build(p),
+        );
+
     let panel = col()
         .w_full()
         .gap(6.0)
         .padding(10.0)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(p.section_label(&section_title))
-                .child(spacer())
-                .child(
-                    Button::new("Search")
-                        .key("mod-search")
-                        .tone(ButtonTone::Primary)
-                        .size(ButtonSize::Small)
-                        .on_press(OverlayState::trigger_research)
-                        .build(p),
-                ),
-        )
-        .child(scroll_list);
+        .child(p.section_label(&section_title))
+        .child(scroll_list)
+        .child(actions);
 
     surface::apply(panel, p, SurfaceLevel::Card, p.m.radii.lg)
 }
@@ -596,29 +607,31 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
     let can_toggle = mod_row.stat_id.is_some();
     let (check_label, check_tone, text_color) = if can_toggle {
         match mod_row.mode {
-            ModFilterMode::Include => ("+", ButtonTone::Primary, p.text()),
-            ModFilterMode::Exclude => ("−", ButtonTone::Danger, p.tone(Tone::Danger)),
-            ModFilterMode::Off => (" ", ButtonTone::Neutral, p.faint()),
+            ModFilterMode::Include => ("+", Tone::Accent, p.text()),
+            ModFilterMode::Exclude => ("−", Tone::Danger, p.tone(Tone::Danger)),
+            ModFilterMode::Off => (" ", Tone::Muted, p.faint()),
         }
     } else {
-        ("?", ButtonTone::Neutral, p.faint())
+        ("?", Tone::Muted, p.faint())
     };
 
-    let checkbox = el()
-        .on_secondary_press(move |s: &mut OverlayState, _, _| s.toggle_mod_exclude(idx))
-        .child(
-            Button::new(check_label)
-                .key(format!("mod-check-{idx}"))
-                .label(format!(
-                    "Cycle filter (+ include / − exclude / off) for {}",
-                    mod_row.text
-                ))
-                .tone(check_tone)
-                .size(ButtonSize::Small)
-                .disabled(!can_toggle)
-                .on_press(move |s: &mut OverlayState| s.toggle_mod(idx))
-                .build(p),
-        );
+    let mut chip = compact_mod_toggle(
+        format!("mod-check-{idx}"),
+        check_label,
+        format!(
+            "Cycle filter (+ include / − exclude / off) for {}",
+            mod_row.text
+        ),
+        check_tone,
+        !can_toggle,
+        p,
+    );
+    if can_toggle {
+        chip = chip
+            .on_press(move |s: &mut OverlayState| s.toggle_mod(idx))
+            .on_secondary_press(move |s: &mut OverlayState, _, _| s.toggle_mod_exclude(idx));
+    }
+    let checkbox = chip;
 
     let badge = StatusPill::new(badge_label)
         .key(format!("mod-badge-{idx}"))
@@ -866,7 +879,10 @@ fn currency_exchange_panel(ninja_url: Option<&str>, p: Paint) -> El {
 
 fn results_panel(result: &PriceCheckResult, travel_status: Option<&TravelStatus>, p: Paint) -> El {
     let mut rows = col().w_full().gap(2.0);
-    let has_any_travel = result.listings.iter().any(|l| l.hideout_token.is_some());
+    let has_any_hideout = result
+        .listings
+        .iter()
+        .any(|l| l.hideout_token.is_some() || l.has_buyout);
     if result.listings.is_empty() {
         rows = rows.child(
             Callout::info("no-listings", "No matching listings")
@@ -875,7 +891,7 @@ fn results_panel(result: &PriceCheckResult, travel_status: Option<&TravelStatus>
         );
     } else {
         for (idx, listing) in result.listings.iter().enumerate() {
-            rows = rows.child(listing_row(idx, listing, travel_status, has_any_travel, p));
+            rows = rows.child(listing_row(idx, listing, travel_status, has_any_hideout, p));
         }
     }
 
@@ -903,12 +919,60 @@ fn results_panel(result: &PriceCheckResult, travel_status: Option<&TravelStatus>
                 .color(p.muted()),
         );
     }
-    if let Some(TravelStatus::Failed { message, .. }) = travel_status {
-        panel = panel.child(
-            text(format!("Travel failed: {}", clip_line(message, 56)))
-                .font(p.meta())
-                .color(p.tone(Tone::Danger)),
-        );
+    match travel_status {
+        Some(TravelStatus::NeedsAuth { .. }) => {
+            let browser_url = result.browser_url.clone();
+            panel = panel.child(
+                col()
+                    .key("hideout-needs-auth")
+                    .w_full()
+                    .gap(5.0)
+                    .child(
+                        text("Hideout travel needs POESESSID (Paste cURL from pathofexile.com)")
+                            .font(p.meta())
+                            .color(p.tone(Tone::Warning)),
+                    )
+                    .child(
+                        row()
+                            .gap(6.0)
+                            .center_y()
+                            .child(
+                                Button::new("Paste cURL")
+                                    .key("hideout-auth-curl")
+                                    .tone(ButtonTone::Primary)
+                                    .size(ButtonSize::Small)
+                                    .on_press(OverlayState::import_curl_from_clipboard)
+                                    .build(p),
+                            )
+                            .child(
+                                Button::new("Settings")
+                                    .key("hideout-auth-settings")
+                                    .tone(ButtonTone::Neutral)
+                                    .size(ButtonSize::Small)
+                                    .on_press(OverlayState::open_settings)
+                                    .build(p),
+                            )
+                            .child(
+                                Button::new("Browser")
+                                    .key("hideout-auth-browser")
+                                    .tone(ButtonTone::Neutral)
+                                    .size(ButtonSize::Small)
+                                    .on_press_tx(move |_: &mut OverlayState, tx| {
+                                        safe_open_url(tx, &browser_url);
+                                    })
+                                    .build(p),
+                            ),
+                    ),
+            );
+        }
+        Some(TravelStatus::Failed { message, .. }) => {
+            panel = panel.child(
+                text(format!("Hideout failed: {}", clip_line(message, 56)))
+                    .font(p.meta())
+                    .color(p.tone(Tone::Danger)),
+            );
+        }
+        _ => {}
     }
     panel.child(scroll_rows)
 }
@@ -1011,7 +1075,8 @@ fn listing_row(
                 .font(p.tabular(p.meta()))
                 .color(p.faint()),
         );
-    if let Some(token) = &listing.hideout_token {
+    let show_hideout = listing.hideout_token.is_some() || listing.has_buyout;
+    if show_hideout {
         let (btn_label, btn_tone, is_pending) = match travel_status {
             Some(TravelStatus::Pending { listing_id }) if listing_id == &listing.id => {
                 ("…", ButtonTone::Neutral, true)
@@ -1022,12 +1087,12 @@ fn listing_row(
             Some(TravelStatus::Failed { listing_id, .. }) if listing_id == &listing.id => {
                 ("Retry", ButtonTone::Neutral, false)
             }
-            _ => ("Travel", ButtonTone::Ghost, false),
+            _ => ("Hideout", ButtonTone::Neutral, false),
         };
         let listing_id = listing.id.clone();
-        let token_owned = token.clone();
+        let token_opt = listing.hideout_token.clone();
         line = line.child(
-            el().w(54.0).child(
+            el().w(64.0).child(
                 Button::new(btn_label)
                     .key(format!("travel-{idx}"))
                     .label(format!("Travel to {} hideout", listing.account_name))
@@ -1035,13 +1100,17 @@ fn listing_row(
                     .size(ButtonSize::Small)
                     .disabled(is_pending)
                     .on_press(move |s: &mut OverlayState| {
-                        s.travel_to_hideout(listing_id.clone(), token_owned.clone());
+                        if let Some(token) = &token_opt {
+                            s.travel_to_hideout(listing_id.clone(), token.clone());
+                        } else {
+                            s.require_hideout_auth(listing_id.clone());
+                        }
                     })
                     .build(p),
             ),
         );
     } else if has_any_travel {
-        line = line.child(el().w(54.0));
+        line = line.child(el().w(64.0));
     }
     if !idx.is_multiple_of(2) {
         line = line.fill(p.k.c.layer_01);

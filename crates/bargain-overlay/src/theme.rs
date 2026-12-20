@@ -1,10 +1,10 @@
 //! Shared `anomaly-rune-ui` semantic helpers, formatting utilities, and safe URL opening.
 
 use anomaly_rune_ui::color::srgb;
-use anomaly_rune_ui::{Paint, Tone};
+use anomaly_rune_ui::{Paint, PillColors, Tone, surface};
 use bargain_parser::{AffixSlot, ModifierOrigin, Rarity};
 use bargain_trade::{format_relative_age, now_unix_secs, validate_url};
-use rune::{Color, Tx};
+use rune::{Color, El, Tx, row, text};
 
 pub const ALLOWED_BROWSER_HOSTS: &[&str] = &[
     "www.pathofexile.com",
@@ -102,6 +102,62 @@ pub fn clip_line(s: &str, max_chars: usize) -> String {
     let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+/// Renders a compact `20x20` tinted toggle square (`+` / `−` / `✓` / `?`) without glaring white fill.
+#[must_use]
+pub fn compact_mod_toggle(
+    key: impl Into<String>,
+    glyph: &'static str,
+    a11y_label: impl Into<String>,
+    tone: Tone,
+    disabled: bool,
+    p: Paint,
+) -> El {
+    let colors = PillColors::of(p, tone);
+    let (top, bottom) = colors.rim;
+    let ink = if disabled { p.faint() } else { colors.ink };
+    let chip = row()
+        .key(key.into())
+        .size(20.0, 20.0)
+        .center()
+        .radius(p.m.radii.sm)
+        .continuous_corners()
+        .fill(colors.fill)
+        .border_gradient(surface::RIM, top, bottom)
+        .role("button")
+        .label(a11y_label)
+        .child(text(glyph).font(p.strong()).color(ink));
+    if disabled { chip } else { chip.hit() }
+}
+
+/// Renders a compact tinted filter chip (`ilvl`, `Req`, `AR`, `EV`, `ES`, `Spirit`, `DPS`, `Corrupted`).
+#[must_use]
+pub fn compact_filter_chip(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    a11y_label: impl Into<String>,
+    tone: Tone,
+    quiet_off: bool,
+    p: Paint,
+) -> El {
+    let effective_tone = if quiet_off { Tone::Muted } else { tone };
+    let colors = PillColors::of(p, effective_tone);
+    let (top, bottom) = colors.rim;
+    let ink = if quiet_off { p.faint() } else { colors.ink };
+    row()
+        .key(key.into())
+        .h(21.0)
+        .px(7.0)
+        .center()
+        .radius(p.m.radii.sm)
+        .continuous_corners()
+        .fill(colors.fill)
+        .border_gradient(surface::RIM, top, bottom)
+        .role("button")
+        .label(a11y_label)
+        .hit()
+        .child(text(label.into()).font(p.tabular(p.meta())).color(ink))
 }
 
 /// Opens an external browser URL only when it passes the HTTPS host allowlist.

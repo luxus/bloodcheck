@@ -248,7 +248,7 @@ impl TradeClient {
             }
             let joined = chunk.join(",");
             let url = format!(
-                "{}/api/trade2/fetch/{joined}?query={}",
+                "{}/api/trade2/fetch/{joined}?query={}&realm=poe2",
                 self.base_url,
                 encode_segment(query_id)
             );

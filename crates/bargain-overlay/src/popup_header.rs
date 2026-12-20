@@ -8,9 +8,9 @@ use rune::{El, col, edit_access_opt, el, row, spacer, text, text_input};
 
 use crate::state::{
     ActiveCheck, ItemFilterToggles, ModFilterMode, NumericFilterField, NumericFilterKind,
-    OverlayState, listing_status_label,
+    OverlayState,
 };
-use crate::theme::{clip_line, rarity_color};
+use crate::theme::{clip_line, compact_filter_chip, compact_mod_toggle, rarity_color};
 
 /// Returns `true` when the active item is pure stackable currency with no modifiers.
 #[must_use]
@@ -50,17 +50,19 @@ pub fn header_bar(active: &ActiveCheck, p: Paint) -> El {
     };
 
     let base_checkbox = || {
-        Button::new(if f.match_base_type { "✓" } else { " " })
-            .key("toggle-base")
-            .label("Match exact base type")
-            .tone(if f.match_base_type {
-                ButtonTone::Primary
+        compact_mod_toggle(
+            "toggle-base",
+            if f.match_base_type { "✓" } else { " " },
+            "Match exact base type",
+            if f.match_base_type {
+                Tone::Accent
             } else {
-                ButtonTone::Neutral
-            })
-            .size(ButtonSize::Small)
-            .on_press(OverlayState::toggle_base_type)
-            .build(p)
+                Tone::Muted
+            },
+            false,
+            p,
+        )
+        .on_press(OverlayState::toggle_base_type)
     };
 
     let title_row = header_title_row(
@@ -130,17 +132,19 @@ fn header_title_row(
     let mut title_row = row().w_full().gap(6.0).center_y();
     if show_base_inline {
         title_row = title_row.child(
-            Button::new(if f.match_base_type { "✓" } else { " " })
-                .key("toggle-base")
-                .label("Match exact base type")
-                .tone(if f.match_base_type {
-                    ButtonTone::Primary
+            compact_mod_toggle(
+                "toggle-base",
+                if f.match_base_type { "✓" } else { " " },
+                "Match exact base type",
+                if f.match_base_type {
+                    Tone::Accent
                 } else {
-                    ButtonTone::Neutral
-                })
-                .size(ButtonSize::Small)
-                .on_press(OverlayState::toggle_base_type)
-                .build(p),
+                    Tone::Muted
+                },
+                false,
+                p,
+            )
+            .on_press(OverlayState::toggle_base_type),
         );
     }
     title_row = title_row.child(
@@ -161,23 +165,21 @@ fn header_title_row(
         );
     }
     if item.flags.corrupted {
-        let corrupt_label = if f.match_corrupted {
-            "✓ Corrupted"
+        let (corrupt_label, tone) = if f.match_corrupted {
+            ("✓ Corrupted", Tone::Danger)
         } else {
-            "Corrupted"
+            ("Corrupted", Tone::Neutral)
         };
         title_row = title_row.child(
-            Button::new(corrupt_label)
-                .key("toggle-corrupt")
-                .label("Toggle corrupted filter")
-                .tone(if f.match_corrupted {
-                    ButtonTone::Danger
-                } else {
-                    ButtonTone::Neutral
-                })
-                .size(ButtonSize::Small)
-                .on_press(OverlayState::toggle_corrupted)
-                .build(p),
+            compact_filter_chip(
+                "toggle-corrupt",
+                corrupt_label,
+                "Toggle corrupted filter",
+                tone,
+                false,
+                p,
+            )
+            .on_press(OverlayState::toggle_corrupted),
         );
     }
     title_row
@@ -193,9 +195,9 @@ fn header_title_row(
         .child(close_button(p))
 }
 
-/// Renders the interactive `AR` / `EV` / `ES` / `Spirit` / `DPS` strip plus `Instant` toggle.
+/// Renders the interactive `AR` / `EV` / `ES` / `Spirit` / `DPS` strip when the item has any.
 #[must_use]
-pub fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> El {
+pub fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> Option<El> {
     let item = &active.item;
     let f = &active.item_filters;
     let is_armour_like = item
@@ -205,25 +207,26 @@ pub fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> El {
         || item.armour.evasion.is_some()
         || item.armour.energy_shield.is_some();
 
+    let has_any = is_armour_like
+        || item.weapon.total_dps().is_some()
+        || item.armour.spirit.is_some()
+        || item.waystone.tier.is_some()
+        || item.gem.level.is_some();
+    if !has_any {
+        return None;
+    }
+
     let left = if is_armour_like {
         defence_chips_row(item, f, p)
     } else if let Some(dps) = item.weapon.total_dps() {
-        let lbl = if f.match_dps {
-            format!("+ DPS {dps:.0}")
+        let (lbl, tone) = if f.match_dps {
+            (format!("+ DPS {dps:.0}"), Tone::Accent)
         } else {
-            format!("DPS {dps:.0}")
+            (format!("DPS {dps:.0}"), Tone::Neutral)
         };
         row().gap(4.0).center_y().child(
-            Button::new(lbl)
-                .key("def-dps")
-                .tone(if f.match_dps {
-                    ButtonTone::Primary
-                } else {
-                    ButtonTone::Neutral
-                })
-                .size(ButtonSize::Small)
-                .on_press(OverlayState::toggle_dps)
-                .build(p),
+            compact_filter_chip("def-dps", lbl, "Toggle minimum DPS filter", tone, false, p)
+                .on_press(OverlayState::toggle_dps),
         )
     } else {
         row().child(
@@ -233,27 +236,7 @@ pub fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> El {
         )
     };
 
-    let status_lbl = listing_status_label(&f.listing_status);
-    let status_btn = Button::new(status_lbl)
-        .key("toggle-listing-status")
-        .label("Cycle listing status (Instant / All Online / Online / Any)")
-        .tone(if f.listing_status == "securable" {
-            ButtonTone::Primary
-        } else {
-            ButtonTone::Neutral
-        })
-        .size(ButtonSize::Small)
-        .on_press(OverlayState::cycle_listing_status)
-        .build(p);
-
-    row()
-        .w_full()
-        .gap(6.0)
-        .px(2.0)
-        .center_y()
-        .child(left)
-        .child(spacer())
-        .child(status_btn)
+    Some(row().w_full().gap(6.0).px(2.0).center_y().child(left))
 }
 
 fn defence_chips_row(item: &ParsedItem, f: &ItemFilterToggles, p: Paint) -> El {
@@ -285,22 +268,21 @@ fn defence_chips_row(item: &ParsedItem, f: &ItemFilterToggles, p: Paint) -> El {
             p,
         ));
     if let Some(spirit) = item.armour.spirit {
-        let lbl = if f.match_spirit {
-            format!("+ Spirit {spirit}")
+        let (lbl, tone) = if f.match_spirit {
+            (format!("+ Spirit {spirit}"), Tone::Accent)
         } else {
-            format!("Spirit {spirit}")
+            (format!("Spirit {spirit}"), Tone::Neutral)
         };
         chips = chips.child(
-            Button::new(lbl)
-                .key("def-spirit")
-                .tone(if f.match_spirit {
-                    ButtonTone::Primary
-                } else {
-                    ButtonTone::Neutral
-                })
-                .size(ButtonSize::Small)
-                .on_press(OverlayState::toggle_spirit)
-                .build(p),
+            compact_filter_chip(
+                "def-spirit",
+                lbl,
+                "Toggle minimum Spirit filter",
+                tone,
+                false,
+                p,
+            )
+            .on_press(OverlayState::toggle_spirit),
         );
     }
     chips
@@ -316,44 +298,39 @@ fn numeric_filter_chip(
 ) -> El {
     let val = field.item_value.unwrap_or(0);
     if field.mode == ModFilterMode::Off {
-        let tone = if zero_quiet && val == 0 {
-            ButtonTone::GhostMuted
-        } else {
-            ButtonTone::Neutral
-        };
         return el()
             .on_secondary_press(move |s: &mut OverlayState, _, _| s.exclude_numeric_filter(kind))
             .child(
-                Button::new(format!("{label} {val}"))
-                    .key(key)
-                    .label(format!(
-                        "Cycle {label} filter (+ min / off / − max); right-click to exclude"
-                    ))
-                    .tone(tone)
-                    .size(ButtonSize::Small)
-                    .on_press(move |s: &mut OverlayState| s.cycle_numeric_filter(kind))
-                    .build(p),
+                compact_filter_chip(
+                    key,
+                    format!("{label} {val}"),
+                    format!("Cycle {label} filter (+ min / off / − max); right-click to exclude"),
+                    Tone::Neutral,
+                    zero_quiet && val == 0,
+                    p,
+                )
+                .on_press(move |s: &mut OverlayState| s.cycle_numeric_filter(kind)),
             );
     }
 
     let (btn_text, tone) = match field.mode {
-        ModFilterMode::Include => (format!("+ {label}"), ButtonTone::Primary),
-        ModFilterMode::Exclude => (format!("− {label}"), ButtonTone::Danger),
-        ModFilterMode::Off => (label.to_owned(), ButtonTone::Neutral),
+        ModFilterMode::Include => (format!("+ {label}"), Tone::Accent),
+        ModFilterMode::Exclude => (format!("− {label}"), Tone::Danger),
+        ModFilterMode::Off => (label.to_owned(), Tone::Neutral),
     };
 
     let mode_btn = el()
         .on_secondary_press(move |s: &mut OverlayState, _, _| s.exclude_numeric_filter(kind))
         .child(
-            Button::new(btn_text)
-                .key(key)
-                .label(format!(
-                    "Cycle {label} filter (+ min / off / − max); right-click to exclude"
-                ))
-                .tone(tone)
-                .size(ButtonSize::Small)
-                .on_press(move |s: &mut OverlayState| s.cycle_numeric_filter(kind))
-                .build(p),
+            compact_filter_chip(
+                key,
+                btn_text,
+                format!("Cycle {label} filter (+ min / off / − max); right-click to exclude"),
+                tone,
+                false,
+                p,
+            )
+            .on_press(move |s: &mut OverlayState| s.cycle_numeric_filter(kind)),
         );
 
     let input_box = surface::control_field(

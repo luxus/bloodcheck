@@ -210,6 +210,10 @@ pub struct TradeListingDetails {
     pub price: Option<ListingPrice>,
     #[serde(default)]
     pub hideout_token: Option<String>,
+    #[serde(default)]
+    pub fee: Option<u64>,
+    #[serde(default)]
+    pub method: Option<String>,
 }
 
 /// Seller account metadata.
@@ -240,6 +244,8 @@ pub struct TradeListing {
     pub listed_times: usize,
     #[serde(default)]
     pub hideout_token: Option<String>,
+    #[serde(default)]
+    pub has_buyout: bool,
 }
 
 /// Response from `GET /api/trade2/data/leagues`.
@@ -382,6 +388,9 @@ pub fn group_listings(entries: &[TradeFetchEntry]) -> Vec<TradeListing> {
             existing.listed_times += 1;
             continue;
         }
+        let has_buyout = entry.listing.hideout_token.is_some()
+            || entry.listing.fee.is_some()
+            || entry.listing.method.as_deref() == Some("securable");
         out.push(TradeListing {
             id: entry.id.clone(),
             account_name: entry.listing.account.name.clone(),
@@ -390,6 +399,7 @@ pub fn group_listings(entries: &[TradeFetchEntry]) -> Vec<TradeListing> {
             indexed: entry.listing.indexed.clone(),
             listed_times: 1,
             hideout_token: entry.listing.hideout_token.clone(),
+            has_buyout,
         });
     }
     out
@@ -576,6 +586,7 @@ mod tests {
                 indexed: None,
                 listed_times: 1,
                 hideout_token: None,
+                has_buyout: false,
             },
             TradeListing {
                 id: "2".into(),
@@ -585,6 +596,7 @@ mod tests {
                 indexed: None,
                 listed_times: 1,
                 hideout_token: None,
+                has_buyout: false,
             },
             TradeListing {
                 id: "3".into(),
@@ -594,6 +606,7 @@ mod tests {
                 indexed: None,
                 listed_times: 1,
                 hideout_token: None,
+                has_buyout: false,
             },
             TradeListing {
                 id: "4".into(),
@@ -603,6 +616,7 @@ mod tests {
                 indexed: None,
                 listed_times: 1,
                 hideout_token: None,
+                has_buyout: false,
             },
         ];
 
@@ -625,6 +639,7 @@ mod tests {
                 indexed: None,
                 listed_times: 1,
                 hideout_token: None,
+                has_buyout: false,
             },
             TradeListing {
                 id: "2".into(),
@@ -634,6 +649,7 @@ mod tests {
                 indexed: None,
                 listed_times: 1,
                 hideout_token: None,
+                has_buyout: false,
             },
             TradeListing {
                 id: "3".into(),
@@ -643,6 +659,7 @@ mod tests {
                 indexed: None,
                 listed_times: 1,
                 hideout_token: None,
+                has_buyout: false,
             },
             TradeListing {
                 id: "4".into(),
@@ -652,6 +669,7 @@ mod tests {
                 indexed: None,
                 listed_times: 1,
                 hideout_token: None,
+                has_buyout: false,
             },
             TradeListing {
                 id: "5".into(),
@@ -661,6 +679,7 @@ mod tests {
                 indexed: None,
                 listed_times: 1,
                 hideout_token: None,
+                has_buyout: false,
             },
         ];
         let chaos = summarize_listings_preferred(&mixed, Some("chaos")).unwrap();
@@ -676,6 +695,7 @@ mod tests {
                 indexed: None,
                 listed_times: 1,
                 hideout_token: None,
+                has_buyout: false,
             },
             TradeListing {
                 id: "2".into(),
@@ -685,6 +705,7 @@ mod tests {
                 indexed: None,
                 listed_times: 1,
                 hideout_token: None,
+                has_buyout: false,
             },
             TradeListing {
                 id: "3".into(),
@@ -694,6 +715,7 @@ mod tests {
                 indexed: None,
                 listed_times: 1,
                 hideout_token: None,
+                has_buyout: false,
             },
             TradeListing {
                 id: "4".into(),
@@ -703,6 +725,7 @@ mod tests {
                 indexed: None,
                 listed_times: 1,
                 hideout_token: None,
+                has_buyout: false,
             },
         ];
         let fallback = summarize_listings_preferred(&divine_only, Some("chaos")).unwrap();
@@ -753,11 +776,37 @@ mod tests {
                     currency: "exalted".into(),
                 }),
                 hideout_token: Some("tok_abc".into()),
+                fee: None,
+                method: None,
             },
         };
         let grouped = group_listings(&[entry]);
         assert_eq!(grouped.len(), 1);
         assert_eq!(grouped[0].hideout_token.as_deref(), Some("tok_abc"));
+        assert!(grouped[0].has_buyout);
+
+        let buyout_without_token = TradeFetchEntry {
+            id: "lst2".into(),
+            listing: TradeListingDetails {
+                indexed: Some("2026-12-20T17:59:00Z".into()),
+                account: ListingAccount {
+                    name: "seller2".into(),
+                    last_character_name: None,
+                },
+                price: Some(ListingPrice {
+                    kind: Some("~price".into()),
+                    amount: 2.0,
+                    currency: "exalted".into(),
+                }),
+                hideout_token: None,
+                fee: Some(10_354),
+                method: None,
+            },
+        };
+        let grouped_fee = group_listings(&[buyout_without_token]);
+        assert_eq!(grouped_fee.len(), 1);
+        assert_eq!(grouped_fee[0].hideout_token, None);
+        assert!(grouped_fee[0].has_buyout);
     }
 
     #[test]
