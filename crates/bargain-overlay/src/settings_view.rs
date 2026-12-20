@@ -185,21 +185,16 @@ fn credentials_section(state: &AppState, p: Paint) -> El {
         false,
     );
 
-    let auth_btn = Button::new(if state.auth_in_progress {
-        "Waiting for browser…"
-    } else {
-        "Sign in in Browser"
-    })
-    .key("auth-browser-btn")
-    .tone(ButtonTone::Primary)
-    .size(ButtonSize::Small)
-    .disabled(state.auth_in_progress)
-    .on_press(AppState::start_auth_browser)
-    .build(p);
+    let paste_curl_btn = Button::new("Paste cURL")
+        .key("paste-curl-btn")
+        .tone(ButtonTone::Primary)
+        .size(ButtonSize::Small)
+        .on_press(AppState::import_curl_from_clipboard)
+        .build(p);
 
     SettingsSection::new("session", "Session & Cloudflare")
-        .accessory(auth_btn)
-        .caption("Stored locally at $XDG_STATE_HOME/bargain_poe2/credentials.json (0700 dir, 0600 file).")
+        .accessory(paste_curl_btn)
+        .caption("Browser: F12 → Network → Copy as cURL on pathofexile.com, then Paste cURL. Saved mode 0600.")
         .row(
             SettingsRow::new("poesessid", "POESESSID")
                 .description("Browser session cookie for authenticated searches.")

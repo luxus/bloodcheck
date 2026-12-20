@@ -139,7 +139,7 @@ fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         .child(header_bar(active, p))
         .child(properties_and_toggles_bar(active, p))
         .child(modifiers_card(active, p))
-        .child(outcome_card(state, active, p));
+        .child(outcome_card(active, p));
 
     if let Some(whisper) = &state.recent_whisper {
         card = card.child(whisper_strip(whisper, p));
@@ -514,8 +514,7 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
         .child(bound_input(idx, false, &mod_row.max_edit, &mod_row.text, p))
 }
 
-fn outcome_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
-    let auth_busy = state.auth_in_progress;
+fn outcome_card(active: &ActiveCheck, p: Paint) -> El {
     let content = match &active.outcome {
         SearchOutcome::Searching { .. } => row()
             .w_full()
@@ -531,10 +530,12 @@ fn outcome_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         SearchOutcome::Results(result) => results_panel(result, p),
         SearchOutcome::CloudflareChallenge { search_url } => banner_panel(
             Callout::warning("cf-banner", "Cloudflare verification required (HTTP 403)")
-                .description("Sign in via the visible browser window or open this search directly.")
+                .description(
+                    "In your browser: F12 → Network → Copy as cURL, then click Paste cURL.",
+                )
                 .build(p),
             Some(("Open in Browser", search_url.clone())),
-            BannerMode::AuthOrBrowser { auth_busy },
+            BannerMode::ImportCurlOrBrowser,
             p,
         ),
         SearchOutcome::RateLimited {
@@ -553,10 +554,12 @@ fn outcome_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         ),
         SearchOutcome::SessionExpired { browser_url } => banner_panel(
             Callout::danger("auth-banner", "Session expired (HTTP 401)")
-                .description("Refresh your session via the browser window or Settings.")
+                .description(
+                    "In your browser: F12 → Network → Copy as cURL, then click Paste cURL.",
+                )
                 .build(p),
             Some(("Open in Browser", browser_url.clone())),
-            BannerMode::AuthOrBrowser { auth_busy },
+            BannerMode::ImportCurlOrBrowser,
             p,
         ),
         SearchOutcome::Failed {
@@ -715,7 +718,7 @@ fn listing_row(idx: usize, listing: &TradeListing, p: Paint) -> El {
 
 #[derive(Clone, Copy)]
 enum BannerMode {
-    AuthOrBrowser { auth_busy: bool },
+    ImportCurlOrBrowser,
     RetryOrBrowser,
 }
 
@@ -725,21 +728,15 @@ fn banner_panel(
     mode: BannerMode,
     p: Paint,
 ) -> El {
-    let show_auth = matches!(mode, BannerMode::AuthOrBrowser { .. });
+    let show_import = matches!(mode, BannerMode::ImportCurlOrBrowser);
     let mut actions = row().w_full().gap(8.0).center_y();
-    if let BannerMode::AuthOrBrowser { auth_busy } = mode {
-        let auth_label = if auth_busy {
-            "Waiting for browser…"
-        } else {
-            "Sign in in Browser"
-        };
+    if show_import {
         actions = actions.child(
-            Button::new(auth_label)
-                .key("banner-auth")
+            Button::new("Paste cURL")
+                .key("banner-import-curl")
                 .tone(ButtonTone::Primary)
                 .size(ButtonSize::Small)
-                .disabled(auth_busy)
-                .on_press(OverlayState::start_auth_browser)
+                .on_press(OverlayState::import_curl_from_clipboard)
                 .build(p),
         );
     }
@@ -747,7 +744,7 @@ fn banner_panel(
         actions = actions.child(
             Button::new(label)
                 .key("banner-browser")
-                .tone(if show_auth {
+                .tone(if show_import {
                     ButtonTone::Neutral
                 } else {
                     ButtonTone::Primary
@@ -758,7 +755,7 @@ fn banner_panel(
         );
     }
     match mode {
-        BannerMode::AuthOrBrowser { .. } => {
+        BannerMode::ImportCurlOrBrowser => {
             actions = actions.child(
                 Button::new("Settings")
                     .key("banner-settings")

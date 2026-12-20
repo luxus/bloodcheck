@@ -254,6 +254,222 @@ impl CredentialsStore {
     }
 }
 
+const MAX_CURL_BYTES: usize = 64 * 1024;
+
+/// Parses `POESESSID`, `cf_clearance`, and `User-Agent` from a browser-copied `cURL` command.
+///
+/// Supports Chrome/Firefox `"Copy as cURL (bash)"` multiline syntax (`-H`/`--header`,
+/// `-b`/`--cookie`, `-A`/`--user-agent`, single and double quotes, backslash continuations).
+///
+/// # Errors
+/// Returns [`TradeError::CredentialsIo`] if input is empty, oversized, malformed, contains
+/// CR/LF/NUL control characters, or lacks both `POESESSID` and `cf_clearance`.
+pub fn parse_curl_credentials(raw: &str) -> Result<TradeCredentials, TradeError> {
+    if raw.trim().is_empty() {
+        return Err(TradeError::CredentialsIo(
+            "clipboard is empty — copy a pathofexile.com request as cURL first".into(),
+        ));
+    }
+    if raw.len() > MAX_CURL_BYTES {
+        return Err(TradeError::CredentialsIo(format!(
+            "cURL input exceeded {MAX_CURL_BYTES} bytes"
+        )));
+    }
+
+    let tokens = tokenize_shell_words(raw)?;
+    let mut poesessid: Option<String> = None;
+    let mut cf_clearance: Option<String> = None;
+    let mut user_agent: Option<String> = None;
+
+    let mut idx = 0;
+    while idx < tokens.len() {
+        let tok = tokens[idx].as_str();
+        match tok {
+            "-H" | "--header" => {
+                if let Some(val) = tokens.get(idx + 1) {
+                    apply_curl_header(val, &mut poesessid, &mut cf_clearance, &mut user_agent);
+                    idx += 1;
+                }
+            }
+            "-b" | "--cookie" => {
+                if let Some(val) = tokens.get(idx + 1) {
+                    extract_cookie_pairs(val, &mut poesessid, &mut cf_clearance);
+                    idx += 1;
+                }
+            }
+            "-A" | "--user-agent" => {
+                if let Some(val) = tokens.get(idx + 1) {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        user_agent = Some(trimmed.to_owned());
+                    }
+                    idx += 1;
+                }
+            }
+            _ => {
+                if let Some(val) = tok.strip_prefix("--header=") {
+                    apply_curl_header(val, &mut poesessid, &mut cf_clearance, &mut user_agent);
+                } else if let Some(val) = tok.strip_prefix("--cookie=") {
+                    extract_cookie_pairs(val, &mut poesessid, &mut cf_clearance);
+                } else if let Some(val) = tok.strip_prefix("--user-agent=") {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        user_agent = Some(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+        idx += 1;
+    }
+
+    if poesessid.is_none() && cf_clearance.is_none() {
+        return Err(TradeError::CredentialsIo(
+            "no POESESSID or cf_clearance found in pasted cURL command".into(),
+        ));
+    }
+
+    let creds = TradeCredentials {
+        poesessid,
+        cf_clearance,
+        user_agent: user_agent.unwrap_or_else(default_user_agent),
+    };
+    let _ = creds.cookie_header()?;
+    let _ = creds.validated_user_agent()?;
+    Ok(creds)
+}
+
+fn apply_curl_header(
+    header: &str,
+    poesessid: &mut Option<String>,
+    cf_clearance: &mut Option<String>,
+    user_agent: &mut Option<String>,
+) {
+    let Some((name, value)) = header.split_once(':') else {
+        return;
+    };
+    let lower = name.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "cookie" => extract_cookie_pairs(value, poesessid, cf_clearance),
+        "user-agent" => {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                *user_agent = Some(trimmed.to_owned());
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_cookie_pairs(
+    raw: &str,
+    poesessid: &mut Option<String>,
+    cf_clearance: &mut Option<String>,
+) {
+    for part in raw.split(';') {
+        let Some((key, value)) = part.split_once('=') else {
+            continue;
+        };
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match key.trim() {
+            "POESESSID" => *poesessid = Some(trimmed.to_owned()),
+            "cf_clearance" => *cf_clearance = Some(trimmed.to_owned()),
+            _ => {}
+        }
+    }
+}
+
+fn tokenize_shell_words(input: &str) -> Result<Vec<String>, TradeError> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut in_word = false;
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            ' ' | '\t' | '\r' | '\n' => {
+                if in_word {
+                    words.push(std::mem::take(&mut current));
+                    in_word = false;
+                }
+            }
+            '\\' => match chars.peek().copied() {
+                Some('\n') => {
+                    let _ = chars.next();
+                }
+                Some('\r') => {
+                    let _ = chars.next();
+                    if chars.peek().copied() == Some('\n') {
+                        let _ = chars.next();
+                    }
+                }
+                Some(next) => {
+                    let _ = chars.next();
+                    current.push(next);
+                    in_word = true;
+                }
+                None => {}
+            },
+            '\'' => {
+                in_word = true;
+                let mut closed = false;
+                for c in chars.by_ref() {
+                    if c == '\'' {
+                        closed = true;
+                        break;
+                    }
+                    current.push(c);
+                }
+                if !closed {
+                    return Err(TradeError::CredentialsIo(
+                        "unterminated single quote in cURL command".into(),
+                    ));
+                }
+            }
+            '"' => {
+                in_word = true;
+                let mut closed = false;
+                while let Some(c) = chars.next() {
+                    if c == '"' {
+                        closed = true;
+                        break;
+                    }
+                    if c == '\\'
+                        && let Some(escaped) = chars.next()
+                    {
+                        match escaped {
+                            '"' | '\\' | '$' | '`' => current.push(escaped),
+                            '\n' => {}
+                            other => {
+                                current.push('\\');
+                                current.push(other);
+                            }
+                        }
+                    } else {
+                        current.push(c);
+                    }
+                }
+                if !closed {
+                    return Err(TradeError::CredentialsIo(
+                        "unterminated double quote in cURL command".into(),
+                    ));
+                }
+            }
+            other => {
+                current.push(other);
+                in_word = true;
+            }
+        }
+    }
+
+    if in_word {
+        words.push(current);
+    }
+    Ok(words)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,5 +523,31 @@ mod tests {
             user_agent: "Test".into(),
         };
         assert!(bad.cookie_header().is_err());
+    }
+
+    #[test]
+    fn parses_chrome_and_firefox_curl_commands() {
+        let chrome = "curl 'https://www.pathofexile.com/api/trade2/data/leagues' \\\n\
+  -H 'accept: application/json' \\\n\
+  -b 'foo=bar; POESESSID=sess_abc123; cf_clearance=cf_xyz789' \\\n\
+  -H 'user-agent: Mozilla/5.0 Chrome/159.0'";
+        let creds = parse_curl_credentials(chrome).unwrap();
+        assert_eq!(creds.poesessid.as_deref(), Some("sess_abc123"));
+        assert_eq!(creds.cf_clearance.as_deref(), Some("cf_xyz789"));
+        assert_eq!(creds.user_agent, "Mozilla/5.0 Chrome/159.0");
+
+        let firefox = r#"curl "https://www.pathofexile.com/trade2" -H "Cookie: POESESSID=ff_sess; cf_clearance=ff_cf" -A "Mozilla/5.0 \"Custom\"/1.0""#;
+        let ff_creds = parse_curl_credentials(firefox).unwrap();
+        assert_eq!(ff_creds.poesessid.as_deref(), Some("ff_sess"));
+        assert_eq!(ff_creds.cf_clearance.as_deref(), Some("ff_cf"));
+        assert_eq!(ff_creds.user_agent, "Mozilla/5.0 \"Custom\"/1.0");
+    }
+
+    #[test]
+    fn curl_parser_rejects_empty_missing_cookies_and_control_chars() {
+        assert!(parse_curl_credentials("   ").is_err());
+        assert!(parse_curl_credentials("curl 'https://example.com' -H 'accept: */*'").is_err());
+        assert!(parse_curl_credentials("curl -H 'Cookie: POESESSID=ok\r\nEvil: 1'").is_err());
+        assert!(parse_curl_credentials("curl -H 'Cookie: POESESSID=unterminated").is_err());
     }
 }

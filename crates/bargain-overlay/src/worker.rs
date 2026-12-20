@@ -6,15 +6,14 @@ use std::time::{Duration, Instant};
 
 use bargain_parser::{ClientLogEvent, parse_client_log_line, parse_item_default};
 use bargain_platform::{
-    AppSettings, AuthBrowserConfig, AuthBrowserOutcome, ClientLogTailer, ClipboardBackend,
-    ClipboardTarget, CompositorKind, CopyTiming, HyprlandClient, OverlayRect, PlatformError,
-    SettingsStore, TriggerCommand, TriggerServer, UinputInjector, WaylandClipboard, X11Clipboard,
-    copy_item_with_sentinel, detect_compositor, detect_gamescope, is_poe2_window,
-    placement_for_cursor, run_auth_browser_session,
+    AppSettings, ClientLogTailer, ClipboardBackend, ClipboardTarget, CompositorKind, CopyTiming,
+    HyprlandClient, OverlayRect, PlatformError, SettingsStore, TriggerCommand, TriggerServer,
+    UinputInjector, WaylandClipboard, X11Clipboard, copy_item_with_sentinel, detect_compositor,
+    detect_gamescope, is_poe2_window, placement_for_cursor,
 };
 use bargain_trade::{
     CredentialsStore, TradeClient, TradeCredentials, TradeError, TradeSearchRequest,
-    trade2_browser_url_with_query,
+    parse_curl_credentials, trade2_browser_url_with_query,
 };
 use rune::{AppHandle, OverlayHandle, OverlayPlacement, Tray};
 
@@ -53,11 +52,7 @@ pub enum WorkerCommand {
         credentials: TradeCredentials,
     },
     FetchLeagues,
-    RunAuthBrowser {
-        retry_overlay_search: bool,
-    },
-    AuthBrowserFinished {
-        result: Result<AuthBrowserOutcome, String>,
+    ImportCurlFromClipboard {
         retry_overlay_search: bool,
     },
     CopyText(String),
@@ -72,7 +67,6 @@ pub struct WorkerContext {
     pub overlay: OverlayHandle<OverlayState>,
     pub app: AppHandle<AppState>,
     pub tray: Option<Tray>,
-    pub worker_tx: Sender<WorkerCommand>,
     pub log_path_tx: Sender<Option<PathBuf>>,
     pub initial_settings: AppSettings,
     pub initial_credentials: TradeCredentials,
@@ -190,7 +184,6 @@ pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
         overlay,
         app,
         tray,
-        worker_tx,
         log_path_tx,
         initial_settings,
         initial_credentials,
@@ -219,7 +212,6 @@ pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
             &overlay,
             &app,
             tray.as_ref(),
-            &worker_tx,
             &log_path_tx,
             allow_unfocused,
             &mut visible,
@@ -243,7 +235,6 @@ fn dispatch_command(
     overlay: &OverlayHandle<OverlayState>,
     app: &AppHandle<AppState>,
     tray: Option<&Tray>,
-    worker_tx: &Sender<WorkerCommand>,
     log_path_tx: &Sender<Option<PathBuf>>,
     allow_unfocused: bool,
     visible: &mut bool,
@@ -314,17 +305,10 @@ fn dispatch_command(
         WorkerCommand::FetchLeagues => {
             handle_fetch_leagues(trade_client.as_ref(), runtime, app);
         }
-        WorkerCommand::RunAuthBrowser {
+        WorkerCommand::ImportCurlFromClipboard {
             retry_overlay_search,
         } => {
-            spawn_auth_browser_worker(settings, credentials, worker_tx, retry_overlay_search);
-        }
-        WorkerCommand::AuthBrowserFinished {
-            result,
-            retry_overlay_search,
-        } => {
-            handle_auth_finished(
-                result,
+            handle_import_curl(
                 retry_overlay_search,
                 settings,
                 credentials,
@@ -366,34 +350,7 @@ fn handle_toggle_overlay(
     }
 }
 
-fn spawn_auth_browser_worker(
-    settings: &AppSettings,
-    credentials: &TradeCredentials,
-    worker_tx: &Sender<WorkerCommand>,
-    retry_overlay_search: bool,
-) {
-    let config = AuthBrowserConfig {
-        league: settings.league.clone(),
-        timeout: Duration::from_secs(300),
-        require_poesessid: false,
-        previous_cf_clearance: credentials.cf_clearance.clone(),
-    };
-    let reply_tx = worker_tx.clone();
-    std::thread::spawn(move || {
-        let result = run_auth_browser_session(&config).map_err(|err| err.to_string());
-        let _ = reply_tx.send(WorkerCommand::AuthBrowserFinished {
-            result,
-            retry_overlay_search,
-        });
-    });
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "auth completion handler updates credentials, client, overlay, and settings directly"
-)]
-fn handle_auth_finished(
-    result: Result<AuthBrowserOutcome, String>,
+fn handle_import_curl(
     retry_overlay_search: bool,
     settings: &AppSettings,
     credentials: &mut TradeCredentials,
@@ -402,44 +359,63 @@ fn handle_auth_finished(
     overlay: &OverlayHandle<OverlayState>,
     app: &AppHandle<AppState>,
 ) {
-    overlay.update(|state, _| state.auth_in_progress = false);
+    let raw = match WaylandClipboard::new().and_then(|mut clip| clip.read_text()) {
+        Ok(Some(text)) => text,
+        Ok(None) => {
+            report_import_error(
+                "Clipboard is empty — Copy as cURL from pathofexile.com first.".into(),
+                retry_overlay_search,
+                overlay,
+                app,
+            );
+            return;
+        }
+        Err(err) => {
+            report_import_error(
+                format!("Clipboard read failed: {err}"),
+                retry_overlay_search,
+                overlay,
+                app,
+            );
+            return;
+        }
+    };
 
-    let outcome = match result {
-        Ok(outcome) => outcome,
-        Err(msg) => {
-            app.update(move |state, _| {
-                state.auth_in_progress = false;
-                state.status_message = Some((msg, true));
-            });
+    let parsed = match parse_curl_credentials(&raw) {
+        Ok(creds) => creds,
+        Err(err) => {
+            report_import_error(err.to_string(), retry_overlay_search, overlay, app);
             return;
         }
     };
 
     let merged = TradeCredentials {
-        poesessid: outcome.poesessid.or_else(|| credentials.poesessid.clone()),
-        cf_clearance: outcome
+        poesessid: parsed.poesessid.or_else(|| credentials.poesessid.clone()),
+        cf_clearance: parsed
             .cf_clearance
             .or_else(|| credentials.cf_clearance.clone()),
-        user_agent: outcome.user_agent,
+        user_agent: parsed.user_agent,
     };
 
     if let Err(err) = CredentialsStore::save_default(&merged) {
-        let msg = format!("Failed to save captured cookies: {err}");
-        app.update(move |state, _| {
-            state.auth_in_progress = false;
-            state.status_message = Some((msg, true));
-        });
+        report_import_error(
+            format!("Failed to save imported credentials: {err}"),
+            retry_overlay_search,
+            overlay,
+            app,
+        );
         return;
     }
 
     let next_client = match TradeClient::new(merged.clone()) {
         Ok(client) => client,
         Err(err) => {
-            let msg = format!("Cookies saved, but trade client failed: {err}");
-            app.update(move |state, _| {
-                state.auth_in_progress = false;
-                state.status_message = Some((msg, true));
-            });
+            report_import_error(
+                format!("Saved, but trade client failed: {err}"),
+                retry_overlay_search,
+                overlay,
+                app,
+            );
             return;
         }
     };
@@ -458,12 +434,11 @@ fn handle_auth_finished(
         "missing"
     };
     let status_text = format!(
-        "Browser session saved for \"{}\" (POESESSID={sess_state}, cf_clearance={cf_state}).",
+        "Imported from cURL for \"{}\" (POESESSID={sess_state}, cf_clearance={cf_state}).",
         settings.league
     );
 
     app.update(move |state, _| {
-        state.auth_in_progress = false;
         state
             .poesessid
             .replace_str(merged.poesessid.as_deref().unwrap_or_default());
@@ -477,6 +452,29 @@ fn handle_auth_finished(
     handle_fetch_leagues(trade_client.as_ref(), runtime, app);
     if retry_overlay_search {
         overlay.update(|state, _| state.trigger_research());
+    }
+}
+
+fn report_import_error(
+    message: String,
+    update_overlay: bool,
+    overlay: &OverlayHandle<OverlayState>,
+    app: &AppHandle<AppState>,
+) {
+    let app_msg = message.clone();
+    app.update(move |state, _| {
+        state.status_message = Some((app_msg, true));
+    });
+    if update_overlay {
+        overlay.update(move |state, _| {
+            if let PriceCheckPhase::Active(active) = &mut state.phase {
+                let browser_url = active.outcome.browser_url().to_owned();
+                active.outcome = SearchOutcome::Failed {
+                    message,
+                    browser_url,
+                };
+            }
+        });
     }
 }
 

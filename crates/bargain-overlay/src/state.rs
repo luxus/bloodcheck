@@ -313,7 +313,6 @@ pub struct AppState {
     pub min_roll_tolerance: TextEdit,
     pub status_message: Option<(String, bool)>,
     pub saving: bool,
-    pub auth_in_progress: bool,
     pub max_fetch_listings: usize,
     pub listing_status: String,
     pub current_zone: Option<String>,
@@ -342,7 +341,6 @@ impl AppState {
             min_roll_tolerance: TextEdit::new("90"),
             status_message: None,
             saving: false,
-            auth_in_progress: false,
             max_fetch_listings: 20,
             listing_status: "securable".to_owned(),
             current_zone: None,
@@ -383,7 +381,6 @@ impl AppState {
             min_roll_tolerance: TextEdit::new(format!("{pct:.0}")),
             status_message: None,
             saving: false,
-            auth_in_progress: false,
             max_fetch_listings: settings.max_fetch_listings,
             listing_status: settings.listing_status.clone(),
             current_zone: None,
@@ -518,27 +515,19 @@ impl AppState {
         }
     }
 
-    /// Launches the visible Chromium mini-auth helper from the Settings window.
-    pub fn start_auth_browser(&mut self) {
-        if self.auth_in_progress {
-            return;
-        }
+    /// Imports `POESESSID`, `cf_clearance`, and `User-Agent` from a `Copy as cURL` clipboard entry.
+    pub fn import_curl_from_clipboard(&mut self) {
         let Some(tx) = &self.worker_tx else {
             self.status_message = Some(("Worker thread unavailable".into(), true));
             return;
         };
-        self.auth_in_progress = true;
-        self.status_message = Some((
-            "Browser opened — sign in and complete Cloudflare check…".into(),
-            false,
-        ));
+        self.status_message = Some(("Importing credentials from cURL clipboard…".into(), false));
         if tx
-            .send(WorkerCommand::RunAuthBrowser {
+            .send(WorkerCommand::ImportCurlFromClipboard {
                 retry_overlay_search: false,
             })
             .is_err()
         {
-            self.auth_in_progress = false;
             self.status_message = Some(("Worker thread stopped".into(), true));
         }
     }
@@ -566,7 +555,6 @@ pub struct OverlayState {
     pub app: AppHandle<AppState>,
     pub overlay: Option<OverlayHandle<Self>>,
     pub recent_whisper: Option<WhisperNotice>,
-    pub auth_in_progress: bool,
 }
 
 impl OverlayState {
@@ -581,17 +569,12 @@ impl OverlayState {
             app,
             overlay: None,
             recent_whisper: None,
-            auth_in_progress: false,
         }
     }
 
-    /// Starts the interactive Chromium mini-auth helper and retries the active search afterward.
-    pub fn start_auth_browser(&mut self) {
-        if self.auth_in_progress {
-            return;
-        }
-        self.auth_in_progress = true;
-        let _ = self.worker_tx.send(WorkerCommand::RunAuthBrowser {
+    /// Imports cookies from a `Copy as cURL` clipboard entry and retries the active search.
+    pub fn import_curl_from_clipboard(&mut self) {
+        let _ = self.worker_tx.send(WorkerCommand::ImportCurlFromClipboard {
             retry_overlay_search: true,
         });
     }

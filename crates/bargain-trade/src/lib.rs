@@ -11,7 +11,7 @@ pub mod poe2scout;
 pub mod rate_limit;
 
 pub use client::{DEFAULT_TRADE_BASE_URL, TradeClient, detect_cloudflare_challenge, validate_url};
-pub use credentials::{CredentialsStore, TradeCredentials};
+pub use credentials::{CredentialsStore, TradeCredentials, parse_curl_credentials};
 pub use error::TradeError;
 pub use models::{
     EquipmentFilters, ExchangeQuery, ExchangeRequest, ExchangeResponse, FilterOption, FilterRange,
