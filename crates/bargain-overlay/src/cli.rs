@@ -49,6 +49,11 @@ pub enum CliMode {
         file: Option<PathBuf>,
         clipboard: bool,
     },
+    NativeHost,
+    InstallChromeHost {
+        extension_id: Option<String>,
+        binary: Option<PathBuf>,
+    },
     #[cfg(debug_assertions)]
     Preview {
         view: String,
@@ -115,6 +120,9 @@ where
         "parse" => parse_item_cli_flags(iter),
         "search" => parse_search_cli_flags(iter),
         "import-curl" => parse_import_curl_cli_flags(iter),
+        "native-host" => Ok(CliMode::NativeHost),
+        arg if arg.starts_with("chrome-extension://") => Ok(CliMode::NativeHost),
+        "install-chrome-host" => parse_install_chrome_host_flags(iter),
         #[cfg(debug_assertions)]
         "preview" => parse_preview_cli_flags(iter),
         "probe" => Ok(CliMode::Probe),
@@ -140,6 +148,35 @@ where
         }
     }
     Ok(CliMode::Parse { file })
+}
+
+fn parse_install_chrome_host_flags<I>(mut iter: I) -> Result<CliMode, String>
+where
+    I: Iterator<Item = String>,
+{
+    let mut extension_id = None;
+    let mut binary = None;
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--extension-id" => {
+                extension_id = Some(
+                    iter.next()
+                        .ok_or_else(|| "missing value after --extension-id".to_owned())?,
+                );
+            }
+            "--binary" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing path after --binary".to_owned())?;
+                binary = Some(PathBuf::from(raw));
+            }
+            other => return Err(format!("unknown install-chrome-host argument `{other}`")),
+        }
+    }
+    Ok(CliMode::InstallChromeHost {
+        extension_id,
+        binary,
+    })
 }
 
 fn parse_import_curl_cli_flags<I>(mut iter: I) -> Result<CliMode, String>
@@ -304,7 +341,7 @@ where
 /// Prints short CLI usage help to stderr.
 pub fn print_help() {
     eprintln!(
-        "usage:\n  bargain_poe2 [--show-on-start] [--demo-item] [--open-settings] [--no-tray] [--auto-exit-secs N] [--no-portal] [--allow-unfocused]\n  bargain_poe2 trigger <price-check|toggle|settings|ping|quit> [--delay-ms N]\n  bargain_poe2 import-curl [--clipboard | --file PATH]\n  bargain_poe2 parse [--file PATH]\n  bargain_poe2 search --league <NAME> [--file PATH]\n  bargain_poe2 preview --view <settings|popup|popup-currency|popup-unique|toast> --out <PATH> [--size WxH] [--scale S]  (debug builds)\n  bargain_poe2 probe"
+        "usage:\n  bargain_poe2 [--show-on-start] [--demo-item] [--open-settings] [--no-tray] [--auto-exit-secs N] [--no-portal] [--allow-unfocused]\n  bargain_poe2 trigger <price-check|toggle|settings|ping|quit> [--delay-ms N]\n  bargain_poe2 import-curl [--clipboard | --file PATH]\n  bargain_poe2 install-chrome-host [--extension-id ID] [--binary PATH]\n  bargain_poe2 native-host\n  bargain_poe2 parse [--file PATH]\n  bargain_poe2 search --league <NAME> [--file PATH]\n  bargain_poe2 preview --view <settings|popup|popup-currency|popup-unique|toast> --out <PATH> [--size WxH] [--scale S]  (debug builds)\n  bargain_poe2 probe"
     );
 }
 

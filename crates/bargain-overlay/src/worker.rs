@@ -96,6 +96,7 @@ pub enum WorkerCommand {
     ImportCurlFromClipboard {
         retry_overlay_search: bool,
     },
+    ReloadCredentials,
     CopyText(String),
     ClientLog(ClientLogEvent),
     ShowDemo,
@@ -181,6 +182,11 @@ pub fn run_trigger_server(
             }
             Ok(TriggerCommand::Settings) => {
                 if worker_tx.send(WorkerCommand::OpenSettings).is_err() {
+                    break;
+                }
+            }
+            Ok(TriggerCommand::ReloadCredentials) => {
+                if worker_tx.send(WorkerCommand::ReloadCredentials).is_err() {
                     break;
                 }
             }
@@ -668,6 +674,9 @@ fn dispatch_command(
                 runtime,
                 overlay,
             );
+        }
+        WorkerCommand::ReloadCredentials => {
+            crate::native_host::handle_reload_credentials(credentials, trade_client, overlay, app);
         }
         WorkerCommand::ClientLog(event) => {
             handle_client_log(event, settings, tray, overlay, app, poe2_log_focused);

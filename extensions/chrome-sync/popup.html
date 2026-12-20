@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Bargain PoE 2 Sync</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        width: 280px;
+        margin: 0;
+        padding: 14px;
+        background: #141416;
+        color: #f0f0f2;
+        font: 13px/1.45 system-ui, -apple-system, sans-serif;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 12px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+        color: #e6b86a;
+      }
+      .card {
+        background: #1c1c20;
+        border: 1px solid #2b2b31;
+        border-radius: 8px;
+        padding: 10px;
+        margin-bottom: 10px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 3px 0;
+      }
+      .label {
+        color: #a1a1aa;
+      }
+      .pill {
+        font-size: 11px;
+        font-weight: 600;
+        padding: 2px 7px;
+        border-radius: 999px;
+      }
+      .ok {
+        background: rgba(46, 160, 67, 0.18);
+        color: #56d364;
+      }
+      .warn {
+        background: rgba(210, 153, 34, 0.18);
+        color: #e3b341;
+      }
+      .err {
+        background: rgba(248, 81, 73, 0.18);
+        color: #ff7b72;
+      }
+      .msg {
+        margin: 6px 0 0;
+        font-size: 11.5px;
+        color: #a1a1aa;
+        word-break: break-word;
+      }
+      .msg.error {
+        color: #ff7b72;
+      }
+      .actions {
+        display: flex;
+        gap: 8px;
+      }
+      button {
+        flex: 1;
+        border-radius: 6px;
+        padding: 7px 10px;
+        font: inherit;
+        font-weight: 600;
+        font-size: 12px;
+        cursor: pointer;
+        border: 1px solid #32323a;
+        background: #232328;
+        color: #f0f0f2;
+      }
+      button.primary {
+        background: #e6b86a;
+        border-color: #e6b86a;
+        color: #141416;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: wait;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Bargain PoE 2 Sync</h1>
+    </header>
+    <div class="card">
+      <div class="row">
+        <span class="label">POESESSID</span>
+        <span id="poesessid" class="pill warn">…</span>
+      </div>
+      <div class="row">
+        <span class="label">cf_clearance</span>
+        <span id="cf" class="pill warn">…</span>
+      </div>
+      <div class="row">
+        <span class="label">bargain_poe2</span>
+        <span id="daemon" class="pill warn">…</span>
+      </div>
+      <p id="status-msg" class="msg">Checking native host…</p>
+    </div>
+    <div class="actions">
+      <button id="sync-btn" class="primary" type="button">Sync now</button>
+      <button id="trade-btn" type="button">Open trade2</button>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

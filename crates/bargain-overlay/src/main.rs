@@ -5,6 +5,7 @@
 mod cli;
 mod economy_worker;
 mod filter_state;
+mod native_host;
 mod popup_footer;
 mod popup_header;
 mod popup_view;
@@ -414,6 +415,11 @@ fn main() -> ExitCode {
         Ok(CliMode::Parse { file }) => run_parse(file.as_ref()),
         Ok(CliMode::Search { league, file }) => run_search(&league, file.as_ref()),
         Ok(CliMode::ImportCurl { file, clipboard }) => run_import_curl(file.as_ref(), clipboard),
+        Ok(CliMode::NativeHost) => native_host::run_native_host(),
+        Ok(CliMode::InstallChromeHost {
+            extension_id,
+            binary,
+        }) => native_host::run_install_chrome_host(extension_id.as_deref(), binary.as_deref()),
         #[cfg(debug_assertions)]
         Ok(CliMode::Preview {
             view,

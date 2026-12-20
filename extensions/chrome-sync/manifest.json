@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Bargain PoE 2 Sync",
+  "version": "0.1.0",
+  "description": "Syncs Path of Exile 2 session cookies locally to bargain_poe2 via Chrome Native Messaging.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoPgYSnnAVPwo/Vd6xZFLEjtSbLoWfkQzEVFKB/DQg/piLqCbG5HiLM1BoLvX6VBAjbzsCPZNk/tQh9bAvTIoUIiwxGhQBVTVlt4SzrQpIzgg0tKibO7wBY57uEG2S3RHG4UNh9eycZ147ujy30CTwPmiXjq5AVW/4NntYX0Hufb9sCUrTT5z/UlzvFnLUoAZJeETgIcu6Fs+iRMpTZLoEQrSwLg8zN2n/YYOUnA2o7+ZW/eh/fyXXRG3x94XocQgaKEJQeFcNIucpSWUhaJDA4q4OfW/jdIC1/eUP56FqPaOiM/enQywhGF59UNNtCwbc0tCm6h338uWSyQfH/IN3wIDAQAB",
+  "permissions": [
+    "cookies",
+    "nativeMessaging",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.pathofexile.com/*",
+    "https://pathofexile2.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Bargain PoE 2 Sync",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

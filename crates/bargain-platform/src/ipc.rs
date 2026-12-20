@@ -22,6 +22,7 @@ pub enum TriggerCommand {
     PriceCheckLocked,
     ToggleOverlay,
     Settings,
+    ReloadCredentials,
     Ping,
     Quit,
 }
@@ -37,6 +38,7 @@ impl TriggerCommand {
             "price-check-locked" => Some(Self::PriceCheckLocked),
             "toggle" => Some(Self::ToggleOverlay),
             "settings" => Some(Self::Settings),
+            "reload-credentials" => Some(Self::ReloadCredentials),
             "ping" => Some(Self::Ping),
             "quit" => Some(Self::Quit),
             _ => None,
@@ -53,6 +55,7 @@ impl TriggerCommand {
             Self::PriceCheckLocked => "price-check-locked",
             Self::ToggleOverlay => "toggle",
             Self::Settings => "settings",
+            Self::ReloadCredentials => "reload-credentials",
             Self::Ping => "ping",
             Self::Quit => "quit",
         }
@@ -280,6 +283,7 @@ mod tests {
                 TriggerCommand::PriceCheckHoldRelease,
             ),
             ("price-check-locked", TriggerCommand::PriceCheckLocked),
+            ("reload-credentials", TriggerCommand::ReloadCredentials),
         ] {
             assert_eq!(TriggerCommand::parse(wire), Some(expected));
             assert_eq!(expected.as_wire(), wire);
