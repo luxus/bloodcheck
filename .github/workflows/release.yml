@@ -1,0 +1,124 @@
+name: Release
+
+# Triggered by pushing a `v*` tag (or manually via workflow_dispatch):
+# builds Linux x86_64 release artifacts (AppImage + portable tar.gz with the
+# Chrome sync extension) and publishes a GitHub Release with release notes
+# from CHANGELOG.md (falling back to git-cliff via cliff.toml).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional v* release tag (e.g. v0.1.0) to build and publish"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Pinned and verified below. Bump together when updating the tools.
+  LINUXDEPLOY_URL: https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20250213-2/linuxdeploy-x86_64.AppImage
+  LINUXDEPLOY_SHA256: 4648f278ab3ef31f819e67c30d50f462640e5365a77637d7e6f2ad9fd0b4522a
+  APPIMAGE_PLUGIN_URL: https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage
+  APPIMAGE_PLUGIN_SHA256: 992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3
+  GIT_CLIFF_URL: https://github.com/orhun/git-cliff/releases/download/v2.14.2/git-cliff-2.14.2-x86_64-unknown-linux-gnu.tar.gz
+  GIT_CLIFF_SHA256: 24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4
+
+jobs:
+  linux-x86_64:
+    # Older glibc so the AppImage and tar.gz binary run on newer distros too.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev pkg-config
+      - name: Rust toolchain
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "release-linux-x86_64"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+          cache-bin: false
+      - name: Install linuxdeploy
+        run: |
+          mkdir -p "$HOME/bin"
+          curl -fsSL -o "$HOME/bin/linuxdeploy" "$LINUXDEPLOY_URL"
+          curl -fsSL -o "$HOME/bin/linuxdeploy-plugin-appimage" "$APPIMAGE_PLUGIN_URL"
+          echo "$LINUXDEPLOY_SHA256  $HOME/bin/linuxdeploy" | sha256sum -c -
+          echo "$APPIMAGE_PLUGIN_SHA256  $HOME/bin/linuxdeploy-plugin-appimage" | sha256sum -c -
+          chmod +x "$HOME/bin/"*
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+      - name: Build Linux x86_64 artifacts
+        env:
+          # Runner has no FUSE: let linuxdeploy unpack itself.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          tag="${RELEASE_TAG:-}"
+          if [[ -z "$tag" && "$GITHUB_REF" == refs/tags/v* ]]; then tag="$GITHUB_REF_NAME"; fi
+          version=""
+          if [[ "$tag" == v* ]]; then version="${tag#v}"; fi
+          bash packaging/build-appimage.sh "$version"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-x86_64
+          path: dist/*
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(inputs.release_tag, 'v')
+    needs: [linux-x86_64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+          fetch-depth: 0
+      - name: Prepare release notes
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          tag="${RELEASE_TAG:-$GITHUB_REF_NAME}"
+          version="${tag#v}"
+          notes="$RUNNER_TEMP/release-notes.md"
+          awk -v ver="$version" '
+            $0 ~ "^## \\[" ver "\\]" { found=1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > "$notes"
+          if ! grep -q '[^[:space:]]' "$notes"; then
+            mkdir -p "$RUNNER_TEMP/git-cliff"
+            curl -fsSL -o "$RUNNER_TEMP/git-cliff.tar.gz" "$GIT_CLIFF_URL"
+            echo "$GIT_CLIFF_SHA256  $RUNNER_TEMP/git-cliff.tar.gz" | sha256sum -c -
+            tar -xzf "$RUNNER_TEMP/git-cliff.tar.gz" -C "$RUNNER_TEMP/git-cliff" --strip-components=1
+            "$RUNNER_TEMP/git-cliff/git-cliff" --latest --strip header \
+              | sed "s|<REPO>|$GITHUB_REPOSITORY|g" > "$notes"
+          fi
+          grep -q '^## \|^### ' "$notes"
+          cat "$notes"
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-x86_64
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          tag="${RELEASE_TAG:-$GITHUB_REF_NAME}"
+          [[ "$tag" == v* ]] && git rev-parse --verify "refs/tags/${tag}^{commit}" >/dev/null
+          gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --title "bargain_poe2 ${tag#v}" --notes-file "$RUNNER_TEMP/release-notes.md"

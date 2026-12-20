@@ -30,3 +30,6 @@ __pycache__/
 # Local devenv cache
 .devenv/
 
+# Release build artifacts
+dist/
+

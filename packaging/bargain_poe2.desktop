@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Bargain PoE 2
+GenericName=Path of Exile 2 Price Checker
+Comment=Native Wayland price checker for Path of Exile 2
+Exec=bargain_poe2
+Icon=bargain_poe2
+Terminal=false
+StartupNotify=false
+Categories=Game;Utility;
+Keywords=Path of Exile;PoE2;Trade;Price Checker;
+StartupWMClass=bargain_poe2
