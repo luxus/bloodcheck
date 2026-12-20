@@ -245,7 +245,7 @@ pub fn placement_rect_for_item(
     pure_economy: bool,
 ) -> OverlayRect {
     if pure_economy {
-        return placement_rect_with_size(OVERLAY_WIDTH, 316.0);
+        return placement_rect_with_size(OVERLAY_WIDTH, 285.0);
     }
     if mod_count == Some(0) {
         let height = if has_economy { 520.0 } else { 430.0 };
@@ -442,4 +442,38 @@ pub fn perform_copy(
             .map(|out| out.text)
         }
     }
+}
+
+/// Worker body: sends a user-initiated hideout travel request and posts status back to the overlay.
+pub fn handle_travel_to_hideout(
+    listing_id: String,
+    hideout_token: &str,
+    browser_url: &str,
+    trade_client: Option<&bargain_trade::TradeClient>,
+    runtime: &tokio::runtime::Runtime,
+    overlay: &rune::OverlayHandle<crate::state::OverlayState>,
+) {
+    let Some(client) = trade_client else {
+        overlay.update(move |state, _| {
+            state.on_travel_result(&listing_id, Err("Trade client unavailable".into()));
+        });
+        return;
+    };
+    let result = runtime
+        .block_on(client.travel_to_hideout(hideout_token, Some(browser_url)))
+        .map_err(|err| match err {
+            bargain_trade::TradeError::SessionExpired => {
+                "Session expired — paste cURL in Settings".into()
+            }
+            bargain_trade::TradeError::CloudflareChallenge { .. } => {
+                "Cloudflare check required — paste cURL".into()
+            }
+            bargain_trade::TradeError::RateLimited {
+                retry_after_secs, ..
+            } => format!("Rate limited ({retry_after_secs}s)"),
+            other => other.to_string(),
+        });
+    overlay.update(move |state, _| {
+        state.on_travel_result(&listing_id, result);
+    });
 }

@@ -208,6 +208,8 @@ pub struct TradeListingDetails {
     pub indexed: Option<String>,
     pub account: ListingAccount,
     pub price: Option<ListingPrice>,
+    #[serde(default)]
+    pub hideout_token: Option<String>,
 }
 
 /// Seller account metadata.
@@ -236,6 +238,8 @@ pub struct TradeListing {
     pub currency: String,
     pub indexed: Option<String>,
     pub listed_times: usize,
+    #[serde(default)]
+    pub hideout_token: Option<String>,
 }
 
 /// Response from `GET /api/trade2/data/leagues`.
@@ -368,6 +372,7 @@ pub fn group_listings(entries: &[TradeFetchEntry]) -> Vec<TradeListing> {
             currency: price.currency.clone(),
             indexed: entry.listing.indexed.clone(),
             listed_times: 1,
+            hideout_token: entry.listing.hideout_token.clone(),
         });
     }
     out
@@ -436,6 +441,82 @@ pub fn summarize_listings_preferred(
     })
 }
 
+/// Formats an ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) as a compact relative age.
+#[must_use]
+pub fn format_relative_age(indexed: Option<&str>, now_unix_secs: u64) -> String {
+    let Some(raw) = indexed.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "—".to_owned();
+    };
+    let Some(ts_secs) = parse_iso8601_utc_unix(raw) else {
+        return raw
+            .replace('T', " ")
+            .trim_end_matches('Z')
+            .chars()
+            .take(16)
+            .collect();
+    };
+    let diff = now_unix_secs.saturating_sub(ts_secs);
+    if diff < 5 {
+        "just now".to_owned()
+    } else if diff < 60 {
+        format!("{diff}s ago")
+    } else if diff < 3_600 {
+        format!("{}m ago", diff / 60)
+    } else if diff < 86_400 {
+        format!("{}h ago", diff / 3_600)
+    } else {
+        format!("{}d ago", diff / 86_400)
+    }
+}
+
+fn parse_iso8601_utc_unix(raw: &str) -> Option<u64> {
+    if raw.len() < 19 {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    if bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || !matches!(bytes.get(10), Some(b'T' | b' '))
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
+        return None;
+    }
+    let year = raw.get(0..4)?.parse::<i64>().ok()?;
+    let month = raw.get(5..7)?.parse::<u32>().ok()?;
+    let day = raw.get(8..10)?.parse::<u32>().ok()?;
+    let hour = raw.get(11..13)?.parse::<u64>().ok()?;
+    let minute = raw.get(14..16)?.parse::<u64>().ok()?;
+    let second = raw.get(17..19)?.parse::<u64>().ok()?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    if days < 0 {
+        return None;
+    }
+    let days_u64 = u64::try_from(days).ok()?;
+    Some(days_u64 * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+/// Howard Hinnant's civil-from-days inverse: days since Unix epoch (`1970-01-01`).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let m = i64::from(month);
+    let d = i64::from(day);
+    let y = year - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
@@ -477,6 +558,7 @@ mod tests {
                 currency: "exalted".into(),
                 indexed: None,
                 listed_times: 1,
+                hideout_token: None,
             },
             TradeListing {
                 id: "2".into(),
@@ -485,6 +567,7 @@ mod tests {
                 currency: "exalted".into(),
                 indexed: None,
                 listed_times: 1,
+                hideout_token: None,
             },
             TradeListing {
                 id: "3".into(),
@@ -493,6 +576,7 @@ mod tests {
                 currency: "exalted".into(),
                 indexed: None,
                 listed_times: 1,
+                hideout_token: None,
             },
             TradeListing {
                 id: "4".into(),
@@ -501,6 +585,7 @@ mod tests {
                 currency: "divine".into(),
                 indexed: None,
                 listed_times: 1,
+                hideout_token: None,
             },
         ];
 
@@ -522,6 +607,7 @@ mod tests {
                 currency: "exalted".into(),
                 indexed: None,
                 listed_times: 1,
+                hideout_token: None,
             },
             TradeListing {
                 id: "2".into(),
@@ -530,6 +616,7 @@ mod tests {
                 currency: "exalted".into(),
                 indexed: None,
                 listed_times: 1,
+                hideout_token: None,
             },
             TradeListing {
                 id: "3".into(),
@@ -538,6 +625,7 @@ mod tests {
                 currency: "exalted".into(),
                 indexed: None,
                 listed_times: 1,
+                hideout_token: None,
             },
             TradeListing {
                 id: "4".into(),
@@ -546,6 +634,7 @@ mod tests {
                 currency: "chaos".into(),
                 indexed: None,
                 listed_times: 1,
+                hideout_token: None,
             },
             TradeListing {
                 id: "5".into(),
@@ -554,6 +643,7 @@ mod tests {
                 currency: "chaos".into(),
                 indexed: None,
                 listed_times: 1,
+                hideout_token: None,
             },
         ];
         let chaos = summarize_listings_preferred(&mixed, Some("chaos")).unwrap();
@@ -568,6 +658,7 @@ mod tests {
                 currency: "divine".into(),
                 indexed: None,
                 listed_times: 1,
+                hideout_token: None,
             },
             TradeListing {
                 id: "2".into(),
@@ -576,6 +667,7 @@ mod tests {
                 currency: "divine".into(),
                 indexed: None,
                 listed_times: 1,
+                hideout_token: None,
             },
             TradeListing {
                 id: "3".into(),
@@ -584,6 +676,7 @@ mod tests {
                 currency: "divine".into(),
                 indexed: None,
                 listed_times: 1,
+                hideout_token: None,
             },
             TradeListing {
                 id: "4".into(),
@@ -592,10 +685,61 @@ mod tests {
                 currency: "chaos".into(),
                 indexed: None,
                 listed_times: 1,
+                hideout_token: None,
             },
         ];
         let fallback = summarize_listings_preferred(&divine_only, Some("chaos")).unwrap();
         assert_eq!(fallback.currency, "divine");
         assert_eq!(fallback.count, 3);
+    }
+
+    #[test]
+    fn formats_relative_age_and_preserves_hideout_token() {
+        let base = parse_iso8601_utc_unix("2026-12-20T18:00:00Z").unwrap();
+        assert_eq!(
+            format_relative_age(Some("2026-12-20T17:59:58Z"), base),
+            "just now"
+        );
+        assert_eq!(
+            format_relative_age(Some("2026-12-20T17:59:30Z"), base),
+            "30s ago"
+        );
+        assert_eq!(
+            format_relative_age(Some("2026-12-20T17:48:00Z"), base),
+            "12m ago"
+        );
+        assert_eq!(
+            format_relative_age(Some("2026-12-20T16:00:00Z"), base),
+            "2h ago"
+        );
+        assert_eq!(
+            format_relative_age(Some("2026-12-17T18:00:00Z"), base),
+            "3d ago"
+        );
+        assert_eq!(format_relative_age(None, base), "—");
+
+        let leap = parse_iso8601_utc_unix("2024-02-29T00:00:00Z").unwrap();
+        let mar1 = parse_iso8601_utc_unix("2024-03-01T00:00:00Z").unwrap();
+        assert_eq!(mar1 - leap, 86_400);
+
+        let entry = TradeFetchEntry {
+            id: "lst1".into(),
+            listing: TradeListingDetails {
+                indexed: Some("2026-12-20T17:59:00Z".into()),
+                account: ListingAccount {
+                    name: "seller".into(),
+                    last_character_name: None,
+                },
+                price: Some(ListingPrice {
+                    kind: Some("~price".into()),
+                    amount: 5.0,
+                    currency: "exalted".into(),
+                }),
+                hideout_token: Some("tok_abc".into()),
+            },
+        };
+        let grouped = group_listings(&[entry]);
+        assert_eq!(grouped.len(), 1);
+        assert_eq!(grouped[0].hideout_token.as_deref(), Some("tok_abc"));
     }
 }

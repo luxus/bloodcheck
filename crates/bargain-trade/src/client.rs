@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use reqwest::header::{COOKIE, HeaderMap, HeaderValue, RETRY_AFTER, USER_AGENT};
+use reqwest::header::{COOKIE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER, USER_AGENT};
 use reqwest::{Client, Method, Response, StatusCode, redirect};
 use serde::de::DeserializeOwned;
 use tokio::sync::Mutex;
@@ -338,6 +338,67 @@ impl TradeClient {
         })
     }
 
+    /// Sends a user-initiated hideout travel request via `POST /api/trade2/whisper`.
+    ///
+    /// Strictly requires configured `POESESSID` credentials and never logs or includes
+    /// `hideout_token` in error messages.
+    ///
+    /// # Errors
+    /// Returns [`TradeError::SessionExpired`] when `POESESSID` is missing or rejected,
+    /// or another [`TradeError`] on API, Cloudflare, rate-limit, or network failure.
+    pub async fn travel_to_hideout(
+        &self,
+        hideout_token: &str,
+        referer_url: Option<&str>,
+    ) -> Result<(), TradeError> {
+        let token = hideout_token.trim();
+        if token.is_empty() {
+            return Err(TradeError::ApiError {
+                status: 400,
+                code: None,
+                message: "listing has no hideout token".into(),
+            });
+        }
+        if self
+            .credentials
+            .poesessid
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(TradeError::SessionExpired);
+        }
+
+        let url = format!("{}/api/trade2/whisper", self.base_url);
+        let mut extra = HeaderMap::new();
+        extra.insert(
+            HeaderName::from_static("x-requested-with"),
+            HeaderValue::from_static("XMLHttpRequest"),
+        );
+        if let Ok(origin_val) = HeaderValue::from_str(&self.base_url) {
+            extra.insert(HeaderName::from_static("origin"), origin_val);
+        }
+        if let Some(referer) = referer_url
+            && validate_url(referer, ALLOWED_TRADE_HOSTS, self.allow_loopback_http).is_ok()
+            && let Ok(ref_val) = HeaderValue::from_str(referer)
+        {
+            extra.insert(HeaderName::from_static("referer"), ref_val);
+        }
+
+        let payload = serde_json::json!({ "token": token });
+        let _ = self
+            .send_text_with_headers(
+                Method::POST,
+                &url,
+                "whisper",
+                Some(&payload),
+                DEFAULT_MAX_BODY_BYTES,
+                referer_url.map(str::to_owned),
+                Some(&extra),
+            )
+            .await?;
+        Ok(())
+    }
+
     /// Returns a reference to the redacted credentials configured on this client.
     #[must_use]
     pub fn credentials(&self) -> &TradeCredentials {
@@ -379,6 +440,27 @@ impl TradeClient {
     where
         B: serde::Serialize,
     {
+        self.send_text_with_headers(method, raw_url, policy, body, max_bytes, browser_url, None)
+            .await
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal HTTP helper keeps rate-limiting and trust-boundary checks in one place"
+    )]
+    async fn send_text_with_headers<B>(
+        &self,
+        method: Method,
+        raw_url: &str,
+        policy: &str,
+        body: Option<&B>,
+        max_bytes: usize,
+        browser_url: Option<String>,
+        extra_headers: Option<&HeaderMap>,
+    ) -> Result<String, TradeError>
+    where
+        B: serde::Serialize,
+    {
         let url = validate_url(raw_url, ALLOWED_TRADE_HOSTS, self.allow_loopback_http)?;
 
         for attempt in 0..=1u8 {
@@ -390,6 +472,9 @@ impl TradeClient {
             limiter.record_request(policy, Instant::now());
 
             let mut req = self.http.request(method.clone(), url.clone());
+            if let Some(headers) = extra_headers {
+                req = req.headers(headers.clone());
+            }
             if let Some(payload) = body {
                 req = req.json(payload);
             }

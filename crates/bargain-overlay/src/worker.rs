@@ -17,8 +17,8 @@ use bargain_trade::{
 use rune::{AppHandle, OverlayHandle, OverlayPlacement, Tray};
 
 use crate::economy_worker::{
-    EconomyManager, perform_copy, placement_rect_for_item, placement_rect_with_size,
-    resolve_context,
+    EconomyManager, handle_travel_to_hideout, perform_copy, placement_rect_for_item,
+    placement_rect_with_size, resolve_context,
 };
 use crate::popup_view::{TOAST_HEIGHT, TOAST_WIDTH};
 use crate::state::{
@@ -73,6 +73,11 @@ pub enum WorkerCommand {
         seq: u64,
         league: String,
         request: Box<TradeSearchRequest>,
+    },
+    TravelToHideout {
+        listing_id: String,
+        hideout_token: String,
+        browser_url: String,
     },
     SaveSettings {
         settings: Box<AppSettings>,
@@ -585,6 +590,15 @@ fn dispatch_command(
             *pending_search = None;
             *auto_dismiss = None;
             *next_seq = (*next_seq).max(seq);
+            let rect = placement_rect_for_item(Some(0), true, false);
+            overlay.update(move |state, _| {
+                if state.popup_height < 480.0 {
+                    state.popup_height = rect.height;
+                    if let Some(handle) = &state.overlay {
+                        handle.set_placement(Some(to_placement(rect)));
+                    }
+                }
+            });
             execute_search_update(
                 seq,
                 &league,
@@ -635,6 +649,20 @@ fn dispatch_command(
         }
         WorkerCommand::CopyText(text) => {
             handle_copy_text(&text);
+        }
+        WorkerCommand::TravelToHideout {
+            listing_id,
+            hideout_token,
+            browser_url,
+        } => {
+            handle_travel_to_hideout(
+                listing_id,
+                &hideout_token,
+                &browser_url,
+                trade_client.as_ref(),
+                runtime,
+                overlay,
+            );
         }
         WorkerCommand::ClientLog(event) => {
             handle_client_log(event, settings, tray, overlay, app, poe2_log_focused);
@@ -1089,9 +1117,10 @@ fn handle_price_check(
     };
 
     let economy_entry = economy.lookup_item(&item);
-    let pure_economy = economy_entry.is_some()
+    let pure_economy = (economy_entry.is_some()
         && item.modifiers.is_empty()
-        && item.rarity != Some(bargain_parser::Rarity::Unique);
+        && item.rarity != Some(bargain_parser::Rarity::Unique))
+        || (item.rarity == Some(bargain_parser::Rarity::Currency) && item.modifiers.is_empty());
     let mod_count = item.modifiers.len();
     let sized_rect =
         placement_rect_for_item(Some(mod_count), economy_entry.is_some(), pure_economy);
@@ -1099,7 +1128,6 @@ fn handle_price_check(
     let active = ActiveCheck::new(
         item,
         settings.league.clone(),
-        effective_target,
         copy_ms,
         settings.effective_min_tolerance(),
         &settings.listing_status,
@@ -1209,7 +1237,12 @@ fn show_phase_for_seq_with_height(
             if let Some(height) = popup_height {
                 state.popup_height = height;
             }
+            let request_keys = matches!(phase, PriceCheckPhase::Active(_)) && !state.hold_active;
             state.phase = phase;
+            if request_keys && let Some(handle) = &state.overlay {
+                handle.request_keys();
+                state.keys_active = true;
+            }
         }
     });
     overlay.show();

@@ -271,3 +271,58 @@ async fn poe2scout_parses_history_json() {
     assert_eq!(hist.logs.len(), 1);
     assert!((hist.logs[0].price - 12.5).abs() < f64::EPSILON);
 }
+
+#[tokio::test]
+async fn travel_to_hideout_posts_token_with_xmlhttprequest_and_requires_session() {
+    let (base, seen, server) = spawn_mock_server(vec![
+        MockReply {
+            status_line: "200 OK",
+            headers: vec![("Content-Type", "application/json".into())],
+            body: r#"{"success":true}"#.into(),
+        },
+        MockReply {
+            status_line: "401 Unauthorized",
+            headers: vec![("Content-Type", "application/json".into())],
+            body: r#"{"error":{"message":"Unauthorized"}}"#.into(),
+        },
+    ])
+    .await;
+
+    let unauth = TradeClient::with_base_url_for_loopback(
+        &base,
+        TradeCredentials {
+            poesessid: None,
+            cf_clearance: None,
+            user_agent: "BargainTestUA/1.0".into(),
+        },
+    )
+    .unwrap();
+    let err = unauth
+        .travel_to_hideout("secret_tok", None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, TradeError::SessionExpired));
+
+    let client = TradeClient::with_base_url_for_loopback(&base, sample_creds()).unwrap();
+    client
+        .travel_to_hideout(
+            "secret_tok",
+            Some("https://www.pathofexile.com/trade2/search/poe2/Standard/q123"),
+        )
+        .await
+        .unwrap();
+
+    let err401 = client
+        .travel_to_hideout("secret_tok", None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err401, TradeError::SessionExpired));
+
+    server.await.unwrap();
+    let reqs = seen.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+    let req_lower = reqs[0].to_ascii_lowercase();
+    assert!(reqs[0].starts_with("POST /api/trade2/whisper HTTP/1.1"));
+    assert!(req_lower.contains("x-requested-with: xmlhttprequest"));
+    assert!(reqs[0].contains(r#"{"token":"secret_tok"}"#));
+}

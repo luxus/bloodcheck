@@ -18,8 +18,8 @@ pub const TOAST_WIDTH: f32 = 216.0;
 pub const TOAST_HEIGHT: f32 = 38.0;
 
 use crate::state::{
-    ActiveCheck, ModFilterRow, OverlayState, PriceCheckPhase, SearchOutcome, WhisperNotice,
-    listing_status_label,
+    ActiveCheck, ModFilterRow, OverlayState, PriceCheckPhase, SearchOutcome, TravelStatus,
+    WhisperNotice, listing_status_label,
 };
 use crate::theme::{
     clip_line, compact_indexed, format_amount, origin_badge, rarity_color, safe_open_url,
@@ -36,8 +36,8 @@ pub fn desired_mods_height(mod_count: usize) -> f32 {
         clippy::cast_precision_loss,
         reason = "modifier count is small and fits exactly in f32 mantissa"
     )]
-    let raw = (mod_count as f32) * 34.0 + 4.0;
-    raw.clamp(72.0, 340.0)
+    let raw = (mod_count as f32) * 38.0 + 4.0;
+    raw.clamp(72.0, 360.0)
 }
 
 /// Computes popup logical height for `mod_count` modifiers, clamped to the active monitor height.
@@ -170,7 +170,12 @@ fn status_popup(
     surface::apply(card, p, SurfaceLevel::Overlay, p.m.radii.xl)
 }
 
+fn is_pure_currency(active: &ActiveCheck) -> bool {
+    active.item.rarity == Some(bargain_parser::Rarity::Currency) && active.mods.is_empty()
+}
+
 fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
+    let pure_currency = is_pure_currency(active);
     let mut card = col()
         .w_full()
         .h_full()
@@ -179,9 +184,11 @@ fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         .gap(8.0)
         .hit()
         .on_press(OverlayState::pin_overlay)
-        .child(header_bar(active, p))
-        .child(properties_and_toggles_bar(active, p));
+        .child(header_bar(active, p));
 
+    if !pure_currency {
+        card = card.child(properties_and_toggles_bar(active, p));
+    }
     if let Some(entry) = &active.economy {
         card = card.child(economy_card(entry, &active.primary_currency, p));
     }
@@ -502,13 +509,6 @@ fn header_bar(active: &ActiveCheck, p: Paint) -> El {
                 .build(p),
         );
     }
-    meta = meta.child(
-        StatusPill::new(clip_line(&active.league, 18))
-            .key("pill-league")
-            .tone(Tone::Warning)
-            .compact(true)
-            .build(p),
-    );
 
     let panel = col()
         .w_full()
@@ -642,7 +642,7 @@ fn modifiers_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
     }
 
     let economy_reserve = if active.economy.is_some() { 110.0 } else { 0.0 };
-    let max_mods_h = (state.popup_height - 440.0 - economy_reserve).clamp(110.0, 340.0);
+    let max_mods_h = (state.popup_height - 440.0 - economy_reserve).clamp(110.0, 360.0);
     let mods_h = desired_mods_height(total_count).min(max_mods_h);
     let scroll_style = ScrollBarStyle::from_kit(p.k).always_visible();
     let scroll_list = scroll_style.fill_viewport(
@@ -712,6 +712,9 @@ fn bound_input(idx: usize, is_min: bool, edit: &rune::TextEdit, mod_text: &str, 
                         s.mod_max_edit_mut(idx)
                     }
                 }))
+                .on_step(move |s: &mut OverlayState, delta, _| {
+                    s.step_mod_bound(idx, is_min, delta);
+                })
                 .on_submit(|s: &mut OverlayState, _| s.trigger_research()),
         ),
         p,
@@ -719,7 +722,18 @@ fn bound_input(idx: usize, is_min: bool, edit: &rune::TextEdit, mod_text: &str, 
         false,
     );
 
-    field.hit().on_press(OverlayState::request_keys)
+    field.hit().on_press(OverlayState::request_keys).on_wheel(
+        move |s: &mut OverlayState, e: rune::WheelEvent, _| {
+            let raw = e.ticks.unwrap_or_else(|| e.unrouted_dy.unwrap_or(e.dy));
+            if raw.abs() < 0.01 {
+                return false;
+            }
+            let dir = if raw > 0.0 { 1 } else { -1 };
+            let mult = if e.mods.shift { 5 } else { 1 };
+            s.step_mod_bound(idx, is_min, dir * mult);
+            true
+        },
+    )
 }
 
 fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
@@ -733,20 +747,18 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
         " "
     };
 
-    let checkbox = surface::control_field(
-        el().size(20.0, 20.0).center().child(
-            text(check_label).font(p.meta()).color(if mod_row.enabled {
-                p.text()
-            } else {
-                p.faint()
-            }),
-        ),
-        p,
-        p.m.radii.sm,
-        mod_row.enabled,
-    )
-    .hit()
-    .on_press(move |s: &mut OverlayState| s.toggle_mod(idx));
+    let checkbox = Button::new(check_label)
+        .key(format!("mod-check-{idx}"))
+        .label(format!("Toggle filter for {}", mod_row.text))
+        .tone(if mod_row.enabled {
+            ButtonTone::Primary
+        } else {
+            ButtonTone::Neutral
+        })
+        .size(ButtonSize::Small)
+        .disabled(!can_toggle)
+        .on_press(move |s: &mut OverlayState| s.toggle_mod(idx))
+        .build(p);
 
     let badge = StatusPill::new(badge_label)
         .key(format!("mod-badge-{idx}"))
@@ -788,7 +800,17 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
 fn outcome_card(active: &ActiveCheck, p: Paint) -> El {
     let content = match &active.outcome {
         SearchOutcome::Waiting { delay_ms, .. } => waiting_panel(*delay_ms, p),
-        SearchOutcome::ManualReady { browser_url } => manual_ready_panel(browser_url, p),
+        SearchOutcome::ManualReady { browser_url } => {
+            if is_pure_currency(active) {
+                let ninja_url = active
+                    .economy
+                    .as_ref()
+                    .and_then(|e| e.details_url.as_deref());
+                currency_exchange_panel(ninja_url, p)
+            } else {
+                manual_ready_panel(browser_url, p)
+            }
+        }
         SearchOutcome::Searching { .. } => row()
             .key("outcome-searching")
             .w_full()
@@ -801,7 +823,7 @@ fn outcome_card(active: &ActiveCheck, p: Paint) -> El {
                     .font(p.strong())
                     .color(p.text()),
             ),
-        SearchOutcome::Results(result) => results_panel(result, p),
+        SearchOutcome::Results(result) => results_panel(result, active.travel_status.as_ref(), p),
         SearchOutcome::CloudflareChallenge { search_url } => banner_panel(
             Callout::warning("cf-banner", "Cloudflare verification required (HTTP 403)")
                 .description(
@@ -934,8 +956,44 @@ fn manual_ready_panel(browser_url: &str, p: Paint) -> El {
         )
 }
 
-fn results_panel(result: &PriceCheckResult, p: Paint) -> El {
+fn currency_exchange_panel(ninja_url: Option<&str>, p: Paint) -> El {
+    let mut actions = row().w_full().gap(8.0).center_y();
+    if let Some(url) = ninja_url {
+        let owned = url.to_owned();
+        actions = actions.child(
+            Button::new("Open on poe.ninja")
+                .key("currency-open-ninja")
+                .tone(ButtonTone::Neutral)
+                .size(ButtonSize::Small)
+                .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &owned))
+                .build(p),
+        );
+    }
+    actions = actions.child(
+        Button::new("Search trade2")
+            .key("currency-search-trade2")
+            .tone(ButtonTone::Ghost)
+            .size(ButtonSize::Small)
+            .on_press(OverlayState::trigger_research)
+            .build(p),
+    );
+
+    col()
+        .key("outcome-currency-exchange")
+        .w_full()
+        .gap(8.0)
+        .padding(6.0)
+        .child(
+            text("Trade currency via Ange's Currency Exchange in-game (instant market rates).")
+                .font(p.description())
+                .color(p.muted()),
+        )
+        .child(actions)
+}
+
+fn results_panel(result: &PriceCheckResult, travel_status: Option<&TravelStatus>, p: Paint) -> El {
     let mut rows = col().w_full().gap(2.0);
+    let has_any_travel = result.listings.iter().any(|l| l.hideout_token.is_some());
     if result.listings.is_empty() {
         rows = rows.child(
             Callout::info("no-listings", "No matching listings")
@@ -944,7 +1002,7 @@ fn results_panel(result: &PriceCheckResult, p: Paint) -> El {
         );
     } else {
         for (idx, listing) in result.listings.iter().enumerate() {
-            rows = rows.child(listing_row(idx, listing, p));
+            rows = rows.child(listing_row(idx, listing, travel_status, has_any_travel, p));
         }
     }
 
@@ -970,6 +1028,13 @@ fn results_panel(result: &PriceCheckResult, p: Paint) -> El {
             text(format!("{} total matches", result.total))
                 .font(p.tabular(p.description()))
                 .color(p.muted()),
+        );
+    }
+    if let Some(TravelStatus::Failed { message, .. }) = travel_status {
+        panel = panel.child(
+            text(format!("Travel failed: {}", clip_line(message, 56)))
+                .font(p.meta())
+                .color(p.tone(Tone::Danger)),
         );
     }
     panel.child(scroll_rows)
@@ -1027,12 +1092,18 @@ fn stat_chip(label: &str, value: &str, cur: &str, p: Paint) -> El {
         )
 }
 
-fn listing_row(idx: usize, listing: &TradeListing, p: Paint) -> El {
+fn listing_row(
+    idx: usize,
+    listing: &TradeListing,
+    travel_status: Option<&TravelStatus>,
+    has_any_travel: bool,
+    p: Paint,
+) -> El {
     let cur = short_currency(&listing.currency);
     let price_str = format!("{} {cur}", format_amount(listing.amount));
 
     let mut left = row().gap(6.0).center_y().child(
-        el().w(72.0)
+        el().w(68.0)
             .child(text(price_str).font(p.tabular(p.strong())).color(p.text())),
     );
     if listing.listed_times > 1 {
@@ -1049,15 +1120,15 @@ fn listing_row(idx: usize, listing: &TradeListing, p: Paint) -> El {
     let mut line = row()
         .key(format!("listing-{idx}"))
         .w_full()
-        .gap(8.0)
+        .gap(6.0)
         .px(6.0)
-        .py(4.0)
+        .py(3.0)
         .radius(p.m.radii.sm)
         .center_y()
         .child(left)
         .child(
             el().grow(1.0).min_w(0.0).child(
-                text(clip_line(&listing.account_name, 22))
+                text(clip_line(&listing.account_name, 18))
                     .font(p.description())
                     .color(p.muted()),
             ),
@@ -1067,6 +1138,38 @@ fn listing_row(idx: usize, listing: &TradeListing, p: Paint) -> El {
                 .font(p.tabular(p.meta()))
                 .color(p.faint()),
         );
+    if let Some(token) = &listing.hideout_token {
+        let (btn_label, btn_tone, is_pending) = match travel_status {
+            Some(TravelStatus::Pending { listing_id }) if listing_id == &listing.id => {
+                ("…", ButtonTone::Neutral, true)
+            }
+            Some(TravelStatus::Sent { listing_id }) if listing_id == &listing.id => {
+                ("Sent", ButtonTone::Primary, false)
+            }
+            Some(TravelStatus::Failed { listing_id, .. }) if listing_id == &listing.id => {
+                ("Retry", ButtonTone::Neutral, false)
+            }
+            _ => ("Travel", ButtonTone::Ghost, false),
+        };
+        let listing_id = listing.id.clone();
+        let token_owned = token.clone();
+        line = line.child(
+            el().w(54.0).child(
+                Button::new(btn_label)
+                    .key(format!("travel-{idx}"))
+                    .label(format!("Travel to {} hideout", listing.account_name))
+                    .tone(btn_tone)
+                    .size(ButtonSize::Small)
+                    .disabled(is_pending)
+                    .on_press(move |s: &mut OverlayState| {
+                        s.travel_to_hideout(listing_id.clone(), token_owned.clone());
+                    })
+                    .build(p),
+            ),
+        );
+    } else if has_any_travel {
+        line = line.child(el().w(54.0));
+    }
     if !idx.is_multiple_of(2) {
         line = line.fill(p.k.c.layer_01);
     }
@@ -1139,13 +1242,11 @@ fn banner_panel(
 
 fn footer_bar(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
     let browser_url = active.outcome.browser_url().to_owned();
+    let hide_research =
+        is_pure_currency(active) && matches!(active.outcome, SearchOutcome::ManualReady { .. });
     let timing = match active.search_ms {
-        Some(ms) => format!("copy {}ms · search {ms}ms", active.copy_ms),
-        None => format!(
-            "copy {}ms · {}",
-            active.copy_ms,
-            clip_line(&active.target_label, 20)
-        ),
+        Some(ms) => format!("{} · {}ms+{ms}ms", active.league, active.copy_ms),
+        None => format!("{} · {}ms", active.league, active.copy_ms),
     };
 
     let mut bar = row().w_full().gap(6.0).center_y();
@@ -1157,14 +1258,16 @@ fn footer_bar(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
             .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &browser_url))
             .build(p),
     );
-    bar = bar.child(
-        Button::new("Re-search")
-            .key("footer-research")
-            .tone(ButtonTone::Ghost)
-            .size(ButtonSize::Small)
-            .on_press(OverlayState::trigger_research)
-            .build(p),
-    );
+    if !hide_research {
+        bar = bar.child(
+            Button::new("Re-search")
+                .key("footer-research")
+                .tone(ButtonTone::Ghost)
+                .size(ButtonSize::Small)
+                .on_press(OverlayState::trigger_research)
+                .build(p),
+        );
+    }
     bar = bar.child(spacer());
     if state.hold_active && !state.hold_pinned {
         bar = bar.child(

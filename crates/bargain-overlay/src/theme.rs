@@ -3,10 +3,10 @@
 use anomaly_rune_ui::color::srgb;
 use anomaly_rune_ui::{Paint, Tone};
 use bargain_parser::{ModifierOrigin, Rarity};
-use bargain_trade::validate_url;
+use bargain_trade::{format_relative_age, now_unix_secs, validate_url};
 use rune::{Color, Tx};
 
-pub const ALLOWED_BROWSER_HOSTS: &[&str] = &["www.pathofexile.com", "poe2scout.com"];
+pub const ALLOWED_BROWSER_HOSTS: &[&str] = &["www.pathofexile.com", "poe2scout.com", "poe.ninja"];
 
 /// Returns the PoE 2 rarity accent color decoded via `anomaly-rune-ui`.
 #[must_use]
@@ -70,18 +70,10 @@ pub fn format_amount(value: f64) -> String {
     }
 }
 
-/// Trims an ISO-8601 timestamp down to a compact `YYYY-MM-DD HH:MM` label.
+/// Formats an ISO-8601 UTC timestamp as a compact relative age (`30s ago`, `12m ago`, `2h ago`, `3d ago`).
 #[must_use]
 pub fn compact_indexed(raw: Option<&str>) -> String {
-    let Some(ts) = raw else {
-        return "—".to_owned();
-    };
-    let trimmed = ts.trim();
-    if trimmed.len() >= 16 && trimmed.as_bytes().get(10) == Some(&b'T') {
-        format!("{} {}", &trimmed[..10], &trimmed[11..16])
-    } else {
-        clip_line(trimmed, 16)
-    }
+    format_relative_age(raw, now_unix_secs())
 }
 
 /// Truncates a string to at most `max_chars` Unicode scalars with an ellipsis.

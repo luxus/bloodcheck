@@ -130,8 +130,8 @@ Waystone Drop Chance: +140%
 --------
 Item Level: 79
 --------
-24% increased Monster Pack Size
-35% increased Magic Monsters
+24% increased Pack Size in Map
+Map has 35% increased Magic Monsters
 ";
     let item = parse_item_default(text).unwrap();
     assert_eq!(item.category, Some(ItemCategory::Waystone));

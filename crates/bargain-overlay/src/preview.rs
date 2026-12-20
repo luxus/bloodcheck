@@ -19,9 +19,9 @@ use crate::state::{
 pub fn default_preview_size(view: &str) -> Option<(f32, f32)> {
     match view {
         "settings" => Some((737.0, 459.0)),
-        "popup" => Some((520.0, 644.0)),
-        "popup-currency" => Some((520.0, 316.0)),
-        "popup-unique" => Some((520.0, 680.0)),
+        "popup" => Some((520.0, 680.0)),
+        "popup-currency" => Some((520.0, 285.0)),
+        "popup-unique" => Some((520.0, 750.0)),
         "toast" => Some((TOAST_WIDTH, TOAST_HEIGHT)),
         _ => None,
     }

@@ -3,23 +3,27 @@
 use std::sync::mpsc::Sender;
 
 use anomaly_rune_ui::{PickerOption, PickerState, ShortcutRecorderState};
-use bargain_parser::{
-    ModifierOrigin, ParsedItem, ParsedModifier, parse_item_default, suggest_min_value_bounded,
-};
+use bargain_parser::{ParsedItem, parse_item_default};
 use bargain_platform::{
     AppSettings, normalize_auto_search_mode, normalize_hotkey_backend, normalize_listing_status,
     normalize_primary_currency, normalize_stat_fill_mode,
 };
 use bargain_trade::{
     EconomyEntry, EconomySource, PriceCheckResult, PriceDistribution, TradeCredentials,
-    TradeListing, trade2_browser_url_with_query,
+    TradeListing, now_unix_secs, trade2_browser_url_with_query,
 };
 use rune::{
     AppHandle, OverlayHandle, SecretInput, SecretVisibility, Shortcut, ShortcutError, TextEdit,
 };
 
-use crate::query_builder::{ItemFilterSpec, ModFilterSpec, build_search_request_with_filters};
-use crate::theme::format_amount;
+pub use crate::filter_state::{
+    ItemFilterToggles, LISTING_STATUSES, ModFilterRow, PreferencePatch, auto_search_from_preset,
+    auto_search_preset_index, hotkey_backend_from_index, hotkey_backend_index,
+    listing_status_from_index, listing_status_index, listing_status_label,
+    primary_currency_from_index, primary_currency_index, stat_fill_mode_from_index,
+    stat_fill_mode_index,
+};
+use crate::query_builder::{ModFilterSpec, build_search_request_with_filters};
 use crate::worker::WorkerCommand;
 
 const DEMO_ITEM_TEXT: &str = r"Item Class: Body Armours
@@ -44,185 +48,12 @@ Item Level: 79
 +38% to Cold Resistance
 +29% to Chaos Resistance";
 
-/// Interactive modifier filter row displayed inside the price-check popup.
-pub struct ModFilterRow {
-    pub stat_id: Option<String>,
-    pub origin: ModifierOrigin,
-    pub text: String,
-    pub enabled: bool,
-    pub fixed_roll: bool,
-    pub min_edit: TextEdit,
-    pub max_edit: TextEdit,
-}
-
-impl ModFilterRow {
-    /// Builds a filter row from a parsed modifier, keeping fixed unique rolls unchecked and exact.
-    #[must_use]
-    pub fn from_parsed(
-        modifier: &ParsedModifier,
-        is_unique: bool,
-        has_advanced_mods: bool,
-        tolerance: f64,
-    ) -> Self {
-        let fixed_roll = is_unique
-            && ((has_advanced_mods && !modifier.has_variable_roll())
-                || modifier.unscalable
-                || modifier.values.is_empty());
-        let (enabled, min_text) = if fixed_roll {
-            let exact = modifier
-                .values
-                .first()
-                .map(|v| format_amount(v.value))
-                .unwrap_or_default();
-            (false, exact)
-        } else {
-            let suggested = modifier
-                .values
-                .first()
-                .map(|v| format_amount(suggest_min_value_bounded(v.value, tolerance, v.min, v.max)))
-                .unwrap_or_default();
-            (modifier.stat_id.is_some(), suggested)
-        };
-        Self {
-            stat_id: modifier.stat_id.clone(),
-            origin: modifier.origin,
-            text: modifier.text.clone(),
-            enabled,
-            fixed_roll,
-            min_edit: TextEdit::new(min_text),
-            max_edit: TextEdit::new(""),
-        }
-    }
-
-    fn to_spec(&self) -> Option<ModFilterSpec> {
-        let id = self.stat_id.as_ref()?;
-        Some(ModFilterSpec {
-            stat_id: id.clone(),
-            enabled: self.enabled,
-            min: parse_optional_f64(&self.min_edit.text),
-            max: parse_optional_f64(&self.max_edit.text),
-        })
-    }
-}
-
-/// Ordered `trade2` status modes cycled by the overlay pill and Settings segmented control.
-pub const LISTING_STATUSES: &[(&str, &str)] = &[
-    ("securable", "Instant"),
-    ("available", "All Online"),
-    ("online", "Online"),
-    ("any", "Any"),
-];
-
-/// Returns the short UI label for a `trade2` listing status code.
-#[must_use]
-pub fn listing_status_label(status: &str) -> &'static str {
-    match status {
-        "available" => "All Online",
-        "online" => "Online",
-        "any" => "Any",
-        _ => "Instant",
-    }
-}
-
-/// Returns the segmented control index for a `trade2` listing status code.
-#[must_use]
-pub fn listing_status_index(status: &str) -> usize {
-    match status {
-        "available" => 1,
-        "online" => 2,
-        "any" => 3,
-        _ => 0,
-    }
-}
-
-/// Returns the `trade2` status code for a segmented control index.
-#[must_use]
-pub fn listing_status_from_index(index: usize) -> &'static str {
-    match index {
-        1 => "available",
-        2 => "online",
-        3 => "any",
-        _ => "securable",
-    }
-}
-
-/// Returns the segmented control index for a global shortcut backend mode.
-#[must_use]
-pub fn hotkey_backend_index(raw: &str) -> usize {
-    match raw {
-        "portal" => 1,
-        "manual" => 2,
-        _ => 0,
-    }
-}
-
-/// Returns the global shortcut backend mode string for a segmented control index.
-#[must_use]
-pub fn hotkey_backend_from_index(index: usize) -> &'static str {
-    match index {
-        1 => "portal",
-        2 => "manual",
-        _ => "auto",
-    }
-}
-
-/// Maps `auto_search_mode` + `auto_search_delay_ms` to segmented preset index (`Instant`, `0.5s`, `1.0s`, `Manual`).
-#[must_use]
-pub fn auto_search_preset_index(mode: &str, delay_ms: u64) -> usize {
-    match mode {
-        "instant" => 0,
-        "manual" => 3,
-        _ if delay_ms >= 800 => 2,
-        _ => 1,
-    }
-}
-
-/// Maps a segmented preset index to `(auto_search_mode, auto_search_delay_ms)`.
-#[must_use]
-pub fn auto_search_from_preset(index: usize) -> (&'static str, u64) {
-    match index {
-        0 => ("instant", 500),
-        2 => ("delay", 1000),
-        3 => ("manual", 500),
-        _ => ("delay", 500),
-    }
-}
-
-/// Returns segmented control index for `stat_fill_mode` (`± %`, `Exact`).
-#[must_use]
-pub fn stat_fill_mode_index(mode: &str) -> usize {
-    usize::from(mode == "exact")
-}
-
-/// Returns `stat_fill_mode` string for a segmented control index.
-#[must_use]
-pub fn stat_fill_mode_from_index(index: usize) -> &'static str {
-    if index == 1 { "exact" } else { "percent" }
-}
-
-/// Returns segmented control index for `primary_currency` (`Exalted Orb`, `Chaos Orb`).
-#[must_use]
-pub fn primary_currency_index(currency: &str) -> usize {
-    usize::from(currency == "chaos")
-}
-
-/// Returns `primary_currency` string for a segmented control index.
-#[must_use]
-pub fn primary_currency_from_index(index: usize) -> &'static str {
-    if index == 1 { "chaos" } else { "exalted" }
-}
-
-/// Partial immediate preference update sent from Settings controls to the worker thread.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PreferencePatch {
-    pub league: Option<String>,
-    pub listing_status: Option<String>,
-    pub restore_clipboard: Option<bool>,
-    pub auto_search_mode: Option<String>,
-    pub auto_search_delay_ms: Option<u64>,
-    pub stat_fill_mode: Option<String>,
-    pub stat_fill_percent: Option<u32>,
-    pub primary_currency: Option<String>,
+/// User-initiated hideout travel status for a single listing row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TravelStatus {
+    Pending { listing_id: String },
+    Sent { listing_id: String },
+    Failed { listing_id: String, message: String },
 }
 
 fn recorder_from_spec(spec: Option<&str>) -> ShortcutRecorderState {
@@ -231,65 +62,6 @@ fn recorder_from_spec(spec: Option<&str>) -> ShortcutRecorderState {
 
 fn shortcut_spec_string(state: &ShortcutRecorderState) -> Option<String> {
     state.shortcut().map(ToString::to_string)
-}
-
-/// Toggleable item-level filters shown above the modifier list.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "four independent orthogonal toggle pills in the price-check header"
-)]
-#[derive(Clone, Debug, PartialEq)]
-pub struct ItemFilterToggles {
-    pub listing_status: String,
-    pub match_base_type: bool,
-    pub match_ilvl: bool,
-    pub match_defences_or_dps: bool,
-    pub match_corrupted: bool,
-    pub min_roll_tolerance: f64,
-}
-
-impl ItemFilterToggles {
-    /// Picks conservative default toggles for a freshly copied PoE 2 item.
-    #[must_use]
-    pub fn for_item(item: &ParsedItem, tolerance: f64, listing_status: &str) -> Self {
-        let tol = if tolerance.is_finite() {
-            tolerance.clamp(0.5, 1.0)
-        } else {
-            0.9
-        };
-        Self {
-            listing_status: normalize_listing_status(listing_status).to_owned(),
-            match_base_type: matches!(
-                item.rarity,
-                Some(
-                    bargain_parser::Rarity::Unique
-                        | bargain_parser::Rarity::Normal
-                        | bargain_parser::Rarity::Currency
-                        | bargain_parser::Rarity::Gem
-                )
-            ),
-            match_ilvl: item.item_level.is_some(),
-            match_defences_or_dps: item.weapon.total_dps().is_some()
-                || item.armour.armour.is_some()
-                || item.armour.evasion.is_some()
-                || item.armour.energy_shield.is_some()
-                || item.armour.spirit.is_some(),
-            match_corrupted: item.flags.corrupted,
-            min_roll_tolerance: tol,
-        }
-    }
-
-    #[must_use]
-    pub fn to_spec(&self) -> ItemFilterSpec {
-        ItemFilterSpec {
-            listing_status: self.listing_status.clone(),
-            match_base_type: self.match_base_type,
-            match_ilvl: self.match_ilvl,
-            match_defences_or_dps: self.match_defences_or_dps,
-            match_corrupted: self.match_corrupted,
-            min_roll_tolerance: self.min_roll_tolerance,
-        }
-    }
 }
 
 /// Live search outcome for the currently inspected item.
@@ -343,7 +115,6 @@ impl SearchOutcome {
 pub struct ActiveCheck {
     pub item: ParsedItem,
     pub league: String,
-    pub target_label: String,
     pub primary_currency: String,
     pub economy: Option<EconomyEntry>,
     pub copy_ms: u128,
@@ -351,6 +122,7 @@ pub struct ActiveCheck {
     pub item_filters: ItemFilterToggles,
     pub mods: Vec<ModFilterRow>,
     pub outcome: SearchOutcome,
+    pub travel_status: Option<TravelStatus>,
 }
 
 impl ActiveCheck {
@@ -363,7 +135,6 @@ impl ActiveCheck {
     pub fn new(
         item: ParsedItem,
         league: String,
-        target_label: String,
         copy_ms: u128,
         tolerance: f64,
         listing_status: &str,
@@ -388,7 +159,6 @@ impl ActiveCheck {
         let mut active = Self {
             item,
             league,
-            target_label,
             primary_currency,
             economy,
             copy_ms,
@@ -398,6 +168,7 @@ impl ActiveCheck {
             outcome: SearchOutcome::Searching {
                 browser_url: String::new(),
             },
+            travel_status: None,
         };
         let req = active.build_request();
         let browser_url = trade2_browser_url_with_query(&active.league, None, Some(&req));
@@ -1188,6 +959,54 @@ impl OverlayState {
         None
     }
 
+    /// Steps a modifier row's `min` or `max` bound via scroll wheel or arrow keys.
+    pub fn step_mod_bound(&mut self, index: usize, is_min: bool, steps: i32) {
+        self.pin_overlay();
+        let changed = if let PriceCheckPhase::Active(active) = &mut self.phase
+            && let Some(row) = active.mods.get_mut(index)
+        {
+            row.step_bound(is_min, steps)
+        } else {
+            false
+        };
+        if changed {
+            self.reschedule_if_waiting();
+        }
+    }
+
+    /// Dispatches a manual, user-clicked hideout travel request for one listing row.
+    pub fn travel_to_hideout(&mut self, listing_id: String, hideout_token: String) {
+        self.pin_overlay();
+        let browser_url = if let PriceCheckPhase::Active(active) = &mut self.phase {
+            active.travel_status = Some(TravelStatus::Pending {
+                listing_id: listing_id.clone(),
+            });
+            active.outcome.browser_url().to_owned()
+        } else {
+            return;
+        };
+        let _ = self.worker_tx.send(WorkerCommand::TravelToHideout {
+            listing_id,
+            hideout_token,
+            browser_url,
+        });
+    }
+
+    /// Applies the worker outcome of a hideout travel request to the active overlay.
+    pub fn on_travel_result(&mut self, listing_id: &str, result: Result<(), String>) {
+        if let PriceCheckPhase::Active(active) = &mut self.phase {
+            active.travel_status = Some(match result {
+                Ok(()) => TravelStatus::Sent {
+                    listing_id: listing_id.to_owned(),
+                },
+                Err(message) => TravelStatus::Failed {
+                    listing_id: listing_id.to_owned(),
+                    message,
+                },
+            });
+        }
+    }
+
     /// Dispatches a fresh `trade2` search from current filters while keeping `Escape` responsive.
     pub fn trigger_research(&mut self) {
         self.pin_overlay();
@@ -1200,6 +1019,7 @@ impl OverlayState {
         self.request_seq = next_seq;
         if let PriceCheckPhase::Active(active) = &mut self.phase {
             active.search_ms = None;
+            active.travel_status = None;
             active.outcome = SearchOutcome::Searching { browser_url };
         }
         let _ = self.worker_tx.send(WorkerCommand::SearchItem {
@@ -1210,14 +1030,24 @@ impl OverlayState {
     }
 }
 
-/// Parses an optional numeric filter input, ignoring empty or non-finite values.
-#[must_use]
-pub fn parse_optional_f64(raw: &str) -> Option<f64> {
-    let trimmed = raw.trim().replace(',', ".");
-    if trimmed.is_empty() {
-        return None;
-    }
-    trimmed.parse::<f64>().ok().filter(|v| v.is_finite())
+fn demo_iso_ago(secs_ago: u64) -> String {
+    let ts = now_unix_secs().saturating_sub(secs_ago);
+    let days = (ts / 86_400).cast_signed();
+    let rem = ts % 86_400;
+    let hour = rem / 3_600;
+    let min = (rem % 3_600) / 60;
+    let sec = rem % 60;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
 /// Builds an offline demo [`ActiveCheck`] using a realistic PoE 2 rare item and listings.
@@ -1236,7 +1066,6 @@ pub fn sample_demo_active(league: &str, listing_status: &str) -> ActiveCheck {
     let mut active = ActiveCheck::new(
         item,
         league.to_owned(),
-        "Demo (offline preview)".into(),
         38,
         0.9,
         listing_status,
@@ -1264,82 +1093,98 @@ pub fn sample_demo_active(league: &str, listing_status: &str) -> ActiveCheck {
                 account_name: "Kaelen_PoE2".into(),
                 amount: 15.0,
                 currency: "exalted".into(),
-                indexed: Some("2026-04-18T14:12:00Z".into()),
+                indexed: Some(demo_iso_ago(42)),
                 listed_times: 1,
+                hideout_token: Some("demo-1".into()),
             },
             TradeListing {
                 id: "l2".into(),
                 account_name: "SableWarden".into(),
                 amount: 20.0,
                 currency: "exalted".into(),
-                indexed: Some("2026-04-18T13:55:00Z".into()),
+                indexed: Some(demo_iso_ago(720)),
                 listed_times: 2,
+                hideout_token: Some("demo-2".into()),
             },
             TradeListing {
                 id: "l3".into(),
                 account_name: "IronVault".into(),
                 amount: 25.0,
                 currency: "exalted".into(),
-                indexed: Some("2026-04-18T13:18:00Z".into()),
+                indexed: Some(demo_iso_ago(2_400)),
                 listed_times: 1,
+                hideout_token: Some("demo-3".into()),
             },
             TradeListing {
                 id: "l4".into(),
                 account_name: "VesperTrade".into(),
                 amount: 31.0,
                 currency: "exalted".into(),
-                indexed: Some("2026-04-18T12:40:00Z".into()),
+                indexed: Some(demo_iso_ago(7_200)),
                 listed_times: 1,
+                hideout_token: None,
             },
             TradeListing {
                 id: "l5".into(),
                 account_name: "DuskRunner".into(),
                 amount: 40.0,
                 currency: "exalted".into(),
-                indexed: Some("2026-04-18T11:09:00Z".into()),
+                indexed: Some(demo_iso_ago(18_000)),
                 listed_times: 1,
+                hideout_token: None,
             },
             TradeListing {
                 id: "l6".into(),
                 account_name: "AmberRelic".into(),
                 amount: 65.0,
                 currency: "exalted".into(),
-                indexed: Some("2026-04-18T09:30:00Z".into()),
+                indexed: Some(demo_iso_ago(172_800)),
                 listed_times: 3,
+                hideout_token: None,
             },
         ],
     });
     active
 }
 
+const DEMO_CURRENCY_TEXT: &str = r"Item Class: Stackable Currency
+Rarity: Currency
+Artificer's Orb
+--------
+Stack Size: 5/20
+--------
+Adds an Augment Socket to a Martial Weapon or Armour
+--------
+Right click this item then left click an item to apply it.
+Shift click to unstack.";
+
 /// Builds an offline demo currency [`ActiveCheck`] with `poe.ninja` price and 7d sparkline.
 #[must_use]
 pub fn sample_demo_currency(league: &str) -> ActiveCheck {
-    let item = ParsedItem {
+    let item = parse_item_default(DEMO_CURRENCY_TEXT).unwrap_or_else(|_| ParsedItem {
         item_class: "Stackable Currency".into(),
         rarity: Some(bargain_parser::Rarity::Currency),
-        base_type: Some("Fracturing Orb".into()),
+        base_type: Some("Artificer's Orb".into()),
         ..ParsedItem::default()
-    };
+    });
     let entry = EconomyEntry {
-        name: "Fracturing Orb".into(),
+        name: "Artificer's Orb".into(),
         base_type: None,
         category: "Currency".into(),
         source: EconomySource::PoeNinja,
-        chaos_value: 40.4,
-        exalted_value: 538.1,
-        divine_value: 1.67,
-        sparkline: vec![67.98, 45.65, 58.98, 30.88, 2.85, -6.88, 8.96],
+        chaos_value: 0.08,
+        exalted_value: 1.07,
+        divine_value: 0.003,
+        sparkline: vec![1.94, 1.72, 1.60, 1.41, 1.25, 1.09, 1.07],
         sparkline_days: Some(7),
-        change_pct: Some(8.96),
-        volume: Some(4972.0),
+        change_pct: Some(-44.8),
+        volume: Some(38.52),
         volume_currency: Some("divine".into()),
-        details_url: Some("https://poe.ninja/poe2/economy/standard/fracturing-orb".into()),
+        details_url: Some("https://poe.ninja/poe2/economy/standard/artificers-orb".into()),
     };
     let mut active = ActiveCheck::new(
         item,
         league.to_owned(),
-        "poe.ninja cache".into(),
         22,
         0.9,
         "securable",
@@ -1351,63 +1196,62 @@ pub fn sample_demo_currency(league: &str) -> ActiveCheck {
     active
 }
 
-const DEMO_UNIQUE_TEXT: &str = r"Item Class: Body Armours
+const DEMO_UNIQUE_TEXT: &str = r"Item Class: Boots
 Rarity: Unique
-Enfolding Dawn
-Pilgrim Vestments
+Legionstride
+Rough Greaves
 --------
-Armour: 48 (augmented)
-Energy Shield: 31 (augmented)
+Armour: 81 (augmented)
 --------
-Item Level: 45
+Item Level: 53
 --------
-{ Unique Modifier — Armour, Energy Shield }
-93(50-100)% increased Armour and Energy Shield
+{ Unique Modifier — Armour }
++59(50-70) to Armour
 { Unique Modifier }
-+100 to Spirit
-{ Unique Modifier — Elemental, Fire, Cold, Lightning, Resistance }
-+19(10-20)% to all Elemental Resistances
-{ Unique Modifier — Mana }
-Gain no inherent bonus from Intelligence — Unscalable Value
---------
-The gleam of the night and howling teeth alike could not abate the rising of the sun.";
++63(50-70) to Stun Threshold
+{ Unique Modifier }
++10% to Block chance
+{ Unique Modifier }
+-10 Physical damage taken from Projectile Attacks
+{ Unique Modifier }
+100% increased Block chance while Sprinting
+{ Unique Modifier }
+20% increased Movement Speed while Sprinting";
 
 /// Builds an offline demo unique [`ActiveCheck`] with `poe2scout` price, sparkline, and listings.
 #[must_use]
 pub fn sample_demo_unique(league: &str, listing_status: &str) -> ActiveCheck {
     let item = parse_item_default(DEMO_UNIQUE_TEXT).unwrap_or_else(|_| ParsedItem {
-        item_class: "Body Armours".into(),
+        item_class: "Boots".into(),
         rarity: Some(bargain_parser::Rarity::Unique),
-        name: Some("Enfolding Dawn".into()),
-        base_type: Some("Pilgrim Vestments".into()),
-        item_level: Some(45),
+        name: Some("Legionstride".into()),
+        base_type: Some("Rough Greaves".into()),
+        item_level: Some(53),
         armour: bargain_parser::ArmourStats {
-            armour: Some(48),
-            energy_shield: Some(31),
+            armour: Some(81),
             ..bargain_parser::ArmourStats::default()
         },
         ..ParsedItem::default()
     });
     let entry = EconomyEntry {
-        name: "Enfolding Dawn".into(),
-        base_type: Some("Pilgrim Vestments".into()),
+        name: "Legionstride".into(),
+        base_type: Some("Rough Greaves".into()),
         category: "Unique armour".into(),
         source: EconomySource::Poe2Scout,
-        chaos_value: 26.0,
-        exalted_value: 370.0,
-        divine_value: 1.0,
-        sparkline: vec![290.0, 310.0, 305.0, 330.0, 345.0, 358.0, 370.0],
-        sparkline_days: Some(7),
-        change_pct: Some(27.6),
-        volume: Some(48.0),
+        chaos_value: 0.07,
+        exalted_value: 1.0,
+        divine_value: 0.003,
+        sparkline: vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        sparkline_days: Some(6),
+        change_pct: Some(0.0),
+        volume: Some(1500.0),
         volume_currency: None,
         details_url: None,
     };
     let mut active = ActiveCheck::new(
         item,
         league.to_owned(),
-        "Demo (offline preview)".into(),
-        31,
+        37,
         0.9,
         listing_status,
         "exalted".to_owned(),
@@ -1417,41 +1261,44 @@ pub fn sample_demo_unique(league: &str, listing_status: &str) -> ActiveCheck {
     active.search_ms = Some(142);
     active.outcome = SearchOutcome::Results(PriceCheckResult {
         query_id: "demo-unique".into(),
-        total: 48,
+        total: 1701,
         browser_url,
         distribution: Some(PriceDistribution {
             currency: "exalted".into(),
             count: 3,
-            min: 300.0,
-            p25: 340.0,
-            median: 370.0,
-            p75: 420.0,
-            max: 500.0,
+            min: 1.0,
+            p25: 1.0,
+            median: 2.0,
+            p75: 2.0,
+            max: 3.0,
         }),
         listings: vec![
             TradeListing {
                 id: "u1".into(),
-                account_name: "DawnBreaker".into(),
-                amount: 300.0,
+                account_name: "Vitonesfletcher#2450".into(),
+                amount: 1.0,
                 currency: "exalted".into(),
-                indexed: Some("2026-04-18T14:00:00Z".into()),
+                indexed: Some(demo_iso_ago(95)),
                 listed_times: 1,
+                hideout_token: Some("demo-u1".into()),
             },
             TradeListing {
                 id: "u2".into(),
-                account_name: "SpiritMerchant".into(),
-                amount: 370.0,
+                account_name: "BLANK00711#7878".into(),
+                amount: 2.0,
                 currency: "exalted".into(),
-                indexed: Some("2026-04-18T13:15:00Z".into()),
-                listed_times: 1,
+                indexed: Some(demo_iso_ago(2_700)),
+                listed_times: 8,
+                hideout_token: Some("demo-u2".into()),
             },
             TradeListing {
                 id: "u3".into(),
-                account_name: "SunVault".into(),
-                amount: 490.0,
+                account_name: "Metalloids#4036".into(),
+                amount: 2.0,
                 currency: "exalted".into(),
-                indexed: Some("2026-04-18T10:30:00Z".into()),
-                listed_times: 2,
+                indexed: Some(demo_iso_ago(11_400)),
+                listed_times: 1,
+                hideout_token: None,
             },
         ],
     });

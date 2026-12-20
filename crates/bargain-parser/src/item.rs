@@ -91,6 +91,9 @@ pub fn parse_item(input: &str, stats: &StatDatabase) -> Result<ParsedItem, Parse
         if !in_modifiers && parse_property_section(&lines, &mut item) {
             continue;
         }
+        if item.rarity == Some(Rarity::Currency) && !is_modifier_section(&lines) {
+            continue;
+        }
         if is_modifier_section(&lines) || in_modifiers || item.rarity.is_some() {
             if is_flavor_text_section(&lines, &item) {
                 continue;
@@ -595,5 +598,100 @@ The gleam of the night and howling teeth alike could not abate the rising of the
         let m_unscal = &item.modifiers[3];
         assert!(m_unscal.unscalable);
         assert!(!m_unscal.has_variable_roll());
+    }
+
+    #[test]
+    fn parses_currency_descriptions_without_modifiers() {
+        let cases = [
+            r"Item Class: Stackable Currency
+Rarity: Currency
+Divine Orb
+--------
+Stack Size: 2/10
+--------
+Randomises the numeric values of modifiers on an item
+--------
+Right click this item then left click an item to apply it.
+Shift click to unstack.",
+            r"Item Class: Stackable Currency
+Rarity: Currency
+Artificer's Orb
+--------
+Stack Size: 5/20
+--------
+Adds an Augment Socket to a Martial Weapon or Armour
+--------
+Right click this item then left click an item to apply it.
+Shift click to unstack.",
+            r"Item Class: Stackable Currency
+Rarity: Currency
+Orb of Alchemy
+--------
+Stack Size: 10/20
+--------
+Upgrades a Normal or Magic item to a Rare item with 4 modifiers
+--------
+Right click this item then left click an item to apply it.
+Shift click to unstack.",
+        ];
+
+        for raw in cases {
+            let item = parse_item_default(raw).unwrap();
+            assert_eq!(item.rarity, Some(Rarity::Currency));
+            assert!(
+                item.modifiers.is_empty(),
+                "expected no modifiers for {:?}, got {:?}",
+                item.base_type,
+                item.modifiers
+            );
+            assert!(
+                item.unparsed.is_empty(),
+                "expected no unparsed lines for {:?}, got {:?}",
+                item.base_type,
+                item.unparsed
+            );
+        }
+    }
+
+    #[test]
+    fn parses_legionstride_with_all_stats_resolved() {
+        let raw = r"Item Class: Boots
+Rarity: Unique
+Legionstride
+Rough Greaves
+--------
+Armour: 81 (augmented)
+--------
+Item Level: 53
+--------
+{ Unique Modifier — Armour }
++59(50-70) to Armour
+{ Unique Modifier }
++63(50-70) to Stun Threshold
+{ Unique Modifier }
++10% to Block chance
+{ Unique Modifier }
+-10 Physical damage taken from Projectile Attacks
+{ Unique Modifier }
+100% increased Block chance while Sprinting
+{ Unique Modifier }
+20% increased Movement Speed while Sprinting";
+
+        let item = parse_item_default(raw).unwrap();
+        assert_eq!(item.rarity, Some(Rarity::Unique));
+        assert_eq!(item.modifiers.len(), 6);
+        for m in &item.modifiers {
+            assert!(
+                m.stat_id.is_some(),
+                "expected stat_id for modifier {:?}, got None",
+                m.text
+            );
+        }
+        assert!(item.modifiers[0].has_variable_roll());
+        assert!(item.modifiers[1].has_variable_roll());
+        assert!(!item.modifiers[2].has_variable_roll());
+        assert!(!item.modifiers[3].has_variable_roll());
+        assert!(!item.modifiers[4].has_variable_roll());
+        assert!(!item.modifiers[5].has_variable_roll());
     }
 }

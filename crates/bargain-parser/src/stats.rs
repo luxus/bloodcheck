@@ -103,10 +103,10 @@ impl StatDatabase {
         let mut by_template: HashMap<String, Vec<StatEntry>> = HashMap::new();
         for group in raw.result {
             for entry in group.entries {
-                let kind = if entry.r#type.is_empty() {
-                    group.id.clone()
-                } else {
+                let kind = if group.id.is_empty() {
                     entry.r#type
+                } else {
+                    group.id.clone()
                 };
                 let key = normalize_template(&entry.text);
                 by_template.entry(key).or_default().push(StatEntry {
