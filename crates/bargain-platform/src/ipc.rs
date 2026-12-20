@@ -18,6 +18,7 @@ const MAX_LINE_BYTES: u64 = 256;
 pub enum TriggerCommand {
     PriceCheck,
     ToggleOverlay,
+    Settings,
     Ping,
     Quit,
 }
@@ -29,6 +30,7 @@ impl TriggerCommand {
         match raw.trim() {
             "price-check" => Some(Self::PriceCheck),
             "toggle" => Some(Self::ToggleOverlay),
+            "settings" => Some(Self::Settings),
             "ping" => Some(Self::Ping),
             "quit" => Some(Self::Quit),
             _ => None,
@@ -41,6 +43,7 @@ impl TriggerCommand {
         match self {
             Self::PriceCheck => "price-check",
             Self::ToggleOverlay => "toggle",
+            Self::Settings => "settings",
             Self::Ping => "ping",
             Self::Quit => "quit",
         }
@@ -256,5 +259,10 @@ mod tests {
             TriggerCommand::parse("price-check\n"),
             Some(TriggerCommand::PriceCheck)
         );
+        assert_eq!(
+            TriggerCommand::parse("settings"),
+            Some(TriggerCommand::Settings)
+        );
+        assert_eq!(TriggerCommand::Settings.as_wire(), "settings");
     }
 }

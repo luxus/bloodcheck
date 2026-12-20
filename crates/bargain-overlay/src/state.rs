@@ -2,16 +2,18 @@
 
 use std::sync::mpsc::Sender;
 
-use anomaly_rune_ui::PickerState;
+use anomaly_rune_ui::{PickerState, ShortcutRecorderState};
 use bargain_parser::{
     ModifierOrigin, ParsedItem, ParsedModifier, parse_item_default, suggest_min_value,
 };
-use bargain_platform::{AppSettings, normalize_listing_status};
+use bargain_platform::{AppSettings, normalize_hotkey_backend, normalize_listing_status};
 use bargain_trade::{
     PriceCheckResult, PriceDistribution, TradeCredentials, TradeListing,
     trade2_browser_url_with_query,
 };
-use rune::{AppHandle, OverlayHandle, SecretInput, SecretVisibility, TextEdit};
+use rune::{
+    AppHandle, OverlayHandle, SecretInput, SecretVisibility, Shortcut, ShortcutError, TextEdit,
+};
 
 use crate::query_builder::{ItemFilterSpec, ModFilterSpec, build_search_request_with_filters};
 use crate::theme::format_amount;
@@ -118,6 +120,34 @@ pub fn listing_status_from_index(index: usize) -> &'static str {
         3 => "any",
         _ => "securable",
     }
+}
+
+/// Returns the segmented control index for a global shortcut backend mode.
+#[must_use]
+pub fn hotkey_backend_index(raw: &str) -> usize {
+    match raw {
+        "portal" => 1,
+        "manual" => 2,
+        _ => 0,
+    }
+}
+
+/// Returns the global shortcut backend mode string for a segmented control index.
+#[must_use]
+pub fn hotkey_backend_from_index(index: usize) -> &'static str {
+    match index {
+        1 => "portal",
+        2 => "manual",
+        _ => "auto",
+    }
+}
+
+fn recorder_from_spec(spec: Option<&str>) -> ShortcutRecorderState {
+    ShortcutRecorderState::new(spec.and_then(|raw| raw.parse::<Shortcut>().ok()))
+}
+
+fn shortcut_spec_string(state: &ShortcutRecorderState) -> Option<String> {
+    state.shortcut().map(ToString::to_string)
 }
 
 /// Toggleable item-level filters shown above the modifier list.
@@ -308,7 +338,11 @@ pub struct AppState {
     pub user_agent: TextEdit,
     pub client_txt_path: TextEdit,
     pub detected_client_txt: Option<String>,
-    pub hotkey: TextEdit,
+    pub hotkey_hold: ShortcutRecorderState,
+    pub hotkey_locked: ShortcutRecorderState,
+    pub hotkey_settings: ShortcutRecorderState,
+    pub hotkey_backend: String,
+    pub active_hotkey_backend_label: String,
     pub restore_clipboard: bool,
     pub min_roll_tolerance: TextEdit,
     pub status_message: Option<(String, bool)>,
@@ -336,7 +370,11 @@ impl AppState {
             user_agent: TextEdit::new(""),
             client_txt_path: TextEdit::new(""),
             detected_client_txt: None,
-            hotkey: TextEdit::new("ctrl+d"),
+            hotkey_hold: recorder_from_spec(Some("ctrl+d")),
+            hotkey_locked: recorder_from_spec(Some("ctrl+alt+d")),
+            hotkey_settings: recorder_from_spec(Some("ctrl+alt+s")),
+            hotkey_backend: "auto".to_owned(),
+            active_hotkey_backend_label: "Initializing…".to_owned(),
             restore_clipboard: true,
             min_roll_tolerance: TextEdit::new("90"),
             status_message: None,
@@ -355,6 +393,7 @@ impl AppState {
         settings: &AppSettings,
         credentials: &TradeCredentials,
         detected_client_txt: Option<String>,
+        active_hotkey_backend_label: String,
     ) -> Self {
         let pct = (settings.min_roll_tolerance * 100.0).round();
         let initial_client_txt = settings
@@ -376,7 +415,11 @@ impl AppState {
             user_agent: TextEdit::new(credentials.user_agent.clone()),
             client_txt_path: TextEdit::new(initial_client_txt),
             detected_client_txt,
-            hotkey: TextEdit::new(settings.hotkey.clone()),
+            hotkey_hold: recorder_from_spec(settings.hotkey_hold.as_deref()),
+            hotkey_locked: recorder_from_spec(settings.hotkey_locked.as_deref()),
+            hotkey_settings: recorder_from_spec(settings.hotkey_settings.as_deref()),
+            hotkey_backend: settings.hotkey_backend.clone(),
+            active_hotkey_backend_label,
             restore_clipboard: settings.restore_clipboard,
             min_roll_tolerance: TextEdit::new(format!("{pct:.0}")),
             status_message: None,
@@ -398,7 +441,10 @@ impl AppState {
 
         let settings = AppSettings {
             league: self.league.text.clone(),
-            hotkey: self.hotkey.text.clone(),
+            hotkey_hold: shortcut_spec_string(&self.hotkey_hold),
+            hotkey_locked: shortcut_spec_string(&self.hotkey_locked),
+            hotkey_settings: shortcut_spec_string(&self.hotkey_settings),
+            hotkey_backend: self.hotkey_backend.clone(),
             client_txt_path: Some(self.client_txt_path.text.clone()),
             restore_clipboard: self.restore_clipboard,
             min_roll_tolerance: tolerance,
@@ -430,7 +476,6 @@ impl AppState {
         };
 
         self.league = TextEdit::new(settings.league.clone());
-        self.hotkey = TextEdit::new(settings.hotkey.clone());
         let pct = (settings.min_roll_tolerance * 100.0).round();
         self.min_roll_tolerance = TextEdit::new(format!("{pct:.0}"));
         self.saving = true;
@@ -532,6 +577,79 @@ impl AppState {
         }
     }
 
+    /// Applies and persists a new Hold-to-Peek global shortcut immediately.
+    ///
+    /// # Errors
+    /// Returns [`ShortcutError::Backend`] if the background worker channel is unavailable.
+    pub fn apply_hotkey_hold(&mut self, next: Option<&Shortcut>) -> Result<(), ShortcutError> {
+        self.dispatch_hotkey_update(
+            next.map(ToString::to_string),
+            shortcut_spec_string(&self.hotkey_locked),
+            shortcut_spec_string(&self.hotkey_settings),
+            self.hotkey_backend.clone(),
+        )
+    }
+
+    /// Applies and persists a new Keep-Open global shortcut immediately.
+    ///
+    /// # Errors
+    /// Returns [`ShortcutError::Backend`] if the background worker channel is unavailable.
+    pub fn apply_hotkey_locked(&mut self, next: Option<&Shortcut>) -> Result<(), ShortcutError> {
+        self.dispatch_hotkey_update(
+            shortcut_spec_string(&self.hotkey_hold),
+            next.map(ToString::to_string),
+            shortcut_spec_string(&self.hotkey_settings),
+            self.hotkey_backend.clone(),
+        )
+    }
+
+    /// Applies and persists a new Open-Settings global shortcut immediately.
+    ///
+    /// # Errors
+    /// Returns [`ShortcutError::Backend`] if the background worker channel is unavailable.
+    pub fn apply_hotkey_settings(&mut self, next: Option<&Shortcut>) -> Result<(), ShortcutError> {
+        self.dispatch_hotkey_update(
+            shortcut_spec_string(&self.hotkey_hold),
+            shortcut_spec_string(&self.hotkey_locked),
+            next.map(ToString::to_string),
+            self.hotkey_backend.clone(),
+        )
+    }
+
+    /// Switches the preferred global shortcut backend (`auto` / `portal` / `manual`).
+    pub fn set_hotkey_backend(&mut self, raw: &str) {
+        let normalized = normalize_hotkey_backend(raw).to_owned();
+        if self.hotkey_backend == normalized {
+            return;
+        }
+        self.hotkey_backend.clone_from(&normalized);
+        let _ = self.dispatch_hotkey_update(
+            shortcut_spec_string(&self.hotkey_hold),
+            shortcut_spec_string(&self.hotkey_locked),
+            shortcut_spec_string(&self.hotkey_settings),
+            normalized,
+        );
+    }
+
+    fn dispatch_hotkey_update(
+        &mut self,
+        hotkey_hold: Option<String>,
+        hotkey_locked: Option<String>,
+        hotkey_settings: Option<String>,
+        hotkey_backend: String,
+    ) -> Result<(), ShortcutError> {
+        let Some(tx) = &self.worker_tx else {
+            return Err(ShortcutError::Backend("worker thread unavailable".into()));
+        };
+        tx.send(WorkerCommand::UpdateHotkeys {
+            hotkey_hold,
+            hotkey_locked,
+            hotkey_settings,
+            hotkey_backend,
+        })
+        .map_err(|_| ShortcutError::Backend("worker thread stopped".into()))
+    }
+
     /// Copies text to the clipboard via the worker thread and updates the status callout.
     pub fn copy_text(&mut self, text: String, confirmation: &'static str) {
         let Some(tx) = &self.worker_tx else {
@@ -547,10 +665,16 @@ impl AppState {
 }
 
 /// State owned by the transparent Wayland layer-shell overlay surface.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "three independent overlay flags: keyboard grab active, hold-to-peek active, user-pinned"
+)]
 pub struct OverlayState {
     pub phase: PriceCheckPhase,
     pub request_seq: u64,
     pub keys_active: bool,
+    pub hold_active: bool,
+    pub hold_pinned: bool,
     pub worker_tx: Sender<WorkerCommand>,
     pub app: AppHandle<AppState>,
     pub overlay: Option<OverlayHandle<Self>>,
@@ -565,11 +689,33 @@ impl OverlayState {
             phase: PriceCheckPhase::Hidden,
             request_seq: 0,
             keys_active: false,
+            hold_active: false,
+            hold_pinned: false,
             worker_tx,
             app,
             overlay: None,
             recent_whisper: None,
         }
+    }
+
+    /// Pins a Hold-to-Peek overlay so releasing the shortcut keeps it open.
+    pub fn pin_overlay(&mut self) {
+        if self.hold_active {
+            self.hold_pinned = true;
+        }
+    }
+
+    /// Dismisses a Hold-to-Peek overlay on key release unless the user pinned it.
+    pub fn release_hold(&mut self) -> bool {
+        if !self.hold_active {
+            return false;
+        }
+        self.hold_active = false;
+        if self.hold_pinned {
+            return false;
+        }
+        self.dismiss();
+        true
     }
 
     /// Imports cookies from a `Copy as cURL` clipboard entry and retries the active search.
@@ -581,6 +727,7 @@ impl OverlayState {
 
     /// Cycles Instant Buyout / All Online / Online / Any and immediately re-searches.
     pub fn cycle_listing_status(&mut self) {
+        self.pin_overlay();
         if let PriceCheckPhase::Active(active) = &mut self.phase {
             let next_idx = (listing_status_index(&active.item_filters.listing_status) + 1)
                 % LISTING_STATUSES.len();
@@ -609,10 +756,13 @@ impl OverlayState {
             handle.hide();
         }
         self.phase = PriceCheckPhase::Hidden;
+        self.hold_active = false;
+        self.hold_pinned = false;
     }
 
     /// Requests keyboard focus for interactive min/max text input inside the overlay.
     pub fn request_keys(&mut self) {
+        self.pin_overlay();
         if let Some(handle) = &self.overlay {
             handle.request_keys();
             self.keys_active = true;
@@ -635,6 +785,7 @@ impl OverlayState {
 
     /// Toggles a modifier row's filter checkbox when it has a resolved stat ID.
     pub fn toggle_mod(&mut self, index: usize) {
+        self.pin_overlay();
         if let PriceCheckPhase::Active(active) = &mut self.phase
             && let Some(row) = active.mods.get_mut(index)
             && row.stat_id.is_some()
@@ -644,24 +795,28 @@ impl OverlayState {
     }
 
     pub fn toggle_base_type(&mut self) {
+        self.pin_overlay();
         if let PriceCheckPhase::Active(active) = &mut self.phase {
             active.item_filters.match_base_type = !active.item_filters.match_base_type;
         }
     }
 
     pub fn toggle_ilvl(&mut self) {
+        self.pin_overlay();
         if let PriceCheckPhase::Active(active) = &mut self.phase {
             active.item_filters.match_ilvl = !active.item_filters.match_ilvl;
         }
     }
 
     pub fn toggle_defences(&mut self) {
+        self.pin_overlay();
         if let PriceCheckPhase::Active(active) = &mut self.phase {
             active.item_filters.match_defences_or_dps = !active.item_filters.match_defences_or_dps;
         }
     }
 
     pub fn toggle_corrupted(&mut self) {
+        self.pin_overlay();
         if let PriceCheckPhase::Active(active) = &mut self.phase {
             active.item_filters.match_corrupted = !active.item_filters.match_corrupted;
         }
@@ -685,6 +840,7 @@ impl OverlayState {
 
     /// Releases keyboard grab and dispatches a fresh `trade2` search from current filters.
     pub fn trigger_research(&mut self) {
+        self.pin_overlay();
         self.release_keys();
         let next_seq = self.request_seq.wrapping_add(1);
         let (league, request) = match &self.phase {

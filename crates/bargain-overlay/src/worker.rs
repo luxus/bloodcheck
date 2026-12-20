@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 use bargain_parser::{ClientLogEvent, parse_client_log_line, parse_item_default};
 use bargain_platform::{
     AppSettings, ClientLogTailer, ClipboardBackend, ClipboardTarget, CompositorKind, CopyTiming,
-    HyprlandClient, OverlayRect, PlatformError, SettingsStore, TriggerCommand, TriggerServer,
-    UinputInjector, WaylandClipboard, X11Clipboard, copy_item_with_sentinel, detect_compositor,
-    detect_gamescope, is_poe2_window, placement_for_cursor,
+    EvdevHotkeyListener, HotkeyConfig, HotkeyEvent, HyprlandClient, ModifierKey, OverlayRect,
+    PlatformError, SettingsStore, TriggerCommand, TriggerServer, UinputInjector, WaylandClipboard,
+    X11Clipboard, copy_item_with_sentinel, detect_compositor, detect_gamescope, is_poe2_window,
+    placement_for_cursor,
 };
 use bargain_trade::{
     CredentialsStore, TradeClient, TradeCredentials, TradeError, TradeSearchRequest,
@@ -28,20 +29,41 @@ pub const OVERLAY_HEIGHT: f32 = 684.0;
 
 const COPY_TIMEOUT: Duration = Duration::from_millis(450);
 const COPY_POLL_INTERVAL: Duration = Duration::from_millis(12);
+const HOTKEY_POLL_INTERVAL: Duration = Duration::from_millis(12);
 const LOG_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_RECENT_WHISPERS: usize = 5;
 
 /// Origin of a price-check trigger for diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TriggerSource {
+    Evdev,
     UnixSocket,
     Portal,
     Tray,
 }
 
+/// Whether a price-check trigger should close on key release (hold) or stay open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriggerMode {
+    Hold,
+    Locked,
+}
+
 /// Messages processed by the background price-check and trade worker thread.
 pub enum WorkerCommand {
-    PriceCheck(TriggerSource),
+    PriceCheck {
+        source: TriggerSource,
+        mode: TriggerMode,
+        held_modifiers: Vec<ModifierKey>,
+    },
+    PriceCheckHoldRelease,
+    OpenSettings,
+    UpdateHotkeys {
+        hotkey_hold: Option<String>,
+        hotkey_locked: Option<String>,
+        hotkey_settings: Option<String>,
+        hotkey_backend: String,
+    },
     SearchItem {
         seq: u64,
         league: String,
@@ -68,6 +90,7 @@ pub struct WorkerContext {
     pub app: AppHandle<AppState>,
     pub tray: Option<Tray>,
     pub log_path_tx: Sender<Option<PathBuf>>,
+    pub hotkey_cfg_tx: Option<Sender<HotkeyConfig>>,
     pub initial_settings: AppSettings,
     pub initial_credentials: TradeCredentials,
     pub allow_unfocused: bool,
@@ -83,7 +106,11 @@ pub fn run_trigger_server(
         match server.accept_command() {
             Ok(TriggerCommand::PriceCheck) => {
                 if worker_tx
-                    .send(WorkerCommand::PriceCheck(TriggerSource::UnixSocket))
+                    .send(WorkerCommand::PriceCheck {
+                        source: TriggerSource::UnixSocket,
+                        mode: TriggerMode::Locked,
+                        held_modifiers: Vec::new(),
+                    })
                     .is_err()
                 {
                     break;
@@ -91,6 +118,11 @@ pub fn run_trigger_server(
             }
             Ok(TriggerCommand::ToggleOverlay) => {
                 if worker_tx.send(WorkerCommand::ToggleOverlay).is_err() {
+                    break;
+                }
+            }
+            Ok(TriggerCommand::Settings) => {
+                if worker_tx.send(WorkerCommand::OpenSettings).is_err() {
                     break;
                 }
             }
@@ -105,6 +137,63 @@ pub fn run_trigger_server(
             }
         }
     }
+}
+
+/// Worker body: passively watches keyboard `evdev` nodes for configured global hotkeys.
+pub fn run_evdev_hotkey_watcher(
+    initial_config: HotkeyConfig,
+    cfg_rx: &Receiver<HotkeyConfig>,
+    worker_tx: &Sender<WorkerCommand>,
+) {
+    let mut listener = match EvdevHotkeyListener::open(initial_config) {
+        Ok(opened) => opened,
+        Err(err) => {
+            eprintln!("bargain_poe2 evdev hotkey listener unavailable: {err}");
+            return;
+        }
+    };
+    eprintln!(
+        "bargain_poe2 evdev hotkey listener active ({} keyboard device(s))",
+        listener.device_count()
+    );
+
+    loop {
+        for event in listener.poll_events() {
+            if !forward_hotkey_event(event, worker_tx) {
+                return;
+            }
+        }
+
+        match cfg_rx.recv_timeout(HOTKEY_POLL_INTERVAL) {
+            Ok(next_config) => {
+                if let Some(release_event) = listener.set_config(next_config)
+                    && !forward_hotkey_event(release_event, worker_tx)
+                {
+                    return;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+fn forward_hotkey_event(event: HotkeyEvent, worker_tx: &Sender<WorkerCommand>) -> bool {
+    let cmd = match event {
+        HotkeyEvent::PriceCheckHoldPressed { held_modifiers } => WorkerCommand::PriceCheck {
+            source: TriggerSource::Evdev,
+            mode: TriggerMode::Hold,
+            held_modifiers,
+        },
+        HotkeyEvent::PriceCheckHoldReleased => WorkerCommand::PriceCheckHoldRelease,
+        HotkeyEvent::PriceCheckLocked { held_modifiers } => WorkerCommand::PriceCheck {
+            source: TriggerSource::Evdev,
+            mode: TriggerMode::Locked,
+            held_modifiers,
+        },
+        HotkeyEvent::OpenSettings => WorkerCommand::OpenSettings,
+    };
+    worker_tx.send(cmd).is_ok()
 }
 
 /// Worker body: incrementally tails PoE 2's `Client.txt` and forwards parsed events.
@@ -185,6 +274,7 @@ pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
         app,
         tray,
         log_path_tx,
+        hotkey_cfg_tx,
         initial_settings,
         initial_credentials,
         allow_unfocused,
@@ -213,6 +303,7 @@ pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
             &app,
             tray.as_ref(),
             &log_path_tx,
+            hotkey_cfg_tx.as_ref(),
             allow_unfocused,
             &mut visible,
             &mut next_seq,
@@ -223,6 +314,7 @@ pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
 
 #[allow(
     clippy::too_many_arguments,
+    clippy::too_many_lines,
     reason = "worker dispatcher borrows loop-local runtime state directly without wrapper allocation"
 )]
 fn dispatch_command(
@@ -236,6 +328,7 @@ fn dispatch_command(
     app: &AppHandle<AppState>,
     tray: Option<&Tray>,
     log_path_tx: &Sender<Option<PathBuf>>,
+    hotkey_cfg_tx: Option<&Sender<HotkeyConfig>>,
     allow_unfocused: bool,
     visible: &mut bool,
     next_seq: &mut u64,
@@ -251,16 +344,49 @@ fn dispatch_command(
             let seq = *next_seq;
             overlay.update(move |state, _| {
                 state.request_seq = seq;
+                state.hold_active = false;
+                state.hold_pinned = false;
                 state.phase = PriceCheckPhase::Active(Box::new(demo));
             });
             overlay.show();
         }
         WorkerCommand::ToggleOverlay => handle_toggle_overlay(visible, settings, overlay),
-        WorkerCommand::PriceCheck(source) => {
-            *visible = true;
+        WorkerCommand::OpenSettings => {
+            overlay.update(|state, _| state.release_keys());
+            app.open();
+        }
+        WorkerCommand::PriceCheckHoldRelease => {
+            overlay.update(|state, _| {
+                let _ = state.release_hold();
+            });
+            *visible = false;
+        }
+        WorkerCommand::UpdateHotkeys {
+            hotkey_hold,
+            hotkey_locked,
+            hotkey_settings,
+            hotkey_backend,
+        } => {
+            handle_update_hotkeys(
+                hotkey_hold,
+                hotkey_locked,
+                hotkey_settings,
+                hotkey_backend,
+                settings,
+                hotkey_cfg_tx,
+                app,
+            );
+        }
+        WorkerCommand::PriceCheck {
+            source,
+            mode,
+            held_modifiers,
+        } => {
             *next_seq = next_seq.wrapping_add(1);
-            handle_price_check(
+            let shown = handle_price_check(
                 source,
+                mode,
+                &held_modifiers,
                 *next_seq,
                 injector,
                 settings,
@@ -270,6 +396,9 @@ fn dispatch_command(
                 allow_unfocused,
                 *poe2_log_focused,
             );
+            if shown {
+                *visible = true;
+            }
         }
         WorkerCommand::SearchItem {
             seq,
@@ -299,6 +428,7 @@ fn dispatch_command(
                 trade_client,
                 tray,
                 log_path_tx,
+                hotkey_cfg_tx,
                 app,
             );
         }
@@ -534,12 +664,60 @@ fn build_trade_client(credentials: TradeCredentials) -> Option<TradeClient> {
     }
 }
 
+fn handle_update_hotkeys(
+    hotkey_hold: Option<String>,
+    hotkey_locked: Option<String>,
+    hotkey_settings: Option<String>,
+    hotkey_backend: String,
+    settings: &mut AppSettings,
+    hotkey_cfg_tx: Option<&Sender<HotkeyConfig>>,
+    app: &AppHandle<AppState>,
+) {
+    let backend_changed = settings.hotkey_backend != hotkey_backend;
+    let updated = AppSettings {
+        hotkey_hold,
+        hotkey_locked,
+        hotkey_settings,
+        hotkey_backend,
+        ..settings.clone()
+    }
+    .sanitized();
+
+    if let Err(err) = SettingsStore::save_default(&updated) {
+        let msg = format!("Failed to save shortcuts: {err}");
+        app.update(move |state, _| {
+            state.status_message = Some((msg, true));
+        });
+        return;
+    }
+
+    *settings = updated;
+    let live_reloaded = if let Some(tx) = hotkey_cfg_tx {
+        tx.send(HotkeyConfig::from_settings(settings)).is_ok()
+    } else {
+        false
+    };
+
+    let status_text = if backend_changed {
+        "Shortcut backend saved — restart bargain_poe2 to switch backends.".to_owned()
+    } else if live_reloaded {
+        "Shortcuts updated and active.".to_owned()
+    } else {
+        "Shortcuts saved — restart bargain_poe2 for portal shortcuts to update.".to_owned()
+    };
+    app.update(move |state, _| {
+        state.status_message = Some((status_text, false));
+    });
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "worker handler borrows runtime, client, overlay, and settings directly without wrapper allocation"
 )]
 fn handle_price_check(
     source: TriggerSource,
+    mode: TriggerMode,
+    held_modifiers: &[ModifierKey],
     seq: u64,
     injector: &mut Option<UinputInjector>,
     settings: &AppSettings,
@@ -548,85 +726,66 @@ fn handle_price_check(
     overlay: &OverlayHandle<OverlayState>,
     allow_unfocused: bool,
     poe2_log_focused: Option<bool>,
-) {
+) -> bool {
     let started = Instant::now();
-    overlay.update(move |state, _| {
-        state.request_seq = seq;
-        state.phase = PriceCheckPhase::Copying { source };
-    });
-
     let (target_label, clipboard_target, rect, poe2_focused, active_class) =
         resolve_context(poe2_log_focused);
-    overlay.set_placement(Some(to_placement(rect)));
 
     if !poe2_focused && !allow_unfocused {
+        if source == TriggerSource::Evdev {
+            return false;
+        }
         let latency_ms = started.elapsed().as_millis();
         eprintln!(
             "price-check skipped: GameNotFocused active_class={active_class} latency_ms={latency_ms} source={source:?}"
         );
+        overlay.set_placement(Some(to_placement(rect)));
         overlay.update(move |state, _| {
-            if state.request_seq == seq {
-                state.phase = PriceCheckPhase::GameNotFocused { active_class };
-            }
+            state.request_seq = seq;
+            state.hold_active = false;
+            state.hold_pinned = false;
+            state.phase = PriceCheckPhase::GameNotFocused { active_class };
         });
         overlay.show();
-        return;
+        return true;
     }
 
-    let copy_result = perform_copy(injector, &clipboard_target, settings.restore_clipboard);
+    let is_hold = matches!(mode, TriggerMode::Hold);
+    overlay.set_placement(Some(to_placement(rect)));
+    overlay.update(move |state, _| {
+        state.request_seq = seq;
+        state.hold_active = is_hold;
+        state.hold_pinned = false;
+        state.phase = PriceCheckPhase::Copying { source };
+    });
+
+    let copy_result = perform_copy(
+        injector,
+        &clipboard_target,
+        held_modifiers,
+        settings.restore_clipboard,
+    );
     let copy_ms = started.elapsed().as_millis();
 
     let raw_text = match copy_result {
         Ok(text) => text,
-        Err(PlatformError::NoItemCopied) => {
-            overlay.update(move |state, _| {
-                if state.request_seq == seq {
-                    state.phase = PriceCheckPhase::NoItem {
-                        detail: format!("Clipboard did not contain PoE 2 item ({target_label})"),
-                    };
-                }
-            });
-            overlay.show();
-            return;
-        }
-        Err(PlatformError::Timeout) => {
-            overlay.update(move |state, _| {
-                if state.request_seq == seq {
-                    state.phase = PriceCheckPhase::NoItem {
-                        detail: format!(
-                            "Copy timed out after {copy_ms} ms ({target_label}). Hover an item in PoE 2."
-                        ),
-                    };
-                }
-            });
-            overlay.show();
-            return;
-        }
         Err(err) => {
-            let message = format!("{err} (target={target_label})");
-            eprintln!("price-check copy err: latency_ms={copy_ms} err={message}");
-            overlay.update(move |state, _| {
-                if state.request_seq == seq {
-                    state.phase = PriceCheckPhase::Error { message };
-                }
-            });
-            overlay.show();
-            return;
+            show_copy_failure(overlay, seq, &err, &target_label, copy_ms);
+            return true;
         }
     };
 
     let item = match parse_item_default(&raw_text) {
         Ok(parsed) => parsed,
         Err(err) => {
-            overlay.update(move |state, _| {
-                if state.request_seq == seq {
-                    state.phase = PriceCheckPhase::NoItem {
-                        detail: format!("Parse error: {err}"),
-                    };
-                }
-            });
-            overlay.show();
-            return;
+            show_phase_for_seq(
+                overlay,
+                seq,
+                PriceCheckPhase::NoItem {
+                    detail: format!("Parse error: {err}"),
+                },
+            );
+            return true;
         }
     };
 
@@ -657,6 +816,41 @@ fn handle_price_check(
         runtime,
         overlay,
     );
+    true
+}
+
+fn show_phase_for_seq(overlay: &OverlayHandle<OverlayState>, seq: u64, phase: PriceCheckPhase) {
+    overlay.update(move |state, _| {
+        if state.request_seq == seq {
+            state.phase = phase;
+        }
+    });
+    overlay.show();
+}
+
+fn show_copy_failure(
+    overlay: &OverlayHandle<OverlayState>,
+    seq: u64,
+    err: &PlatformError,
+    target_label: &str,
+    copy_ms: u128,
+) {
+    let phase = match err {
+        PlatformError::NoItemCopied => PriceCheckPhase::NoItem {
+            detail: format!("Clipboard did not contain PoE 2 item ({target_label})"),
+        },
+        PlatformError::Timeout => PriceCheckPhase::NoItem {
+            detail: format!(
+                "Copy timed out after {copy_ms} ms ({target_label}). Hover an item in PoE 2."
+            ),
+        },
+        other => {
+            let message = format!("{other} (target={target_label})");
+            eprintln!("price-check copy err: latency_ms={copy_ms} err={message}");
+            PriceCheckPhase::Error { message }
+        }
+    };
+    show_phase_for_seq(overlay, seq, phase);
 }
 
 fn execute_search_update(
@@ -733,6 +927,7 @@ fn handle_save_settings(
     trade_client: &mut Option<TradeClient>,
     tray: Option<&Tray>,
     log_path_tx: &Sender<Option<PathBuf>>,
+    hotkey_cfg_tx: Option<&Sender<HotkeyConfig>>,
     app: &AppHandle<AppState>,
 ) {
     if let Err(err) = SettingsStore::save_default(&new_settings) {
@@ -769,6 +964,9 @@ fn handle_save_settings(
     *credentials = new_credentials;
     *trade_client = Some(next_client);
     let _ = log_path_tx.send(settings.client_txt_path.as_ref().map(PathBuf::from));
+    if let Some(tx) = hotkey_cfg_tx {
+        let _ = tx.send(HotkeyConfig::from_settings(settings));
+    }
     if let Some(tray_handle) = tray {
         tray_handle.set_menu(build_tray_menu(&settings.league));
         tray_handle.set_tooltip(format!("bargain_poe2 ({})", settings.league));
@@ -917,6 +1115,7 @@ fn resolve_context(
 fn perform_copy(
     injector: &mut Option<UinputInjector>,
     target: &ClipboardTarget,
+    held_modifiers: &[ModifierKey],
     restore_clipboard: bool,
 ) -> Result<String, PlatformError> {
     if injector.is_none() {
@@ -931,7 +1130,7 @@ fn perform_copy(
             let mut clip = WaylandClipboard::new()?;
             copy_item_with_sentinel(
                 &mut clip,
-                || dev.send_copy(&[], CopyTiming::default(), false),
+                || dev.send_copy(held_modifiers, CopyTiming::default(), false),
                 COPY_TIMEOUT,
                 COPY_POLL_INTERVAL,
                 restore_clipboard,
@@ -942,7 +1141,7 @@ fn perform_copy(
             let mut clip = X11Clipboard::new(display.clone());
             copy_item_with_sentinel(
                 &mut clip,
-                || dev.send_copy(&[], CopyTiming::default(), false),
+                || dev.send_copy(held_modifiers, CopyTiming::default(), false),
                 COPY_TIMEOUT,
                 COPY_POLL_INTERVAL,
                 restore_clipboard,

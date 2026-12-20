@@ -136,6 +136,7 @@ fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         .padding(12.0)
         .gap(8.0)
         .hit()
+        .on_press(OverlayState::pin_overlay)
         .child(header_bar(active, p))
         .child(properties_and_toggles_bar(active, p))
         .child(modifiers_card(active, p))
@@ -809,6 +810,16 @@ fn footer_bar(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
             .build(p),
     );
     bar = bar.child(spacer());
+    if state.hold_active && !state.hold_pinned {
+        bar = bar.child(
+            Button::new("Hold · Pin")
+                .key("footer-pin")
+                .tone(ButtonTone::GhostMuted)
+                .size(ButtonSize::Small)
+                .on_press(OverlayState::pin_overlay)
+                .build(p),
+        );
+    }
     if state.keys_active {
         bar = bar.child(
             Button::new("Keys: On")

@@ -19,8 +19,14 @@ const O_NONBLOCK_FLAG: i32 = 0o4_000;
 pub struct AppSettings {
     #[serde(default = "default_league")]
     pub league: String,
-    #[serde(default = "default_hotkey")]
-    pub hotkey: String,
+    #[serde(default = "default_hotkey_hold", alias = "hotkey")]
+    pub hotkey_hold: Option<String>,
+    #[serde(default = "default_hotkey_locked")]
+    pub hotkey_locked: Option<String>,
+    #[serde(default = "default_hotkey_settings")]
+    pub hotkey_settings: Option<String>,
+    #[serde(default = "default_hotkey_backend")]
+    pub hotkey_backend: String,
     #[serde(default)]
     pub client_txt_path: Option<String>,
     #[serde(default = "default_true")]
@@ -37,7 +43,10 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             league: default_league(),
-            hotkey: default_hotkey(),
+            hotkey_hold: default_hotkey_hold(),
+            hotkey_locked: default_hotkey_locked(),
+            hotkey_settings: default_hotkey_settings(),
+            hotkey_backend: default_hotkey_backend(),
             client_txt_path: None,
             restore_clipboard: default_true(),
             min_roll_tolerance: default_min_roll_tolerance(),
@@ -58,12 +67,10 @@ impl AppSettings {
             league.to_owned()
         };
 
-        let hotkey = self.hotkey.trim();
-        self.hotkey = if hotkey.is_empty() {
-            default_hotkey()
-        } else {
-            hotkey.to_owned()
-        };
+        self.hotkey_hold = sanitize_optional_hotkey(self.hotkey_hold);
+        self.hotkey_locked = sanitize_optional_hotkey(self.hotkey_locked);
+        self.hotkey_settings = sanitize_optional_hotkey(self.hotkey_settings);
+        self.hotkey_backend = normalize_hotkey_backend(&self.hotkey_backend).to_owned();
 
         self.client_txt_path = self.client_txt_path.and_then(|raw| {
             let trimmed = raw.trim();
@@ -97,12 +104,57 @@ pub fn normalize_listing_status(raw: &str) -> &'static str {
     }
 }
 
+/// Validates a global shortcut backend mode, falling back to `"auto"`.
+#[must_use]
+pub fn normalize_hotkey_backend(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "portal" => "portal",
+        "manual" => "manual",
+        _ => "auto",
+    }
+}
+
+fn sanitize_optional_hotkey(raw: Option<String>) -> Option<String> {
+    raw.and_then(|value| {
+        let trimmed = value.trim().to_ascii_lowercase();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    })
+}
+
 fn default_league() -> String {
     "Standard".to_owned()
 }
 
-fn default_hotkey() -> String {
-    "ctrl+d".to_owned()
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "serde default fn for Option<String> must return Option<String>"
+)]
+fn default_hotkey_hold() -> Option<String> {
+    Some("ctrl+d".to_owned())
+}
+
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "serde default fn for Option<String> must return Option<String>"
+)]
+fn default_hotkey_locked() -> Option<String> {
+    Some("ctrl+alt+d".to_owned())
+}
+
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "serde default fn for Option<String> must return Option<String>"
+)]
+fn default_hotkey_settings() -> Option<String> {
+    Some("ctrl+alt+s".to_owned())
+}
+
+fn default_hotkey_backend() -> String {
+    "auto".to_owned()
 }
 
 const fn default_true() -> bool {
@@ -293,7 +345,10 @@ mod tests {
 
         let input = AppSettings {
             league: "Dawn of the Hunt".into(),
-            hotkey: "ctrl+d".into(),
+            hotkey_hold: Some("ctrl+d".into()),
+            hotkey_locked: Some("ctrl+alt+d".into()),
+            hotkey_settings: None,
+            hotkey_backend: "portal".into(),
             client_txt_path: Some("/home/player/poe2/logs/Client.txt".into()),
             restore_clipboard: false,
             min_roll_tolerance: 0.85,
@@ -310,6 +365,29 @@ mod tests {
         let loaded = SettingsStore::load_from(&path).unwrap().unwrap();
         assert_eq!(loaded, input);
         assert!(!loaded.restore_clipboard);
+        assert_eq!(loaded.hotkey_settings, None);
+    }
+
+    #[test]
+    fn legacy_hotkey_field_migrates_to_hotkey_hold_and_defaults_others() {
+        let legacy: AppSettings = serde_json::from_str(r#"{"hotkey": "ALT+F"}"#).unwrap();
+        let sanitized = legacy.sanitized();
+        assert_eq!(sanitized.hotkey_hold.as_deref(), Some("alt+f"));
+        assert_eq!(sanitized.hotkey_locked.as_deref(), Some("ctrl+alt+d"));
+        assert_eq!(sanitized.hotkey_settings.as_deref(), Some("ctrl+alt+s"));
+        assert_eq!(sanitized.hotkey_backend, "auto");
+    }
+
+    #[test]
+    fn explicit_null_hotkey_stays_cleared() {
+        let parsed: AppSettings = serde_json::from_str(
+            r#"{"hotkey_hold": null, "hotkey_locked": "   ", "hotkey_settings": null}"#,
+        )
+        .unwrap();
+        let sanitized = parsed.sanitized();
+        assert_eq!(sanitized.hotkey_hold, None);
+        assert_eq!(sanitized.hotkey_locked, None);
+        assert_eq!(sanitized.hotkey_settings, None);
     }
 
     #[test]
@@ -341,7 +419,10 @@ mod tests {
     fn sanitized_clamps_bounds_and_defaults_empty_strings() {
         let out = AppSettings {
             league: "   ".into(),
-            hotkey: String::new(),
+            hotkey_hold: Some(String::new()),
+            hotkey_locked: Some("  CTRL+ALT+D  ".into()),
+            hotkey_settings: None,
+            hotkey_backend: "bogus".into(),
             client_txt_path: Some("  ".into()),
             restore_clipboard: true,
             min_roll_tolerance: f64::NAN,
@@ -351,7 +432,10 @@ mod tests {
         .sanitized();
 
         assert_eq!(out.league, "Standard");
-        assert_eq!(out.hotkey, "ctrl+d");
+        assert_eq!(out.hotkey_hold, None);
+        assert_eq!(out.hotkey_locked.as_deref(), Some("ctrl+alt+d"));
+        assert_eq!(out.hotkey_settings, None);
+        assert_eq!(out.hotkey_backend, "auto");
         assert_eq!(out.client_txt_path, None);
         assert!((out.min_roll_tolerance - 0.9).abs() < f64::EPSILON);
         assert_eq!(out.max_fetch_listings, 40);

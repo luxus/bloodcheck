@@ -5,7 +5,7 @@ use std::sync::mpsc::Sender;
 use rune::{AppHandle, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 
 use crate::state::AppState;
-use crate::worker::{TriggerSource, WorkerCommand};
+use crate::worker::{TriggerMode, TriggerSource, WorkerCommand};
 
 const ITEM_PRICE_CHECK: &str = "price-check";
 const ITEM_TOGGLE: &str = "toggle";
@@ -63,7 +63,11 @@ pub fn spawn_tray(
         }
         TrayEvent::Menu(id) => match id.as_str() {
             ITEM_PRICE_CHECK => {
-                let _ = worker_tx.send(WorkerCommand::PriceCheck(TriggerSource::Tray));
+                let _ = worker_tx.send(WorkerCommand::PriceCheck {
+                    source: TriggerSource::Tray,
+                    mode: TriggerMode::Locked,
+                    held_modifiers: Vec::new(),
+                });
             }
             ITEM_TOGGLE => {
                 let _ = worker_tx.send(WorkerCommand::ToggleOverlay);

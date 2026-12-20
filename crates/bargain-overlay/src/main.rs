@@ -17,11 +17,14 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use bargain_platform::{AppSettings, SettingsStore, TriggerServer, discover_poe2_client_txt};
+use bargain_platform::{
+    AppSettings, HotkeyConfig, SettingsStore, TriggerServer, check_evdev_keyboards_readable,
+    discover_poe2_client_txt,
+};
 use bargain_trade::{CredentialsStore, TradeCredentials};
 use rune::{
-    App, AppSpec, ExclusiveZone, KeyEvent, KeyPolicy, OverlayInput, OverlayOptions,
-    OverlayPlacement, OverlaySpec, PointerButton, Tx, WaylandLayer,
+    App, AppSpec, ExclusiveZone, GlobalShortcutEvent, KeyEvent, KeyPolicy, OverlayInput,
+    OverlayOptions, OverlayPlacement, OverlaySpec, PointerButton, ShortcutPhase, Tx, WaylandLayer,
 };
 
 use crate::cli::{
@@ -33,13 +36,38 @@ use crate::settings_view::settings_view;
 use crate::state::{AppState, OverlayState};
 use crate::tray::spawn_tray;
 use crate::worker::{
-    OVERLAY_HEIGHT, OVERLAY_WIDTH, TriggerSource, WorkerCommand, WorkerContext,
-    run_client_log_watcher, run_price_check_worker, run_trigger_server,
+    OVERLAY_HEIGHT, OVERLAY_WIDTH, TriggerMode, TriggerSource, WorkerCommand, WorkerContext,
+    run_client_log_watcher, run_evdev_hotkey_watcher, run_price_check_worker, run_trigger_server,
 };
 
-fn on_portal_shortcut(state: &mut AppState, _: &mut Tx) {
+fn on_portal_hold_shortcut(state: &mut AppState, event: GlobalShortcutEvent, _: &mut Tx) {
+    let Some(tx) = &state.worker_tx else {
+        return;
+    };
+    let cmd = match event.phase {
+        ShortcutPhase::Pressed => WorkerCommand::PriceCheck {
+            source: TriggerSource::Portal,
+            mode: TriggerMode::Hold,
+            held_modifiers: Vec::new(),
+        },
+        ShortcutPhase::Released => WorkerCommand::PriceCheckHoldRelease,
+    };
+    let _ = tx.send(cmd);
+}
+
+fn on_portal_locked_shortcut(state: &mut AppState, _: &mut Tx) {
     if let Some(tx) = &state.worker_tx {
-        let _ = tx.send(WorkerCommand::PriceCheck(TriggerSource::Portal));
+        let _ = tx.send(WorkerCommand::PriceCheck {
+            source: TriggerSource::Portal,
+            mode: TriggerMode::Locked,
+            held_modifiers: Vec::new(),
+        });
+    }
+}
+
+fn on_portal_settings_shortcut(state: &mut AppState, _: &mut Tx) {
+    if let Some(tx) = &state.worker_tx {
+        let _ = tx.send(WorkerCommand::OpenSettings);
     }
 }
 
@@ -110,11 +138,16 @@ fn build_overlay_spec() -> OverlaySpec<OverlayState> {
     })
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "startup helper wires worker channels and optional evdev watcher in one place"
+)]
 fn spawn_background_services(
     worker_tx: &mpsc::Sender<WorkerCommand>,
     worker_rx: mpsc::Receiver<WorkerCommand>,
     log_path_rx: mpsc::Receiver<Option<PathBuf>>,
     initial_log_path: Option<PathBuf>,
+    evdev_start: Option<(HotkeyConfig, mpsc::Receiver<HotkeyConfig>)>,
     worker_ctx: WorkerContext,
     app_handle: &rune::AppHandle<AppState>,
     auto_exit_secs: Option<u64>,
@@ -122,6 +155,13 @@ fn spawn_background_services(
     thread::spawn(move || {
         run_price_check_worker(worker_rx, worker_ctx);
     });
+
+    if let Some((initial_cfg, cfg_rx)) = evdev_start {
+        let evdev_tx = worker_tx.clone();
+        thread::spawn(move || {
+            run_evdev_hotkey_watcher(initial_cfg, &cfg_rx, &evdev_tx);
+        });
+    }
 
     let log_worker_tx = worker_tx.clone();
     thread::spawn(move || {
@@ -152,6 +192,75 @@ fn spawn_background_services(
     }
 }
 
+type EvdevStart = (HotkeyConfig, mpsc::Receiver<HotkeyConfig>);
+
+struct HotkeySetup {
+    use_portal: bool,
+    active_label: String,
+    cfg_tx: Option<mpsc::Sender<HotkeyConfig>>,
+    evdev_start: Option<EvdevStart>,
+}
+
+fn setup_hotkey_backend(settings: &AppSettings, enable_portal: bool) -> HotkeySetup {
+    let evdev_available = check_evdev_keyboards_readable();
+    let use_evdev = settings.hotkey_backend == "auto" && evdev_available;
+    let use_portal = enable_portal
+        && (settings.hotkey_backend == "portal"
+            || (settings.hotkey_backend == "auto" && !evdev_available));
+
+    let active_label = if use_evdev {
+        "Active: evdev (direct — Hyprland, KDE, GNOME, Sway)".to_owned()
+    } else if use_portal {
+        "Active: XDG Desktop Portal (restart after changing chords)".to_owned()
+    } else if settings.hotkey_backend == "manual" {
+        "Active: Manual (compositor bind / CLI trigger)".to_owned()
+    } else {
+        "Active: Manual (no readable /dev/input keyboards; check `input` group)".to_owned()
+    };
+
+    let (cfg_tx, evdev_start) = if use_evdev {
+        let (tx, rx) = mpsc::channel::<HotkeyConfig>();
+        (Some(tx), Some((HotkeyConfig::from_settings(settings), rx)))
+    } else {
+        (None, None)
+    };
+
+    HotkeySetup {
+        use_portal,
+        active_label,
+        cfg_tx,
+        evdev_start,
+    }
+}
+
+fn register_portal_shortcuts(mut app: App<AppState>, settings: &AppSettings) -> App<AppState> {
+    if let Some(hotkey) = &settings.hotkey_hold {
+        app = app.global_shortcut_hold_named(
+            hotkey,
+            "price-check-hold",
+            "Price check PoE 2 item (hold to peek)",
+            on_portal_hold_shortcut,
+        );
+    }
+    if let Some(hotkey) = &settings.hotkey_locked {
+        app = app.global_shortcut_named(
+            hotkey,
+            "price-check-locked",
+            "Price check PoE 2 item (keep open)",
+            on_portal_locked_shortcut,
+        );
+    }
+    if let Some(hotkey) = &settings.hotkey_settings {
+        app = app.global_shortcut_named(
+            hotkey,
+            "open-settings",
+            "Open bargain_poe2 settings",
+            on_portal_settings_shortcut,
+        );
+    }
+    app
+}
+
 fn run_daemon(opts: DaemonOptions) -> ExitCode {
     let (settings, credentials, detected_client_txt) = load_startup_config();
     let (worker_tx, worker_rx) = mpsc::channel::<WorkerCommand>();
@@ -163,32 +272,35 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
         .or(detected_client_txt.as_deref())
         .map(PathBuf::from);
 
+    let hotkey_setup = setup_hotkey_backend(&settings, opts.enable_portal);
     let init_tx = worker_tx.clone();
     let init_settings = settings.clone();
     let init_creds = credentials.clone();
     let init_detected = detected_client_txt;
+    let init_label = hotkey_setup.active_label;
 
     let mut app = App::new(AppSpec::new(
         "bargain_poe2 — Settings",
-        (580.0, 680.0),
+        (600.0, 720.0),
         AppState::placeholder,
         settings_view,
     ))
-    .init(move || AppState::new(init_tx, &init_settings, &init_creds, init_detected))
+    .init(move || {
+        AppState::new(
+            init_tx,
+            &init_settings,
+            &init_creds,
+            init_detected,
+            init_label,
+        )
+    })
     .keep_running();
 
     if !opts.open_settings {
         app = app.windowless();
     }
-
-    if opts.enable_portal {
-        let hotkey = settings.hotkey.clone();
-        app = app.global_shortcut_named(
-            &hotkey,
-            "price-check",
-            "Price check hovered PoE 2 item",
-            on_portal_shortcut,
-        );
+    if hotkey_setup.use_portal {
+        app = register_portal_shortcuts(app, &settings);
     }
 
     let app_handle = app.handle();
@@ -221,6 +333,7 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
         app: app_handle.clone(),
         tray,
         log_path_tx,
+        hotkey_cfg_tx: hotkey_setup.cfg_tx,
         initial_settings: settings,
         initial_credentials: credentials,
         allow_unfocused: opts.allow_unfocused,
@@ -230,6 +343,7 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
         worker_rx,
         log_path_rx,
         initial_log_path,
+        hotkey_setup.evdev_start,
         worker_ctx,
         &app_handle,
         opts.auto_exit_secs,

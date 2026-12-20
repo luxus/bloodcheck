@@ -2,12 +2,16 @@
 
 use anomaly_rune_ui::{
     Button, ButtonSize, ButtonTone, Callout, DensityProfile, Paint, Picker, PickerOption,
-    PickerStyle, Segmented, SettingsRow, SettingsSection, page, surface,
+    PickerStyle, Reserved, Segmented, SettingsRow, SettingsSection, ShortcutRecorder, page,
+    surface,
 };
 use bargain_parser::whisper_reply_templates;
 use rune::{Cx, El, ScrollSpec, col, el, row, secret_input, spacer, text, text_input};
 
-use crate::state::{AppState, listing_status_from_index, listing_status_index};
+use crate::state::{
+    AppState, hotkey_backend_from_index, hotkey_backend_index, listing_status_from_index,
+    listing_status_index,
+};
 use crate::theme::clip_line;
 
 const HYPRLAND_BIND_SNIPPET: &str = "bind = CTRL, D, exec, bargain_poe2 trigger price-check";
@@ -33,6 +37,7 @@ pub fn settings_view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let mut sections = vec![
         league_section(state, p, &mut layer),
         credentials_section(state, p),
+        shortcuts_section(state, p),
         integration_section(state, p),
     ];
     if state.current_zone.is_some() || !state.recent_whispers.is_empty() {
@@ -232,6 +237,127 @@ fn credentials_section(state: &AppState, p: Paint) -> El {
         .build(p)
 }
 
+fn shortcuts_section(state: &AppState, p: Paint) -> El {
+    let backend_segmented = Segmented::new(
+        "hotkey-backend",
+        &["Auto", "Portal", "Manual"],
+        Some(hotkey_backend_index(&state.hotkey_backend)),
+    )
+    .label("Shortcut backend")
+    .on_pick(|s: &mut AppState, idx, _| {
+        s.set_hotkey_backend(hotkey_backend_from_index(idx));
+    })
+    .build(p);
+
+    SettingsSection::new("shortcuts", "Shortcuts")
+        .caption("Click chord to record · Esc cancels")
+        .row(
+            SettingsRow::new("hotkey-backend-row", "Shortcut backend")
+                .description(state.active_hotkey_backend_label.clone())
+                .control(backend_segmented)
+                .build(p),
+        )
+        .row(hotkey_hold_row(state, p))
+        .row(hotkey_locked_row(state, p))
+        .row(hotkey_settings_row(state, p))
+        .row(
+            SettingsRow::new("hyprland-bind", "Manual CLI bind")
+                .description(HYPRLAND_BIND_SNIPPET)
+                .control(
+                    Button::new("Copy")
+                        .key("copy-hyprland-bind")
+                        .tone(ButtonTone::Ghost)
+                        .size(ButtonSize::Small)
+                        .on_press(|s: &mut AppState| {
+                            s.copy_text(
+                                HYPRLAND_BIND_SNIPPET.to_owned(),
+                                "Copied Hyprland bind snippet to clipboard.",
+                            );
+                        })
+                        .build(p),
+                )
+                .build(p),
+        )
+        .build(p)
+}
+
+fn hotkey_hold_row(state: &AppState, p: Paint) -> El {
+    let rec = ShortcutRecorder::new("rec-hold", &state.hotkey_hold, |s: &mut AppState| {
+        &mut s.hotkey_hold
+    })
+    .inline()
+    .label("Price Check (Hold to peek)")
+    .reserved(
+        Reserved::new()
+            .with_state(&state.hotkey_locked, "Price Check (Keep Open)")
+            .with_state(&state.hotkey_settings, "Open Settings"),
+    )
+    .reset_to_spec("ctrl+d")
+    .clearable(true)
+    .on_change(|s: &mut AppState, next, _| s.apply_hotkey_hold(next))
+    .build(p);
+
+    SettingsRow::new("hotkey-hold-row", "Price Check (Hold)")
+        .description_or_problem(
+            &state.hotkey_hold,
+            "Hold to peek prices; release hides unless clicked.",
+        )
+        .control(rec)
+        .build(p)
+}
+
+fn hotkey_locked_row(state: &AppState, p: Paint) -> El {
+    let rec = ShortcutRecorder::new("rec-locked", &state.hotkey_locked, |s: &mut AppState| {
+        &mut s.hotkey_locked
+    })
+    .inline()
+    .label("Price Check (Keep Open)")
+    .reserved(
+        Reserved::new()
+            .with_state(&state.hotkey_hold, "Price Check (Hold)")
+            .with_state(&state.hotkey_settings, "Open Settings"),
+    )
+    .reset_to_spec("ctrl+alt+d")
+    .clearable(true)
+    .on_change(|s: &mut AppState, next, _| s.apply_hotkey_locked(next))
+    .build(p);
+
+    SettingsRow::new("hotkey-locked-row", "Price Check (Keep Open)")
+        .description_or_problem(
+            &state.hotkey_locked,
+            "Opens the popup and keeps it open until dismissed.",
+        )
+        .control(rec)
+        .build(p)
+}
+
+fn hotkey_settings_row(state: &AppState, p: Paint) -> El {
+    let rec = ShortcutRecorder::new(
+        "rec-settings",
+        &state.hotkey_settings,
+        |s: &mut AppState| &mut s.hotkey_settings,
+    )
+    .inline()
+    .label("Open Settings")
+    .reserved(
+        Reserved::new()
+            .with_state(&state.hotkey_hold, "Price Check (Hold)")
+            .with_state(&state.hotkey_locked, "Price Check (Keep Open)"),
+    )
+    .reset_to_spec("ctrl+alt+s")
+    .clearable(true)
+    .on_change(|s: &mut AppState, next, _| s.apply_hotkey_settings(next))
+    .build(p);
+
+    SettingsRow::new("hotkey-settings-row", "Open Settings")
+        .description_or_problem(
+            &state.hotkey_settings,
+            "Opens this Settings window from anywhere.",
+        )
+        .control(rec)
+        .build(p)
+}
+
 fn integration_section(state: &AppState, p: Paint) -> El {
     let tolerance_field = surface::control_field(
         el().w(72.0).px(8.0).py(5.0).child(
@@ -284,7 +410,7 @@ fn integration_section(state: &AppState, p: Paint) -> El {
     })
     .build(p);
 
-    SettingsSection::new("integration", "Price Check & Hyprland")
+    SettingsSection::new("integration", "Price Check & Appearance")
         .row(
             SettingsRow::new("listing-status", "Listing status")
                 .description("Instant targets PoE 2 asynchronous buyout listings (securable).")
@@ -312,38 +438,12 @@ fn integration_section(state: &AppState, p: Paint) -> El {
                 .build(p),
         )
         .row(
-            SettingsRow::new("hyprland-bind", "Hyprland shortcut")
-                .description(HYPRLAND_BIND_SNIPPET)
-                .control(hyprland_shortcut_control(p))
-                .build(p),
-        )
-        .row(
             SettingsRow::new("dark-mode", "Dark appearance")
                 .description("Toggle between dark and light OpenCode surface tones.")
                 .switch(state.dark, |s: &mut AppState, on| s.dark = on)
                 .build(p),
         )
         .build(p)
-}
-
-fn hyprland_shortcut_control(p: Paint) -> El {
-    row()
-        .gap(6.0)
-        .center_y()
-        .child(surface::mini_caps(p, "hotkey-caps", &["Ctrl", "D"], 20.0))
-        .child(
-            Button::new("Copy")
-                .key("copy-hyprland-bind")
-                .tone(ButtonTone::Ghost)
-                .size(ButtonSize::Small)
-                .on_press(|s: &mut AppState| {
-                    s.copy_text(
-                        HYPRLAND_BIND_SNIPPET.to_owned(),
-                        "Copied Hyprland bind snippet to clipboard.",
-                    );
-                })
-                .build(p),
-        )
 }
 
 fn activity_section(state: &AppState, p: Paint) -> El {

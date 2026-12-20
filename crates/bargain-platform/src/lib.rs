@@ -6,6 +6,7 @@
 pub mod clipboard;
 pub mod compositor;
 pub mod error;
+pub mod hotkeys;
 pub mod hyprland;
 pub mod ipc;
 pub mod log_tail;
@@ -20,6 +21,10 @@ pub use clipboard::{
 };
 pub use compositor::{CompositorKind, detect_compositor, detect_compositor_from_vars};
 pub use error::PlatformError;
+pub use hotkeys::{
+    EvdevHotkeyListener, HotkeyBinding, HotkeyConfig, HotkeyEvent, HotkeyMatcher,
+    check_evdev_keyboards_readable, parse_hotkey_spec,
+};
 pub use hyprland::{
     ActiveWindow, CursorPos, HyprlandClient, MonitorInfo, OverlayRect, is_poe2_window,
     placement_for_cursor, translate_to_output,
@@ -30,7 +35,9 @@ pub use process::{
     GamescopeInfo, ProcStat, detect_gamescope, detect_gamescope_in, find_running_gamescope_poe2,
     find_running_gamescope_poe2_in, parse_proc_environ_var, parse_proc_stat,
 };
-pub use settings::{AppSettings, SettingsStore, normalize_listing_status};
+pub use settings::{
+    AppSettings, SettingsStore, normalize_hotkey_backend, normalize_listing_status,
+};
 pub use steam::{discover_poe2_client_txt, parse_library_folders_vdf, poe2_client_txt_candidates};
 pub use uinput::{
     CopyTiming, InputKey, KeyAction, ModifierKey, UinputInjector, build_copy_sequence,
