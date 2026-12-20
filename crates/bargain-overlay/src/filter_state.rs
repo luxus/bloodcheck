@@ -4,7 +4,7 @@ use bargain_parser::{ModifierOrigin, ParsedItem, ParsedModifier, suggest_min_val
 use bargain_platform::normalize_listing_status;
 use rune::TextEdit;
 
-use crate::query_builder::{ItemFilterSpec, ModFilterSpec};
+pub use crate::query_builder::{ItemFilterSpec, ModFilterMode, ModFilterSpec};
 use crate::theme::format_amount;
 
 /// Interactive modifier filter row displayed inside the price-check popup.
@@ -12,8 +12,9 @@ pub struct ModFilterRow {
     pub stat_id: Option<String>,
     pub origin: ModifierOrigin,
     pub text: String,
-    pub enabled: bool,
+    pub mode: ModFilterMode,
     pub fixed_roll: bool,
+    pub has_value: bool,
     pub base_value: Option<f64>,
     pub roll_min: Option<f64>,
     pub roll_max: Option<f64>,
@@ -35,27 +36,34 @@ impl ModFilterRow {
                 || modifier.unscalable
                 || modifier.values.is_empty());
         let first_val = modifier.values.first();
+        let has_value = first_val.is_some();
         let base_value = first_val.map(|v| v.value);
         let roll_min = first_val.and_then(|v| v.min);
         let roll_max = first_val.and_then(|v| v.max);
 
-        let (enabled, min_text) = if fixed_roll {
+        let (mode, min_text) = if fixed_roll {
             let exact = first_val
                 .map(|v| format_amount(v.value))
                 .unwrap_or_default();
-            (false, exact)
+            (ModFilterMode::Off, exact)
         } else {
             let suggested = first_val
                 .map(|v| format_amount(suggest_min_value_bounded(v.value, tolerance, v.min, v.max)))
                 .unwrap_or_default();
-            (modifier.stat_id.is_some(), suggested)
+            let initial = if modifier.stat_id.is_some() {
+                ModFilterMode::Include
+            } else {
+                ModFilterMode::Off
+            };
+            (initial, suggested)
         };
         Self {
             stat_id: modifier.stat_id.clone(),
             origin: modifier.origin,
             text: modifier.text.clone(),
-            enabled,
+            mode,
             fixed_roll,
+            has_value,
             base_value,
             roll_min,
             roll_max,
@@ -64,11 +72,35 @@ impl ModFilterRow {
         }
     }
 
+    /// Cycles this modifier filter through `Off -> Include (+) -> Exclude (−) -> Off`.
+    pub fn cycle_mode(&mut self) {
+        if self.stat_id.is_none() {
+            return;
+        }
+        self.mode = match self.mode {
+            ModFilterMode::Off => ModFilterMode::Include,
+            ModFilterMode::Include => ModFilterMode::Exclude,
+            ModFilterMode::Exclude => ModFilterMode::Off,
+        };
+    }
+
+    /// Toggles directly between `Exclude (−)` and `Off` (right-click shortcut).
+    pub fn toggle_exclude(&mut self) {
+        if self.stat_id.is_none() {
+            return;
+        }
+        self.mode = if self.mode == ModFilterMode::Exclude {
+            ModFilterMode::Off
+        } else {
+            ModFilterMode::Exclude
+        };
+    }
+
     /// Steps the `min` or `max` bound by `steps` increments (wheel or arrow keys).
     ///
     /// Returns `true` when the row value changed.
     pub fn step_bound(&mut self, is_min: bool, steps: i32) -> bool {
-        if steps == 0 || self.stat_id.is_none() {
+        if steps == 0 || self.stat_id.is_none() || !self.has_value {
             return false;
         }
         let current = if is_min {
@@ -111,20 +143,27 @@ impl ModFilterRow {
         } else {
             self.max_edit = TextEdit::new(formatted);
         }
-        if !self.enabled {
-            self.enabled = true;
-            self.fixed_roll = false;
+        if self.mode == ModFilterMode::Off {
+            self.mode = ModFilterMode::Include;
         }
         true
     }
 
     pub(crate) fn to_spec(&self) -> Option<ModFilterSpec> {
         let id = self.stat_id.as_ref()?;
+        let (min, max) = if self.has_value {
+            (
+                parse_optional_f64(&self.min_edit.text),
+                parse_optional_f64(&self.max_edit.text),
+            )
+        } else {
+            (None, None)
+        };
         Some(ModFilterSpec {
             stat_id: id.clone(),
-            enabled: self.enabled,
-            min: parse_optional_f64(&self.min_edit.text),
-            max: parse_optional_f64(&self.max_edit.text),
+            mode: self.mode,
+            min,
+            max,
         })
     }
 }

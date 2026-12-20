@@ -1,7 +1,7 @@
 //! Stat template matcher backed by GGG `trade2/data/stats` JSON.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use serde::Deserialize;
 
@@ -89,6 +89,35 @@ struct RawStatEntry {
 #[derive(Clone, Debug, Default)]
 pub struct StatDatabase {
     by_template: HashMap<String, Vec<StatEntry>>,
+    by_singular: HashMap<String, Vec<StatEntry>>,
+}
+
+static RUNTIME_STATS: RwLock<Option<Arc<StatDatabase>>> = RwLock::new(None);
+
+/// Parses and installs a runtime `trade2/data/stats` override used by [`parse_item_default`].
+///
+/// Guards against corrupt/truncated payloads by requiring at least 500 unique templates.
+///
+/// # Errors
+/// Returns [`ParseError::InvalidStatsJson`] if JSON is invalid or unexpectedly small.
+pub fn install_runtime_stats_json(json: &str) -> Result<usize, ParseError> {
+    let db = StatDatabase::from_trade2_json(json)?;
+    let count = db.template_count();
+    if count < 500 {
+        return Err(ParseError::InvalidStatsJson(format!(
+            "stats DB too small ({count} templates)"
+        )));
+    }
+    if let Ok(mut guard) = RUNTIME_STATS.write() {
+        *guard = Some(Arc::new(db));
+    }
+    Ok(count)
+}
+
+/// Returns the currently installed runtime stat DB, or `None` if only embedded is loaded.
+#[must_use]
+pub fn runtime_stats() -> Option<Arc<StatDatabase>> {
+    RUNTIME_STATS.read().ok().and_then(|g| g.clone())
 }
 
 impl StatDatabase {
@@ -101,6 +130,7 @@ impl StatDatabase {
             .map_err(|err| ParseError::InvalidStatsJson(err.to_string()))?;
 
         let mut by_template: HashMap<String, Vec<StatEntry>> = HashMap::new();
+        let mut by_singular: HashMap<String, Vec<StatEntry>> = HashMap::new();
         for group in raw.result {
             for entry in group.entries {
                 let kind = if group.id.is_empty() {
@@ -109,15 +139,24 @@ impl StatDatabase {
                     group.id.clone()
                 };
                 let key = normalize_template(&entry.text);
-                by_template.entry(key).or_default().push(StatEntry {
+                let singular_key = singularize_template(&key);
+                let stat_entry = StatEntry {
                     id: entry.id,
                     text: entry.text,
                     kind,
-                });
+                };
+                by_template.entry(key).or_default().push(stat_entry.clone());
+                by_singular
+                    .entry(singular_key)
+                    .or_default()
+                    .push(stat_entry);
             }
         }
 
-        Ok(Self { by_template })
+        Ok(Self {
+            by_template,
+            by_singular,
+        })
     }
 
     /// Returns the embedded curated `trade2` stat database compiled into the crate.
@@ -152,30 +191,64 @@ impl StatDatabase {
         for keep_literal in maps {
             let candidate = render_candidate(&template, &captured, keep_literal);
             let key = normalize_template(&candidate);
-            if let Some(entries) = self.by_template.get(&key) {
-                let chosen = entries
-                    .iter()
-                    .find(|e| e.kind == preferred_kind)
-                    .or_else(|| entries.iter().find(|e| e.kind == "explicit"))
-                    .or_else(|| entries.first())?;
-                let values = captured
-                    .iter()
-                    .enumerate()
-                    .filter(|(idx, _)| !keep_literal.contains(idx))
-                    .map(|(_, c)| c.mod_value)
-                    .collect();
-                return Some(StatMatch {
-                    id: chosen.id.clone(),
-                    text: chosen.text.clone(),
-                    template: chosen.text.clone(),
-                    values,
-                    unscalable,
-                });
+            if let Some(m) = pick_stat_match(
+                &self.by_template,
+                &key,
+                preferred_kind,
+                &captured,
+                keep_literal,
+                unscalable,
+            ) {
+                return Some(m);
+            }
+        }
+
+        for keep_literal in maps {
+            let candidate = render_candidate(&template, &captured, keep_literal);
+            let key = singularize_template(&normalize_template(&candidate));
+            if let Some(m) = pick_stat_match(
+                &self.by_singular,
+                &key,
+                preferred_kind,
+                &captured,
+                keep_literal,
+                unscalable,
+            ) {
+                return Some(m);
             }
         }
 
         None
     }
+}
+
+fn pick_stat_match(
+    index: &HashMap<String, Vec<StatEntry>>,
+    key: &str,
+    preferred_kind: &str,
+    captured: &[CapturedNumber],
+    keep_literal: &[usize],
+    unscalable: bool,
+) -> Option<StatMatch> {
+    let entries = index.get(key)?;
+    let chosen = entries
+        .iter()
+        .find(|e| e.kind == preferred_kind)
+        .or_else(|| entries.iter().find(|e| e.kind == "explicit"))
+        .or_else(|| entries.first())?;
+    let values = captured
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| !keep_literal.contains(idx))
+        .map(|(_, c)| c.mod_value)
+        .collect();
+    Some(StatMatch {
+        id: chosen.id.clone(),
+        text: chosen.text.clone(),
+        template: chosen.text.clone(),
+        values,
+        unscalable,
+    })
 }
 
 /// Extracts numeric rolls and returns a `#`-placeholder template for unrecognised mods too.
@@ -241,10 +314,28 @@ fn strip_mod_suffixes(input: &str) -> (String, bool) {
             }
         }
         if !stripped {
+            if let Some(prefix) = strip_trailing_max_level(&s) {
+                s = prefix.trim_end().to_owned();
+                continue;
+            }
             break;
         }
     }
     (s, unscalable)
+}
+
+fn strip_trailing_max_level(input: &str) -> Option<&str> {
+    let trimmed = input.trim_end();
+    let without_close = trimmed.strip_suffix(')')?;
+    let open = without_close.rfind(" (")?;
+    let inner = without_close.get(open + 2..)?;
+    let lower = inner.to_ascii_lowercase();
+    let rest = lower.strip_prefix("max level ")?;
+    if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+        trimmed.get(..open)
+    } else {
+        None
+    }
 }
 
 fn normalize_template(text: &str) -> String {
@@ -254,10 +345,39 @@ fn normalize_template(text: &str) -> String {
         .or_else(|| trimmed.strip_prefix('-'))
         .unwrap_or(trimmed);
     stripped
+        .replace("+#", "#")
+        .replace("-#", "#")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_lowercase()
+}
+
+fn singularize_template(normalized: &str) -> String {
+    normalized
+        .split_whitespace()
+        .map(|tok| {
+            let trimmed = tok.trim_end_matches([',', '.', ';', ':']);
+            let suffix = &tok[trimmed.len()..];
+            let stem = trimmed.strip_suffix('s');
+            if let Some(s) = stem
+                && trimmed.len() >= 4
+                && !trimmed.ends_with("ss")
+                && !trimmed.ends_with("us")
+                && !trimmed.ends_with("is")
+                && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            {
+                if suffix.is_empty() {
+                    s.to_owned()
+                } else {
+                    format!("{s}{suffix}")
+                }
+            } else {
+                tok.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn render_candidate(template: &str, captured: &[CapturedNumber], keep_literal: &[usize]) -> String {

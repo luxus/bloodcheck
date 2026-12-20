@@ -17,9 +17,9 @@ use rune::{
 };
 
 pub use crate::filter_state::{
-    ItemFilterToggles, LISTING_STATUSES, ModFilterRow, PreferencePatch, auto_search_from_preset,
-    auto_search_preset_index, hotkey_backend_from_index, hotkey_backend_index,
-    listing_status_from_index, listing_status_index, listing_status_label,
+    ItemFilterToggles, LISTING_STATUSES, ModFilterMode, ModFilterRow, PreferencePatch,
+    auto_search_from_preset, auto_search_preset_index, hotkey_backend_from_index,
+    hotkey_backend_index, listing_status_from_index, listing_status_index, listing_status_label,
     primary_currency_from_index, primary_currency_index, stat_fill_mode_from_index,
     stat_fill_mode_index,
 };
@@ -899,14 +899,24 @@ impl OverlayState {
         }
     }
 
-    /// Toggles a modifier row's filter checkbox when it has a resolved stat ID.
+    /// Cycles a modifier row's filter mode (`Off -> + -> − -> Off`) when it has a resolved stat ID.
     pub fn toggle_mod(&mut self, index: usize) {
         self.pin_overlay();
         if let PriceCheckPhase::Active(active) = &mut self.phase
             && let Some(row) = active.mods.get_mut(index)
-            && row.stat_id.is_some()
         {
-            row.enabled = !row.enabled;
+            row.cycle_mode();
+        }
+        self.reschedule_if_waiting();
+    }
+
+    /// Directly toggles `Exclude (−)` / `Off` on a modifier row (right-click shortcut).
+    pub fn toggle_mod_exclude(&mut self, index: usize) {
+        self.pin_overlay();
+        if let PriceCheckPhase::Active(active) = &mut self.phase
+            && let Some(row) = active.mods.get_mut(index)
+        {
+            row.toggle_exclude();
         }
         self.reschedule_if_waiting();
     }
@@ -1196,55 +1206,62 @@ pub fn sample_demo_currency(league: &str) -> ActiveCheck {
     active
 }
 
-const DEMO_UNIQUE_TEXT: &str = r"Item Class: Boots
+const DEMO_UNIQUE_TEXT: &str = r"Item Class: Belts
 Rarity: Unique
-Legionstride
-Rough Greaves
+Byrnabas
+Wide Belt
 --------
-Armour: 81 (augmented)
+Requires: Level 14
 --------
-Item Level: 53
+Item Level: 80
 --------
-{ Unique Modifier — Armour }
-+59(50-70) to Armour
+{ Corruption Enhancement — Attribute }
++12(10-15) to Intelligence
+--------
+{ Implicit Modifier }
+21(20-30)% increased Flask Charges gained
+{ Implicit Modifier — Charm }
+Has 2(1-2) Charm Slots
+--------
+Grants Skill: Level 17 Storm Caster (Max Level 18)
+--------
+{ Unique Modifier — Mana }
++58(40-60) to maximum Mana
+{ Unique Modifier — Life }
+8.8(7-12) Life Regeneration per second
 { Unique Modifier }
-+63(50-70) to Stun Threshold
+Storm Skills have +1 to Limit
 { Unique Modifier }
-+10% to Block chance
-{ Unique Modifier }
--10 Physical damage taken from Projectile Attacks
-{ Unique Modifier }
-100% increased Block chance while Sprinting
-{ Unique Modifier }
-20% increased Movement Speed while Sprinting";
++40(30-40)% to Lightning Resistance
+Cannot be Shocked — Unscalable Value
+--------
+The Brinerot sail without fear of storms.
+--------
+Corrupted";
 
 /// Builds an offline demo unique [`ActiveCheck`] with `poe2scout` price, sparkline, and listings.
 #[must_use]
 pub fn sample_demo_unique(league: &str, listing_status: &str) -> ActiveCheck {
     let item = parse_item_default(DEMO_UNIQUE_TEXT).unwrap_or_else(|_| ParsedItem {
-        item_class: "Boots".into(),
+        item_class: "Belts".into(),
         rarity: Some(bargain_parser::Rarity::Unique),
-        name: Some("Legionstride".into()),
-        base_type: Some("Rough Greaves".into()),
-        item_level: Some(53),
-        armour: bargain_parser::ArmourStats {
-            armour: Some(81),
-            ..bargain_parser::ArmourStats::default()
-        },
+        name: Some("Byrnabas".into()),
+        base_type: Some("Wide Belt".into()),
+        item_level: Some(80),
         ..ParsedItem::default()
     });
     let entry = EconomyEntry {
-        name: "Legionstride".into(),
-        base_type: Some("Rough Greaves".into()),
-        category: "Unique armour".into(),
+        name: "Byrnabas".into(),
+        base_type: Some("Wide Belt".into()),
+        category: "Unique accessory".into(),
         source: EconomySource::Poe2Scout,
-        chaos_value: 0.07,
-        exalted_value: 1.0,
-        divine_value: 0.003,
-        sparkline: vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        chaos_value: 2.0,
+        exalted_value: 28.0,
+        divine_value: 0.08,
+        sparkline: vec![34.0, 32.0, 30.0, 29.0, 27.0, 28.0],
         sparkline_days: Some(6),
-        change_pct: Some(0.0),
-        volume: Some(1500.0),
+        change_pct: Some(-17.6),
+        volume: Some(142.0),
         volume_currency: None,
         details_url: None,
     };
@@ -1257,26 +1274,31 @@ pub fn sample_demo_unique(league: &str, listing_status: &str) -> ActiveCheck {
         "exalted".to_owned(),
         Some(entry),
     );
+    if let Some(last) = active.mods.last_mut()
+        && last.stat_id.is_some()
+    {
+        last.mode = ModFilterMode::Exclude;
+    }
     let browser_url = trade2_browser_url_with_query(league, None, Some(&active.build_request()));
     active.search_ms = Some(142);
     active.outcome = SearchOutcome::Results(PriceCheckResult {
         query_id: "demo-unique".into(),
-        total: 1701,
+        total: 142,
         browser_url,
         distribution: Some(PriceDistribution {
             currency: "exalted".into(),
             count: 3,
-            min: 1.0,
-            p25: 1.0,
-            median: 2.0,
-            p75: 2.0,
-            max: 3.0,
+            min: 20.0,
+            p25: 24.0,
+            median: 28.0,
+            p75: 35.0,
+            max: 45.0,
         }),
         listings: vec![
             TradeListing {
                 id: "u1".into(),
-                account_name: "Vitonesfletcher#2450".into(),
-                amount: 1.0,
+                account_name: "StormRider#2450".into(),
+                amount: 20.0,
                 currency: "exalted".into(),
                 indexed: Some(demo_iso_ago(95)),
                 listed_times: 1,
@@ -1284,17 +1306,17 @@ pub fn sample_demo_unique(league: &str, listing_status: &str) -> ActiveCheck {
             },
             TradeListing {
                 id: "u2".into(),
-                account_name: "BLANK00711#7878".into(),
-                amount: 2.0,
+                account_name: "Brinerot#7878".into(),
+                amount: 28.0,
                 currency: "exalted".into(),
                 indexed: Some(demo_iso_ago(2_700)),
-                listed_times: 8,
+                listed_times: 2,
                 hideout_token: Some("demo-u2".into()),
             },
             TradeListing {
                 id: "u3".into(),
                 account_name: "Metalloids#4036".into(),
-                amount: 2.0,
+                amount: 35.0,
                 currency: "exalted".into(),
                 indexed: Some(demo_iso_ago(11_400)),
                 listed_times: 1,

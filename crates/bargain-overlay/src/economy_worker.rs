@@ -12,8 +12,8 @@ use bargain_platform::{
     detect_compositor, detect_gamescope, is_poe2_window, placement_for_cursor,
 };
 use bargain_trade::{
-    DEFAULT_ECONOMY_TTL_SECS, EconomyCacheStore, EconomyClient, EconomyEntry, EconomySnapshot,
-    STARTUP_ECONOMY_MIN_AGE_SECS, now_unix_secs,
+    CredentialsStore, DEFAULT_ECONOMY_TTL_SECS, EconomyCacheStore, EconomyClient, EconomyEntry,
+    EconomySnapshot, STARTUP_ECONOMY_MIN_AGE_SECS, StatsCacheStore, TradeClient, now_unix_secs,
 };
 use rune::AppHandle;
 
@@ -47,6 +47,11 @@ impl EconomyManager {
         worker_tx: &Sender<WorkerCommand>,
         app: &AppHandle<AppState>,
     ) {
+        if let Ok(Some((json, _))) = StatsCacheStore::load_default()
+            && let Err(err) = bargain_parser::install_runtime_stats_json(&json)
+        {
+            eprintln!("bargain_poe2 cached stats load warning: {err}");
+        }
         self.load_cached_with_ttl(league, false, STARTUP_ECONOMY_MIN_AGE_SECS, worker_tx, app);
     }
 
@@ -103,7 +108,7 @@ impl EconomyManager {
             let league_owned = league.to_owned();
             let tx = worker_tx.clone();
             thread::spawn(move || {
-                let result = fetch_and_cache_economy(&league_owned);
+                let result = fetch_and_cache_economy(&league_owned, force);
                 let _ = tx.send(WorkerCommand::EconomyRefreshed {
                     league: league_owned,
                     result: result.map(Box::new),
@@ -204,7 +209,8 @@ impl EconomyManager {
 }
 
 /// Worker body: fetches `poe.ninja` + `poe2scout` economy data and persists the disk cache.
-fn fetch_and_cache_economy(league: &str) -> Result<EconomySnapshot, String> {
+/// Also performs a best-effort refresh of GGG `/api/trade2/data/stats` when forced or stale.
+fn fetch_and_cache_economy(league: &str, force_stats: bool) -> Result<EconomySnapshot, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -216,7 +222,44 @@ fn fetch_and_cache_economy(league: &str) -> Result<EconomySnapshot, String> {
     if let Err(err) = EconomyCacheStore::save(&snap) {
         eprintln!("bargain_poe2 economy cache save warning: {err}");
     }
+    maybe_refresh_stats_cache(&runtime, force_stats);
     Ok(snap)
+}
+
+fn maybe_refresh_stats_cache(runtime: &tokio::runtime::Runtime, force: bool) {
+    let now = now_unix_secs();
+    let needs_refresh = force
+        || match StatsCacheStore::load_default() {
+            Ok(Some((_, updated_at))) => {
+                StatsCacheStore::is_stale(updated_at, now, DEFAULT_ECONOMY_TTL_SECS)
+            }
+            Ok(None) | Err(_) => true,
+        };
+    if !needs_refresh {
+        return;
+    }
+    let creds = CredentialsStore::load_default()
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let Ok(trade_client) = TradeClient::new(creds) else {
+        return;
+    };
+    match runtime.block_on(trade_client.fetch_stats_json()) {
+        Ok(json) => match bargain_parser::install_runtime_stats_json(&json) {
+            Ok(_) => {
+                if let Err(err) = StatsCacheStore::save(&json) {
+                    eprintln!("bargain_poe2 stats cache save warning: {err}");
+                }
+            }
+            Err(err) => {
+                eprintln!("bargain_poe2 stats refresh parse warning: {err}");
+            }
+        },
+        Err(err) => {
+            eprintln!("bargain_poe2 stats refresh warning: {err}");
+        }
+    }
 }
 
 /// Computes a clamped monitor-local overlay rectangle for an explicit `(width, height)`.

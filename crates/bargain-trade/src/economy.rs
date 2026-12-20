@@ -273,6 +273,101 @@ impl EconomyCacheStore {
     }
 }
 
+const STATS_MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Disk cache for raw GGG `/api/trade2/data/stats` JSON (updated alongside the 24h economy sync).
+pub struct StatsCacheStore;
+
+impl StatsCacheStore {
+    /// Returns the default cache file path (`~/.cache/bargain_poe2/trade2_stats.json`).
+    #[must_use]
+    pub fn default_path() -> Option<PathBuf> {
+        EconomyCacheStore::cache_dir().map(|dir| dir.join("trade2_stats.json"))
+    }
+
+    /// Loads cached stats JSON and its modification time (Unix seconds) if present.
+    ///
+    /// # Errors
+    /// Returns [`TradeError::CacheIo`] on unreadable or oversized cache files.
+    pub fn load_default() -> Result<Option<(String, u64)>, TradeError> {
+        let Some(path) = Self::default_path() else {
+            return Ok(None);
+        };
+        Self::load_from_path(&path)
+    }
+
+    /// Loads cached stats JSON and its modification time (Unix seconds) from `path`.
+    ///
+    /// # Errors
+    /// Returns [`TradeError::CacheIo`] on unreadable or oversized cache files.
+    pub fn load_from_path(path: &Path) -> Result<Option<(String, u64)>, TradeError> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let meta = fs::metadata(path).map_err(|err| {
+            TradeError::CacheIo(format!("stat stats cache {}: {err}", path.display()))
+        })?;
+        if meta.len() > STATS_MAX_CACHE_BYTES as u64 {
+            return Err(TradeError::CacheIo(format!(
+                "stats cache {} exceeds size cap",
+                path.display()
+            )));
+        }
+        let updated_at = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        let raw = fs::read_to_string(path).map_err(|err| {
+            TradeError::CacheIo(format!("read stats cache {}: {err}", path.display()))
+        })?;
+        Ok(Some((raw, updated_at)))
+    }
+
+    /// Atomically persists raw stats JSON under the default cache directory.
+    ///
+    /// # Errors
+    /// Returns [`TradeError::CacheIo`] if the cache directory cannot be determined or written.
+    pub fn save(json: &str) -> Result<PathBuf, TradeError> {
+        let path = Self::default_path()
+            .ok_or_else(|| TradeError::CacheIo("XDG_CACHE_HOME and HOME are unset".into()))?;
+        Self::save_to_path(&path, json)?;
+        Ok(path)
+    }
+
+    /// Atomically writes raw stats JSON to `path` via a sibling `.tmp` file.
+    ///
+    /// # Errors
+    /// Returns [`TradeError::CacheIo`] if filesystem writes fail.
+    pub fn save_to_path(path: &Path, json: &str) -> Result<(), TradeError> {
+        if json.len() > STATS_MAX_CACHE_BYTES {
+            return Err(TradeError::CacheIo("stats payload exceeds size cap".into()));
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|err| {
+                TradeError::CacheIo(format!(
+                    "create stats cache dir {}: {err}",
+                    parent.display()
+                ))
+            })?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, json).map_err(|err| {
+            TradeError::CacheIo(format!("write stats temp {}: {err}", tmp.display()))
+        })?;
+        fs::rename(&tmp, path).map_err(|err| {
+            TradeError::CacheIo(format!("rename stats cache {}: {err}", path.display()))
+        })?;
+        Ok(())
+    }
+
+    /// Returns `true` when cached stats are older than `ttl_secs`.
+    #[must_use]
+    pub const fn is_stale(updated_at_unix: u64, now_unix: u64, ttl_secs: u64) -> bool {
+        now_unix.saturating_sub(updated_at_unix) >= ttl_secs
+    }
+}
+
 /// HTTPS client aggregating `poe.ninja` exchange economy and `poe2scout` unique prices.
 pub struct EconomyClient {
     http: Client,
@@ -916,5 +1011,27 @@ mod tests {
         assert_eq!(EconomySnapshot::format_age(10_000, 17_200), "2 h ago");
         assert_eq!(EconomySnapshot::format_age(10_000, 182_800), "2 d ago");
         assert_eq!(league_cache_slug("../Weird League!!"), "weird_league");
+    }
+
+    #[test]
+    fn stats_cache_round_trip_and_staleness() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trade2_stats.json");
+        let payload = r#"{"result":[{"id":"explicit","entries":[]}]}"#;
+        assert!(StatsCacheStore::load_from_path(&path).unwrap().is_none());
+        StatsCacheStore::save_to_path(&path, payload).unwrap();
+        let (loaded, mtime) = StatsCacheStore::load_from_path(&path).unwrap().unwrap();
+        assert_eq!(loaded, payload);
+        assert!(mtime > 0);
+        assert!(!StatsCacheStore::is_stale(
+            10_000,
+            10_500,
+            DEFAULT_ECONOMY_TTL_SECS
+        ));
+        assert!(StatsCacheStore::is_stale(
+            10_000,
+            96_400,
+            DEFAULT_ECONOMY_TTL_SECS
+        ));
     }
 }

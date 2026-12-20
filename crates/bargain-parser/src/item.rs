@@ -50,6 +50,9 @@ pub fn parse_raw_sections(input: &str) -> Vec<&str> {
 /// Returns [`ParseError::EmptyInput`] or [`ParseError::MissingHeader`] when the
 /// text does not begin with a valid PoE 2 header.
 pub fn parse_item_default(input: &str) -> Result<ParsedItem, ParseError> {
+    if let Some(db) = crate::stats::runtime_stats() {
+        return parse_item(input, &db);
+    }
     parse_item(input, StatDatabase::embedded())
 }
 
@@ -487,7 +490,7 @@ fn parse_mod_info_line(line: &str) -> (ModifierOrigin, Option<u32>, Option<Strin
         ModifierOrigin::Implicit
     } else if head.contains("Enchant") {
         ModifierOrigin::Enchant
-    } else if head.contains("Corrupted") {
+    } else if head.contains("Corrupted") || head.contains("Corruption") {
         ModifierOrigin::Corrupted
     } else if head.contains("Crafted") {
         ModifierOrigin::Crafted
@@ -693,5 +696,78 @@ Item Level: 53
         assert!(!item.modifiers[3].has_variable_roll());
         assert!(!item.modifiers[4].has_variable_roll());
         assert!(!item.modifiers[5].has_variable_roll());
+    }
+
+    #[test]
+    fn parses_byrnabas_belt_with_all_stats_resolved() {
+        let raw = r"Item Class: Belts
+Rarity: Unique
+Byrnabas
+Wide Belt
+--------
+Requires: Level 14
+--------
+Item Level: 80
+--------
+{ Corruption Enhancement — Attribute }
++12(10-15) to Intelligence
+--------
+{ Implicit Modifier }
+21(20-30)% increased Flask Charges gained
+{ Implicit Modifier — Charm }
+Has 2(1-2) Charm Slots
+--------
+Grants Skill: Level 17 Storm Caster (Max Level 18)
+--------
+{ Unique Modifier — Mana }
++58(40-60) to maximum Mana
+{ Unique Modifier — Life }
+8.8(7-12) Life Regeneration per second
+{ Unique Modifier }
+Storm Skills have +1 to Limit
+{ Unique Modifier }
++40(30-40)% to Lightning Resistance
+Cannot be Shocked — Unscalable Value
+--------
+The Brinerot sail without fear of storms.
+--------
+Corrupted";
+
+        let item = parse_item_default(raw).unwrap();
+        assert_eq!(item.modifiers.len(), 9);
+        assert!(item.unparsed.is_empty(), "unparsed: {:?}", item.unparsed);
+        for m in &item.modifiers {
+            assert!(
+                m.stat_id.is_some(),
+                "expected stat_id for modifier {:?}, got None",
+                m.text
+            );
+        }
+        assert_eq!(item.modifiers[0].origin, ModifierOrigin::Corrupted);
+        assert_eq!(
+            item.modifiers[0].stat_id.as_deref(),
+            Some("enchant.stat_328541901")
+        );
+        assert_eq!(
+            item.modifiers[2].stat_id.as_deref(),
+            Some("implicit.stat_1416292992")
+        );
+        assert!(
+            item.modifiers[3]
+                .stat_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("skill.byrnabas_tornado_"))
+        );
+        assert_eq!(item.modifiers[3].values.len(), 1);
+        assert!((item.modifiers[3].values[0].value - 17.0).abs() < f64::EPSILON);
+        assert_eq!(
+            item.modifiers[6].stat_id.as_deref(),
+            Some("explicit.stat_4290456298")
+        );
+        assert_eq!(
+            item.modifiers[8].stat_id.as_deref(),
+            Some("explicit.stat_491899612")
+        );
+        assert!(item.modifiers[8].unscalable);
     }
 }

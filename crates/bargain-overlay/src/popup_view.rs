@@ -18,8 +18,8 @@ pub const TOAST_WIDTH: f32 = 216.0;
 pub const TOAST_HEIGHT: f32 = 38.0;
 
 use crate::state::{
-    ActiveCheck, ModFilterRow, OverlayState, PriceCheckPhase, SearchOutcome, TravelStatus,
-    WhisperNotice, listing_status_label,
+    ActiveCheck, ModFilterMode, ModFilterRow, OverlayState, PriceCheckPhase, SearchOutcome,
+    TravelStatus, WhisperNotice, listing_status_label,
 };
 use crate::theme::{
     clip_line, compact_indexed, format_amount, origin_badge, rarity_color, safe_open_url,
@@ -623,8 +623,22 @@ fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> El {
 }
 
 fn modifiers_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
-    let enabled_count = active.mods.iter().filter(|m| m.enabled).count();
+    let inc_count = active
+        .mods
+        .iter()
+        .filter(|m| m.mode == ModFilterMode::Include)
+        .count();
+    let exc_count = active
+        .mods
+        .iter()
+        .filter(|m| m.mode == ModFilterMode::Exclude)
+        .count();
     let total_count = active.mods.len();
+    let section_title = if exc_count > 0 {
+        format!("Modifiers (+{inc_count} / -{exc_count} of {total_count})")
+    } else {
+        format!("Modifiers ({inc_count}/{total_count})")
+    };
 
     let mut list = col().w_full().gap(4.0).pr(10.0);
     if active.mods.is_empty() {
@@ -666,7 +680,7 @@ fn modifiers_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(p.section_label(&format!("Modifiers ({enabled_count}/{total_count})")))
+                .child(p.section_label(&section_title))
                 .child(spacer())
                 .child(
                     Button::new("Search")
@@ -739,26 +753,31 @@ fn bound_input(idx: usize, is_min: bool, edit: &rune::TextEdit, mod_text: &str, 
 fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
     let (badge_label, badge_tone) = origin_badge(mod_row.origin);
     let can_toggle = mod_row.stat_id.is_some();
-    let check_label = if !can_toggle {
-        "?"
-    } else if mod_row.enabled {
-        "✓"
+    let (check_label, check_tone, text_color) = if can_toggle {
+        match mod_row.mode {
+            ModFilterMode::Include => ("+", ButtonTone::Primary, p.text()),
+            ModFilterMode::Exclude => ("−", ButtonTone::Danger, p.tone(Tone::Danger)),
+            ModFilterMode::Off => (" ", ButtonTone::Neutral, p.faint()),
+        }
     } else {
-        " "
+        ("?", ButtonTone::Neutral, p.faint())
     };
 
-    let checkbox = Button::new(check_label)
-        .key(format!("mod-check-{idx}"))
-        .label(format!("Toggle filter for {}", mod_row.text))
-        .tone(if mod_row.enabled {
-            ButtonTone::Primary
-        } else {
-            ButtonTone::Neutral
-        })
-        .size(ButtonSize::Small)
-        .disabled(!can_toggle)
-        .on_press(move |s: &mut OverlayState| s.toggle_mod(idx))
-        .build(p);
+    let checkbox = el()
+        .on_secondary_press(move |s: &mut OverlayState, _, _| s.toggle_mod_exclude(idx))
+        .child(
+            Button::new(check_label)
+                .key(format!("mod-check-{idx}"))
+                .label(format!(
+                    "Cycle filter (+ include / − exclude / off) for {}",
+                    mod_row.text
+                ))
+                .tone(check_tone)
+                .size(ButtonSize::Small)
+                .disabled(!can_toggle)
+                .on_press(move |s: &mut OverlayState| s.toggle_mod(idx))
+                .build(p),
+        );
 
     let badge = StatusPill::new(badge_label)
         .key(format!("mod-badge-{idx}"))
@@ -778,10 +797,23 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
             el().grow(1.0).min_w(0.0).child(
                 text(clip_line(&mod_row.text, 40))
                     .font(p.description())
-                    .color(if mod_row.enabled { p.text() } else { p.faint() }),
+                    .color(text_color),
             ),
         );
-    if mod_row.fixed_roll && !mod_row.enabled {
+    if !mod_row.has_value {
+        let (pill_label, pill_tone) = match mod_row.mode {
+            ModFilterMode::Exclude => ("NOT", Tone::Danger),
+            ModFilterMode::Include => ("Has", Tone::Accent),
+            ModFilterMode::Off => ("Fixed", Tone::Muted),
+        };
+        r = r.child(
+            StatusPill::new(pill_label)
+                .key(format!("mod-bool-{idx}"))
+                .tone(pill_tone)
+                .compact(true)
+                .build(p),
+        );
+    } else if mod_row.fixed_roll && mod_row.mode == ModFilterMode::Off {
         r = r.child(
             StatusPill::new("Fixed")
                 .key(format!("mod-fixed-{idx}"))

@@ -18,6 +18,6 @@ pub use model::{
     ParsedItem, ParsedModifier, Rarity, Requirements, StackSize, WaystoneStats, WeaponStats,
 };
 pub use stats::{
-    StatDatabase, StatEntry, StatMatch, extract_mod_template, suggest_min_value,
-    suggest_min_value_bounded,
+    StatDatabase, StatEntry, StatMatch, extract_mod_template, install_runtime_stats_json,
+    runtime_stats, suggest_min_value, suggest_min_value_bounded,
 };

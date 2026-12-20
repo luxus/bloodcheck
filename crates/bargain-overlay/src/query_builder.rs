@@ -37,11 +37,20 @@ impl Default for ItemFilterSpec {
     }
 }
 
+/// Three-state filter mode for a modifier row (`Off`, `Include` in `AND`, `Exclude` in `NOT`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ModFilterMode {
+    #[default]
+    Off,
+    Include,
+    Exclude,
+}
+
 /// Per-modifier filter specification produced from interactive mod rows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModFilterSpec {
     pub stat_id: String,
-    pub enabled: bool,
+    pub mode: ModFilterMode,
     pub min: Option<f64>,
     pub max: Option<f64>,
 }
@@ -68,7 +77,7 @@ pub fn build_search_request(item: &ParsedItem) -> TradeSearchRequest {
                 .map(|v| suggest_min_value(v.value, item_filters.min_roll_tolerance));
             Some(ModFilterSpec {
                 stat_id: id.clone(),
-                enabled: true,
+                mode: ModFilterMode::Include,
                 min,
                 max: None,
             })
@@ -145,35 +154,7 @@ pub fn build_search_request_with_filters(
 
     let misc_filters = build_misc_filters(item, item_filters.match_corrupted);
 
-    let stat_filters: Vec<TradeStatFilter> = mod_filters
-        .iter()
-        .filter(|m| m.enabled && !m.stat_id.is_empty())
-        .map(|m| {
-            let value = if m.min.is_some() || m.max.is_some() {
-                Some(FilterRange {
-                    min: m.min,
-                    max: m.max,
-                })
-            } else {
-                None
-            };
-            TradeStatFilter {
-                id: m.stat_id.clone(),
-                value,
-                disabled: false,
-            }
-        })
-        .collect();
-
-    let stats = if stat_filters.is_empty() {
-        Vec::new()
-    } else {
-        vec![TradeStatGroup {
-            group_type: "and".to_owned(),
-            filters: stat_filters,
-            disabled: false,
-        }]
-    };
+    let stats = build_stat_groups(mod_filters);
 
     TradeSearchRequest::by_price_asc(TradeQuery {
         status: TradeStatusFilter {
@@ -190,6 +171,52 @@ pub fn build_search_request_with_filters(
             misc_filters,
         },
     })
+}
+
+fn build_stat_groups(mod_filters: &[ModFilterSpec]) -> Vec<TradeStatGroup> {
+    let to_trade_filter = |m: &ModFilterSpec| {
+        let value = if m.min.is_some() || m.max.is_some() {
+            Some(FilterRange {
+                min: m.min,
+                max: m.max,
+            })
+        } else {
+            None
+        };
+        TradeStatFilter {
+            id: m.stat_id.clone(),
+            value,
+            disabled: false,
+        }
+    };
+
+    let and_filters: Vec<TradeStatFilter> = mod_filters
+        .iter()
+        .filter(|m| m.mode == ModFilterMode::Include && !m.stat_id.is_empty())
+        .map(to_trade_filter)
+        .collect();
+    let not_filters: Vec<TradeStatFilter> = mod_filters
+        .iter()
+        .filter(|m| m.mode == ModFilterMode::Exclude && !m.stat_id.is_empty())
+        .map(to_trade_filter)
+        .collect();
+
+    let mut stats = Vec::new();
+    if !and_filters.is_empty() {
+        stats.push(TradeStatGroup {
+            group_type: "and".to_owned(),
+            filters: and_filters,
+            disabled: false,
+        });
+    }
+    if !not_filters.is_empty() {
+        stats.push(TradeStatGroup {
+            group_type: "not".to_owned(),
+            filters: not_filters,
+            disabled: false,
+        });
+    }
+    stats
 }
 
 fn build_equipment_filters(
