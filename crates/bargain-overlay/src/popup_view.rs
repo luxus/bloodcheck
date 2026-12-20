@@ -58,7 +58,7 @@ pub fn popup_height_for_mods(mod_count: usize, monitor_logical_height: Option<f3
 /// Top-level Rune view builder for the `bargain_poe2-overlay` layer-shell surface.
 #[must_use]
 pub fn overlay_view(state: &OverlayState, cx: &mut Cx<OverlayState>) -> El {
-    let p = Paint::from_cx(cx, Some(true), DensityProfile::Vault);
+    let p = crate::themes::theme_paint(cx, &state.theme, state.dark, DensityProfile::Vault);
 
     let body = match &state.phase {
         PriceCheckPhase::Hidden => el().key("popup-hidden"),
@@ -115,7 +115,7 @@ fn mini_toast(p: Paint, message: &str) -> El {
                 .font(p.strong())
                 .color(p.text()),
         );
-    surface::apply(pill, p, SurfaceLevel::Overlay, p.m.radii.lg)
+    crate::themes::themed_surface(pill, p, SurfaceLevel::Overlay, p.m.radii.lg)
 }
 
 fn status_popup(
@@ -169,7 +169,7 @@ fn status_popup(
         .child(spacer())
         .child(actions);
 
-    surface::apply(card, p, SurfaceLevel::Overlay, p.m.radii.xl)
+    crate::themes::themed_surface(card, p, SurfaceLevel::Overlay, p.m.radii.xl)
 }
 
 fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
@@ -206,7 +206,7 @@ fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
     }
     card = card.child(footer_bar(state, active, p));
 
-    surface::apply(card, p, SurfaceLevel::Overlay, p.m.radii.xl)
+    crate::themes::themed_surface(card, p, SurfaceLevel::Overlay, p.m.radii.xl)
 }
 
 fn economy_card(entry: &EconomyEntry, primary_currency: &str, p: Paint) -> El {
@@ -307,7 +307,7 @@ fn economy_card(entry: &EconomyEntry, primary_currency: &str, p: Paint) -> El {
         .child(left)
         .child(spacer())
         .child(right);
-    surface::apply(inner, p, SurfaceLevel::Card, p.m.radii.lg)
+    crate::themes::themed_surface(inner, p, SurfaceLevel::Card, p.m.radii.lg)
 }
 
 fn format_economy_price(entry: &EconomyEntry, primary_currency: &str) -> (String, String) {
@@ -465,7 +465,7 @@ fn whisper_strip(whisper: &WhisperNotice, p: Paint) -> El {
         )
         .child(actions);
 
-    surface::apply(inner, p, SurfaceLevel::Card, p.m.radii.lg)
+    crate::themes::themed_surface(inner, p, SurfaceLevel::Card, p.m.radii.lg)
 }
 
 fn modifiers_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
@@ -549,7 +549,7 @@ fn modifiers_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         .child(scroll_list)
         .child(actions);
 
-    surface::apply(panel, p, SurfaceLevel::Card, p.m.radii.lg)
+    crate::themes::themed_surface(panel, p, SurfaceLevel::Card, p.m.radii.lg)
 }
 
 fn bound_input(idx: usize, is_min: bool, edit: &rune::TextEdit, mod_text: &str, p: Paint) -> El {
@@ -772,7 +772,7 @@ fn outcome_card(active: &ActiveCheck, has_poesessid: bool, p: Paint) -> El {
         .min_h(0.0)
         .padding(10.0)
         .child(content);
-    surface::apply(card, p, SurfaceLevel::Card, p.m.radii.lg)
+    crate::themes::themed_surface(card, p, SurfaceLevel::Card, p.m.radii.lg)
 }
 
 fn waiting_panel(delay_ms: u64, p: Paint) -> El {
@@ -993,7 +993,7 @@ fn distribution_strip(dist: &PriceDistribution, total: usize, p: Paint) -> El {
                 .child(stat_chip("max", &format_amount(dist.max), cur, p)),
         );
 
-    surface::apply(inner, p, SurfaceLevel::Panel, p.m.radii.md)
+    crate::themes::themed_surface(inner, p, SurfaceLevel::Panel, p.m.radii.md)
 }
 
 fn stat_chip(label: &str, value: &str, cur: &str, p: Paint) -> El {

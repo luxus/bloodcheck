@@ -118,7 +118,7 @@ pub fn header_bar(active: &ActiveCheck, p: Paint) -> El {
         .child(title_row)
         .child(sub_row);
 
-    surface::apply(panel, p, SurfaceLevel::Card, p.m.radii.lg)
+    crate::themes::themed_surface(panel, p, SurfaceLevel::Card, p.m.radii.lg)
 }
 
 fn header_title_row(

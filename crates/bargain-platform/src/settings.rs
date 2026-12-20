@@ -122,6 +122,10 @@ pub struct AppSettings {
     pub primary_currency: String,
     #[serde(default = "default_preselect_mode")]
     pub preselect_mode: String,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_true")]
+    pub dark_mode: bool,
     #[serde(default = "default_chat_commands")]
     pub chat_commands: Vec<ChatCommand>,
     #[serde(default)]
@@ -147,6 +151,8 @@ impl Default for AppSettings {
             stat_fill_percent: default_stat_fill_percent(),
             primary_currency: default_primary_currency(),
             preselect_mode: default_preselect_mode(),
+            theme: default_theme(),
+            dark_mode: default_true(),
             chat_commands: default_chat_commands(),
             regex_hotkeys: Vec::new(),
         }
@@ -192,6 +198,7 @@ impl AppSettings {
         self.stat_fill_percent = self.stat_fill_percent.clamp(0, 50);
         self.primary_currency = normalize_primary_currency(&self.primary_currency).to_owned();
         self.preselect_mode = normalize_preselect_mode(&self.preselect_mode).to_owned();
+        self.theme = normalize_theme(&self.theme);
         self.min_roll_tolerance = self.effective_min_tolerance();
         self.chat_commands = sanitize_chat_commands(self.chat_commands);
         self.regex_hotkeys = sanitize_regex_hotkeys(self.regex_hotkeys);
@@ -426,6 +433,25 @@ fn default_preselect_mode() -> String {
     "smart".to_owned()
 }
 
+fn default_theme() -> String {
+    "oc-2".to_owned()
+}
+
+/// Normalizes a color theme identifier, falling back to `"oc-2"` (`OpenCode` default).
+#[must_use]
+pub fn normalize_theme(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty()
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        default_theme()
+    } else {
+        trimmed
+    }
+}
+
 /// XDG-config-backed settings store enforcing `0700` directory and `0600` file modes.
 pub struct SettingsStore;
 
@@ -613,6 +639,8 @@ mod tests {
             stat_fill_percent: 15,
             primary_currency: "chaos".into(),
             preselect_mode: "all".into(),
+            theme: "catppuccin".into(),
+            dark_mode: false,
             chat_commands: default_chat_commands(),
             regex_hotkeys: vec![RegexHotkey {
                 id: "maps_good".into(),
@@ -702,6 +730,8 @@ mod tests {
             stat_fill_percent: 99,
             primary_currency: "invalid".into(),
             preselect_mode: "invalid".into(),
+            theme: "  BAD THEME! ".into(),
+            dark_mode: true,
             chat_commands: vec![
                 ChatCommand {
                     id: "bad id!".into(),
@@ -741,6 +771,7 @@ mod tests {
         assert_eq!(out.stat_fill_percent, 50);
         assert_eq!(out.primary_currency, "exalted");
         assert_eq!(out.preselect_mode, "smart");
+        assert_eq!(out.theme, "oc-2");
         assert_eq!(out.chat_commands.len(), 2);
         assert_eq!(out.chat_commands[0].id, "badid");
         assert_eq!(out.chat_commands[0].command, "/hideout");

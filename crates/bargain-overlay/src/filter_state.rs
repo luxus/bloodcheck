@@ -383,6 +383,8 @@ pub struct PreferencePatch {
     pub stat_fill_percent: Option<u32>,
     pub primary_currency: Option<String>,
     pub preselect_mode: Option<String>,
+    pub theme: Option<String>,
+    pub dark_mode: Option<bool>,
 }
 
 /// Applies a [`PreferencePatch`] to `settings`, returning `(sanitized_settings, league_changed)`.
@@ -419,6 +421,12 @@ pub fn apply_preference_patch(
     }
     if let Some(next_preselect) = patch.preselect_mode {
         updated.preselect_mode = next_preselect;
+    }
+    if let Some(next_theme) = patch.theme {
+        updated.theme = next_theme;
+    }
+    if let Some(next_dark) = patch.dark_mode {
+        updated.dark_mode = next_dark;
     }
     (updated.sanitized(), league_changed)
 }

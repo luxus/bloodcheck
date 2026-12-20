@@ -38,7 +38,8 @@ pub fn chat_commands_tab(state: &AppState, p: Paint) -> El {
         );
     }
 
-    let reference_card = surface::apply(ref_rows, p, SurfaceLevel::Card, p.m.radii.lg);
+    let reference_card =
+        crate::themes::themed_surface(ref_rows, p, SurfaceLevel::Card, p.m.radii.lg);
     let reference = SettingsSection::new("chat-common", "Common Commands")
         .caption("Executed via clipboard + Enter / Ctrl+V")
         .below(reference_card)
@@ -189,7 +190,7 @@ fn chat_command_card(idx: usize, entry: &crate::macros::ChatCommandRow, p: Paint
                 .child(remove_btn),
         );
 
-    surface::apply(card, p, SurfaceLevel::Card, p.m.radii.lg)
+    crate::themes::themed_surface(card, p, SurfaceLevel::Card, p.m.radii.lg)
 }
 
 /// Builds the `Regex Hotkeys` settings tab body (simple list, no generator).
@@ -369,7 +370,7 @@ fn regex_hotkey_card(idx: usize, entry: &crate::macros::RegexHotkeyRow, p: Paint
             p,
         ));
 
-    surface::apply(card, p, SurfaceLevel::Card, p.m.radii.lg)
+    crate::themes::themed_surface(card, p, SurfaceLevel::Card, p.m.radii.lg)
 }
 
 fn regex_card_footer(

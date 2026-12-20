@@ -556,6 +556,11 @@ fn dispatch_command(
         WorkerCommand::UpdatePreferences(patch) => {
             let prev_league = settings.league.clone();
             handle_update_preferences(*patch, settings, tray, app);
+            let (theme, dark) = (settings.theme.clone(), settings.dark_mode);
+            overlay.update(move |s, _| {
+                s.theme = theme;
+                s.dark = dark;
+            });
             if !settings.league.eq_ignore_ascii_case(&prev_league) {
                 economy.load_cached_and_maybe_refresh(&settings.league, false, worker_tx, app);
             }
@@ -634,11 +639,19 @@ fn dispatch_command(
                 hyprland_hotkeys,
                 app,
             );
-            let has_sess = credentials
-                .poesessid
-                .as_deref()
-                .is_some_and(|s| !s.trim().is_empty());
-            overlay.update(move |s, _| s.has_poesessid = has_sess);
+            let (has_sess, theme, dark) = (
+                credentials
+                    .poesessid
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty()),
+                settings.theme.clone(),
+                settings.dark_mode,
+            );
+            overlay.update(move |s, _| {
+                s.has_poesessid = has_sess;
+                s.theme = theme;
+                s.dark = dark;
+            });
             if !settings.league.eq_ignore_ascii_case(&prev_league) {
                 economy.load_cached_and_maybe_refresh(&settings.league, false, worker_tx, app);
             }

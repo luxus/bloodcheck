@@ -18,6 +18,8 @@ mod settings_tabs;
 mod settings_view;
 mod state;
 mod theme;
+mod themes;
+mod themes_data;
 mod tray;
 mod worker;
 
@@ -364,6 +366,8 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
         .poesessid
         .as_deref()
         .is_some_and(|s| !s.trim().is_empty());
+    overlay_state.dark = settings.dark_mode;
+    overlay_state.theme.clone_from(&settings.theme);
     let overlay = app.overlay(build_overlay_spec(), overlay_state);
     let overlay_for_state = overlay.clone();
     overlay.update(move |state, _| {

@@ -39,6 +39,7 @@ pub use settings::{
     AppSettings, ChatCommand, RegexHotkey, SettingsStore, default_chat_commands, is_valid_macro_id,
     normalize_auto_search_mode, normalize_hotkey_backend, normalize_listing_status,
     normalize_preselect_mode, normalize_primary_currency, normalize_stat_fill_mode,
+    normalize_theme,
 };
 pub use steam::{discover_poe2_client_txt, parse_library_folders_vdf, poe2_client_txt_candidates};
 pub use uinput::{

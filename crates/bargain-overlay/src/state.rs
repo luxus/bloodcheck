@@ -212,6 +212,8 @@ pub struct AppState {
     pub worker_tx: Option<Sender<WorkerCommand>>,
     pub app: Option<AppHandle<Self>>,
     pub dark: bool,
+    pub theme: String,
+    pub theme_picker: PickerState,
     pub league_picker: PickerState,
     pub league: TextEdit,
     pub available_leagues: Vec<String>,
@@ -258,6 +260,8 @@ impl AppState {
             worker_tx: None,
             app: None,
             dark: true,
+            theme: crate::themes::DEFAULT_THEME_ID.to_owned(),
+            theme_picker: PickerState::default(),
             league_picker: PickerState::default(),
             league: TextEdit::new("Standard"),
             available_leagues: Vec::new(),
@@ -315,7 +319,9 @@ impl AppState {
         Self {
             worker_tx: Some(worker_tx),
             app: None,
-            dark: true,
+            dark: settings.dark_mode,
+            theme: settings.theme.clone(),
+            theme_picker: PickerState::default(),
             league_picker: PickerState::default(),
             league: TextEdit::new(settings.league.clone()),
             available_leagues: Vec::new(),
@@ -390,6 +396,8 @@ impl AppState {
             stat_fill_percent,
             primary_currency: self.primary_currency.clone(),
             preselect_mode: self.preselect_mode.clone(),
+            theme: self.theme.clone(),
+            dark_mode: self.dark,
             chat_commands: self.chat_command_configs(),
             regex_hotkeys: self.regex_hotkey_configs(),
         }
@@ -611,7 +619,7 @@ impl AppState {
         });
     }
 
-    fn dispatch_preferences(&mut self, patch: PreferencePatch) {
+    pub(crate) fn dispatch_preferences(&mut self, patch: PreferencePatch) {
         let Some(tx) = &self.worker_tx else {
             self.status_message = Some(("Worker thread unavailable".into(), true));
             return;
@@ -788,6 +796,8 @@ pub struct OverlayState {
     pub hold_active: bool,
     pub hold_pinned: bool,
     pub has_poesessid: bool,
+    pub dark: bool,
+    pub theme: String,
     pub popup_height: f32,
     pub worker_tx: Sender<WorkerCommand>,
     pub app: Option<AppHandle<AppState>>,
@@ -806,6 +816,8 @@ impl OverlayState {
             hold_active: false,
             hold_pinned: false,
             has_poesessid: false,
+            dark: true,
+            theme: String::new(),
             popup_height: crate::worker::OVERLAY_HEIGHT,
             worker_tx,
             app,

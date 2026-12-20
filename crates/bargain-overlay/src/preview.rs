@@ -26,6 +26,8 @@ pub fn default_preview_size(view: &str) -> Option<(f32, f32)> {
         "popup-currency" => Some((520.0, 285.0)),
         "popup-unique" => Some((520.0, 750.0)),
         "toast" => Some((TOAST_WIDTH, TOAST_HEIGHT)),
+        v if v.starts_with("settings-theme:") => Some((860.0, 620.0)),
+        v if v.starts_with("popup-theme:") => Some((520.0, 680.0)),
         _ => None,
     }
 }
@@ -43,32 +45,26 @@ pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) 
             state.active_tab = SettingsTab::ChatCommands;
             render_view(state, settings_view, width, height, scale)
         }
-        "settings-regex" => {
-            let mut state = preview_settings_state();
-            state.active_tab = SettingsTab::RegexHotkeys;
-            state.regex_hotkeys = vec![
-                RegexHotkeyRow {
-                    id: "rx_1".into(),
-                    label: rune::TextEdit::new("Good Waystones"),
-                    pattern: rune::TextEdit::new(r"!elem|!no regen|!temporal"),
-                    hotkey: recorder_from_spec(Some("ctrl+f1")),
-                    paste: true,
-                },
-                RegexHotkeyRow {
-                    id: "rx_2".into(),
-                    label: rune::TextEdit::new("Currency & Uniques"),
-                    pattern: rune::TextEdit::new("divine|mirror|headhunter"),
-                    hotkey: recorder_from_spec(None),
-                    paste: false,
-                },
-            ];
-            render_view(state, settings_view, width, height, scale)
-        }
+        "settings-regex" => render_regex_preview(width, height, scale),
         "settings-account" => {
             let mut state = preview_settings_state();
             state.active_tab = SettingsTab::Account;
             render_view(state, settings_view, width, height, scale)
         }
+        v if v.starts_with("settings-theme:") => render_theme_preview(
+            v.trim_start_matches("settings-theme:"),
+            true,
+            width,
+            height,
+            scale,
+        ),
+        v if v.starts_with("popup-theme:") => render_theme_preview(
+            v.trim_start_matches("popup-theme:"),
+            false,
+            width,
+            height,
+            scale,
+        ),
         "popup" => {
             let active = sample_demo_active("Conquerors of Wraeclast", "securable");
             render_overlay(
@@ -125,6 +121,50 @@ pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) 
             ExitCode::FAILURE
         }
     }
+}
+
+fn render_regex_preview(width: f32, height: f32, scale: f32) -> Result<Vec<u8>, String> {
+    let mut state = preview_settings_state();
+    state.active_tab = SettingsTab::RegexHotkeys;
+    state.regex_hotkeys = vec![
+        RegexHotkeyRow {
+            id: "rx_1".into(),
+            label: rune::TextEdit::new("Good Waystones"),
+            pattern: rune::TextEdit::new(r"!elem|!no regen|!temporal"),
+            hotkey: recorder_from_spec(Some("ctrl+f1")),
+            paste: true,
+        },
+        RegexHotkeyRow {
+            id: "rx_2".into(),
+            label: rune::TextEdit::new("Currency & Uniques"),
+            pattern: rune::TextEdit::new("divine|mirror|headhunter"),
+            hotkey: recorder_from_spec(None),
+            paste: false,
+        },
+    ];
+    render_view(state, settings_view, width, height, scale)
+}
+
+fn render_theme_preview(
+    theme_id: &str,
+    is_settings: bool,
+    width: f32,
+    height: f32,
+    scale: f32,
+) -> Result<Vec<u8>, String> {
+    if is_settings {
+        let mut state = preview_settings_state();
+        theme_id.clone_into(&mut state.theme);
+        state.active_tab = SettingsTab::General;
+        return render_view(state, settings_view, width, height, scale);
+    }
+    let active = sample_demo_active("Conquerors of Wraeclast", "securable");
+    let (tx, _rx) = mpsc::channel();
+    let mut state = OverlayState::new(None, tx);
+    theme_id.clone_into(&mut state.theme);
+    state.popup_height = height;
+    state.phase = PriceCheckPhase::Active(Box::new(active));
+    render_view(state, overlay_view, width, height, scale)
 }
 
 fn preview_settings_state() -> AppState {

@@ -23,7 +23,7 @@ const HYPRLAND_BIND_SNIPPET: &str = "bind = CTRL, D, exec, bargain_poe2 trigger 
 /// Top-level Rune view builder for the `bargain_poe2` Settings window.
 #[must_use]
 pub fn settings_view(state: &AppState, cx: &mut Cx<AppState>) -> El {
-    let p = Paint::from_cx(cx, Some(state.dark), DensityProfile::Utility);
+    let p = crate::themes::theme_paint(cx, &state.theme, state.dark, DensityProfile::Utility);
     let mut layer = Vec::new();
     let style = ShellStyle::FloatingPanel;
 
@@ -31,7 +31,7 @@ pub fn settings_view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         SettingsTab::General => {
             let mut sections = vec![
                 league_section(state, p, &mut layer),
-                integration_section(state, p),
+                integration_section(state, p, &mut layer),
             ];
             if state.current_zone.is_some() || !state.recent_whispers.is_empty() {
                 sections.push(activity_section(state, p));
@@ -450,7 +450,7 @@ fn hotkey_settings_row(state: &AppState, p: Paint) -> El {
         .build(p)
 }
 
-fn integration_section(state: &AppState, p: Paint) -> El {
+fn integration_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
     let auto_search_segmented = Segmented::new(
         "auto-search-mode",
         &["Instant", "0.5s", "1.0s", "Manual"],
@@ -550,12 +550,39 @@ fn integration_section(state: &AppState, p: Paint) -> El {
                 .control(client_ctrl)
                 .build(p),
         )
-        .row(
-            SettingsRow::new("dark-mode", "Dark appearance")
-                .description("Toggle between dark and light OpenCode surface tones.")
-                .switch(state.dark, |s: &mut AppState, on| s.dark = on)
-                .build(p),
-        )
+        .row(theme_picker_row(state, p, layer))
+        .row(dark_mode_row(state, p))
+        .build(p)
+}
+
+fn dark_mode_row(state: &AppState, p: Paint) -> El {
+    SettingsRow::new("dark-mode", "Dark appearance")
+        .description("Toggle between dark and light surface tones.")
+        .switch(state.dark, AppState::apply_dark_mode)
+        .build(p)
+}
+
+fn theme_picker_row(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
+    let options = crate::themes::theme_picker_options();
+    let picker = Picker::new(
+        "theme-picker",
+        &options,
+        Some(state.theme.as_str()),
+        &state.theme_picker,
+        |s: &mut AppState| &mut s.theme_picker,
+    )
+    .style(PickerStyle::Field)
+    .width(196.0)
+    .label("Color theme")
+    .on_choose(|s: &mut AppState, id, _| s.select_theme(id))
+    .build(p, layer);
+
+    SettingsRow::new("color-theme", "Color theme")
+        .description(format!(
+            "{} — OpenCode palette (applied to Settings and popup).",
+            crate::themes::theme_display_name(&state.theme)
+        ))
+        .control(picker)
         .build(p)
 }
 
