@@ -1,0 +1,32 @@
+[package]
+name = "bargain-overlay"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "bargain_poe2"
+path = "src/main.rs"
+
+[dependencies]
+bargain-parser = { path = "../bargain-parser" }
+bargain-trade = { path = "../bargain-trade" }
+bargain-platform = { path = "../bargain-platform" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "381a56ccf2617dfb7d5e99d33e6a6fd2d577473e", default-features = false, features = [
+    "full-runtime",
+    "desktop-shell",
+    "dbus",
+    "text-full",
+    "embedded-sans",
+    "png",
+    "accessibility",
+    "text-edit",
+    "text-selection",
+    "retained-paint",
+    "partial-damage",
+    "cpu-boot",
+] }
+
+[lints]
+workspace = true

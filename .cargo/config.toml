@@ -1,0 +1,5 @@
+[alias]
+test-all = "test --locked --workspace"
+test-parser = "test --locked -p bargain-parser"
+test-trade = "test --locked -p bargain-trade"
+test-platform = "test --locked -p bargain-platform"

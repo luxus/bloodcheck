@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    name: Check
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify self-hosted runner toolchain
+        if: runner.environment == 'self-hosted'
+        run: bash .github/scripts/setup-rust.sh
+      - name: Install build dependencies (GitHub-hosted)
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig1-dev libxkbcommon-dev libwayland-dev pkg-config mold
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - name: Install Rust toolchain (GitHub-hosted)
+        if: runner.environment == 'github-hosted'
+        run: rustup show active-toolchain
+      - uses: taiki-e/install-action@v2
+        if: runner.environment == 'github-hosted'
+        with:
+          tool: nextest
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
+        with:
+          shared-key: "linux-ci"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+          cache-bin: false
+      - name: Script unit tests
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Dependency budget
+        run: python3 scripts/check_dep_budget.py
+      - name: Guardrails
+        run: python3 scripts/check_guards.py
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test
+        run: |
+          if command -v cargo-nextest >/dev/null 2>&1; then
+            cargo nextest run --locked --workspace --no-tests=pass
+            cargo test --locked --workspace --doc
+          else
+            cargo test --locked --workspace
+          fi
