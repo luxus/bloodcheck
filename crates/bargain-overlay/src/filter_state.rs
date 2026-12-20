@@ -288,17 +288,60 @@ pub struct PreferencePatch {
     pub primary_currency: Option<String>,
 }
 
+/// Individual armour defence stat that can be included (`+`), excluded (`−`, `max: 0`), or off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefenceKind {
+    Armour,
+    Evasion,
+    EnergyShield,
+}
+
+/// Cycles a defence chip mode on left-click.
+///
+/// Non-zero stats cycle `Include -> Off -> Exclude -> Include`.
+/// Zero stats cycle `Off -> Exclude -> Include -> Off` so one click forces exclusion (`max: 0`).
+#[must_use]
+pub const fn cycle_defence_mode(current: ModFilterMode, has_nonzero: bool) -> ModFilterMode {
+    if has_nonzero {
+        match current {
+            ModFilterMode::Include => ModFilterMode::Off,
+            ModFilterMode::Off => ModFilterMode::Exclude,
+            ModFilterMode::Exclude => ModFilterMode::Include,
+        }
+    } else {
+        match current {
+            ModFilterMode::Off => ModFilterMode::Exclude,
+            ModFilterMode::Exclude => ModFilterMode::Include,
+            ModFilterMode::Include => ModFilterMode::Off,
+        }
+    }
+}
+
+/// Directly toggles a defence chip between `Exclude (−)` and `Off` on right-click.
+#[must_use]
+pub const fn toggle_defence_exclude(current: ModFilterMode) -> ModFilterMode {
+    if matches!(current, ModFilterMode::Exclude) {
+        ModFilterMode::Off
+    } else {
+        ModFilterMode::Exclude
+    }
+}
+
 /// Toggleable item-level filters shown above the modifier list.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "four independent orthogonal toggle pills in the price-check header"
+    reason = "independent orthogonal filter toggles in the price-check header"
 )]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ItemFilterToggles {
     pub listing_status: String,
     pub match_base_type: bool,
     pub match_ilvl: bool,
-    pub match_defences_or_dps: bool,
+    pub armour_mode: ModFilterMode,
+    pub evasion_mode: ModFilterMode,
+    pub energy_shield_mode: ModFilterMode,
+    pub match_spirit: bool,
+    pub match_dps: bool,
     pub match_corrupted: bool,
     pub min_roll_tolerance: f64,
 }
@@ -312,6 +355,13 @@ impl ItemFilterToggles {
         } else {
             0.9
         };
+        let initial_mode = |val: Option<u32>| {
+            if val.is_some_and(|v| v > 0) {
+                ModFilterMode::Include
+            } else {
+                ModFilterMode::Off
+            }
+        };
         Self {
             listing_status: normalize_listing_status(listing_status).to_owned(),
             match_base_type: matches!(
@@ -324,11 +374,11 @@ impl ItemFilterToggles {
                 )
             ),
             match_ilvl: item.item_level.is_some(),
-            match_defences_or_dps: item.weapon.total_dps().is_some()
-                || item.armour.armour.is_some()
-                || item.armour.evasion.is_some()
-                || item.armour.energy_shield.is_some()
-                || item.armour.spirit.is_some(),
+            armour_mode: initial_mode(item.armour.armour),
+            evasion_mode: initial_mode(item.armour.evasion),
+            energy_shield_mode: initial_mode(item.armour.energy_shield),
+            match_spirit: item.armour.spirit.is_some(),
+            match_dps: item.weapon.total_dps().is_some(),
             match_corrupted: item.flags.corrupted,
             min_roll_tolerance: tol,
         }
@@ -340,7 +390,11 @@ impl ItemFilterToggles {
             listing_status: self.listing_status.clone(),
             match_base_type: self.match_base_type,
             match_ilvl: self.match_ilvl,
-            match_defences_or_dps: self.match_defences_or_dps,
+            armour_mode: self.armour_mode,
+            evasion_mode: self.evasion_mode,
+            energy_shield_mode: self.energy_shield_mode,
+            match_spirit: self.match_spirit,
+            match_dps: self.match_dps,
             match_corrupted: self.match_corrupted,
             min_roll_tolerance: self.min_roll_tolerance,
         }

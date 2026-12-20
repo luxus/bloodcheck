@@ -17,11 +17,12 @@ use rune::{
 };
 
 pub use crate::filter_state::{
-    ItemFilterToggles, LISTING_STATUSES, ModFilterMode, ModFilterRow, PreferencePatch,
-    auto_search_from_preset, auto_search_preset_index, hotkey_backend_from_index,
-    hotkey_backend_index, listing_status_from_index, listing_status_index, listing_status_label,
-    primary_currency_from_index, primary_currency_index, stat_fill_mode_from_index,
-    stat_fill_mode_index,
+    DefenceKind, ItemFilterToggles, LISTING_STATUSES, ModFilterMode, ModFilterRow, PreferencePatch,
+    auto_search_from_preset, auto_search_preset_index, cycle_defence_mode,
+    hotkey_backend_from_index, hotkey_backend_index, listing_status_from_index,
+    listing_status_index, listing_status_label, primary_currency_from_index,
+    primary_currency_index, stat_fill_mode_from_index, stat_fill_mode_index,
+    toggle_defence_exclude,
 };
 use crate::query_builder::{ModFilterSpec, build_search_request_with_filters};
 use crate::worker::WorkerCommand;
@@ -937,10 +938,65 @@ impl OverlayState {
         self.reschedule_if_waiting();
     }
 
-    pub fn toggle_defences(&mut self) {
+    /// Cycles a single armour defence chip (`AR` / `EV` / `ES`) on left-click.
+    pub fn cycle_defence(&mut self, kind: DefenceKind) {
         self.pin_overlay();
         if let PriceCheckPhase::Active(active) = &mut self.phase {
-            active.item_filters.match_defences_or_dps = !active.item_filters.match_defences_or_dps;
+            match kind {
+                DefenceKind::Armour => {
+                    let nz = active.item.armour.armour.is_some_and(|v| v > 0);
+                    active.item_filters.armour_mode =
+                        cycle_defence_mode(active.item_filters.armour_mode, nz);
+                }
+                DefenceKind::Evasion => {
+                    let nz = active.item.armour.evasion.is_some_and(|v| v > 0);
+                    active.item_filters.evasion_mode =
+                        cycle_defence_mode(active.item_filters.evasion_mode, nz);
+                }
+                DefenceKind::EnergyShield => {
+                    let nz = active.item.armour.energy_shield.is_some_and(|v| v > 0);
+                    active.item_filters.energy_shield_mode =
+                        cycle_defence_mode(active.item_filters.energy_shield_mode, nz);
+                }
+            }
+        }
+        self.reschedule_if_waiting();
+    }
+
+    /// Directly toggles `Exclude (−, max: 0)` / `Off` for a defence chip on right-click.
+    pub fn exclude_defence(&mut self, kind: DefenceKind) {
+        self.pin_overlay();
+        if let PriceCheckPhase::Active(active) = &mut self.phase {
+            match kind {
+                DefenceKind::Armour => {
+                    active.item_filters.armour_mode =
+                        toggle_defence_exclude(active.item_filters.armour_mode);
+                }
+                DefenceKind::Evasion => {
+                    active.item_filters.evasion_mode =
+                        toggle_defence_exclude(active.item_filters.evasion_mode);
+                }
+                DefenceKind::EnergyShield => {
+                    active.item_filters.energy_shield_mode =
+                        toggle_defence_exclude(active.item_filters.energy_shield_mode);
+                }
+            }
+        }
+        self.reschedule_if_waiting();
+    }
+
+    pub fn toggle_spirit(&mut self) {
+        self.pin_overlay();
+        if let PriceCheckPhase::Active(active) = &mut self.phase {
+            active.item_filters.match_spirit = !active.item_filters.match_spirit;
+        }
+        self.reschedule_if_waiting();
+    }
+
+    pub fn toggle_dps(&mut self) {
+        self.pin_overlay();
+        if let PriceCheckPhase::Active(active) = &mut self.phase {
+            active.item_filters.match_dps = !active.item_filters.match_dps;
         }
         self.reschedule_if_waiting();
     }
@@ -1082,6 +1138,7 @@ pub fn sample_demo_active(league: &str, listing_status: &str) -> ActiveCheck {
         "exalted".to_owned(),
         None,
     );
+    active.item_filters.armour_mode = ModFilterMode::Exclude;
     let browser_url = trade2_browser_url_with_query(league, None, Some(&active.build_request()));
     active.search_ms = Some(184);
     active.outcome = SearchOutcome::Results(PriceCheckResult {

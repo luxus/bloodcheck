@@ -12,14 +12,18 @@ const DEFAULT_MIN_TOLERANCE: f64 = 0.9;
 /// Item-level filter toggles controlled from the overlay UI.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "four independent orthogonal toggle pills in the price-check header"
+    reason = "independent orthogonal filter toggles in the price-check header"
 )]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ItemFilterSpec {
     pub listing_status: String,
     pub match_base_type: bool,
     pub match_ilvl: bool,
-    pub match_defences_or_dps: bool,
+    pub armour_mode: ModFilterMode,
+    pub evasion_mode: ModFilterMode,
+    pub energy_shield_mode: ModFilterMode,
+    pub match_spirit: bool,
+    pub match_dps: bool,
     pub match_corrupted: bool,
     pub min_roll_tolerance: f64,
 }
@@ -30,7 +34,11 @@ impl Default for ItemFilterSpec {
             listing_status: "securable".to_owned(),
             match_base_type: true,
             match_ilvl: true,
-            match_defences_or_dps: true,
+            armour_mode: ModFilterMode::Off,
+            evasion_mode: ModFilterMode::Off,
+            energy_shield_mode: ModFilterMode::Off,
+            match_spirit: true,
+            match_dps: true,
             match_corrupted: true,
             min_roll_tolerance: DEFAULT_MIN_TOLERANCE,
         }
@@ -63,6 +71,21 @@ pub fn build_search_request(item: &ParsedItem) -> TradeSearchRequest {
             item.rarity,
             Some(Rarity::Unique | Rarity::Normal | Rarity::Currency | Rarity::Gem)
         ),
+        armour_mode: if item.armour.armour.is_some_and(|v| v > 0) {
+            ModFilterMode::Include
+        } else {
+            ModFilterMode::Off
+        },
+        evasion_mode: if item.armour.evasion.is_some_and(|v| v > 0) {
+            ModFilterMode::Include
+        } else {
+            ModFilterMode::Off
+        },
+        energy_shield_mode: if item.armour.energy_shield.is_some_and(|v| v > 0) {
+            ModFilterMode::Include
+        } else {
+            ModFilterMode::Off
+        },
         ..ItemFilterSpec::default()
     };
 
@@ -135,11 +158,7 @@ pub fn build_search_request_with_filters(
         },
     });
 
-    let equipment_filters = if item_filters.match_defences_or_dps {
-        build_equipment_filters(item, item_filters.min_roll_tolerance)
-    } else {
-        None
-    };
+    let equipment_filters = build_equipment_filters(item, item_filters);
 
     let map_filters = item.waystone.tier.map(|tier| FilterSection {
         filters: MapFilters {
@@ -219,36 +238,63 @@ fn build_stat_groups(mod_filters: &[ModFilterSpec]) -> Vec<TradeStatGroup> {
     stats
 }
 
+fn defence_filter_range(
+    mode: ModFilterMode,
+    item_value: Option<u32>,
+    tol: f64,
+) -> Option<FilterRange> {
+    match mode {
+        ModFilterMode::Off => None,
+        ModFilterMode::Include => {
+            let min = item_value
+                .filter(|&v| v > 0)
+                .map_or(1.0, |v| suggest_min_value(f64::from(v), tol));
+            Some(FilterRange {
+                min: Some(min),
+                max: None,
+            })
+        }
+        ModFilterMode::Exclude => Some(FilterRange {
+            min: None,
+            max: Some(0.0),
+        }),
+    }
+}
+
 fn build_equipment_filters(
     item: &ParsedItem,
-    tolerance: f64,
+    item_filters: &ItemFilterSpec,
 ) -> Option<FilterSection<EquipmentFilters>> {
+    let tolerance = item_filters.min_roll_tolerance;
     let tol = if tolerance.is_finite() {
         tolerance.clamp(0.5, 1.0)
     } else {
         DEFAULT_MIN_TOLERANCE
     };
 
-    let dps = item.weapon.total_dps().map(|v| FilterRange {
-        min: Some(suggest_min_value(v, tol)),
-        max: None,
-    });
-    let ev = item.armour.evasion.map(|v| FilterRange {
-        min: Some(suggest_min_value(f64::from(v), tol)),
-        max: None,
-    });
-    let ar = item.armour.armour.map(|v| FilterRange {
-        min: Some(suggest_min_value(f64::from(v), tol)),
-        max: None,
-    });
-    let es = item.armour.energy_shield.map(|v| FilterRange {
-        min: Some(suggest_min_value(f64::from(v), tol)),
-        max: None,
-    });
-    let spirit = item.armour.spirit.map(|v| FilterRange {
-        min: Some(f64::from(v)),
-        max: None,
-    });
+    let dps = if item_filters.match_dps {
+        item.weapon.total_dps().map(|v| FilterRange {
+            min: Some(suggest_min_value(v, tol)),
+            max: None,
+        })
+    } else {
+        None
+    };
+    let ar = defence_filter_range(item_filters.armour_mode, item.armour.armour, tol);
+    let ev = defence_filter_range(item_filters.evasion_mode, item.armour.evasion, tol);
+    let es = defence_filter_range(
+        item_filters.energy_shield_mode,
+        item.armour.energy_shield,
+        tol,
+    );
+    let spirit = if item_filters.match_spirit {
+        item.armour.spirit.map(|v| FilterRange {
+            min: Some(f64::from(v)),
+            max: None,
+        })
+    } else {
+        None
+    };
 
     if dps.is_none() && ev.is_none() && ar.is_none() && es.is_none() && spirit.is_none() {
         return None;
