@@ -1,0 +1,153 @@
+{
+  "result": [
+    {
+      "id": "explicit",
+      "label": "Explicit",
+      "entries": [
+        { "id": "explicit.stat_3299347043", "text": "# to maximum Life", "type": "explicit" },
+        { "id": "explicit.stat_983749596", "text": "#% increased maximum Life", "type": "explicit" },
+        { "id": "explicit.stat_1050105434", "text": "# to maximum Mana", "type": "explicit" },
+        { "id": "explicit.stat_2748665614", "text": "#% increased maximum Mana", "type": "explicit" },
+        { "id": "explicit.stat_3981240776", "text": "# to Spirit", "type": "explicit" },
+        { "id": "explicit.stat_3372524247", "text": "#% to Fire Resistance", "type": "explicit" },
+        { "id": "explicit.stat_4220027924", "text": "#% to Cold Resistance", "type": "explicit" },
+        { "id": "explicit.stat_1671376347", "text": "#% to Lightning Resistance", "type": "explicit" },
+        { "id": "explicit.stat_2923486259", "text": "#% to Chaos Resistance", "type": "explicit" },
+        { "id": "explicit.stat_2901986750", "text": "#% to all Elemental Resistances", "type": "explicit" },
+        { "id": "explicit.stat_4080418644", "text": "# to Strength", "type": "explicit" },
+        { "id": "explicit.stat_3261801346", "text": "# to Dexterity", "type": "explicit" },
+        { "id": "explicit.stat_328541901", "text": "# to Intelligence", "type": "explicit" },
+        { "id": "explicit.stat_1379411836", "text": "# to all Attributes", "type": "explicit" },
+        { "id": "explicit.stat_3484657501", "text": "# to Armour", "type": "explicit" },
+        { "id": "explicit.stat_1062208444", "text": "#% increased Armour", "type": "explicit" },
+        { "id": "explicit.stat_53045048", "text": "# to Evasion Rating", "type": "explicit" },
+        { "id": "explicit.stat_124859000", "text": "#% increased Evasion Rating", "type": "explicit" },
+        { "id": "explicit.stat_4052037485", "text": "# to maximum Energy Shield", "type": "explicit" },
+        { "id": "explicit.stat_4015621042", "text": "#% increased Energy Shield", "type": "explicit" },
+        { "id": "explicit.stat_2451402625", "text": "#% increased Armour and Evasion", "type": "explicit" },
+        { "id": "explicit.stat_1999113824", "text": "#% increased Evasion and Energy Shield", "type": "explicit" },
+        { "id": "explicit.stat_3321629045", "text": "#% increased Armour and Energy Shield", "type": "explicit" },
+        { "id": "explicit.stat_1940865751", "text": "Adds # to # Physical Damage", "type": "explicit" },
+        { "id": "explicit.stat_709508406", "text": "Adds # to # Fire Damage", "type": "explicit" },
+        { "id": "explicit.stat_1037193709", "text": "Adds # to # Cold Damage", "type": "explicit" },
+        { "id": "explicit.stat_3336890334", "text": "Adds # to # Lightning Damage", "type": "explicit" },
+        { "id": "explicit.stat_2223678961", "text": "Adds # to # Chaos Damage", "type": "explicit" },
+        { "id": "explicit.stat_3032590688", "text": "Adds # to # Physical Damage to Attacks", "type": "explicit" },
+        { "id": "explicit.stat_1573130764", "text": "Adds # to # Fire Damage to Attacks", "type": "explicit" },
+        { "id": "explicit.stat_4067062424", "text": "Adds # to # Cold Damage to Attacks", "type": "explicit" },
+        { "id": "explicit.stat_1754445556", "text": "Adds # to # Lightning Damage to Attacks", "type": "explicit" },
+        { "id": "explicit.stat_1509134228", "text": "#% increased Physical Damage", "type": "explicit" },
+        { "id": "explicit.stat_3962278098", "text": "#% increased Fire Damage", "type": "explicit" },
+        { "id": "explicit.stat_3291658075", "text": "#% increased Cold Damage", "type": "explicit" },
+        { "id": "explicit.stat_2231156303", "text": "#% increased Lightning Damage", "type": "explicit" },
+        { "id": "explicit.stat_3141070085", "text": "#% increased Elemental Damage", "type": "explicit" },
+        { "id": "explicit.stat_387439868", "text": "#% increased Elemental Damage with Attacks", "type": "explicit" },
+        { "id": "explicit.stat_2974417149", "text": "#% increased Spell Damage", "type": "explicit" },
+        { "id": "explicit.stat_210067635", "text": "#% increased Attack Speed", "type": "explicit" },
+        { "id": "explicit.stat_2891184298", "text": "#% increased Cast Speed", "type": "explicit" },
+        { "id": "explicit.stat_2250533757", "text": "#% increased Movement Speed", "type": "explicit" },
+        { "id": "explicit.stat_2375316951", "text": "#% increased Critical Hit Chance", "type": "explicit" },
+        { "id": "explicit.stat_587431675", "text": "#% increased Critical Hit Chance for Spells", "type": "explicit" },
+        { "id": "explicit.stat_2694482655", "text": "#% to Critical Damage Bonus", "type": "explicit" },
+        { "id": "explicit.stat_3917489142", "text": "#% increased Rarity of Items found", "type": "explicit" },
+        { "id": "explicit.stat_3325883026", "text": "# Life Regenerated per second", "type": "explicit" },
+        { "id": "explicit.stat_789117908", "text": "#% increased Mana Regeneration Rate", "type": "explicit" },
+        { "id": "explicit.stat_124131830", "text": "# to Level of all Spell Skills", "type": "explicit" },
+        { "id": "explicit.stat_9187492", "text": "# to Level of all Melee Skills", "type": "explicit" },
+        { "id": "explicit.stat_1202301673", "text": "# to Level of all Projectile Skills", "type": "explicit" },
+        { "id": "explicit.stat_2422708892", "text": "# to Level of all Minion Skills", "type": "explicit" },
+        { "id": "explicit.stat_1443060084", "text": "#% increased Stun Threshold", "type": "explicit" },
+        { "id": "explicit.stat_803737631", "text": "# to Accuracy Rating", "type": "explicit" },
+        { "id": "explicit.stat_3695891184", "text": "# Life gained on Kill", "type": "explicit" },
+        { "id": "explicit.stat_1368271171", "text": "# Mana gained on Kill", "type": "explicit" },
+        { "id": "explicit.stat_55876295", "text": "#% of Physical Attack Damage Leeched as Life", "type": "explicit" },
+        { "id": "explicit.stat_669069897", "text": "#% of Physical Attack Damage Leeched as Mana", "type": "explicit" },
+        { "id": "explicit.stat_2017682521", "text": "#% increased Monster Pack Size", "type": "explicit" },
+        { "id": "explicit.stat_3873704640", "text": "#% increased Magic Monsters", "type": "explicit" },
+        { "id": "explicit.stat_3793155082", "text": "#% increased Rare Monsters", "type": "explicit" },
+        { "id": "explicit.stat_2306002879", "text": "#% increased Rarity of Items found in this Area", "type": "explicit" },
+        { "id": "explicit.stat_613752285", "text": "#% increased Quantity of Items found in this Area", "type": "explicit" },
+        { "id": "explicit.stat_4103440490", "text": "#% increased Waystones found in Area", "type": "explicit" },
+        { "id": "explicit.stat_2505884597", "text": "#% increased Gold found in this Area", "type": "explicit" },
+        { "id": "explicit.stat_3221562027", "text": "#% more Magic Monsters", "type": "explicit" },
+        { "id": "explicit.stat_3759663284", "text": "#% more Rare Monsters", "type": "explicit" }
+      ]
+    },
+    {
+      "id": "implicit",
+      "label": "Implicit",
+      "entries": [
+        { "id": "implicit.stat_3299347043", "text": "# to maximum Life", "type": "implicit" },
+        { "id": "implicit.stat_1050105434", "text": "# to maximum Mana", "type": "implicit" },
+        { "id": "implicit.stat_3372524247", "text": "#% to Fire Resistance", "type": "implicit" },
+        { "id": "implicit.stat_4220027924", "text": "#% to Cold Resistance", "type": "implicit" },
+        { "id": "implicit.stat_1671376347", "text": "#% to Lightning Resistance", "type": "implicit" },
+        { "id": "implicit.stat_2923486259", "text": "#% to Chaos Resistance", "type": "implicit" },
+        { "id": "implicit.stat_2901986750", "text": "#% to all Elemental Resistances", "type": "implicit" },
+        { "id": "implicit.stat_3981240776", "text": "# to Spirit", "type": "implicit" },
+        { "id": "implicit.stat_2250533757", "text": "#% increased Movement Speed", "type": "implicit" },
+        { "id": "implicit.stat_3917489142", "text": "#% increased Rarity of Items found", "type": "implicit" }
+      ]
+    },
+    {
+      "id": "enchant",
+      "label": "Enchant",
+      "entries": [
+        { "id": "enchant.stat_3372524247", "text": "#% to Fire Resistance", "type": "enchant" },
+        { "id": "enchant.stat_4220027924", "text": "#% to Cold Resistance", "type": "enchant" },
+        { "id": "enchant.stat_1671376347", "text": "#% to Lightning Resistance", "type": "enchant" },
+        { "id": "enchant.stat_2923486259", "text": "#% to Chaos Resistance", "type": "enchant" },
+        { "id": "enchant.stat_3299347043", "text": "# to maximum Life", "type": "enchant" },
+        { "id": "enchant.stat_1509134228", "text": "#% increased Physical Damage", "type": "enchant" },
+        { "id": "enchant.stat_3484657501", "text": "# to Armour", "type": "enchant" },
+        { "id": "enchant.stat_53045048", "text": "# to Evasion Rating", "type": "enchant" },
+        { "id": "enchant.stat_4052037485", "text": "# to maximum Energy Shield", "type": "enchant" }
+      ]
+    },
+    {
+      "id": "rune",
+      "label": "Rune",
+      "entries": [
+        { "id": "rune.stat_3372524247", "text": "#% to Fire Resistance", "type": "rune" },
+        { "id": "rune.stat_4220027924", "text": "#% to Cold Resistance", "type": "rune" },
+        { "id": "rune.stat_1671376347", "text": "#% to Lightning Resistance", "type": "rune" },
+        { "id": "rune.stat_2923486259", "text": "#% to Chaos Resistance", "type": "rune" },
+        { "id": "rune.stat_3299347043", "text": "# to maximum Life", "type": "rune" },
+        { "id": "rune.stat_1050105434", "text": "# to maximum Mana", "type": "rune" },
+        { "id": "rune.stat_1509134228", "text": "#% increased Physical Damage", "type": "rune" },
+        { "id": "rune.stat_1062208444", "text": "#% increased Armour", "type": "rune" },
+        { "id": "rune.stat_124859000", "text": "#% increased Evasion Rating", "type": "rune" },
+        { "id": "rune.stat_4015621042", "text": "#% increased Energy Shield", "type": "rune" }
+      ]
+    },
+    {
+      "id": "fractured",
+      "label": "Fractured",
+      "entries": [
+        { "id": "fractured.stat_3299347043", "text": "# to maximum Life", "type": "fractured" },
+        { "id": "fractured.stat_1050105434", "text": "# to maximum Mana", "type": "fractured" },
+        { "id": "fractured.stat_3372524247", "text": "#% to Fire Resistance", "type": "fractured" },
+        { "id": "fractured.stat_4220027924", "text": "#% to Cold Resistance", "type": "fractured" },
+        { "id": "fractured.stat_1671376347", "text": "#% to Lightning Resistance", "type": "fractured" },
+        { "id": "fractured.stat_2923486259", "text": "#% to Chaos Resistance", "type": "fractured" },
+        { "id": "fractured.stat_1509134228", "text": "#% increased Physical Damage", "type": "fractured" },
+        { "id": "fractured.stat_2250533757", "text": "#% increased Movement Speed", "type": "fractured" },
+        { "id": "fractured.stat_3917489142", "text": "#% increased Rarity of Items found", "type": "fractured" },
+        { "id": "fractured.stat_3981240776", "text": "# to Spirit", "type": "fractured" }
+      ]
+    },
+    {
+      "id": "desecrated",
+      "label": "Desecrated",
+      "entries": [
+        { "id": "desecrated.stat_3299347043", "text": "# to maximum Life", "type": "desecrated" },
+        { "id": "desecrated.stat_3372524247", "text": "#% to Fire Resistance", "type": "desecrated" },
+        { "id": "desecrated.stat_4220027924", "text": "#% to Cold Resistance", "type": "desecrated" },
+        { "id": "desecrated.stat_1671376347", "text": "#% to Lightning Resistance", "type": "desecrated" },
+        { "id": "desecrated.stat_2923486259", "text": "#% to Chaos Resistance", "type": "desecrated" },
+        { "id": "desecrated.stat_210067635", "text": "#% increased Attack Speed", "type": "desecrated" },
+        { "id": "desecrated.stat_2250533757", "text": "#% increased Movement Speed", "type": "desecrated" }
+      ]
+    }
+  ]
+}

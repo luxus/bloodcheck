@@ -27,3 +27,6 @@ rustc-ice-*.txt
 __pycache__/
 *.pyc
 
+# Local devenv cache
+.devenv/
+

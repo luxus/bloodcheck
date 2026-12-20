@@ -1,0 +1,540 @@
+//! Path of Exile 2 clipboard item text parser (plain `Ctrl+C` and advanced `Ctrl+Alt+C`).
+
+use crate::model::{
+    ItemCategory, ModValue, ModifierOrigin, ParseError, ParsedItem, ParsedModifier, Rarity,
+    StackSize,
+};
+use crate::stats::{StatDatabase, extract_mod_template};
+
+/// Separator line used by PoE 2 clipboard item text.
+pub const SECTION_SEPARATOR: &str = "--------";
+
+const CANNOT_USE_PREFIX: &str = "You cannot use this item.";
+
+/// Splits raw PoE 2 clipboard text into non-empty trimmed sections.
+///
+/// Handles both LF and CRLF line endings without panicking on arbitrary UTF-8.
+#[must_use]
+pub fn parse_raw_sections(input: &str) -> Vec<&str> {
+    let mut sections = Vec::new();
+    let mut start = 0usize;
+    let mut cursor = 0usize;
+
+    for line in input.split_inclusive('\n') {
+        let trimmed_line = line.trim_end_matches(['\r', '\n']);
+        if trimmed_line == SECTION_SEPARATOR {
+            if let Some(chunk) = input.get(start..cursor) {
+                let trimmed = chunk.trim();
+                if !trimmed.is_empty() {
+                    sections.push(trimmed);
+                }
+            }
+            start = cursor + line.len();
+        }
+        cursor += line.len();
+    }
+
+    if let Some(tail) = input.get(start..) {
+        let trimmed = tail.trim();
+        if !trimmed.is_empty() {
+            sections.push(trimmed);
+        }
+    }
+
+    sections
+}
+
+/// Parses PoE 2 clipboard text using the embedded curated `trade2` stat database.
+///
+/// # Errors
+/// Returns [`ParseError::EmptyInput`] or [`ParseError::MissingHeader`] when the
+/// text does not begin with a valid PoE 2 header.
+pub fn parse_item_default(input: &str) -> Result<ParsedItem, ParseError> {
+    parse_item(input, StatDatabase::embedded())
+}
+
+/// Parses PoE 2 clipboard text and matches modifiers against `stats`.
+///
+/// Unknown non-reminder lines are retained in [`ParsedItem::unparsed`].
+///
+/// # Errors
+/// Returns [`ParseError::EmptyInput`] or [`ParseError::MissingHeader`] when the
+/// text does not begin with a valid PoE 2 header.
+pub fn parse_item(input: &str, stats: &StatDatabase) -> Result<ParsedItem, ParseError> {
+    let raw_sections = parse_raw_sections(input);
+    if raw_sections.is_empty() {
+        return Err(ParseError::EmptyInput);
+    }
+
+    let mut item = ParsedItem {
+        sections: raw_sections.iter().map(|s| (*s).to_owned()).collect(),
+        ..ParsedItem::default()
+    };
+
+    let header_lines = clean_lines(raw_sections[0]);
+    parse_header(&header_lines, &mut item)?;
+
+    let mut in_modifiers = false;
+    for section in raw_sections.iter().skip(1) {
+        let lines = clean_lines(section);
+        if lines.is_empty() {
+            continue;
+        }
+        if parse_flag_section(&lines, &mut item)
+            || parse_price_note_section(&lines, &mut item)
+            || parse_requirements_section(&lines, &mut item)
+            || parse_item_level_section(&lines, &mut item)
+            || parse_sockets_section(&lines, &mut item)
+        {
+            continue;
+        }
+        if !in_modifiers && parse_property_section(&lines, &mut item) {
+            continue;
+        }
+        if is_modifier_section(&lines) || in_modifiers || item.rarity.is_some() {
+            if is_flavor_text_section(&lines, &item) {
+                continue;
+            }
+            in_modifiers = true;
+            parse_modifier_section(&lines, stats, &mut item);
+        } else {
+            for line in lines {
+                item.unparsed.push(line.to_owned());
+            }
+        }
+    }
+
+    Ok(item)
+}
+
+fn clean_lines(section: &str) -> Vec<&str> {
+    section
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with(CANNOT_USE_PREFIX))
+        .collect()
+}
+
+fn parse_header(lines: &[&str], item: &mut ParsedItem) -> Result<(), ParseError> {
+    let mut name_lines = Vec::new();
+    let mut saw_header_field = false;
+
+    for line in lines {
+        if let Some(rest) = line.strip_prefix("Item Class:") {
+            let class = rest.trim();
+            class.clone_into(&mut item.item_class);
+            item.category = Some(ItemCategory::from_item_class(class));
+            saw_header_field = true;
+        } else if let Some(rest) = line.strip_prefix("Rarity:") {
+            item.rarity = Some(Rarity::from_label(rest));
+            saw_header_field = true;
+        } else {
+            name_lines.push(*line);
+        }
+    }
+
+    if !saw_header_field {
+        return Err(ParseError::MissingHeader);
+    }
+
+    match name_lines.as_slice() {
+        [single] => {
+            item.base_type = Some((*single).to_owned());
+        }
+        [name, base, ..] => {
+            item.name = Some((*name).to_owned());
+            item.base_type = Some((*base).to_owned());
+        }
+        [] => {}
+    }
+
+    Ok(())
+}
+
+fn parse_flag_section(lines: &[&str], item: &mut ParsedItem) -> bool {
+    if lines.len() != 1 {
+        return false;
+    }
+    match lines[0] {
+        "Corrupted" => item.flags.corrupted = true,
+        "Mirrored" => item.flags.mirrored = true,
+        "Sanctified" => item.flags.sanctified = true,
+        "Unidentified" => item.flags.unidentified = true,
+        "Fractured Item" => item.flags.fractured = true,
+        "Desecrated Item" => item.flags.desecrated = true,
+        "Foil Unique" => item.flags.foil = true,
+        _ => return false,
+    }
+    true
+}
+
+fn parse_price_note_section(lines: &[&str], item: &mut ParsedItem) -> bool {
+    if lines.len() == 1
+        && let Some(rest) = lines[0].strip_prefix("Note:")
+    {
+        item.price_note = Some(rest.trim().to_owned());
+        return true;
+    }
+    false
+}
+
+fn parse_item_level_section(lines: &[&str], item: &mut ParsedItem) -> bool {
+    let mut matched = false;
+    for line in lines {
+        if let Some(rest) = line.strip_prefix("Item Level:") {
+            item.item_level = parse_first_u32(rest);
+            matched = true;
+        } else if let Some(rest) = line.strip_prefix("Area Level:") {
+            item.area_level = parse_first_u32(rest);
+            matched = true;
+        }
+    }
+    matched
+}
+
+fn parse_sockets_section(lines: &[&str], item: &mut ParsedItem) -> bool {
+    if lines.len() == 1
+        && let Some(rest) = lines[0].strip_prefix("Sockets:")
+    {
+        let count = rest.chars().filter(|c| *c == 'S').count();
+        item.augment_sockets = u32::try_from(count).ok();
+        return true;
+    }
+    false
+}
+
+fn parse_requirements_section(lines: &[&str], item: &mut ParsedItem) -> bool {
+    let first = lines[0];
+    if first == "Requirements:" {
+        for line in lines.iter().skip(1) {
+            if let Some(rest) = line.strip_prefix("Level:") {
+                item.requirements.level = parse_first_u32(rest);
+            } else if let Some(rest) = line.strip_prefix("Str:") {
+                item.requirements.strength = parse_first_u32(rest);
+            } else if let Some(rest) = line.strip_prefix("Dex:") {
+                item.requirements.dexterity = parse_first_u32(rest);
+            } else if let Some(rest) = line.strip_prefix("Int:") {
+                item.requirements.intelligence = parse_first_u32(rest);
+            }
+        }
+        return true;
+    }
+    if let Some(rest) = first.strip_prefix("Requires:") {
+        for part in rest.split(',') {
+            let trimmed = part.trim();
+            if let Some(num) = trimmed.strip_prefix("Level ") {
+                item.requirements.level = parse_first_u32(num);
+            } else if trimmed.ends_with("Str") {
+                item.requirements.strength = parse_first_u32(trimmed);
+            } else if trimmed.ends_with("Dex") {
+                item.requirements.dexterity = parse_first_u32(trimmed);
+            } else if trimmed.ends_with("Int") {
+                item.requirements.intelligence = parse_first_u32(trimmed);
+            }
+        }
+        return true;
+    }
+    false
+}
+
+fn parse_property_section(lines: &[&str], item: &mut ParsedItem) -> bool {
+    let mut parsed_any = false;
+    let is_gem = item.rarity == Some(Rarity::Gem)
+        || matches!(
+            item.category,
+            Some(ItemCategory::SkillGem | ItemCategory::SupportGem | ItemCategory::MetaGem)
+        );
+
+    for line in lines {
+        if parse_core_property(line, is_gem, item)
+            || parse_combat_property(line, item)
+            || parse_waystone_property(line, item)
+        {
+            parsed_any = true;
+        }
+    }
+
+    parsed_any
+}
+
+fn parse_core_property(line: &str, is_gem: bool, item: &mut ParsedItem) -> bool {
+    if let Some(rest) = line.strip_prefix("Quality:") {
+        item.quality = parse_first_u32(rest);
+        return true;
+    }
+    if let Some(rest) = line.strip_prefix("Stack Size:") {
+        let mut parts = rest.split('/');
+        if let (Some(cur), Some(max)) = (
+            parts.next().and_then(parse_first_u32),
+            parts.next().and_then(parse_first_u32),
+        ) {
+            item.stack_size = Some(StackSize { current: cur, max });
+            return true;
+        }
+    }
+    if is_gem && let Some(rest) = line.strip_prefix("Level:") {
+        item.gem.level = parse_first_u32(rest);
+        return true;
+    }
+    if let Some(rest) = line.strip_prefix("Spirit:") {
+        if is_gem {
+            item.gem.spirit_cost = parse_first_u32(rest);
+        } else {
+            item.armour.spirit = parse_first_u32(rest);
+        }
+        return true;
+    }
+    if let Some(rest) = line.strip_prefix("Waystone Tier:") {
+        item.waystone.tier = parse_first_u32(rest);
+        return true;
+    }
+    false
+}
+
+fn parse_combat_property(line: &str, item: &mut ParsedItem) -> bool {
+    if let Some(rest) = line.strip_prefix("Armour:") {
+        item.armour.armour = parse_first_u32(rest);
+    } else if let Some(rest) = line.strip_prefix("Evasion Rating:") {
+        item.armour.evasion = parse_first_u32(rest);
+    } else if let Some(rest) = line.strip_prefix("Energy Shield:") {
+        item.armour.energy_shield = parse_first_u32(rest);
+    } else if let Some(rest) = line.strip_prefix("Block chance:") {
+        item.armour.block_chance = parse_first_f64(rest);
+    } else if let Some(rest) = line.strip_prefix("Physical Damage:") {
+        item.weapon.physical_damage = parse_damage_range(rest);
+    } else if let Some(rest) = line.strip_prefix("Elemental Damage:") {
+        item.weapon.elemental_damage = rest.split(',').filter_map(parse_damage_range).collect();
+    } else if let Some(rest) = line.strip_prefix("Chaos Damage:") {
+        item.weapon.chaos_damage = parse_damage_range(rest);
+    } else if let Some(rest) = line.strip_prefix("Critical Hit Chance:") {
+        item.weapon.crit_chance = parse_first_f64(rest);
+    } else if let Some(rest) = line.strip_prefix("Attacks per Second:") {
+        item.weapon.attacks_per_second = parse_first_f64(rest);
+    } else if let Some(rest) = line.strip_prefix("Reload Time:") {
+        item.weapon.reload_time = parse_first_f64(rest);
+    } else {
+        return false;
+    }
+    true
+}
+
+fn parse_waystone_property(line: &str, item: &mut ParsedItem) -> bool {
+    if let Some(rest) = line.strip_prefix("Monster Level:") {
+        item.waystone.monster_level = parse_first_u32(rest);
+    } else if let Some(rest) = line.strip_prefix("Revives Available:") {
+        item.waystone.revives = parse_first_u32(rest);
+    } else if let Some(rest) = line.strip_prefix("Monster Pack Size:") {
+        item.waystone.pack_size = parse_first_u32(rest);
+    } else if let Some(rest) = line.strip_prefix("Magic Monsters:") {
+        item.waystone.magic_monsters = parse_first_u32(rest);
+    } else if let Some(rest) = line.strip_prefix("Rare Monsters:") {
+        item.waystone.rare_monsters = parse_first_u32(rest);
+    } else if let Some(rest) = line.strip_prefix("Item Rarity:") {
+        item.waystone.item_rarity = parse_first_u32(rest);
+    } else if let Some(rest) = line.strip_prefix("Item Quantity:") {
+        item.waystone.item_quantity = parse_first_u32(rest);
+    } else if let Some(rest) = line.strip_prefix("Waystone Drop Chance:") {
+        item.waystone.waystone_drop_chance = parse_first_u32(rest);
+    } else {
+        return false;
+    }
+    true
+}
+
+fn is_modifier_section(lines: &[&str]) -> bool {
+    lines.iter().any(|l| {
+        l.starts_with('{')
+            || l.ends_with("(implicit)")
+            || l.ends_with("(rune)")
+            || l.ends_with("(enchant)")
+            || l.ends_with("(fractured)")
+            || l.ends_with("(desecrated)")
+    })
+}
+
+fn is_flavor_text_section(lines: &[&str], item: &ParsedItem) -> bool {
+    if item.rarity == Some(Rarity::Unique)
+        && item
+            .modifiers
+            .iter()
+            .any(|m| m.origin != ModifierOrigin::Implicit)
+        && !lines.iter().any(|l| l.starts_with('{'))
+        && lines.iter().all(|l| {
+            !l.contains('%')
+                && !l.chars().any(|c| c.is_ascii_digit())
+                && !l.starts_with("Adds ")
+                && !l.starts_with("Grants ")
+        })
+    {
+        return true;
+    }
+    false
+}
+
+fn parse_modifier_section(lines: &[&str], stats: &StatDatabase, item: &mut ParsedItem) {
+    let mut current_origin = ModifierOrigin::Explicit;
+    let mut current_tier: Option<u32> = None;
+    let mut current_name: Option<String> = None;
+    let mut in_reminder = false;
+
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('{') && trimmed.ends_with('}') {
+            let (origin, tier, name) = parse_mod_info_line(trimmed);
+            current_origin = origin;
+            current_tier = tier;
+            current_name = name;
+            if origin == ModifierOrigin::Fractured {
+                item.flags.fractured = true;
+            } else if origin == ModifierOrigin::Desecrated {
+                item.flags.desecrated = true;
+            }
+            continue;
+        }
+        if in_reminder {
+            if trimmed.ends_with(')') {
+                in_reminder = false;
+            }
+            continue;
+        }
+        if trimmed.starts_with('(') {
+            if !trimmed.ends_with(')') {
+                in_reminder = true;
+            }
+            continue;
+        }
+        if is_non_mod_help_line(trimmed, item) {
+            continue;
+        }
+
+        let origin = detect_inline_origin(trimmed).unwrap_or(current_origin);
+        let matched = stats.match_mod_text(trimmed, origin);
+        let (template, values, unscalable): (String, Vec<ModValue>, bool) = match &matched {
+            Some(m) => (m.template.clone(), m.values.clone(), m.unscalable),
+            None => extract_mod_template(trimmed),
+        };
+        let stat_id = matched.as_ref().map(|m| m.id.clone());
+        let stat_text = matched.as_ref().map(|m| m.text.clone());
+
+        if stat_id.is_none() {
+            item.unparsed.push(trimmed.to_owned());
+        }
+
+        item.modifiers.push(ParsedModifier {
+            origin,
+            text: trimmed.to_owned(),
+            template,
+            values,
+            tier: current_tier,
+            name: current_name.clone(),
+            stat_id,
+            stat_text,
+            unscalable,
+        });
+    }
+}
+
+fn is_non_mod_help_line(line: &str, item: &ParsedItem) -> bool {
+    matches!(item.rarity, Some(Rarity::Currency | Rarity::Gem))
+        && (line.starts_with("Right click")
+            || line.starts_with("Shift click")
+            || line.starts_with("Place into"))
+}
+
+fn detect_inline_origin(line: &str) -> Option<ModifierOrigin> {
+    if line.ends_with("(implicit)") {
+        Some(ModifierOrigin::Implicit)
+    } else if line.ends_with("(rune)") || line.ends_with("(added rune)") {
+        Some(ModifierOrigin::Rune)
+    } else if line.ends_with("(enchant)") {
+        Some(ModifierOrigin::Enchant)
+    } else if line.ends_with("(fractured)") {
+        Some(ModifierOrigin::Fractured)
+    } else if line.ends_with("(desecrated)") {
+        Some(ModifierOrigin::Desecrated)
+    } else if line.ends_with("(crafted)") {
+        Some(ModifierOrigin::Crafted)
+    } else {
+        None
+    }
+}
+
+fn parse_mod_info_line(line: &str) -> (ModifierOrigin, Option<u32>, Option<String>) {
+    let inner = line
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or(line)
+        .trim();
+    let head = inner.split('—').next().unwrap_or(inner).trim();
+
+    let origin = if head.contains("Fractured") {
+        ModifierOrigin::Fractured
+    } else if head.contains("Desecrated") {
+        ModifierOrigin::Desecrated
+    } else if head.contains("Rune") {
+        ModifierOrigin::Rune
+    } else if head.contains("Implicit") {
+        ModifierOrigin::Implicit
+    } else if head.contains("Enchant") {
+        ModifierOrigin::Enchant
+    } else if head.contains("Corrupted") {
+        ModifierOrigin::Corrupted
+    } else if head.contains("Crafted") {
+        ModifierOrigin::Crafted
+    } else if head.contains("Prefix") {
+        ModifierOrigin::Prefix
+    } else if head.contains("Suffix") {
+        ModifierOrigin::Suffix
+    } else {
+        ModifierOrigin::Explicit
+    };
+
+    let name = head
+        .split_once('"')
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(n, _)| n.to_owned());
+
+    let tier = head
+        .split_once("Tier:")
+        .and_then(|(_, rest)| parse_first_u32(rest));
+
+    (origin, tier, name)
+}
+
+fn parse_first_u32(raw: &str) -> Option<u32> {
+    let digits: String = raw
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit() || *c == ',')
+        .filter(char::is_ascii_digit)
+        .collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse::<u32>().ok()
+    }
+}
+
+fn parse_first_f64(raw: &str) -> Option<f64> {
+    let token: String = raw
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit() && *c != '-')
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+        .collect();
+    if token.is_empty() {
+        None
+    } else {
+        token.parse::<f64>().ok()
+    }
+}
+
+fn parse_damage_range(raw: &str) -> Option<(f64, f64)> {
+    let cleaned = raw.split_whitespace().next()?;
+    let (lo_s, hi_s) = cleaned.split_once('-')?;
+    let lo = lo_s.replace(',', "").parse::<f64>().ok()?;
+    let hi = hi_s.replace(',', "").parse::<f64>().ok()?;
+    Some((lo, hi))
+}
