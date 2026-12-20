@@ -28,6 +28,8 @@ pub enum TradeError {
     },
     /// Local credential store read/write/permission failure.
     CredentialsIo(String),
+    /// Local economy cache read/write/serialization failure.
+    CacheIo(String),
     /// Transport-level failure (DNS, TLS, connection reset, or timeout).
     Network(String),
 }
@@ -78,6 +80,7 @@ impl fmt::Display for TradeError {
                 message,
             } => write!(f, "trade API error (HTTP {status}): {message}"),
             Self::CredentialsIo(detail) => write!(f, "credentials store error: {detail}"),
+            Self::CacheIo(detail) => write!(f, "economy cache error: {detail}"),
             Self::Network(detail) => write!(f, "network error: {detail}"),
         }
     }

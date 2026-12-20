@@ -5,6 +5,7 @@
 
 pub mod client;
 pub mod credentials;
+pub mod economy;
 pub mod error;
 pub mod models;
 pub mod poe2scout;
@@ -12,6 +13,12 @@ pub mod rate_limit;
 
 pub use client::{DEFAULT_TRADE_BASE_URL, TradeClient, detect_cloudflare_challenge, validate_url};
 pub use credentials::{CredentialsStore, TradeCredentials, parse_curl_credentials};
+pub use economy::{
+    CurrencyRates, DEFAULT_ECONOMY_TTL_SECS, DEFAULT_POE_NINJA_BASE_URL,
+    DEFAULT_POE2SCOUT_ECONOMY_BASE_URL, EconomyCacheStore, EconomyClient, EconomyEntry,
+    EconomySnapshot, EconomySource, POE_NINJA_EXCHANGE_CATEGORIES, POE2SCOUT_UNIQUE_CATEGORIES,
+    league_cache_slug, now_unix_secs, parse_ninja_exchange_overview, parse_scout_uniques,
+};
 pub use error::TradeError;
 pub use models::{
     EquipmentFilters, ExchangeQuery, ExchangeRequest, ExchangeResponse, FilterOption, FilterRange,

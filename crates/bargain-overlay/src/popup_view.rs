@@ -5,9 +5,17 @@ use anomaly_rune_ui::{
     surface,
 };
 use bargain_parser::{ParsedItem, whisper_reply_templates};
-use bargain_trade::{PriceCheckResult, PriceDistribution, TradeListing};
-use rune::{Cx, El, ScrollSpec, col, edit_access_opt, el, row, spacer, text, text_input};
+use bargain_trade::{
+    EconomyEntry, EconomySource, PriceCheckResult, PriceDistribution, TradeListing,
+};
+use rune::{
+    Color, Cx, El, LineCap, ScrollSpec, Shape, canvas, col, edit_access_opt, el, row, spacer, text,
+    text_input,
+};
 use rune_kit::ScrollBarStyle;
+
+pub const TOAST_WIDTH: f32 = 236.0;
+pub const TOAST_HEIGHT: f32 = 42.0;
 
 use crate::state::{
     ActiveCheck, ModFilterRow, OverlayState, PriceCheckPhase, SearchOutcome, WhisperNotice,
@@ -76,18 +84,7 @@ pub fn overlay_view(state: &OverlayState, cx: &mut Cx<OverlayState>) -> El {
             false,
         )
         .key("popup-status-unfocused"),
-        PriceCheckPhase::NoItem { detail } => status_popup(
-            p,
-            "No item copied",
-            Some(
-                Callout::info("no-item", "Hover an item in PoE 2")
-                    .description(detail.clone())
-                    .build(p),
-            ),
-            false,
-            true,
-        )
-        .key("popup-status-no-item"),
+        PriceCheckPhase::NoItem { detail } => mini_toast(p, detail).key("popup-toast-no-item"),
         PriceCheckPhase::Error { message } => status_popup(
             p,
             "Price check error",
@@ -110,6 +107,25 @@ pub fn overlay_view(state: &OverlayState, cx: &mut Cx<OverlayState>) -> El {
     } else {
         root
     }
+}
+
+fn mini_toast(p: Paint, message: &str) -> El {
+    let pill = row()
+        .w_full()
+        .h_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(8.0)
+        .center_y()
+        .hit()
+        .on_press(OverlayState::dismiss)
+        .child(el().size(7.0, 7.0).radius(3.5).fill(p.tone(Tone::Warning)))
+        .child(
+            text(clip_line(message, 32))
+                .font(p.strong())
+                .color(p.text()),
+        );
+    surface::apply(pill, p, SurfaceLevel::Overlay, p.m.radii.lg)
 }
 
 fn status_popup(
@@ -176,9 +192,16 @@ fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         .hit()
         .on_press(OverlayState::pin_overlay)
         .child(header_bar(active, p))
-        .child(properties_and_toggles_bar(active, p))
-        .child(modifiers_card(state, active, p))
-        .child(outcome_card(active, p));
+        .child(properties_and_toggles_bar(active, p));
+
+    let pure_economy = active.economy.is_some() && active.mods.is_empty();
+    if let Some(entry) = &active.economy {
+        card = card.child(economy_card(entry, &active.primary_currency, p));
+    }
+    if !pure_economy {
+        card = card.child(modifiers_card(state, active, p));
+    }
+    card = card.child(outcome_card(active, p));
 
     if let Some(whisper) = &state.recent_whisper {
         card = card.child(whisper_strip(whisper, p));
@@ -186,6 +209,191 @@ fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
     card = card.child(footer_bar(state, active, p));
 
     surface::apply(card, p, SurfaceLevel::Overlay, p.m.radii.xl)
+}
+
+fn economy_card(entry: &EconomyEntry, primary_currency: &str, p: Paint) -> El {
+    let (primary_text, secondary_text) = format_economy_price(entry, primary_currency);
+    let trend_positive = entry.change_pct.unwrap_or(0.0) >= 0.0;
+    let trend_tone = if trend_positive {
+        Tone::Success
+    } else {
+        Tone::Danger
+    };
+    let trend_color = p.tone(trend_tone);
+    let source_tone = match entry.source {
+        EconomySource::PoeNinja => Tone::Accent,
+        EconomySource::Poe2Scout => Tone::Success,
+    };
+
+    let mut badges = row()
+        .gap(4.0)
+        .center_y()
+        .child(
+            StatusPill::new(entry.source.label())
+                .key("econ-source")
+                .tone(source_tone)
+                .compact(true)
+                .build(p),
+        )
+        .child(
+            StatusPill::new(clip_line(&entry.category, 16))
+                .key("econ-category")
+                .tone(Tone::Muted)
+                .compact(true)
+                .build(p),
+        );
+    if let Some(vol) = entry.volume {
+        let vol_label = if entry.source == EconomySource::Poe2Scout {
+            format!("{} listed", format_compact_count(vol))
+        } else {
+            format!("{} vol", format_compact_count(vol))
+        };
+        badges = badges.child(text(vol_label).font(p.tabular(p.meta())).color(p.faint()));
+    }
+
+    let left = col()
+        .gap(5.0)
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(primary_text)
+                        .font(p.tabular(p.headline()))
+                        .color(p.text()),
+                )
+                .child(
+                    text(secondary_text)
+                        .font(p.tabular(p.meta()))
+                        .color(p.muted()),
+                ),
+        )
+        .child(badges);
+
+    let mut right = row().gap(8.0).center_y();
+    if entry.sparkline.len() >= 2 {
+        let shape = build_sparkline_shape(&entry.sparkline, 86.0, 26.0, trend_color);
+        right = right.child(el().size(86.0, 26.0).child(canvas(shape)));
+    }
+    if let Some(pct) = entry.change_pct {
+        let sign = if pct >= 0.0 { "+" } else { "" };
+        right = right.child(
+            text(format!("{sign}{pct:.1}%"))
+                .font(p.tabular(p.strong()))
+                .color(trend_color),
+        );
+    }
+
+    let inner = row()
+        .key("economy-card")
+        .w_full()
+        .gap(10.0)
+        .padding(10.0)
+        .center_y()
+        .child(left)
+        .child(spacer())
+        .child(right);
+    surface::apply(inner, p, SurfaceLevel::Card, p.m.radii.lg)
+}
+
+fn format_economy_price(entry: &EconomyEntry, primary_currency: &str) -> (String, String) {
+    if entry.divine_value >= 0.8 {
+        let secondary = if entry.chaos_value > 0.0 && entry.exalted_value > 0.0 {
+            format!(
+                "≈ {} c · {} ex",
+                format_compact_count(entry.chaos_value),
+                format_compact_count(entry.exalted_value)
+            )
+        } else {
+            String::new()
+        };
+        (
+            format!("{} div", format_amount(entry.divine_value)),
+            secondary,
+        )
+    } else if primary_currency == "chaos" && entry.chaos_value > 0.0 {
+        let secondary = if entry.exalted_value > 0.0 {
+            format!(
+                "≈ {} ex · {} div",
+                format_amount(entry.exalted_value),
+                format_small_div(entry.divine_value)
+            )
+        } else {
+            String::new()
+        };
+        (format!("{} c", format_amount(entry.chaos_value)), secondary)
+    } else {
+        let secondary = if entry.chaos_value > 0.0 {
+            format!(
+                "≈ {} c · {} div",
+                format_amount(entry.chaos_value),
+                format_small_div(entry.divine_value)
+            )
+        } else {
+            String::new()
+        };
+        (
+            format!("{} ex", format_amount(entry.exalted_value)),
+            secondary,
+        )
+    }
+}
+
+fn format_small_div(val: f64) -> String {
+    if val >= 0.1 {
+        format!("{val:.2}")
+    } else {
+        format!("{val:.3}")
+    }
+}
+
+fn format_compact_count(val: f64) -> String {
+    if val >= 1_000_000.0 {
+        format!("{:.1}M", val / 1_000_000.0)
+    } else if val >= 1_000.0 {
+        format!("{:.1}k", val / 1_000.0)
+    } else {
+        format_amount(val)
+    }
+}
+
+fn build_sparkline_shape(points: &[f64], width: f32, height: f32, color: Color) -> Shape {
+    let mut min_v = f64::INFINITY;
+    let mut max_v = f64::NEG_INFINITY;
+    for &v in points {
+        if v.is_finite() {
+            min_v = min_v.min(v);
+            max_v = max_v.max(v);
+        }
+    }
+    if !min_v.is_finite() || !max_v.is_finite() || points.len() < 2 {
+        return Shape::new();
+    }
+    let span = (max_v - min_v).max(1e-6);
+    let pad = 2.0_f32;
+    let usable_w = (width - 2.0 * pad).max(1.0);
+    let usable_h = (height - 2.0 * pad).max(1.0);
+    let last_idx = points.len().saturating_sub(1);
+
+    let coords: Vec<[f32; 2]> = points
+        .iter()
+        .enumerate()
+        .map(|(idx, &val)| {
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "sparkline point counts are tiny and fit exactly in f32"
+            )]
+            let t = idx as f32 / last_idx.max(1) as f32;
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "normalized ratio lies in 0.0..=1.0"
+            )]
+            let norm = ((val - min_v) / span) as f32;
+            [pad + t * usable_w, pad + (1.0 - norm) * usable_h]
+        })
+        .collect();
+
+    Shape::new().stroke_with(coords, false, 1.8, LineCap::Round, color)
 }
 
 fn whisper_strip(whisper: &WhisperNotice, p: Paint) -> El {
@@ -430,7 +638,8 @@ fn modifiers_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         }
     }
 
-    let max_mods_h = (state.popup_height - 440.0).clamp(110.0, 340.0);
+    let economy_reserve = if active.economy.is_some() { 110.0 } else { 0.0 };
+    let max_mods_h = (state.popup_height - 440.0 - economy_reserve).clamp(110.0, 340.0);
     let mods_h = desired_mods_height(total_count).min(max_mods_h);
     let scroll_style = ScrollBarStyle::from_kit(p.k).always_visible();
     let scroll_list = scroll_style.fill_viewport(

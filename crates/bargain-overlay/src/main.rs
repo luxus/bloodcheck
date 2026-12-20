@@ -3,7 +3,10 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]
 
 mod cli;
+mod economy_worker;
 mod popup_view;
+#[cfg(debug_assertions)]
+mod preview;
 mod query_builder;
 mod settings_view;
 mod state;
@@ -348,7 +351,7 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
 
     let overlay = app.overlay(
         build_overlay_spec(),
-        OverlayState::new(app_handle.clone(), worker_tx.clone()),
+        OverlayState::new(Some(app_handle.clone()), worker_tx.clone()),
     );
     let overlay_for_state = overlay.clone();
     overlay.update(move |state, _| {
@@ -369,6 +372,7 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
     let worker_ctx = WorkerContext {
         overlay,
         app: app_handle.clone(),
+        worker_tx: worker_tx.clone(),
         tray,
         log_path_tx,
         hotkey_cfg_tx: hotkey_setup.cfg_tx,
@@ -405,6 +409,14 @@ fn main() -> ExitCode {
         Ok(CliMode::Parse { file }) => run_parse(file.as_ref()),
         Ok(CliMode::Search { league, file }) => run_search(&league, file.as_ref()),
         Ok(CliMode::ImportCurl { file, clipboard }) => run_import_curl(file.as_ref(), clipboard),
+        #[cfg(debug_assertions)]
+        Ok(CliMode::Preview {
+            view,
+            out,
+            width,
+            height,
+            scale,
+        }) => crate::preview::run_preview(&view, &out, width, height, scale),
         Ok(CliMode::Probe) => run_probe(),
         Ok(CliMode::Help) => {
             print_help();

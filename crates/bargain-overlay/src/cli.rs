@@ -31,7 +31,7 @@ pub struct DaemonOptions {
 }
 
 /// Top-level CLI mode selected before launching the Rune event loop.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum CliMode {
     Daemon(DaemonOptions),
     Trigger {
@@ -48,6 +48,14 @@ pub enum CliMode {
     ImportCurl {
         file: Option<PathBuf>,
         clipboard: bool,
+    },
+    #[cfg(debug_assertions)]
+    Preview {
+        view: String,
+        out: PathBuf,
+        width: f32,
+        height: f32,
+        scale: f32,
     },
     Probe,
     Help,
@@ -107,6 +115,8 @@ where
         "parse" => parse_item_cli_flags(iter),
         "search" => parse_search_cli_flags(iter),
         "import-curl" => parse_import_curl_cli_flags(iter),
+        #[cfg(debug_assertions)]
+        "preview" => parse_preview_cli_flags(iter),
         "probe" => Ok(CliMode::Probe),
         "-h" | "--help" => Ok(CliMode::Help),
         _ => parse_daemon_flags(std::iter::once(first).chain(iter)),
@@ -151,6 +161,76 @@ where
         }
     }
     Ok(CliMode::ImportCurl { file, clipboard })
+}
+
+#[cfg(debug_assertions)]
+fn parse_preview_cli_flags<I>(mut iter: I) -> Result<CliMode, String>
+where
+    I: Iterator<Item = String>,
+{
+    let mut view: Option<String> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut size: Option<(f32, f32)> = None;
+    let mut scale: f32 = 2.0;
+
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--view" => {
+                view = Some(
+                    iter.next()
+                        .ok_or_else(|| "missing value after --view".to_owned())?,
+                );
+            }
+            "--out" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing path after --out".to_owned())?;
+                out = Some(PathBuf::from(raw));
+            }
+            "--size" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing WxH after --size".to_owned())?;
+                let (w_s, h_s) = raw
+                    .split_once('x')
+                    .ok_or_else(|| format!("invalid --size `{raw}` (expected WxH)"))?;
+                let w = w_s
+                    .parse::<f32>()
+                    .map_err(|_| format!("invalid width `{w_s}`"))?;
+                let h = h_s
+                    .parse::<f32>()
+                    .map_err(|_| format!("invalid height `{h_s}`"))?;
+                size = Some((w, h));
+            }
+            "--scale" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing number after --scale".to_owned())?;
+                scale = raw
+                    .parse::<f32>()
+                    .map_err(|_| format!("invalid --scale `{raw}`"))?;
+            }
+            other => return Err(format!("unknown preview argument `{other}`")),
+        }
+    }
+
+    let Some(view) = view else {
+        return Err("missing required --view <NAME>".into());
+    };
+    let Some(out) = out else {
+        return Err("missing required --out <PATH>".into());
+    };
+    let (width, height) = match size {
+        Some(dims) => dims,
+        None => crate::preview::default_preview_size(&view).unwrap_or((520.0, 644.0)),
+    };
+    Ok(CliMode::Preview {
+        view,
+        out,
+        width,
+        height,
+        scale,
+    })
 }
 
 fn parse_search_cli_flags<I>(mut iter: I) -> Result<CliMode, String>
@@ -224,7 +304,7 @@ where
 /// Prints short CLI usage help to stderr.
 pub fn print_help() {
     eprintln!(
-        "usage:\n  bargain_poe2 [--show-on-start] [--demo-item] [--open-settings] [--no-tray] [--auto-exit-secs N] [--no-portal] [--allow-unfocused]\n  bargain_poe2 trigger <price-check|toggle|settings|ping|quit> [--delay-ms N]\n  bargain_poe2 import-curl [--clipboard | --file PATH]\n  bargain_poe2 parse [--file PATH]\n  bargain_poe2 search --league <NAME> [--file PATH]\n  bargain_poe2 probe"
+        "usage:\n  bargain_poe2 [--show-on-start] [--demo-item] [--open-settings] [--no-tray] [--auto-exit-secs N] [--no-portal] [--allow-unfocused]\n  bargain_poe2 trigger <price-check|toggle|settings|ping|quit> [--delay-ms N]\n  bargain_poe2 import-curl [--clipboard | --file PATH]\n  bargain_poe2 parse [--file PATH]\n  bargain_poe2 search --league <NAME> [--file PATH]\n  bargain_poe2 preview --view <settings|popup|popup-currency|popup-unique|toast> --out <PATH> [--size WxH] [--scale S]  (debug builds)\n  bargain_poe2 probe"
     );
 }
 

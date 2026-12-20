@@ -1,0 +1,170 @@
+//! Dev-mode headless PNG renderer for inspecting Rune views without opening Wayland windows.
+
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::mpsc;
+
+use rune::render::cpu_boot::{self, Target};
+use rune::{Env, Pixels, Runtime};
+
+use crate::popup_view::{TOAST_HEIGHT, TOAST_WIDTH, overlay_view};
+use crate::settings_view::settings_view;
+use crate::state::{
+    AppState, OverlayState, PriceCheckPhase, sample_demo_active, sample_demo_currency,
+    sample_demo_unique,
+};
+
+/// Returns default `(width, height)` in logical points for a named preview view.
+#[must_use]
+pub fn default_preview_size(view: &str) -> Option<(f32, f32)> {
+    match view {
+        "settings" => Some((737.0, 459.0)),
+        "popup" => Some((520.0, 644.0)),
+        "popup-currency" => Some((520.0, 316.0)),
+        "popup-unique" => Some((520.0, 740.0)),
+        "toast" => Some((TOAST_WIDTH, TOAST_HEIGHT)),
+        _ => None,
+    }
+}
+
+/// Renders a single Rune view offscreen via `cpu_boot` and writes a PNG file to `out`.
+pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) -> ExitCode {
+    let png = match view {
+        "settings" => {
+            let mut state = AppState::placeholder();
+            state.league = rune::TextEdit::new("Conquerors of Wraeclast");
+            "645 economy · 511 uniques · updated just now".clone_into(&mut state.economy_status);
+            render_view(state, settings_view, width, height, scale)
+        }
+        "popup" => {
+            let active = sample_demo_active("Conquerors of Wraeclast", "securable");
+            render_overlay(
+                PriceCheckPhase::Active(Box::new(active)),
+                width,
+                height,
+                scale,
+            )
+        }
+        "popup-currency" => {
+            let active = sample_demo_currency("Conquerors of Wraeclast");
+            render_overlay(
+                PriceCheckPhase::Active(Box::new(active)),
+                width,
+                height,
+                scale,
+            )
+        }
+        "popup-unique" => {
+            let active = sample_demo_unique("Conquerors of Wraeclast", "securable");
+            render_overlay(
+                PriceCheckPhase::Active(Box::new(active)),
+                width,
+                height,
+                scale,
+            )
+        }
+        "toast" => render_overlay(
+            PriceCheckPhase::NoItem {
+                detail: "No item selected".to_owned(),
+            },
+            width,
+            height,
+            scale,
+        ),
+        other => {
+            eprintln!(
+                "unknown preview view `{other}` (expected: settings | popup | popup-currency | popup-unique | toast)"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+
+    match png.and_then(|bytes| write_preview_png(out, &bytes)) {
+        Ok(()) => {
+            println!(
+                "wrote preview {} ({width}x{height} @ {scale}x)",
+                out.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("preview failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn render_overlay(
+    phase: PriceCheckPhase,
+    width: f32,
+    height: f32,
+    scale: f32,
+) -> Result<Vec<u8>, String> {
+    let (tx, _rx) = mpsc::channel();
+    let mut state = OverlayState::new(None, tx);
+    state.popup_height = height;
+    state.phase = phase;
+    render_view(state, overlay_view, width, height, scale)
+}
+
+fn render_view<S: 'static>(
+    state: S,
+    view: fn(&S, &mut rune::Cx<S>) -> rune::El,
+    width: f32,
+    height: f32,
+    scale: f32,
+) -> Result<Vec<u8>, String> {
+    if !width.is_finite()
+        || !height.is_finite()
+        || !scale.is_finite()
+        || width <= 0.0
+        || height <= 0.0
+        || scale <= 0.0
+    {
+        return Err("preview width, height, and scale must be positive finite numbers".into());
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "width, height, and scale are validated positive finite values"
+    )]
+    let (w_px, h_px) = (
+        (width * scale).round().max(1.0) as u32,
+        (height * scale).round().max(1.0) as u32,
+    );
+    let mut rt = Runtime::new(state, view, (width, height), Env::new(true, scale));
+    rt.frame(0.0);
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+
+    let scene = cpu_boot::Scene::new(
+        &rt.instances,
+        &rt.text.atlas,
+        &rt.images,
+        (w_px, h_px),
+        [0.0; 4],
+    );
+    let mut buf = vec![0u8; (w_px as usize) * (h_px as usize) * 4];
+    cpu_boot::paint(&scene, &mut Target::new(&mut buf, w_px, h_px), 1)
+        .map_err(|err| format!("cpu_boot paint failed: {err:?}"))?;
+
+    // cpu_boot::Target writes BGRA; Pixels::from_rgba expects RGBA.
+    for px in buf.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    Pixels::from_rgba(w_px, h_px, buf)
+        .to_png()
+        .map_err(|err| format!("PNG encode failed: {err}"))
+}
+
+/// Worker body: writes rendered preview PNG bytes to disk outside the UI event loop.
+fn write_preview_png(out: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = out.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("create dir {}: {err}", parent.display()))?;
+    }
+    std::fs::write(out, bytes).map_err(|err| format!("write {}: {err}", out.display()))
+}

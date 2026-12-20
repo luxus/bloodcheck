@@ -141,11 +141,29 @@ fn league_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
         .child(league_control)
         .child(load_btn);
 
+    let reload_econ_btn = Button::new(if state.economy_loading {
+        "Reloading…"
+    } else {
+        "Force Reload"
+    })
+    .key("economy-force-reload")
+    .tone(ButtonTone::Neutral)
+    .size(ButtonSize::Small)
+    .disabled(state.economy_loading)
+    .on_press(AppState::force_reload_economy)
+    .build(p);
+
     SettingsSection::new("league", "Trade League")
         .row(
             SettingsRow::new("league-active", "Active league")
                 .description("Used for trade2 queries and browser links.")
                 .control(inline)
+                .build(p),
+        )
+        .row(
+            SettingsRow::new("economy-cache", "Economy cache")
+                .description(state.economy_status.clone())
+                .control(reload_econ_btn)
                 .build(p),
         )
         .build(p)

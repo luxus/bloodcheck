@@ -11,8 +11,8 @@ use bargain_platform::{
     normalize_primary_currency, normalize_stat_fill_mode,
 };
 use bargain_trade::{
-    PriceCheckResult, PriceDistribution, TradeCredentials, TradeListing,
-    trade2_browser_url_with_query,
+    EconomyEntry, EconomySource, PriceCheckResult, PriceDistribution, TradeCredentials,
+    TradeListing, trade2_browser_url_with_query,
 };
 use rune::{
     AppHandle, OverlayHandle, SecretInput, SecretVisibility, Shortcut, ShortcutError, TextEdit,
@@ -323,6 +323,8 @@ pub struct ActiveCheck {
     pub item: ParsedItem,
     pub league: String,
     pub target_label: String,
+    pub primary_currency: String,
+    pub economy: Option<EconomyEntry>,
     pub copy_ms: u128,
     pub search_ms: Option<u128>,
     pub item_filters: ItemFilterToggles,
@@ -332,6 +334,10 @@ pub struct ActiveCheck {
 
 impl ActiveCheck {
     /// Initializes an active check with pre-populated mod filters and `Searching` status.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "constructs an ActiveCheck directly from parsed item, settings, and optional economy entry"
+    )]
     #[must_use]
     pub fn new(
         item: ParsedItem,
@@ -340,6 +346,8 @@ impl ActiveCheck {
         copy_ms: u128,
         tolerance: f64,
         listing_status: &str,
+        primary_currency: String,
+        economy: Option<EconomyEntry>,
     ) -> Self {
         let item_filters = ItemFilterToggles::for_item(&item, tolerance, listing_status);
         let mods = item
@@ -351,6 +359,8 @@ impl ActiveCheck {
             item,
             league,
             target_label,
+            primary_currency,
+            economy,
             copy_ms,
             search_ms: None,
             item_filters,
@@ -404,6 +414,8 @@ pub struct AppState {
     pub league: TextEdit,
     pub available_leagues: Vec<String>,
     pub leagues_loading: bool,
+    pub economy_loading: bool,
+    pub economy_status: String,
     pub poesessid: SecretInput,
     pub cf_clearance: SecretInput,
     pub user_agent: TextEdit,
@@ -441,6 +453,8 @@ impl AppState {
             league: TextEdit::new("Standard"),
             available_leagues: Vec::new(),
             leagues_loading: false,
+            economy_loading: false,
+            economy_status: "Not loaded yet".to_owned(),
             poesessid: SecretInput::empty(),
             cf_clearance: SecretInput::empty(),
             user_agent: TextEdit::new(""),
@@ -468,6 +482,10 @@ impl AppState {
     }
 
     /// Constructs Settings state pre-populated from disk and Steam discovery.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "constructs an ActiveCheck directly from parsed item, settings, and optional economy entry"
+    )]
     #[must_use]
     pub fn new(
         worker_tx: Sender<WorkerCommand>,
@@ -486,6 +504,8 @@ impl AppState {
             league: TextEdit::new(settings.league.clone()),
             available_leagues: Vec::new(),
             leagues_loading: false,
+            economy_loading: false,
+            economy_status: "Not loaded yet".to_owned(),
             poesessid: SecretInput::new(credentials.poesessid.clone().unwrap_or_default()),
             cf_clearance: SecretInput::new(credentials.cf_clearance.clone().unwrap_or_default()),
             user_agent: TextEdit::new(credentials.user_agent.clone()),
@@ -582,6 +602,24 @@ impl AppState {
         {
             self.saving = false;
             self.status_message = Some(("Worker thread stopped".into(), true));
+        }
+    }
+
+    /// Requests an immediate bypass-cache reload of `poe.ninja` and `poe2scout` economy data.
+    pub fn force_reload_economy(&mut self) {
+        let Some(tx) = &self.worker_tx else {
+            self.economy_loading = false;
+            "Worker thread unavailable".clone_into(&mut self.economy_status);
+            return;
+        };
+        self.economy_loading = true;
+        "Refreshing poe.ninja & poe2scout…".clone_into(&mut self.economy_status);
+        if tx
+            .send(WorkerCommand::RefreshEconomy { force: true })
+            .is_err()
+        {
+            self.economy_loading = false;
+            "Worker thread stopped".clone_into(&mut self.economy_status);
         }
     }
 
@@ -907,7 +945,7 @@ pub struct OverlayState {
     pub hold_pinned: bool,
     pub popup_height: f32,
     pub worker_tx: Sender<WorkerCommand>,
-    pub app: AppHandle<AppState>,
+    pub app: Option<AppHandle<AppState>>,
     pub overlay: Option<OverlayHandle<Self>>,
     pub recent_whisper: Option<WhisperNotice>,
 }
@@ -915,7 +953,7 @@ pub struct OverlayState {
 impl OverlayState {
     /// Creates the initial hidden overlay state.
     #[must_use]
-    pub const fn new(app: AppHandle<AppState>, worker_tx: Sender<WorkerCommand>) -> Self {
+    pub const fn new(app: Option<AppHandle<AppState>>, worker_tx: Sender<WorkerCommand>) -> Self {
         Self {
             phase: PriceCheckPhase::Hidden,
             request_seq: 0,
@@ -984,6 +1022,14 @@ impl OverlayState {
         self.recent_whisper = None;
     }
 
+    /// Dismisses a `NoItem` mini-toast only if the popup is still showing `expected_seq`.
+    pub fn dismiss_if_no_item(&mut self, expected_seq: u64) {
+        if self.request_seq == expected_seq && matches!(self.phase, PriceCheckPhase::NoItem { .. })
+        {
+            self.dismiss();
+        }
+    }
+
     /// Releases keyboard focus if held, cancels any pending delayed search, and hides the overlay.
     pub fn dismiss(&mut self) {
         let _ = self.worker_tx.send(WorkerCommand::CancelPendingSearch);
@@ -1048,7 +1094,9 @@ impl OverlayState {
     /// Opens the main Settings window while releasing overlay keyboard grab.
     pub fn open_settings(&mut self) {
         self.release_keys();
-        self.app.open();
+        if let Some(app) = &self.app {
+            app.open();
+        }
     }
 
     /// Toggles a modifier row's filter checkbox when it has a resolved stat ID.
@@ -1163,6 +1211,8 @@ pub fn sample_demo_active(league: &str, listing_status: &str) -> ActiveCheck {
         38,
         0.9,
         listing_status,
+        "exalted".to_owned(),
+        None,
     );
     let browser_url = trade2_browser_url_with_query(league, None, Some(&active.build_request()));
     active.search_ms = Some(184);
@@ -1227,6 +1277,126 @@ pub fn sample_demo_active(league: &str, listing_status: &str) -> ActiveCheck {
                 currency: "exalted".into(),
                 indexed: Some("2026-04-18T09:30:00Z".into()),
                 listed_times: 3,
+            },
+        ],
+    });
+    active
+}
+
+/// Builds an offline demo currency [`ActiveCheck`] with `poe.ninja` price and 7d sparkline.
+#[must_use]
+pub fn sample_demo_currency(league: &str) -> ActiveCheck {
+    let item = ParsedItem {
+        item_class: "Stackable Currency".into(),
+        rarity: Some(bargain_parser::Rarity::Currency),
+        base_type: Some("Fracturing Orb".into()),
+        ..ParsedItem::default()
+    };
+    let entry = EconomyEntry {
+        name: "Fracturing Orb".into(),
+        base_type: None,
+        category: "Currency".into(),
+        source: EconomySource::PoeNinja,
+        chaos_value: 40.4,
+        exalted_value: 538.1,
+        divine_value: 1.67,
+        sparkline: vec![67.98, 45.65, 58.98, 30.88, 2.85, -6.88, 8.96],
+        change_pct: Some(8.96),
+        volume: Some(4972.0),
+        details_url: Some("https://poe.ninja/poe2/economy/standard/fracturing-orb".into()),
+    };
+    let mut active = ActiveCheck::new(
+        item,
+        league.to_owned(),
+        "poe.ninja cache".into(),
+        22,
+        0.9,
+        "securable",
+        "exalted".to_owned(),
+        Some(entry),
+    );
+    let browser_url = trade2_browser_url_with_query(league, None, Some(&active.build_request()));
+    active.outcome = SearchOutcome::ManualReady { browser_url };
+    active
+}
+
+/// Builds an offline demo unique [`ActiveCheck`] with `poe2scout` price, sparkline, and listings.
+#[must_use]
+pub fn sample_demo_unique(league: &str, listing_status: &str) -> ActiveCheck {
+    let item = ParsedItem {
+        item_class: "Body Armours".into(),
+        rarity: Some(bargain_parser::Rarity::Unique),
+        name: Some("Temporalis".into()),
+        base_type: Some("Silk Robe".into()),
+        item_level: Some(82),
+        armour: bargain_parser::ArmourStats {
+            energy_shield: Some(294),
+            ..bargain_parser::ArmourStats::default()
+        },
+        ..ParsedItem::default()
+    };
+    let entry = EconomyEntry {
+        name: "Temporalis".into(),
+        base_type: Some("Silk Robe".into()),
+        category: "Unique armour".into(),
+        source: EconomySource::Poe2Scout,
+        chaos_value: 34_118.0,
+        exalted_value: 486_987.0,
+        divine_value: 1312.8,
+        sparkline: vec![980.0, 1020.0, 1050.0, 995.0, 1140.0, 1210.0, 1312.8],
+        change_pct: Some(33.9),
+        volume: Some(12.0),
+        details_url: None,
+    };
+    let mut active = ActiveCheck::new(
+        item,
+        league.to_owned(),
+        "Demo (offline preview)".into(),
+        31,
+        0.9,
+        listing_status,
+        "exalted".to_owned(),
+        Some(entry),
+    );
+    let browser_url = trade2_browser_url_with_query(league, None, Some(&active.build_request()));
+    active.search_ms = Some(142);
+    active.outcome = SearchOutcome::Results(PriceCheckResult {
+        query_id: "demo-unique".into(),
+        total: 12,
+        browser_url,
+        distribution: Some(PriceDistribution {
+            currency: "divine".into(),
+            count: 3,
+            min: 1250.0,
+            p25: 1290.0,
+            median: 1320.0,
+            p75: 1410.0,
+            max: 1500.0,
+        }),
+        listings: vec![
+            TradeListing {
+                id: "u1".into(),
+                account_name: "ChronoVault".into(),
+                amount: 1250.0,
+                currency: "divine".into(),
+                indexed: Some("2026-04-18T14:00:00Z".into()),
+                listed_times: 1,
+            },
+            TradeListing {
+                id: "u2".into(),
+                account_name: "SilkBroker".into(),
+                amount: 1320.0,
+                currency: "divine".into(),
+                indexed: Some("2026-04-18T13:15:00Z".into()),
+                listed_times: 1,
+            },
+            TradeListing {
+                id: "u3".into(),
+                account_name: "EndgameExile".into(),
+                amount: 1490.0,
+                currency: "divine".into(),
+                indexed: Some("2026-04-18T10:30:00Z".into()),
+                listed_times: 2,
             },
         ],
     });
