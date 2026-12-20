@@ -23,7 +23,7 @@ pub fn overlay_view(state: &OverlayState, cx: &mut Cx<OverlayState>) -> El {
     let p = Paint::from_cx(cx, Some(true), DensityProfile::Vault);
 
     let body = match &state.phase {
-        PriceCheckPhase::Hidden => el(),
+        PriceCheckPhase::Hidden => el().key("popup-hidden"),
         PriceCheckPhase::Copying { source } => status_popup(
             p,
             "Copying item…",
@@ -34,7 +34,8 @@ pub fn overlay_view(state: &OverlayState, cx: &mut Cx<OverlayState>) -> El {
             ),
             true,
             false,
-        ),
+        )
+        .key("popup-status-copying"),
         PriceCheckPhase::GameNotFocused { active_class } => status_popup(
             p,
             "bargain_poe2",
@@ -45,7 +46,8 @@ pub fn overlay_view(state: &OverlayState, cx: &mut Cx<OverlayState>) -> El {
             ),
             false,
             false,
-        ),
+        )
+        .key("popup-status-unfocused"),
         PriceCheckPhase::NoItem { detail } => status_popup(
             p,
             "No item copied",
@@ -56,7 +58,8 @@ pub fn overlay_view(state: &OverlayState, cx: &mut Cx<OverlayState>) -> El {
             ),
             false,
             true,
-        ),
+        )
+        .key("popup-status-no-item"),
         PriceCheckPhase::Error { message } => status_popup(
             p,
             "Price check error",
@@ -67,8 +70,9 @@ pub fn overlay_view(state: &OverlayState, cx: &mut Cx<OverlayState>) -> El {
             ),
             false,
             true,
-        ),
-        PriceCheckPhase::Active(active) => active_popup(state, active, p),
+        )
+        .key("popup-status-error"),
+        PriceCheckPhase::Active(active) => active_popup(state, active, p).key("popup-active"),
     };
 
     el().w_full().h_full().child(body)
@@ -517,7 +521,10 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
 
 fn outcome_card(active: &ActiveCheck, p: Paint) -> El {
     let content = match &active.outcome {
+        SearchOutcome::Waiting { delay_ms, .. } => waiting_panel(*delay_ms, p),
+        SearchOutcome::ManualReady { browser_url } => manual_ready_panel(browser_url, p),
         SearchOutcome::Searching { .. } => row()
+            .key("outcome-searching")
             .w_full()
             .gap(8.0)
             .padding(12.0)
@@ -583,6 +590,81 @@ fn outcome_card(active: &ActiveCheck, p: Paint) -> El {
         .padding(10.0)
         .child(content);
     surface::apply(card, p, SurfaceLevel::Card, p.m.radii.lg)
+}
+
+fn waiting_panel(delay_ms: u64, p: Paint) -> El {
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "delay_ms is clamped to 100..=3000"
+    )]
+    let secs = delay_ms as f64 / 1000.0;
+    col()
+        .key("outcome-waiting")
+        .w_full()
+        .gap(10.0)
+        .padding(8.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(p.pulsing_dot(Tone::Accent))
+                .child(
+                    text(format!(
+                        "Searching in {secs:.1}s… adjust filters or Esc to cancel"
+                    ))
+                    .font(p.description())
+                    .color(p.text()),
+                ),
+        )
+        .child(
+            row().w_full().gap(8.0).center_y().child(
+                Button::new("Search now")
+                    .key("waiting-search-now")
+                    .tone(ButtonTone::Primary)
+                    .size(ButtonSize::Small)
+                    .on_press(OverlayState::trigger_research)
+                    .build(p),
+            ),
+        )
+}
+
+fn manual_ready_panel(browser_url: &str, p: Paint) -> El {
+    let url = browser_url.to_owned();
+    col()
+        .key("outcome-manual-ready")
+        .w_full()
+        .gap(10.0)
+        .padding(8.0)
+        .child(
+            text("Adjust filters above, then click Search.")
+                .font(p.description())
+                .color(p.muted()),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    Button::new("Search")
+                        .key("manual-search")
+                        .tone(ButtonTone::Primary)
+                        .size(ButtonSize::Small)
+                        .on_press(OverlayState::trigger_research)
+                        .build(p),
+                )
+                .child(
+                    Button::new("Open in Browser")
+                        .key("manual-browser")
+                        .tone(ButtonTone::Neutral)
+                        .size(ButtonSize::Small)
+                        .on_press_tx(move |_: &mut OverlayState, tx| {
+                            safe_open_url(tx, &url);
+                        })
+                        .build(p),
+                ),
+        )
 }
 
 fn results_panel(result: &PriceCheckResult, p: Paint) -> El {

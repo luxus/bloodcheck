@@ -376,18 +376,44 @@ pub fn group_listings(entries: &[TradeFetchEntry]) -> Vec<TradeListing> {
 /// Summarises listings using the most common asking currency.
 #[must_use]
 pub fn summarize_listings(listings: &[TradeListing]) -> Option<PriceDistribution> {
+    summarize_listings_preferred(listings, None)
+}
+
+/// Summarises listings, preferring `preferred_currency` when it is meaningfully represented
+/// (at least 2 listings or 30% of all listings); otherwise falls back to the dominant currency.
+#[must_use]
+pub fn summarize_listings_preferred(
+    listings: &[TradeListing],
+    preferred_currency: Option<&str>,
+) -> Option<PriceDistribution> {
     if listings.is_empty() {
         return None;
     }
 
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for listing in listings {
-        *counts.entry(listing.currency.as_str()).or_default() += 1;
-    }
-    let dominant = counts
-        .into_iter()
-        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))?
-        .0;
+    let chosen = preferred_currency
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|pref| {
+            let count = listings.iter().filter(|l| l.currency == pref).count();
+            if count >= 2 || (count > 0 && count * 10 >= listings.len() * 3) {
+                Some(pref)
+            } else {
+                None
+            }
+        });
+
+    let dominant = if let Some(pref) = chosen {
+        pref
+    } else {
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for listing in listings {
+            *counts.entry(listing.currency.as_str()).or_default() += 1;
+        }
+        counts
+            .into_iter()
+            .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))?
+            .0
+    };
 
     let mut prices: Vec<f64> = listings
         .iter()
@@ -484,5 +510,92 @@ mod tests {
         assert!((dist.min - 10.0).abs() < f64::EPSILON);
         assert!((dist.median - 20.0).abs() < f64::EPSILON);
         assert!((dist.max - 30.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn preferred_currency_selects_chaos_when_represented_and_falls_back_when_rare() {
+        let mixed = vec![
+            TradeListing {
+                id: "1".into(),
+                account_name: "a".into(),
+                amount: 10.0,
+                currency: "exalted".into(),
+                indexed: None,
+                listed_times: 1,
+            },
+            TradeListing {
+                id: "2".into(),
+                account_name: "b".into(),
+                amount: 12.0,
+                currency: "exalted".into(),
+                indexed: None,
+                listed_times: 1,
+            },
+            TradeListing {
+                id: "3".into(),
+                account_name: "c".into(),
+                amount: 14.0,
+                currency: "exalted".into(),
+                indexed: None,
+                listed_times: 1,
+            },
+            TradeListing {
+                id: "4".into(),
+                account_name: "d".into(),
+                amount: 3.0,
+                currency: "chaos".into(),
+                indexed: None,
+                listed_times: 1,
+            },
+            TradeListing {
+                id: "5".into(),
+                account_name: "e".into(),
+                amount: 5.0,
+                currency: "chaos".into(),
+                indexed: None,
+                listed_times: 1,
+            },
+        ];
+        let chaos = summarize_listings_preferred(&mixed, Some("chaos")).unwrap();
+        assert_eq!(chaos.currency, "chaos");
+        assert_eq!(chaos.count, 2);
+
+        let divine_only = vec![
+            TradeListing {
+                id: "1".into(),
+                account_name: "a".into(),
+                amount: 2.0,
+                currency: "divine".into(),
+                indexed: None,
+                listed_times: 1,
+            },
+            TradeListing {
+                id: "2".into(),
+                account_name: "b".into(),
+                amount: 3.0,
+                currency: "divine".into(),
+                indexed: None,
+                listed_times: 1,
+            },
+            TradeListing {
+                id: "3".into(),
+                account_name: "c".into(),
+                amount: 4.0,
+                currency: "divine".into(),
+                indexed: None,
+                listed_times: 1,
+            },
+            TradeListing {
+                id: "4".into(),
+                account_name: "d".into(),
+                amount: 100.0,
+                currency: "chaos".into(),
+                indexed: None,
+                listed_times: 1,
+            },
+        ];
+        let fallback = summarize_listings_preferred(&divine_only, Some("chaos")).unwrap();
+        assert_eq!(fallback.currency, "divine");
+        assert_eq!(fallback.count, 3);
     }
 }

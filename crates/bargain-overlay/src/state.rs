@@ -6,7 +6,10 @@ use anomaly_rune_ui::{PickerOption, PickerState, ShortcutRecorderState};
 use bargain_parser::{
     ModifierOrigin, ParsedItem, ParsedModifier, parse_item_default, suggest_min_value,
 };
-use bargain_platform::{AppSettings, normalize_hotkey_backend, normalize_listing_status};
+use bargain_platform::{
+    AppSettings, normalize_auto_search_mode, normalize_hotkey_backend, normalize_listing_status,
+    normalize_primary_currency, normalize_stat_fill_mode,
+};
 use bargain_trade::{
     PriceCheckResult, PriceDistribution, TradeCredentials, TradeListing,
     trade2_browser_url_with_query,
@@ -142,6 +145,65 @@ pub fn hotkey_backend_from_index(index: usize) -> &'static str {
     }
 }
 
+/// Maps `auto_search_mode` + `auto_search_delay_ms` to segmented preset index (`Instant`, `0.5s`, `1.0s`, `Manual`).
+#[must_use]
+pub fn auto_search_preset_index(mode: &str, delay_ms: u64) -> usize {
+    match mode {
+        "instant" => 0,
+        "manual" => 3,
+        _ if delay_ms >= 800 => 2,
+        _ => 1,
+    }
+}
+
+/// Maps a segmented preset index to `(auto_search_mode, auto_search_delay_ms)`.
+#[must_use]
+pub fn auto_search_from_preset(index: usize) -> (&'static str, u64) {
+    match index {
+        0 => ("instant", 500),
+        2 => ("delay", 1000),
+        3 => ("manual", 500),
+        _ => ("delay", 500),
+    }
+}
+
+/// Returns segmented control index for `stat_fill_mode` (`± %`, `Exact`).
+#[must_use]
+pub fn stat_fill_mode_index(mode: &str) -> usize {
+    usize::from(mode == "exact")
+}
+
+/// Returns `stat_fill_mode` string for a segmented control index.
+#[must_use]
+pub fn stat_fill_mode_from_index(index: usize) -> &'static str {
+    if index == 1 { "exact" } else { "percent" }
+}
+
+/// Returns segmented control index for `primary_currency` (`Exalted Orb`, `Chaos Orb`).
+#[must_use]
+pub fn primary_currency_index(currency: &str) -> usize {
+    usize::from(currency == "chaos")
+}
+
+/// Returns `primary_currency` string for a segmented control index.
+#[must_use]
+pub fn primary_currency_from_index(index: usize) -> &'static str {
+    if index == 1 { "chaos" } else { "exalted" }
+}
+
+/// Partial immediate preference update sent from Settings controls to the worker thread.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PreferencePatch {
+    pub league: Option<String>,
+    pub listing_status: Option<String>,
+    pub restore_clipboard: Option<bool>,
+    pub auto_search_mode: Option<String>,
+    pub auto_search_delay_ms: Option<u64>,
+    pub stat_fill_mode: Option<String>,
+    pub stat_fill_percent: Option<u32>,
+    pub primary_currency: Option<String>,
+}
+
 fn recorder_from_spec(spec: Option<&str>) -> ShortcutRecorderState {
     ShortcutRecorderState::new(spec.and_then(|raw| raw.parse::<Shortcut>().ok()))
 }
@@ -212,6 +274,13 @@ impl ItemFilterToggles {
 /// Live search outcome for the currently inspected item.
 #[derive(Clone, Debug)]
 pub enum SearchOutcome {
+    Waiting {
+        delay_ms: u64,
+        browser_url: String,
+    },
+    ManualReady {
+        browser_url: String,
+    },
     Searching {
         browser_url: String,
     },
@@ -237,7 +306,9 @@ impl SearchOutcome {
     #[must_use]
     pub fn browser_url(&self) -> &str {
         match self {
-            Self::Searching { browser_url }
+            Self::Waiting { browser_url, .. }
+            | Self::ManualReady { browser_url }
+            | Self::Searching { browser_url }
             | Self::RateLimited { browser_url, .. }
             | Self::SessionExpired { browser_url }
             | Self::Failed { browser_url, .. } => browser_url,
@@ -344,7 +415,11 @@ pub struct AppState {
     pub hotkey_backend: String,
     pub active_hotkey_backend_label: String,
     pub restore_clipboard: bool,
-    pub min_roll_tolerance: TextEdit,
+    pub auto_search_mode: String,
+    pub auto_search_delay_ms: u64,
+    pub stat_fill_mode: String,
+    pub stat_fill_percent: TextEdit,
+    pub primary_currency: String,
     pub status_message: Option<(String, bool)>,
     pub curl_status: Option<(String, bool)>,
     pub saving: bool,
@@ -377,7 +452,11 @@ impl AppState {
             hotkey_backend: "auto".to_owned(),
             active_hotkey_backend_label: "Initializing…".to_owned(),
             restore_clipboard: true,
-            min_roll_tolerance: TextEdit::new("90"),
+            auto_search_mode: "delay".to_owned(),
+            auto_search_delay_ms: 500,
+            stat_fill_mode: "percent".to_owned(),
+            stat_fill_percent: TextEdit::new("10"),
+            primary_currency: "exalted".to_owned(),
             status_message: None,
             curl_status: None,
             saving: false,
@@ -397,12 +476,7 @@ impl AppState {
         detected_client_txt: Option<String>,
         active_hotkey_backend_label: String,
     ) -> Self {
-        let pct = (settings.min_roll_tolerance * 100.0).round();
-        let initial_client_txt = settings
-            .client_txt_path
-            .clone()
-            .or_else(|| detected_client_txt.clone())
-            .unwrap_or_default();
+        let initial_client_txt = settings.client_txt_path.clone().unwrap_or_default();
 
         Self {
             worker_tx: Some(worker_tx),
@@ -423,7 +497,11 @@ impl AppState {
             hotkey_backend: settings.hotkey_backend.clone(),
             active_hotkey_backend_label,
             restore_clipboard: settings.restore_clipboard,
-            min_roll_tolerance: TextEdit::new(format!("{pct:.0}")),
+            auto_search_mode: settings.auto_search_mode.clone(),
+            auto_search_delay_ms: settings.auto_search_delay_ms,
+            stat_fill_mode: settings.stat_fill_mode.clone(),
+            stat_fill_percent: TextEdit::new(settings.stat_fill_percent.to_string()),
+            primary_currency: settings.primary_currency.clone(),
             status_message: None,
             curl_status: None,
             saving: false,
@@ -436,11 +514,13 @@ impl AppState {
 
     /// Validates form fields and dispatches persistence + client reload to the worker thread.
     pub fn submit_save(&mut self) {
-        let raw_tol = self.min_roll_tolerance.text.trim();
-        let tolerance = match raw_tol.parse::<f64>() {
-            Ok(pct) if pct.is_finite() => (pct / 100.0).clamp(0.5, 1.0),
-            _ => 0.9,
-        };
+        let stat_fill_percent = self
+            .stat_fill_percent
+            .text
+            .trim()
+            .parse::<u32>()
+            .unwrap_or(10)
+            .clamp(0, 50);
 
         let settings = AppSettings {
             league: self.league.text.clone(),
@@ -450,9 +530,14 @@ impl AppState {
             hotkey_backend: self.hotkey_backend.clone(),
             client_txt_path: Some(self.client_txt_path.text.clone()),
             restore_clipboard: self.restore_clipboard,
-            min_roll_tolerance: tolerance,
+            min_roll_tolerance: 0.9,
             max_fetch_listings: self.max_fetch_listings,
             listing_status: self.listing_status.clone(),
+            auto_search_mode: self.auto_search_mode.clone(),
+            auto_search_delay_ms: self.auto_search_delay_ms,
+            stat_fill_mode: self.stat_fill_mode.clone(),
+            stat_fill_percent,
+            primary_currency: self.primary_currency.clone(),
         }
         .sanitized();
 
@@ -479,8 +564,7 @@ impl AppState {
         };
 
         self.league = TextEdit::new(settings.league.clone());
-        let pct = (settings.min_roll_tolerance * 100.0).round();
-        self.min_roll_tolerance = TextEdit::new(format!("{pct:.0}"));
+        self.stat_fill_percent = TextEdit::new(settings.stat_fill_percent.to_string());
         self.saving = true;
         self.status_message = Some(("Saving settings…".into(), false));
 
@@ -491,7 +575,7 @@ impl AppState {
         };
         if tx
             .send(WorkerCommand::SaveSettings {
-                settings,
+                settings: Box::new(settings),
                 credentials,
             })
             .is_err()
@@ -558,7 +642,10 @@ impl AppState {
             return;
         }
         self.league = TextEdit::new(trimmed);
-        self.dispatch_preferences(Some(trimmed.to_owned()), None, None);
+        self.dispatch_preferences(PreferencePatch {
+            league: Some(trimmed.to_owned()),
+            ..PreferencePatch::default()
+        });
     }
 
     /// Commits the manually typed league name immediately (e.g. on pressing Enter).
@@ -568,38 +655,87 @@ impl AppState {
             return;
         }
         self.league = TextEdit::new(trimmed.clone());
-        self.dispatch_preferences(Some(trimmed), None, None);
+        self.dispatch_preferences(PreferencePatch {
+            league: Some(trimmed),
+            ..PreferencePatch::default()
+        });
     }
 
     /// Updates and immediately persists the default `trade2` listing status filter.
     pub fn apply_listing_status(&mut self, status: &str) {
         let normalized = normalize_listing_status(status).to_owned();
         self.listing_status.clone_from(&normalized);
-        self.dispatch_preferences(None, Some(normalized), None);
+        self.dispatch_preferences(PreferencePatch {
+            listing_status: Some(normalized),
+            ..PreferencePatch::default()
+        });
     }
 
     /// Updates and immediately persists clipboard restoration after `Ctrl+C`.
     pub fn apply_restore_clipboard(&mut self, enabled: bool) {
         self.restore_clipboard = enabled;
-        self.dispatch_preferences(None, None, Some(enabled));
+        self.dispatch_preferences(PreferencePatch {
+            restore_clipboard: Some(enabled),
+            ..PreferencePatch::default()
+        });
     }
 
-    fn dispatch_preferences(
-        &mut self,
-        league: Option<String>,
-        listing_status: Option<String>,
-        restore_clipboard: Option<bool>,
-    ) {
+    /// Updates and immediately persists the auto-search mode and delay preset.
+    pub fn apply_auto_search(&mut self, mode: &str, delay_ms: u64) {
+        let normalized = normalize_auto_search_mode(mode).to_owned();
+        let clamped_delay = delay_ms.clamp(100, 3000);
+        self.auto_search_mode.clone_from(&normalized);
+        self.auto_search_delay_ms = clamped_delay;
+        self.dispatch_preferences(PreferencePatch {
+            auto_search_mode: Some(normalized),
+            auto_search_delay_ms: Some(clamped_delay),
+            ..PreferencePatch::default()
+        });
+    }
+
+    /// Updates and immediately persists the stat value pre-fill mode (`percent` / `exact`).
+    pub fn apply_stat_fill_mode(&mut self, mode: &str) {
+        let normalized = normalize_stat_fill_mode(mode).to_owned();
+        self.stat_fill_mode.clone_from(&normalized);
+        self.dispatch_preferences(PreferencePatch {
+            stat_fill_mode: Some(normalized),
+            ..PreferencePatch::default()
+        });
+    }
+
+    /// Commits the `± %` stat fill percentage immediately (e.g. on Enter).
+    pub fn commit_stat_fill_percent(&mut self) {
+        let pct = self
+            .stat_fill_percent
+            .text
+            .trim()
+            .parse::<u32>()
+            .unwrap_or(10)
+            .clamp(0, 50);
+        self.stat_fill_percent = TextEdit::new(pct.to_string());
+        self.dispatch_preferences(PreferencePatch {
+            stat_fill_percent: Some(pct),
+            ..PreferencePatch::default()
+        });
+    }
+
+    /// Updates and immediately persists the preferred primary base currency (`exalted` / `chaos`).
+    pub fn apply_primary_currency(&mut self, currency: &str) {
+        let normalized = normalize_primary_currency(currency).to_owned();
+        self.primary_currency.clone_from(&normalized);
+        self.dispatch_preferences(PreferencePatch {
+            primary_currency: Some(normalized),
+            ..PreferencePatch::default()
+        });
+    }
+
+    fn dispatch_preferences(&mut self, patch: PreferencePatch) {
         let Some(tx) = &self.worker_tx else {
             self.status_message = Some(("Worker thread unavailable".into(), true));
             return;
         };
         if tx
-            .send(WorkerCommand::UpdatePreferences {
-                league,
-                listing_status,
-                restore_clipboard,
-            })
+            .send(WorkerCommand::UpdatePreferences(Box::new(patch)))
             .is_err()
         {
             self.status_message = Some(("Worker thread stopped".into(), true));
@@ -840,8 +976,9 @@ impl OverlayState {
         self.recent_whisper = None;
     }
 
-    /// Releases keyboard focus if held and hides the overlay surface.
+    /// Releases keyboard focus if held, cancels any pending delayed search, and hides the overlay.
     pub fn dismiss(&mut self) {
+        let _ = self.worker_tx.send(WorkerCommand::CancelPendingSearch);
         if let Some(handle) = &self.overlay {
             if self.keys_active {
                 handle.release_keys();
@@ -857,9 +994,38 @@ impl OverlayState {
     /// Requests keyboard focus for interactive min/max text input inside the overlay.
     pub fn request_keys(&mut self) {
         self.pin_overlay();
+        let _ = self.worker_tx.send(WorkerCommand::CancelPendingSearch);
+        if let PriceCheckPhase::Active(active) = &mut self.phase
+            && matches!(active.outcome, SearchOutcome::Waiting { .. })
+        {
+            let browser_url = active.outcome.browser_url().to_owned();
+            active.outcome = SearchOutcome::ManualReady { browser_url };
+        }
         if let Some(handle) = &self.overlay {
             handle.request_keys();
             self.keys_active = true;
+        }
+    }
+
+    /// Triggers a delayed auto-search only if the popup is still waiting on `expected_seq`.
+    pub fn trigger_pending_search(&mut self, expected_seq: u64) {
+        if self.request_seq != expected_seq {
+            return;
+        }
+        if let PriceCheckPhase::Active(active) = &self.phase
+            && matches!(active.outcome, SearchOutcome::Waiting { .. })
+        {
+            self.trigger_research();
+        }
+    }
+
+    fn reschedule_if_waiting(&self) {
+        if let PriceCheckPhase::Active(active) = &self.phase
+            && matches!(active.outcome, SearchOutcome::Waiting { .. })
+        {
+            let _ = self
+                .worker_tx
+                .send(WorkerCommand::ReschedulePendingSearch(self.request_seq));
         }
     }
 
@@ -886,6 +1052,7 @@ impl OverlayState {
         {
             row.enabled = !row.enabled;
         }
+        self.reschedule_if_waiting();
     }
 
     pub fn toggle_base_type(&mut self) {
@@ -893,6 +1060,7 @@ impl OverlayState {
         if let PriceCheckPhase::Active(active) = &mut self.phase {
             active.item_filters.match_base_type = !active.item_filters.match_base_type;
         }
+        self.reschedule_if_waiting();
     }
 
     pub fn toggle_ilvl(&mut self) {
@@ -900,6 +1068,7 @@ impl OverlayState {
         if let PriceCheckPhase::Active(active) = &mut self.phase {
             active.item_filters.match_ilvl = !active.item_filters.match_ilvl;
         }
+        self.reschedule_if_waiting();
     }
 
     pub fn toggle_defences(&mut self) {
@@ -907,6 +1076,7 @@ impl OverlayState {
         if let PriceCheckPhase::Active(active) = &mut self.phase {
             active.item_filters.match_defences_or_dps = !active.item_filters.match_defences_or_dps;
         }
+        self.reschedule_if_waiting();
     }
 
     pub fn toggle_corrupted(&mut self) {
@@ -914,6 +1084,7 @@ impl OverlayState {
         if let PriceCheckPhase::Active(active) = &mut self.phase {
             active.item_filters.match_corrupted = !active.item_filters.match_corrupted;
         }
+        self.reschedule_if_waiting();
     }
 
     /// Returns a mutable reference to row `index`'s minimum value editor.

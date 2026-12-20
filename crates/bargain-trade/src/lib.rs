@@ -19,8 +19,8 @@ pub use models::{
     MiscFilters, PriceCheckResult, PriceDistribution, ReqFilters, TradeFetchEntry,
     TradeFetchResponse, TradeFilters, TradeListing, TradeListingDetails, TradeQuery,
     TradeSearchRequest, TradeSearchResponse, TradeStatFilter, TradeStatGroup, TradeStatusFilter,
-    TypeFilters, group_listings, summarize_listings, trade2_browser_url,
-    trade2_browser_url_with_query,
+    TypeFilters, group_listings, summarize_listings, summarize_listings_preferred,
+    trade2_browser_url, trade2_browser_url_with_query,
 };
 pub use poe2scout::{
     DEFAULT_POE2SCOUT_BASE_URL, Poe2ScoutClient, ScoutHistoryLog, ScoutHistoryResponse,

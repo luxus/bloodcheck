@@ -107,7 +107,7 @@ fn load_startup_config() -> (AppSettings, TradeCredentials, Option<String>) {
     };
     let detected_client_txt = discover_poe2_client_txt()
         .into_iter()
-        .next()
+        .find(|p| p.exists())
         .map(|p| p.display().to_string());
     (settings, credentials, detected_client_txt)
 }
@@ -149,11 +149,12 @@ fn spawn_background_services(
     initial_log_path: Option<PathBuf>,
     evdev_start: Option<(HotkeyConfig, mpsc::Receiver<HotkeyConfig>)>,
     worker_ctx: WorkerContext,
+    overlay_handle: &rune::OverlayHandle<OverlayState>,
     app_handle: &rune::AppHandle<AppState>,
     auto_exit_secs: Option<u64>,
 ) {
     thread::spawn(move || {
-        run_price_check_worker(worker_rx, worker_ctx);
+        run_price_check_worker(&worker_rx, worker_ctx);
     });
 
     if let Some((initial_cfg, cfg_rx)) = evdev_start {
@@ -171,9 +172,10 @@ fn spawn_background_services(
     match TriggerServer::bind() {
         Ok(server) => {
             let ipc_tx = worker_tx.clone();
+            let ipc_overlay = overlay_handle.clone();
             let ipc_app = app_handle.clone();
             thread::spawn(move || {
-                run_trigger_server(&server, &ipc_tx, &ipc_app);
+                run_trigger_server(&server, &ipc_tx, &ipc_overlay, &ipc_app);
             });
         }
         Err(err) => {
@@ -309,11 +311,7 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
     let (worker_tx, worker_rx) = mpsc::channel::<WorkerCommand>();
     let (log_path_tx, log_path_rx) = mpsc::channel::<Option<PathBuf>>();
 
-    let initial_log_path = settings
-        .client_txt_path
-        .as_deref()
-        .or(detected_client_txt.as_deref())
-        .map(PathBuf::from);
+    let initial_log_path = settings.client_txt_path.as_deref().map(PathBuf::from);
 
     let hotkey_setup = setup_hotkey_backend(&settings, opts.enable_portal);
     let init_tx = worker_tx.clone();
@@ -371,6 +369,7 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
         let _ = worker_tx.send(WorkerCommand::ShowDemo);
     }
 
+    let overlay_for_ipc = overlay.clone();
     let worker_ctx = WorkerContext {
         overlay,
         app: app_handle.clone(),
@@ -389,6 +388,7 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
         initial_log_path,
         hotkey_setup.evdev_start,
         worker_ctx,
+        &overlay_for_ipc,
         &app_handle,
         opts.auto_exit_secs,
     );

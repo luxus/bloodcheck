@@ -8,8 +8,10 @@ use bargain_parser::whisper_reply_templates;
 use rune::{Cx, El, ScrollSpec, col, el, row, secret_input, spacer, text, text_input};
 
 use crate::state::{
-    AppState, hotkey_backend_from_index, hotkey_backend_index, listing_status_from_index,
-    listing_status_index,
+    AppState, auto_search_from_preset, auto_search_preset_index, hotkey_backend_from_index,
+    hotkey_backend_index, listing_status_from_index, listing_status_index,
+    primary_currency_from_index, primary_currency_index, stat_fill_mode_from_index,
+    stat_fill_mode_index,
 };
 use crate::theme::clip_line;
 
@@ -369,45 +371,35 @@ fn hotkey_settings_row(state: &AppState, p: Paint) -> El {
 }
 
 fn integration_section(state: &AppState, p: Paint) -> El {
-    let tolerance_field = surface::control_field(
-        el().w(72.0).px(8.0).py(5.0).child(
-            text_input(&state.min_roll_tolerance, p.tabular(p.row_title()))
-                .key("settings-tolerance")
-                .label("Default minimum roll percentage")
-                .single_line()
-                .color(p.text())
-                .on_edit(|s: &mut AppState| &mut s.min_roll_tolerance),
-        ),
-        p,
-        p.m.radii.md,
-        false,
-    );
+    let auto_search_segmented = Segmented::new(
+        "auto-search-mode",
+        &["Instant", "0.5s", "1.0s", "Manual"],
+        Some(auto_search_preset_index(
+            &state.auto_search_mode,
+            state.auto_search_delay_ms,
+        )),
+    )
+    .label("Auto search mode")
+    .on_pick(|s: &mut AppState, idx, _| {
+        let (mode, delay_ms) = auto_search_from_preset(idx);
+        s.apply_auto_search(mode, delay_ms);
+    })
+    .build(p);
 
-    let client_input = surface::control_field(
-        el().w(200.0).px(8.0).py(5.0).child(
-            text_input(&state.client_txt_path, p.description())
-                .key("settings-client-txt")
-                .label("Client.txt path")
-                .single_line()
-                .placeholder("/home/player/.../Client.txt", p.faint())
-                .color(p.text())
-                .on_edit(|s: &mut AppState| &mut s.client_txt_path),
-        ),
-        p,
-        p.m.radii.md,
-        false,
-    );
-    let mut client_ctrl = row().gap(6.0).center_y().child(client_input);
-    if state.detected_client_txt.is_some() {
-        client_ctrl = client_ctrl.child(
-            Button::new("Detect")
-                .key("use-detected-client-txt")
-                .tone(ButtonTone::Ghost)
-                .size(ButtonSize::Small)
-                .on_press(AppState::use_detected_client_txt)
-                .build(p),
-        );
-    }
+    let fill_ctrl = stat_fill_control(state, p);
+
+    let currency_segmented = Segmented::new(
+        "primary-currency",
+        &["Exalted Orb", "Chaos Orb"],
+        Some(primary_currency_index(&state.primary_currency)),
+    )
+    .label("Primary base currency")
+    .on_pick(|s: &mut AppState, idx, _| {
+        s.apply_primary_currency(primary_currency_from_index(idx));
+    })
+    .build(p);
+
+    let client_ctrl = client_txt_control(state, p);
 
     let status_segmented = Segmented::new(
         "listing-status",
@@ -428,9 +420,21 @@ fn integration_section(state: &AppState, p: Paint) -> El {
                 .build(p),
         )
         .row(
-            SettingsRow::new("tolerance", "Default min roll (%)")
-                .description("Pre-fills modifier minimum filters from the item's roll.")
-                .control(tolerance_field)
+            SettingsRow::new("auto-search", "Auto search")
+                .description("Delay lets you adjust filters or cancel before querying trade2.")
+                .control(auto_search_segmented)
+                .build(p),
+        )
+        .row(
+            SettingsRow::new("stat-fill", "Fill stat values")
+                .description("Pre-fills modifier minimums with ±% tolerance or exact value.")
+                .control(fill_ctrl)
+                .build(p),
+        )
+        .row(
+            SettingsRow::new("primary-currency", "Primary base currency")
+                .description("Preferred currency for price summary when enough listings match.")
+                .control(currency_segmented)
                 .build(p),
         )
         .row(
@@ -443,7 +447,9 @@ fn integration_section(state: &AppState, p: Paint) -> El {
         )
         .row(
             SettingsRow::new("client-txt", "Client.txt path")
-                .description("PoE 2 log file for optional zone and trade watchers.")
+                .description(
+                    "Optional: only needed for zone/whisper log watcher (disabled when empty).",
+                )
                 .control(client_ctrl)
                 .build(p),
         )
@@ -454,6 +460,70 @@ fn integration_section(state: &AppState, p: Paint) -> El {
                 .build(p),
         )
         .build(p)
+}
+
+fn client_txt_control(state: &AppState, p: Paint) -> El {
+    let client_input = surface::control_field(
+        el().w(200.0).px(8.0).py(5.0).child(
+            text_input(&state.client_txt_path, p.description())
+                .key("settings-client-txt")
+                .label("Client.txt path")
+                .single_line()
+                .placeholder("/home/player/.../Client.txt", p.faint())
+                .color(p.text())
+                .on_edit(|s: &mut AppState| &mut s.client_txt_path),
+        ),
+        p,
+        p.m.radii.md,
+        false,
+    );
+    let mut ctrl = row().gap(6.0).center_y().child(client_input);
+    if state.detected_client_txt.is_some() {
+        ctrl = ctrl.child(
+            Button::new("Detect")
+                .key("use-detected-client-txt")
+                .tone(ButtonTone::Ghost)
+                .size(ButtonSize::Small)
+                .on_press(AppState::use_detected_client_txt)
+                .build(p),
+        );
+    }
+    ctrl
+}
+
+fn stat_fill_control(state: &AppState, p: Paint) -> El {
+    let fill_mode_segmented = Segmented::new(
+        "stat-fill-mode",
+        &["± %", "Exact"],
+        Some(stat_fill_mode_index(&state.stat_fill_mode)),
+    )
+    .label("Fill stat values mode")
+    .on_pick(|s: &mut AppState, idx, _| {
+        s.apply_stat_fill_mode(stat_fill_mode_from_index(idx));
+    })
+    .build(p);
+
+    let mut fill_ctrl = row().gap(6.0).center_y();
+    if state.stat_fill_mode != "exact" {
+        let pct_field = surface::control_field(
+            el().w(48.0).px(6.0).py(4.0).child(
+                text_input(&state.stat_fill_percent, p.tabular(p.row_title()))
+                    .key("settings-stat-fill-pct")
+                    .label("Stat fill tolerance percent")
+                    .single_line()
+                    .color(p.text())
+                    .on_edit(|s: &mut AppState| &mut s.stat_fill_percent)
+                    .on_submit(|s: &mut AppState, _| s.commit_stat_fill_percent()),
+            ),
+            p,
+            p.m.radii.md,
+            false,
+        );
+        fill_ctrl = fill_ctrl
+            .child(pct_field)
+            .child(text("%").font(p.description()).color(p.muted()));
+    }
+    fill_ctrl.child(fill_mode_segmented)
 }
 
 fn activity_section(state: &AppState, p: Paint) -> El {

@@ -442,7 +442,7 @@ pub fn format_hyprland_lua_chord(spec: &str) -> Option<String> {
     }
 }
 
-const LUA_UNBIND_SCRIPT: &str = "if _G.__bargain_poe2_binds then for _, b in ipairs(_G.__bargain_poe2_binds) do pcall(function() b:remove() end) end; _G.__bargain_poe2_binds = {} end";
+const LUA_UNBIND_SCRIPT: &str = "if _G.__bargain_poe2_hold_timer then pcall(function() _G.__bargain_poe2_hold_timer:set_enabled(false) end); _G.__bargain_poe2_hold_timer = nil end; if _G.__bargain_poe2_binds then for _, b in ipairs(_G.__bargain_poe2_binds) do pcall(function() b:remove() end) end; _G.__bargain_poe2_binds = {} end";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BindMode {
@@ -533,14 +533,14 @@ impl HyprlandHotkeyManager {
         let mut count = 0usize;
 
         if let Some(spec) = settings.hotkey_hold.as_deref()
+            && let Some((mods, key)) = format_hyprland_shortcut(spec)
             && let Some(chord) = format_hyprland_lua_chord(spec)
         {
+            let key_lower = key.to_ascii_lowercase();
             entries.push(format!(
-                "hl.bind(\"{chord}\", hl.dsp.exec_cmd(\"{exe} trigger price-check-hold\"), {{ non_consuming = true, description = \"bargain_poe2: Price Check (Hold)\" }})"
+                "hl.bind(\"{chord}\", function() hl.exec_cmd(\"{exe} trigger price-check-hold\"); if _G.__bargain_poe2_hold_timer then pcall(function() _G.__bargain_poe2_hold_timer:set_enabled(false) end) end; local t; t = hl.timer(function() if not (hl.is_key_down(\"{key_lower}\") or hl.is_key_down(\"{key}\")) then t:set_enabled(false); if _G.__bargain_poe2_hold_timer == t then _G.__bargain_poe2_hold_timer = nil end; hl.exec_cmd(\"{exe} trigger price-check-hold-release\") end end, {{ timeout = 30, type = \"repeat\" }}); _G.__bargain_poe2_hold_timer = t end, {{ non_consuming = true, description = \"bargain_poe2: Price Check (Hold)\" }})"
             ));
-            entries.push(format!(
-                "hl.bind(\"{chord}\", hl.dsp.exec_cmd(\"{exe} trigger price-check-hold-release\"), {{ non_consuming = true, release = true, description = \"bargain_poe2: Price Check (Hold release)\" }})"
-            ));
+            let _ = mods;
             count += 1;
         }
 
@@ -563,7 +563,7 @@ impl HyprlandHotkeyManager {
         }
 
         let script = format!(
-            "if _G.__bargain_poe2_binds then for _, b in ipairs(_G.__bargain_poe2_binds) do pcall(function() b:remove() end) end end; _G.__bargain_poe2_binds = {{ {} }}",
+            "if _G.__bargain_poe2_hold_timer then pcall(function() _G.__bargain_poe2_hold_timer:set_enabled(false) end); _G.__bargain_poe2_hold_timer = nil end; if _G.__bargain_poe2_binds then for _, b in ipairs(_G.__bargain_poe2_binds) do pcall(function() b:remove() end) end end; _G.__bargain_poe2_binds = {{ {} }}",
             entries.join(", ")
         );
         (script, count)
@@ -818,9 +818,12 @@ mod tests {
         srv.join().unwrap();
 
         let cmds = seen.lock().unwrap().clone();
-        assert!(cmds[0].starts_with("eval if _G.__bargain_poe2_binds"));
-        assert!(cmds[0].contains("hl.bind(\"CTRL + D\", hl.dsp.exec_cmd(\"/opt/bargain_poe2/bin trigger price-check-hold\"), { non_consuming = true"));
-        assert!(cmds[0].contains("hl.bind(\"CTRL + D\", hl.dsp.exec_cmd(\"/opt/bargain_poe2/bin trigger price-check-hold-release\"), { non_consuming = true, release = true"));
+        assert!(cmds[0].starts_with("eval if _G.__bargain_poe2_hold_timer"));
+        assert!(cmds[0].contains("hl.bind(\"CTRL + D\", function() hl.exec_cmd(\"/opt/bargain_poe2/bin trigger price-check-hold\")"));
+        assert!(cmds[0].contains(
+            "hl.timer(function() if not (hl.is_key_down(\"d\") or hl.is_key_down(\"D\"))"
+        ));
+        assert!(cmds[0].contains("price-check-hold-release"));
         assert!(cmds[0].contains("hl.bind(\"CTRL + ALT + D\", hl.dsp.exec_cmd(\"/opt/bargain_poe2/bin trigger price-check-locked\"), { non_consuming = true"));
         assert!(cmds[0].contains("hl.bind(\"CTRL + ALT + S\", hl.dsp.exec_cmd(\"/opt/bargain_poe2/bin trigger settings\")"));
         assert!(cmds[1].contains("b:remove()"));

@@ -10,7 +10,7 @@ use bargain_platform::{
     EvdevHotkeyListener, HotkeyConfig, HotkeyEvent, HyprlandClient, HyprlandHotkeyManager,
     ModifierKey, OverlayRect, PlatformError, SettingsStore, TriggerCommand, TriggerServer,
     UinputInjector, WaylandClipboard, X11Clipboard, copy_item_with_sentinel, detect_compositor,
-    detect_gamescope, is_poe2_window, placement_for_cursor,
+    detect_gamescope, is_poe2_window, looks_like_poe2_item, placement_for_cursor,
 };
 use bargain_trade::{
     CredentialsStore, TradeClient, TradeCredentials, TradeError, TradeSearchRequest,
@@ -19,8 +19,8 @@ use bargain_trade::{
 use rune::{AppHandle, OverlayHandle, OverlayPlacement, Tray};
 
 use crate::state::{
-    ActiveCheck, AppState, OverlayState, PriceCheckPhase, SearchOutcome, WhisperNotice,
-    sample_demo_active,
+    ActiveCheck, AppState, OverlayState, PreferencePatch, PriceCheckPhase, SearchOutcome,
+    WhisperNotice, sample_demo_active,
 };
 use crate::tray::build_tray_menu;
 
@@ -65,18 +65,16 @@ pub enum WorkerCommand {
         hotkey_settings: Option<String>,
         hotkey_backend: String,
     },
-    UpdatePreferences {
-        league: Option<String>,
-        listing_status: Option<String>,
-        restore_clipboard: Option<bool>,
-    },
+    UpdatePreferences(Box<PreferencePatch>),
+    CancelPendingSearch,
+    ReschedulePendingSearch(u64),
     SearchItem {
         seq: u64,
         league: String,
         request: Box<TradeSearchRequest>,
     },
     SaveSettings {
-        settings: AppSettings,
+        settings: Box<AppSettings>,
         credentials: TradeCredentials,
     },
     FetchLeagues {
@@ -109,6 +107,7 @@ pub struct WorkerContext {
 pub fn run_trigger_server(
     server: &TriggerServer,
     worker_tx: &Sender<WorkerCommand>,
+    overlay: &OverlayHandle<OverlayState>,
     app: &AppHandle<AppState>,
 ) {
     loop {
@@ -138,6 +137,10 @@ pub fn run_trigger_server(
                 }
             }
             Ok(TriggerCommand::PriceCheckHoldRelease) => {
+                // Hide immediately on the UI thread even if an HTTP search is in flight.
+                overlay.update(|state, _| {
+                    let _ = state.release_hold();
+                });
                 if worker_tx
                     .send(WorkerCommand::PriceCheckHoldRelease)
                     .is_err()
@@ -245,15 +248,22 @@ pub fn run_client_log_watcher(
 ) {
     let mut watched_path = initial_path;
     let mut tailer: Option<ClientLogTailer> = None;
+    let mut warned_path: Option<PathBuf> = None;
 
     loop {
         if tailer.is_none()
             && let Some(path) = &watched_path
         {
             match ClientLogTailer::open_at_end(path) {
-                Ok(opened) => tailer = Some(opened),
+                Ok(opened) => {
+                    tailer = Some(opened);
+                    warned_path = None;
+                }
                 Err(err) => {
-                    eprintln!("bargain_poe2 Client.txt watch warning: {err}");
+                    if warned_path.as_ref() != Some(path) {
+                        eprintln!("bargain_poe2 Client.txt watch warning: {err}");
+                        warned_path = Some(path.clone());
+                    }
                 }
             }
         }
@@ -290,7 +300,7 @@ pub fn run_client_log_watcher(
 }
 
 /// Worker body: executes Hyprland queries, uinput copy, `trade2` requests, and settings I/O.
-pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
+pub fn run_price_check_worker(rx: &Receiver<WorkerCommand>, ctx: WorkerContext) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -328,14 +338,33 @@ pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
     let mut visible = false;
     let mut next_seq: u64 = 1;
     let mut poe2_log_focused: Option<bool> = None;
+    let mut pending_search: Option<(Instant, u64)> = None;
 
-    for cmd in rx {
-        if matches!(cmd, WorkerCommand::Quit) {
+    loop {
+        let next_cmd = if let Some((deadline, seq)) = pending_search {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(remaining) {
+                Ok(cmd) => cmd,
+                Err(RecvTimeoutError::Timeout) => {
+                    pending_search = None;
+                    overlay.update(move |state, _| state.trigger_pending_search(seq));
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(cmd) => cmd,
+                Err(_) => break,
+            }
+        };
+
+        if matches!(next_cmd, WorkerCommand::Quit) {
             app.quit();
             break;
         }
         dispatch_command(
-            cmd,
+            next_cmd,
             &mut settings,
             &mut credentials,
             &mut trade_client,
@@ -351,6 +380,7 @@ pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
             &mut visible,
             &mut next_seq,
             &mut poe2_log_focused,
+            &mut pending_search,
         );
     }
 }
@@ -377,9 +407,21 @@ fn dispatch_command(
     visible: &mut bool,
     next_seq: &mut u64,
     poe2_log_focused: &mut Option<bool>,
+    pending_search: &mut Option<(Instant, u64)>,
 ) {
     match cmd {
         WorkerCommand::Quit => {}
+        WorkerCommand::CancelPendingSearch => {
+            *pending_search = None;
+        }
+        WorkerCommand::ReschedulePendingSearch(seq) => {
+            if pending_search.is_some_and(|(_, active_seq)| active_seq == seq) {
+                *pending_search = Some((
+                    Instant::now() + Duration::from_millis(settings.auto_search_delay_ms),
+                    seq,
+                ));
+            }
+        }
         WorkerCommand::ShowDemo => {
             *visible = true;
             let rect = current_placement_rect();
@@ -400,6 +442,7 @@ fn dispatch_command(
             app.open();
         }
         WorkerCommand::PriceCheckHoldRelease => {
+            *pending_search = None;
             overlay.update(|state, _| {
                 let _ = state.release_hold();
             });
@@ -422,25 +465,15 @@ fn dispatch_command(
                 app,
             );
         }
-        WorkerCommand::UpdatePreferences {
-            league,
-            listing_status,
-            restore_clipboard,
-        } => {
-            handle_update_preferences(
-                league,
-                listing_status,
-                restore_clipboard,
-                settings,
-                tray,
-                app,
-            );
+        WorkerCommand::UpdatePreferences(patch) => {
+            handle_update_preferences(*patch, settings, tray, app);
         }
         WorkerCommand::PriceCheck {
             source,
             mode,
             held_modifiers,
         } => {
+            *pending_search = None;
             *next_seq = next_seq.wrapping_add(1);
             let shown = handle_price_check(
                 source,
@@ -454,6 +487,7 @@ fn dispatch_command(
                 overlay,
                 allow_unfocused,
                 *poe2_log_focused,
+                pending_search,
             );
             if shown {
                 *visible = true;
@@ -464,12 +498,14 @@ fn dispatch_command(
             league,
             request,
         } => {
+            *pending_search = None;
             *next_seq = (*next_seq).max(seq);
             execute_search_update(
                 seq,
                 &league,
                 &request,
                 settings.max_fetch_listings,
+                Some(settings.primary_currency.as_str()),
                 trade_client.as_ref(),
                 runtime,
                 overlay,
@@ -480,7 +516,7 @@ fn dispatch_command(
             credentials: new_credentials,
         } => {
             handle_save_settings(
-                new_settings,
+                *new_settings,
                 new_credentials,
                 settings,
                 credentials,
@@ -803,22 +839,36 @@ fn reload_hotkeys(
 }
 
 fn handle_update_preferences(
-    league: Option<String>,
-    listing_status: Option<String>,
-    restore_clipboard: Option<bool>,
+    patch: PreferencePatch,
     settings: &mut AppSettings,
     tray: Option<&Tray>,
     app: &AppHandle<AppState>,
 ) {
     let mut updated = settings.clone();
-    if let Some(next_league) = league {
+    let league_changed = patch.league.is_some();
+    if let Some(next_league) = patch.league {
         updated.league = next_league;
     }
-    if let Some(next_status) = listing_status {
+    if let Some(next_status) = patch.listing_status {
         updated.listing_status = next_status;
     }
-    if let Some(next_restore) = restore_clipboard {
+    if let Some(next_restore) = patch.restore_clipboard {
         updated.restore_clipboard = next_restore;
+    }
+    if let Some(next_mode) = patch.auto_search_mode {
+        updated.auto_search_mode = next_mode;
+    }
+    if let Some(next_delay) = patch.auto_search_delay_ms {
+        updated.auto_search_delay_ms = next_delay;
+    }
+    if let Some(next_fill_mode) = patch.stat_fill_mode {
+        updated.stat_fill_mode = next_fill_mode;
+    }
+    if let Some(next_fill_pct) = patch.stat_fill_percent {
+        updated.stat_fill_percent = next_fill_pct;
+    }
+    if let Some(next_currency) = patch.primary_currency {
+        updated.primary_currency = next_currency;
     }
     let updated = updated.sanitized();
 
@@ -836,9 +886,13 @@ fn handle_update_preferences(
         tray_handle.set_tooltip(format!("bargain_poe2 ({})", settings.league));
     }
 
-    let league = settings.league.clone();
+    let message = if league_changed {
+        format!("Active league: \"{}\" (saved).", settings.league)
+    } else {
+        "Settings saved.".to_owned()
+    };
     app.update(move |state, _| {
-        state.status_message = Some((format!("Active league: \"{league}\" (saved)."), false));
+        state.status_message = Some((message, false));
     });
 }
 
@@ -858,12 +912,14 @@ fn handle_price_check(
     overlay: &OverlayHandle<OverlayState>,
     allow_unfocused: bool,
     poe2_log_focused: Option<bool>,
+    pending_search: &mut Option<(Instant, u64)>,
 ) -> bool {
     let started = Instant::now();
     let (target_label, clipboard_target, rect, poe2_focused, active_class) =
         resolve_context(poe2_log_focused);
 
-    if !poe2_focused && !allow_unfocused {
+    let from_clipboard_directly = source == TriggerSource::Tray;
+    if !from_clipboard_directly && !poe2_focused && !allow_unfocused {
         if matches!(source, TriggerSource::Evdev | TriggerSource::HyprlandBind) {
             return false;
         }
@@ -882,7 +938,7 @@ fn handle_price_check(
         return true;
     }
 
-    let is_hold = matches!(mode, TriggerMode::Hold);
+    let is_hold = matches!(mode, TriggerMode::Hold) && !from_clipboard_directly;
     overlay.set_placement(Some(to_placement(rect)));
     overlay.update(move |state, _| {
         state.request_seq = seq;
@@ -891,18 +947,32 @@ fn handle_price_check(
         state.phase = PriceCheckPhase::Copying { source };
     });
 
-    let copy_result = perform_copy(
-        injector,
-        &clipboard_target,
-        held_modifiers,
-        settings.restore_clipboard,
-    );
+    let (copy_result, effective_target) = if from_clipboard_directly {
+        (read_item_from_clipboard(), "Clipboard".to_owned())
+    } else {
+        (
+            perform_copy(
+                injector,
+                &clipboard_target,
+                held_modifiers,
+                settings.restore_clipboard,
+            ),
+            target_label,
+        )
+    };
     let copy_ms = started.elapsed().as_millis();
 
     let raw_text = match copy_result {
         Ok(text) => text,
         Err(err) => {
-            show_copy_failure(overlay, seq, &err, &target_label, copy_ms);
+            show_copy_failure(
+                overlay,
+                seq,
+                &err,
+                &effective_target,
+                copy_ms,
+                from_clipboard_directly,
+            );
             return true;
         }
     };
@@ -924,31 +994,75 @@ fn handle_price_check(
     let active = ActiveCheck::new(
         item,
         settings.league.clone(),
-        target_label,
+        effective_target,
         copy_ms,
-        settings.min_roll_tolerance,
+        settings.effective_min_tolerance(),
         &settings.listing_status,
     );
-    let request = active.build_request();
-    let league = settings.league.clone();
-
-    overlay.update(move |state, _| {
-        if state.request_seq == seq {
-            state.phase = PriceCheckPhase::Active(Box::new(active));
-        }
-    });
-    overlay.show();
-
-    execute_search_update(
+    dispatch_active_check(
         seq,
-        &league,
-        &request,
-        settings.max_fetch_listings,
+        active,
+        settings,
         trade_client,
         runtime,
         overlay,
+        pending_search,
     );
     true
+}
+
+fn dispatch_active_check(
+    seq: u64,
+    mut active: ActiveCheck,
+    settings: &AppSettings,
+    trade_client: Option<&TradeClient>,
+    runtime: &tokio::runtime::Runtime,
+    overlay: &OverlayHandle<OverlayState>,
+    pending_search: &mut Option<(Instant, u64)>,
+) {
+    let request = active.build_request();
+    let league = settings.league.clone();
+    let browser_url = active.outcome.browser_url().to_owned();
+
+    match settings.auto_search_mode.as_str() {
+        "manual" => {
+            active.outcome = SearchOutcome::ManualReady { browser_url };
+            show_phase_for_seq(overlay, seq, PriceCheckPhase::Active(Box::new(active)));
+        }
+        "delay" => {
+            let delay_ms = settings.auto_search_delay_ms;
+            active.outcome = SearchOutcome::Waiting {
+                delay_ms,
+                browser_url,
+            };
+            show_phase_for_seq(overlay, seq, PriceCheckPhase::Active(Box::new(active)));
+            *pending_search = Some((Instant::now() + Duration::from_millis(delay_ms), seq));
+        }
+        _ => {
+            show_phase_for_seq(overlay, seq, PriceCheckPhase::Active(Box::new(active)));
+            execute_search_update(
+                seq,
+                &league,
+                &request,
+                settings.max_fetch_listings,
+                Some(settings.primary_currency.as_str()),
+                trade_client,
+                runtime,
+                overlay,
+            );
+        }
+    }
+}
+
+fn read_item_from_clipboard() -> Result<String, PlatformError> {
+    let text = WaylandClipboard::new()?
+        .read_text()?
+        .ok_or(PlatformError::NoItemCopied)?;
+    if looks_like_poe2_item(&text) {
+        Ok(text)
+    } else {
+        Err(PlatformError::NoItemCopied)
+    }
 }
 
 fn show_phase_for_seq(overlay: &OverlayHandle<OverlayState>, seq: u64, phase: PriceCheckPhase) {
@@ -966,8 +1080,13 @@ fn show_copy_failure(
     err: &PlatformError,
     target_label: &str,
     copy_ms: u128,
+    from_clipboard: bool,
 ) {
     let phase = match err {
+        PlatformError::NoItemCopied if from_clipboard => PriceCheckPhase::NoItem {
+            detail: "Clipboard does not contain a PoE 2 item. Copy an item with Ctrl+C first."
+                .into(),
+        },
         PlatformError::NoItemCopied => PriceCheckPhase::NoItem {
             detail: format!("Clipboard did not contain PoE 2 item ({target_label})"),
         },
@@ -985,11 +1104,16 @@ fn show_copy_failure(
     show_phase_for_seq(overlay, seq, phase);
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "search runner borrows request, client, runtime, overlay, and currency preference directly"
+)]
 fn execute_search_update(
     seq: u64,
     league: &str,
     request: &TradeSearchRequest,
     max_fetch_listings: usize,
+    preferred_currency: Option<&str>,
     trade_client: Option<&TradeClient>,
     runtime: &tokio::runtime::Runtime,
     overlay: &OverlayHandle<OverlayState>,
@@ -1005,7 +1129,12 @@ fn execute_search_update(
     };
 
     let started = Instant::now();
-    let res = runtime.block_on(client.search_and_fetch(league, request, max_fetch_listings));
+    let res = runtime.block_on(client.search_and_fetch_with_currency(
+        league,
+        request,
+        max_fetch_listings,
+        preferred_currency,
+    ));
     let elapsed_ms = started.elapsed().as_millis();
 
     let outcome = match res {

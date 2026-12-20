@@ -13,7 +13,7 @@ use crate::error::TradeError;
 use crate::models::{
     ExchangeRequest, ExchangeResponse, LeagueInfo, LeaguesResponse, PriceCheckResult,
     TradeFetchEntry, TradeFetchResponse, TradeSearchRequest, TradeSearchResponse, group_listings,
-    summarize_listings, trade2_browser_url, trade2_browser_url_with_query,
+    summarize_listings_preferred, trade2_browser_url, trade2_browser_url_with_query,
 };
 use crate::rate_limit::RateLimiter;
 
@@ -304,13 +304,29 @@ impl TradeClient {
         request: &TradeSearchRequest,
         max_fetch: usize,
     ) -> Result<PriceCheckResult, TradeError> {
+        self.search_and_fetch_with_currency(league, request, max_fetch, None)
+            .await
+    }
+
+    /// Runs `search` followed by `fetch` and summarises prices, preferring `preferred_currency`
+    /// when meaningfully represented in the fetched listings.
+    ///
+    /// # Errors
+    /// Returns a [`TradeError`] if search or fetch fails.
+    pub async fn search_and_fetch_with_currency(
+        &self,
+        league: &str,
+        request: &TradeSearchRequest,
+        max_fetch: usize,
+        preferred_currency: Option<&str>,
+    ) -> Result<PriceCheckResult, TradeError> {
         let search_resp = self.search(league, request).await?;
         let slice_len = search_resp.result.len().min(max_fetch);
         let raw_entries = self
             .fetch_listings(league, &search_resp.id, &search_resp.result[..slice_len])
             .await?;
         let listings = group_listings(&raw_entries);
-        let distribution = summarize_listings(&listings);
+        let distribution = summarize_listings_preferred(&listings, preferred_currency);
         let browser_url = trade2_browser_url(league, Some(&search_resp.id));
 
         Ok(PriceCheckResult {

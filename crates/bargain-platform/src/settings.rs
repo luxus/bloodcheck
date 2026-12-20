@@ -37,6 +37,16 @@ pub struct AppSettings {
     pub max_fetch_listings: usize,
     #[serde(default = "default_listing_status")]
     pub listing_status: String,
+    #[serde(default = "default_auto_search_mode")]
+    pub auto_search_mode: String,
+    #[serde(default = "default_auto_search_delay_ms")]
+    pub auto_search_delay_ms: u64,
+    #[serde(default = "default_stat_fill_mode")]
+    pub stat_fill_mode: String,
+    #[serde(default = "default_stat_fill_percent")]
+    pub stat_fill_percent: u32,
+    #[serde(default = "default_primary_currency")]
+    pub primary_currency: String,
 }
 
 impl Default for AppSettings {
@@ -52,6 +62,11 @@ impl Default for AppSettings {
             min_roll_tolerance: default_min_roll_tolerance(),
             max_fetch_listings: default_max_fetch_listings(),
             listing_status: default_listing_status(),
+            auto_search_mode: default_auto_search_mode(),
+            auto_search_delay_ms: default_auto_search_delay_ms(),
+            stat_fill_mode: default_stat_fill_mode(),
+            stat_fill_percent: default_stat_fill_percent(),
+            primary_currency: default_primary_currency(),
         }
     }
 }
@@ -89,7 +104,23 @@ impl AppSettings {
 
         self.max_fetch_listings = self.max_fetch_listings.clamp(5, 40);
         self.listing_status = normalize_listing_status(&self.listing_status).to_owned();
+        self.auto_search_mode = normalize_auto_search_mode(&self.auto_search_mode).to_owned();
+        self.auto_search_delay_ms = self.auto_search_delay_ms.clamp(100, 3000);
+        self.stat_fill_mode = normalize_stat_fill_mode(&self.stat_fill_mode).to_owned();
+        self.stat_fill_percent = self.stat_fill_percent.clamp(0, 50);
+        self.primary_currency = normalize_primary_currency(&self.primary_currency).to_owned();
+        self.min_roll_tolerance = self.effective_min_tolerance();
         self
+    }
+
+    /// Computes the effective minimum roll multiplier from `stat_fill_mode` and `stat_fill_percent`.
+    #[must_use]
+    pub fn effective_min_tolerance(&self) -> f64 {
+        if normalize_stat_fill_mode(&self.stat_fill_mode) == "exact" {
+            1.0
+        } else {
+            (1.0 - f64::from(self.stat_fill_percent.clamp(0, 50)) / 100.0).clamp(0.5, 1.0)
+        }
     }
 }
 
@@ -169,8 +200,56 @@ const fn default_max_fetch_listings() -> usize {
     20
 }
 
+/// Validates an auto-search trigger mode, falling back to `"delay"`.
+#[must_use]
+pub fn normalize_auto_search_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "instant" => "instant",
+        "manual" => "manual",
+        _ => "delay",
+    }
+}
+
+/// Validates a stat value pre-fill mode, falling back to `"percent"`.
+#[must_use]
+pub fn normalize_stat_fill_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "exact" => "exact",
+        _ => "percent",
+    }
+}
+
+/// Validates the preferred primary base currency, falling back to `"exalted"`.
+#[must_use]
+pub fn normalize_primary_currency(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "chaos" => "chaos",
+        _ => "exalted",
+    }
+}
+
 fn default_listing_status() -> String {
     "securable".to_owned()
+}
+
+fn default_auto_search_mode() -> String {
+    "delay".to_owned()
+}
+
+const fn default_auto_search_delay_ms() -> u64 {
+    500
+}
+
+fn default_stat_fill_mode() -> String {
+    "percent".to_owned()
+}
+
+const fn default_stat_fill_percent() -> u32 {
+    10
+}
+
+fn default_primary_currency() -> String {
+    "exalted".to_owned()
 }
 
 /// XDG-config-backed settings store enforcing `0700` directory and `0600` file modes.
@@ -351,9 +430,14 @@ mod tests {
             hotkey_backend: "portal".into(),
             client_txt_path: Some("/home/player/poe2/logs/Client.txt".into()),
             restore_clipboard: false,
-            min_roll_tolerance: 0.85,
+            min_roll_tolerance: 1.0,
             max_fetch_listings: 15,
             listing_status: "available".into(),
+            auto_search_mode: "manual".into(),
+            auto_search_delay_ms: 1000,
+            stat_fill_mode: "exact".into(),
+            stat_fill_percent: 15,
+            primary_currency: "chaos".into(),
         };
 
         SettingsStore::save_to(&path, &input).unwrap();
@@ -366,6 +450,7 @@ mod tests {
         assert_eq!(loaded, input);
         assert!(!loaded.restore_clipboard);
         assert_eq!(loaded.hotkey_settings, None);
+        assert!((loaded.effective_min_tolerance() - 1.0).abs() < f64::EPSILON);
     }
 
     #[test]
@@ -428,6 +513,11 @@ mod tests {
             min_roll_tolerance: f64::NAN,
             max_fetch_listings: 999,
             listing_status: "invalid".into(),
+            auto_search_mode: "bogus".into(),
+            auto_search_delay_ms: 99_999,
+            stat_fill_mode: "invalid".into(),
+            stat_fill_percent: 99,
+            primary_currency: "invalid".into(),
         }
         .sanitized();
 
@@ -437,17 +527,33 @@ mod tests {
         assert_eq!(out.hotkey_settings, None);
         assert_eq!(out.hotkey_backend, "auto");
         assert_eq!(out.client_txt_path, None);
-        assert!((out.min_roll_tolerance - 0.9).abs() < f64::EPSILON);
+        assert!((out.min_roll_tolerance - 0.5).abs() < f64::EPSILON);
         assert_eq!(out.max_fetch_listings, 40);
         assert_eq!(out.listing_status, "securable");
+        assert_eq!(out.auto_search_mode, "delay");
+        assert_eq!(out.auto_search_delay_ms, 3000);
+        assert_eq!(out.stat_fill_mode, "percent");
+        assert_eq!(out.stat_fill_percent, 50);
+        assert_eq!(out.primary_currency, "exalted");
 
         let clamped_low = AppSettings {
-            min_roll_tolerance: 0.1,
+            auto_search_delay_ms: 1,
+            stat_fill_mode: "percent".into(),
+            stat_fill_percent: 10,
             max_fetch_listings: 1,
             ..AppSettings::default()
         }
         .sanitized();
-        assert!((clamped_low.min_roll_tolerance - 0.5).abs() < f64::EPSILON);
+        assert!((clamped_low.min_roll_tolerance - 0.9).abs() < f64::EPSILON);
+        assert_eq!(clamped_low.auto_search_delay_ms, 100);
         assert_eq!(clamped_low.max_fetch_listings, 5);
+
+        let exact = AppSettings {
+            stat_fill_mode: "exact".into(),
+            stat_fill_percent: 20,
+            ..AppSettings::default()
+        }
+        .sanitized();
+        assert!((exact.effective_min_tolerance() - 1.0).abs() < f64::EPSILON);
     }
 }

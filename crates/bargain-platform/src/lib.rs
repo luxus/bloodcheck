@@ -36,7 +36,8 @@ pub use process::{
     find_running_gamescope_poe2_in, parse_proc_environ_var, parse_proc_stat,
 };
 pub use settings::{
-    AppSettings, SettingsStore, normalize_hotkey_backend, normalize_listing_status,
+    AppSettings, SettingsStore, normalize_auto_search_mode, normalize_hotkey_backend,
+    normalize_listing_status, normalize_primary_currency, normalize_stat_fill_mode,
 };
 pub use steam::{discover_poe2_client_txt, parse_library_folders_vdf, poe2_client_txt_candidates};
 pub use uinput::{
