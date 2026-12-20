@@ -5,6 +5,7 @@
 mod cli;
 mod economy_worker;
 mod filter_state;
+mod popup_header;
 mod popup_view;
 #[cfg(debug_assertions)]
 mod preview;

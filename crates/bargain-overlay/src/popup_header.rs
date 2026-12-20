@@ -1,0 +1,422 @@
+//! Popup header bar, inline `Base`/`ilvl`/`Req`/`Corrupted` selectors, and defence chips.
+
+use anomaly_rune_ui::{
+    Button, ButtonSize, ButtonTone, Paint, StatusPill, SurfaceLevel, Tone, surface,
+};
+use bargain_parser::ParsedItem;
+use rune::{El, col, edit_access_opt, el, row, spacer, text, text_input};
+
+use crate::state::{
+    ActiveCheck, ItemFilterToggles, ModFilterMode, NumericFilterField, NumericFilterKind,
+    OverlayState, listing_status_label,
+};
+use crate::theme::{clip_line, rarity_color};
+
+/// Returns `true` when the active item is pure stackable currency with no modifiers.
+#[must_use]
+pub fn is_pure_currency(active: &ActiveCheck) -> bool {
+    active.item.rarity == Some(bargain_parser::Rarity::Currency) && active.mods.is_empty()
+}
+
+/// Renders the compact close (`×`) button shared by popup headers.
+#[must_use]
+pub fn close_button(p: Paint) -> El {
+    Button::new("×")
+        .key("popup-close")
+        .label("Close overlay")
+        .tone(ButtonTone::GhostMuted)
+        .size(ButtonSize::Small)
+        .on_press(OverlayState::dismiss)
+        .build(p)
+}
+
+/// Renders the top item header with inline `Base`, `ilvl`, `Req Lvl`, and `Corrupted` controls.
+#[must_use]
+pub fn header_bar(active: &ActiveCheck, p: Paint) -> El {
+    let item = &active.item;
+    let f = &active.item_filters;
+    let pure_currency = is_pure_currency(active);
+    let title_color = rarity_color(p, item.rarity);
+    let primary_title = item
+        .name
+        .as_deref()
+        .or(item.base_type.as_deref())
+        .unwrap_or(item.item_class.as_str());
+    let has_distinct_name = item.name.is_some() && item.base_type.is_some();
+    let show_base_toggle = !pure_currency && item.base_type.is_some();
+    let subtitle = match (item.name.as_deref(), item.base_type.as_deref()) {
+        (Some(_), Some(base)) => base.to_owned(),
+        _ => item.item_class.clone(),
+    };
+
+    let base_checkbox = || {
+        Button::new(if f.match_base_type { "✓" } else { " " })
+            .key("toggle-base")
+            .label("Match exact base type")
+            .tone(if f.match_base_type {
+                ButtonTone::Primary
+            } else {
+                ButtonTone::Neutral
+            })
+            .size(ButtonSize::Small)
+            .on_press(OverlayState::toggle_base_type)
+            .build(p)
+    };
+
+    let title_row = header_title_row(
+        item,
+        f,
+        primary_title,
+        title_color,
+        show_base_toggle && !has_distinct_name,
+        p,
+    );
+
+    let mut level_chips = row().gap(4.0).center_y();
+    if item.item_level.is_some() {
+        level_chips = level_chips.child(numeric_filter_chip(
+            "lvl-ilvl",
+            "ilvl",
+            &f.ilvl,
+            NumericFilterKind::Ilvl,
+            false,
+            p,
+        ));
+    }
+    if item.requirements.level.is_some() {
+        level_chips = level_chips.child(numeric_filter_chip(
+            "lvl-req",
+            "Req",
+            &f.req_lvl,
+            NumericFilterKind::ReqLevel,
+            false,
+            p,
+        ));
+    }
+
+    let mut sub_row = row().w_full().gap(6.0).center_y();
+    if show_base_toggle && has_distinct_name {
+        sub_row = sub_row.child(base_checkbox());
+    }
+    sub_row = sub_row
+        .child(text(clip_line(&subtitle, 22)).font(p.description()).color(
+            if show_base_toggle && f.match_base_type {
+                p.text()
+            } else {
+                p.muted()
+            },
+        ))
+        .child(spacer())
+        .child(level_chips);
+
+    let panel = col()
+        .w_full()
+        .gap(5.0)
+        .padding(10.0)
+        .child(title_row)
+        .child(sub_row);
+
+    surface::apply(panel, p, SurfaceLevel::Card, p.m.radii.lg)
+}
+
+fn header_title_row(
+    item: &ParsedItem,
+    f: &ItemFilterToggles,
+    primary_title: &str,
+    title_color: rune::Color,
+    show_base_inline: bool,
+    p: Paint,
+) -> El {
+    let mut title_row = row().w_full().gap(6.0).center_y();
+    if show_base_inline {
+        title_row = title_row.child(
+            Button::new(if f.match_base_type { "✓" } else { " " })
+                .key("toggle-base")
+                .label("Match exact base type")
+                .tone(if f.match_base_type {
+                    ButtonTone::Primary
+                } else {
+                    ButtonTone::Neutral
+                })
+                .size(ButtonSize::Small)
+                .on_press(OverlayState::toggle_base_type)
+                .build(p),
+        );
+    }
+    title_row = title_row.child(
+        text(clip_line(primary_title, 28))
+            .font(p.strong())
+            .color(title_color),
+    );
+    if let Some(quality) = item.quality
+        && quality > 0
+    {
+        title_row = title_row.child(
+            StatusPill::new(format!("Q+{quality}%"))
+                .key("pill-qual")
+                .tone(Tone::Success)
+                .compact(true)
+                .tabular(true)
+                .build(p),
+        );
+    }
+    if item.flags.corrupted {
+        let corrupt_label = if f.match_corrupted {
+            "✓ Corrupted"
+        } else {
+            "Corrupted"
+        };
+        title_row = title_row.child(
+            Button::new(corrupt_label)
+                .key("toggle-corrupt")
+                .label("Toggle corrupted filter")
+                .tone(if f.match_corrupted {
+                    ButtonTone::Danger
+                } else {
+                    ButtonTone::Neutral
+                })
+                .size(ButtonSize::Small)
+                .on_press(OverlayState::toggle_corrupted)
+                .build(p),
+        );
+    }
+    title_row
+        .child(spacer())
+        .child(
+            Button::new("Settings")
+                .key("popup-settings")
+                .tone(ButtonTone::Ghost)
+                .size(ButtonSize::Small)
+                .on_press(OverlayState::open_settings)
+                .build(p),
+        )
+        .child(close_button(p))
+}
+
+/// Renders the interactive `AR` / `EV` / `ES` / `Spirit` / `DPS` strip plus `Instant` toggle.
+#[must_use]
+pub fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> El {
+    let item = &active.item;
+    let f = &active.item_filters;
+    let is_armour_like = item
+        .category
+        .is_some_and(bargain_parser::ItemCategory::is_armour_or_shield)
+        || item.armour.armour.is_some()
+        || item.armour.evasion.is_some()
+        || item.armour.energy_shield.is_some();
+
+    let left = if is_armour_like {
+        defence_chips_row(item, f, p)
+    } else if let Some(dps) = item.weapon.total_dps() {
+        let lbl = if f.match_dps {
+            format!("+ DPS {dps:.0}")
+        } else {
+            format!("DPS {dps:.0}")
+        };
+        row().gap(4.0).center_y().child(
+            Button::new(lbl)
+                .key("def-dps")
+                .tone(if f.match_dps {
+                    ButtonTone::Primary
+                } else {
+                    ButtonTone::Neutral
+                })
+                .size(ButtonSize::Small)
+                .on_press(OverlayState::toggle_dps)
+                .build(p),
+        )
+    } else {
+        row().child(
+            text(clip_line(&format_item_summary(item), 36))
+                .font(p.tabular(p.description()))
+                .color(p.muted()),
+        )
+    };
+
+    let status_lbl = listing_status_label(&f.listing_status);
+    let status_btn = Button::new(status_lbl)
+        .key("toggle-listing-status")
+        .label("Cycle listing status (Instant / All Online / Online / Any)")
+        .tone(if f.listing_status == "securable" {
+            ButtonTone::Primary
+        } else {
+            ButtonTone::Neutral
+        })
+        .size(ButtonSize::Small)
+        .on_press(OverlayState::cycle_listing_status)
+        .build(p);
+
+    row()
+        .w_full()
+        .gap(6.0)
+        .px(2.0)
+        .center_y()
+        .child(left)
+        .child(spacer())
+        .child(status_btn)
+}
+
+fn defence_chips_row(item: &ParsedItem, f: &ItemFilterToggles, p: Paint) -> El {
+    let mut chips = row()
+        .gap(4.0)
+        .center_y()
+        .child(numeric_filter_chip(
+            "def-ar",
+            "AR",
+            &f.armour,
+            NumericFilterKind::Armour,
+            true,
+            p,
+        ))
+        .child(numeric_filter_chip(
+            "def-ev",
+            "EV",
+            &f.evasion,
+            NumericFilterKind::Evasion,
+            true,
+            p,
+        ))
+        .child(numeric_filter_chip(
+            "def-es",
+            "ES",
+            &f.energy_shield,
+            NumericFilterKind::EnergyShield,
+            true,
+            p,
+        ));
+    if let Some(spirit) = item.armour.spirit {
+        let lbl = if f.match_spirit {
+            format!("+ Spirit {spirit}")
+        } else {
+            format!("Spirit {spirit}")
+        };
+        chips = chips.child(
+            Button::new(lbl)
+                .key("def-spirit")
+                .tone(if f.match_spirit {
+                    ButtonTone::Primary
+                } else {
+                    ButtonTone::Neutral
+                })
+                .size(ButtonSize::Small)
+                .on_press(OverlayState::toggle_spirit)
+                .build(p),
+        );
+    }
+    chips
+}
+
+fn numeric_filter_chip(
+    key: &'static str,
+    label: &'static str,
+    field: &NumericFilterField,
+    kind: NumericFilterKind,
+    zero_quiet: bool,
+    p: Paint,
+) -> El {
+    let val = field.item_value.unwrap_or(0);
+    if field.mode == ModFilterMode::Off {
+        let tone = if zero_quiet && val == 0 {
+            ButtonTone::GhostMuted
+        } else {
+            ButtonTone::Neutral
+        };
+        return el()
+            .on_secondary_press(move |s: &mut OverlayState, _, _| s.exclude_numeric_filter(kind))
+            .child(
+                Button::new(format!("{label} {val}"))
+                    .key(key)
+                    .label(format!(
+                        "Cycle {label} filter (+ min / off / − max); right-click to exclude"
+                    ))
+                    .tone(tone)
+                    .size(ButtonSize::Small)
+                    .on_press(move |s: &mut OverlayState| s.cycle_numeric_filter(kind))
+                    .build(p),
+            );
+    }
+
+    let (btn_text, tone) = match field.mode {
+        ModFilterMode::Include => (format!("+ {label}"), ButtonTone::Primary),
+        ModFilterMode::Exclude => (format!("− {label}"), ButtonTone::Danger),
+        ModFilterMode::Off => (label.to_owned(), ButtonTone::Neutral),
+    };
+
+    let mode_btn = el()
+        .on_secondary_press(move |s: &mut OverlayState, _, _| s.exclude_numeric_filter(kind))
+        .child(
+            Button::new(btn_text)
+                .key(key)
+                .label(format!(
+                    "Cycle {label} filter (+ min / off / − max); right-click to exclude"
+                ))
+                .tone(tone)
+                .size(ButtonSize::Small)
+                .on_press(move |s: &mut OverlayState| s.cycle_numeric_filter(kind))
+                .build(p),
+        );
+
+    let input_box = surface::control_field(
+        el().w(38.0).px(4.0).py(2.0).child(
+            text_input(&field.edit, p.tabular(p.meta()))
+                .key(format!("{key}-input"))
+                .label(format!("Value for {label} filter"))
+                .single_line()
+                .color(p.text())
+                .on_edit_opt(edit_access_opt(move |s: &mut OverlayState| {
+                    s.numeric_filter_edit_mut(kind)
+                }))
+                .on_step(move |s: &mut OverlayState, delta, _| {
+                    s.step_numeric_filter(kind, delta);
+                })
+                .on_submit(|s: &mut OverlayState, _| s.trigger_research()),
+        ),
+        p,
+        p.m.radii.sm,
+        false,
+    )
+    .hit()
+    .on_press(OverlayState::request_keys)
+    .on_wheel(move |s: &mut OverlayState, e: rune::WheelEvent, _| {
+        let raw = e.ticks.unwrap_or_else(|| e.unrouted_dy.unwrap_or(e.dy));
+        if raw.abs() < 0.01 {
+            return false;
+        }
+        let dir = if raw > 0.0 { 1 } else { -1 };
+        let mult = if e.mods.shift { 5 } else { 1 };
+        s.step_numeric_filter(kind, dir * mult);
+        true
+    });
+
+    row().gap(3.0).center_y().child(mode_btn).child(input_box)
+}
+
+fn format_item_summary(item: &ParsedItem) -> String {
+    let mut parts = Vec::new();
+    if let Some(dps) = item.weapon.total_dps() {
+        parts.push(format!("DPS {dps:.0}"));
+    }
+    if let Some(ar) = item.armour.armour {
+        parts.push(format!("AR {ar}"));
+    }
+    if let Some(ev) = item.armour.evasion {
+        parts.push(format!("EV {ev}"));
+    }
+    if let Some(es) = item.armour.energy_shield {
+        parts.push(format!("ES {es}"));
+    }
+    if let Some(spirit) = item.armour.spirit {
+        parts.push(format!("Spirit {spirit}"));
+    }
+    if let Some(tier) = item.waystone.tier {
+        parts.push(format!("Waystone T{tier}"));
+    }
+    if let Some(lvl) = item.gem.level {
+        parts.push(format!("Gem L{lvl}"));
+    }
+    if parts.is_empty() {
+        item.item_class.clone()
+    } else {
+        parts.join(" · ")
+    }
+}

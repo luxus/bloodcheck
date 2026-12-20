@@ -288,20 +288,136 @@ pub struct PreferencePatch {
     pub primary_currency: Option<String>,
 }
 
-/// Individual armour defence stat that can be included (`+`), excluded (`−`, `max: 0`), or off.
+/// Numeric item-level / defence filter fields supporting editable `+` (`min`) and `−` (`max`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DefenceKind {
+pub enum NumericFilterKind {
+    Ilvl,
+    ReqLevel,
     Armour,
     Evasion,
     EnergyShield,
 }
 
-/// Cycles a defence chip mode on left-click.
-///
-/// Non-zero stats cycle `Include -> Off -> Exclude -> Include`.
-/// Zero stats cycle `Off -> Exclude -> Include -> Off` so one click forces exclusion (`max: 0`).
-#[must_use]
-pub const fn cycle_defence_mode(current: ModFilterMode, has_nonzero: bool) -> ModFilterMode {
+/// Interactive numeric chip (`Off`, `Include (+ min)`, `Exclude (− max)`) with inline editor.
+pub struct NumericFilterField {
+    pub mode: ModFilterMode,
+    pub item_value: Option<u32>,
+    pub include_default: u32,
+    pub exclude_default: u32,
+    pub edit: TextEdit,
+}
+
+impl NumericFilterField {
+    /// Creates an `AR`/`EV`/`ES` chip starting `Include` for non-zero values and `Off` for `0`.
+    #[must_use]
+    pub fn new_defence(item_value: Option<u32>, tolerance: f64) -> Self {
+        let nonzero = item_value.filter(|&v| v > 0);
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "armour/evasion/ES stats are non-negative integers fitting well within u32"
+        )]
+        let include_default = nonzero.map_or(1, |v| {
+            bargain_parser::suggest_min_value(f64::from(v), tolerance)
+                .max(0.0)
+                .round() as u32
+        });
+        let (mode, initial_text) = if nonzero.is_some() {
+            (ModFilterMode::Include, include_default.to_string())
+        } else {
+            (ModFilterMode::Off, "0".to_owned())
+        };
+        Self {
+            mode,
+            item_value,
+            include_default,
+            exclude_default: 0,
+            edit: TextEdit::new(initial_text),
+        }
+    }
+
+    /// Creates an `ilvl` / `Req Lvl` chip with exact item level as default for both `+` and `−`.
+    #[must_use]
+    pub fn new_level(item_value: Option<u32>, start_enabled: bool) -> Self {
+        let val = item_value.unwrap_or(0);
+        let mode = if start_enabled && item_value.is_some() {
+            ModFilterMode::Include
+        } else {
+            ModFilterMode::Off
+        };
+        Self {
+            mode,
+            item_value,
+            include_default: val,
+            exclude_default: val,
+            edit: TextEdit::new(val.to_string()),
+        }
+    }
+
+    /// Cycles mode on left-click, seeding the editor when entering `+` or `−`.
+    pub fn cycle(&mut self, zero_prefers_exclude: bool) {
+        let has_nonzero = !zero_prefers_exclude || self.item_value.is_some_and(|v| v > 0);
+        self.mode = cycle_defence_mode(self.mode, has_nonzero);
+        match self.mode {
+            ModFilterMode::Include => {
+                self.edit = TextEdit::new(self.include_default.to_string());
+            }
+            ModFilterMode::Exclude => {
+                self.edit = TextEdit::new(self.exclude_default.to_string());
+            }
+            ModFilterMode::Off => {}
+        }
+    }
+
+    /// Directly toggles `Exclude (−)` / `Off` on right-click.
+    pub fn toggle_exclude(&mut self) {
+        self.mode = toggle_defence_exclude(self.mode);
+        if self.mode == ModFilterMode::Exclude {
+            self.edit = TextEdit::new(self.exclude_default.to_string());
+        }
+    }
+
+    /// Adjusts the numeric bound by `steps` integer increments (wheel or arrow keys).
+    pub fn step(&mut self, steps: i32) -> bool {
+        if steps == 0 {
+            return false;
+        }
+        let fallback = if self.mode == ModFilterMode::Exclude {
+            f64::from(self.exclude_default)
+        } else {
+            f64::from(self.include_default)
+        };
+        let seed = parse_optional_f64(&self.edit.text).unwrap_or(fallback);
+        let next = (seed + f64::from(steps)).round().max(0.0);
+        self.edit = TextEdit::new(format_amount(next));
+        if self.mode == ModFilterMode::Off {
+            self.mode = ModFilterMode::Include;
+        }
+        true
+    }
+
+    /// Converts the active chip state into a `trade2` [`bargain_trade::FilterRange`].
+    #[must_use]
+    pub fn to_range(&self) -> Option<bargain_trade::FilterRange> {
+        match self.mode {
+            ModFilterMode::Off => None,
+            ModFilterMode::Include => {
+                parse_optional_f64(&self.edit.text).map(|v| bargain_trade::FilterRange {
+                    min: Some(v),
+                    max: None,
+                })
+            }
+            ModFilterMode::Exclude => {
+                parse_optional_f64(&self.edit.text).map(|v| bargain_trade::FilterRange {
+                    min: None,
+                    max: Some(v),
+                })
+            }
+        }
+    }
+}
+
+const fn cycle_defence_mode(current: ModFilterMode, has_nonzero: bool) -> ModFilterMode {
     if has_nonzero {
         match current {
             ModFilterMode::Include => ModFilterMode::Off,
@@ -317,9 +433,7 @@ pub const fn cycle_defence_mode(current: ModFilterMode, has_nonzero: bool) -> Mo
     }
 }
 
-/// Directly toggles a defence chip between `Exclude (−)` and `Off` on right-click.
-#[must_use]
-pub const fn toggle_defence_exclude(current: ModFilterMode) -> ModFilterMode {
+const fn toggle_defence_exclude(current: ModFilterMode) -> ModFilterMode {
     if matches!(current, ModFilterMode::Exclude) {
         ModFilterMode::Off
     } else {
@@ -332,14 +446,14 @@ pub const fn toggle_defence_exclude(current: ModFilterMode) -> ModFilterMode {
     clippy::struct_excessive_bools,
     reason = "independent orthogonal filter toggles in the price-check header"
 )]
-#[derive(Clone, Debug, PartialEq)]
 pub struct ItemFilterToggles {
     pub listing_status: String,
     pub match_base_type: bool,
-    pub match_ilvl: bool,
-    pub armour_mode: ModFilterMode,
-    pub evasion_mode: ModFilterMode,
-    pub energy_shield_mode: ModFilterMode,
+    pub ilvl: NumericFilterField,
+    pub req_lvl: NumericFilterField,
+    pub armour: NumericFilterField,
+    pub evasion: NumericFilterField,
+    pub energy_shield: NumericFilterField,
     pub match_spirit: bool,
     pub match_dps: bool,
     pub match_corrupted: bool,
@@ -355,13 +469,6 @@ impl ItemFilterToggles {
         } else {
             0.9
         };
-        let initial_mode = |val: Option<u32>| {
-            if val.is_some_and(|v| v > 0) {
-                ModFilterMode::Include
-            } else {
-                ModFilterMode::Off
-            }
-        };
         Self {
             listing_status: normalize_listing_status(listing_status).to_owned(),
             match_base_type: matches!(
@@ -373,10 +480,11 @@ impl ItemFilterToggles {
                         | bargain_parser::Rarity::Gem
                 )
             ),
-            match_ilvl: item.item_level.is_some(),
-            armour_mode: initial_mode(item.armour.armour),
-            evasion_mode: initial_mode(item.armour.evasion),
-            energy_shield_mode: initial_mode(item.armour.energy_shield),
+            ilvl: NumericFilterField::new_level(item.item_level, true),
+            req_lvl: NumericFilterField::new_level(item.requirements.level, false),
+            armour: NumericFilterField::new_defence(item.armour.armour, tol),
+            evasion: NumericFilterField::new_defence(item.armour.evasion, tol),
+            energy_shield: NumericFilterField::new_defence(item.armour.energy_shield, tol),
             match_spirit: item.armour.spirit.is_some(),
             match_dps: item.weapon.total_dps().is_some(),
             match_corrupted: item.flags.corrupted,
@@ -389,10 +497,11 @@ impl ItemFilterToggles {
         ItemFilterSpec {
             listing_status: self.listing_status.clone(),
             match_base_type: self.match_base_type,
-            match_ilvl: self.match_ilvl,
-            armour_mode: self.armour_mode,
-            evasion_mode: self.evasion_mode,
-            energy_shield_mode: self.energy_shield_mode,
+            ilvl_filter: self.ilvl.to_range(),
+            req_lvl_filter: self.req_lvl.to_range(),
+            armour_filter: self.armour.to_range(),
+            evasion_filter: self.evasion.to_range(),
+            energy_shield_filter: self.energy_shield.to_range(),
             match_spirit: self.match_spirit,
             match_dps: self.match_dps,
             match_corrupted: self.match_corrupted,

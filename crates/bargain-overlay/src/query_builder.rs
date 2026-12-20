@@ -3,7 +3,7 @@
 use bargain_parser::{ParsedItem, Rarity, suggest_min_value};
 use bargain_trade::{
     EquipmentFilters, FilterOption, FilterRange, FilterSection, MapFilters, MiscFilters,
-    TradeFilters, TradeQuery, TradeSearchRequest, TradeStatFilter, TradeStatGroup,
+    ReqFilters, TradeFilters, TradeQuery, TradeSearchRequest, TradeStatFilter, TradeStatGroup,
     TradeStatusFilter, TypeFilters,
 };
 
@@ -18,10 +18,11 @@ const DEFAULT_MIN_TOLERANCE: f64 = 0.9;
 pub struct ItemFilterSpec {
     pub listing_status: String,
     pub match_base_type: bool,
-    pub match_ilvl: bool,
-    pub armour_mode: ModFilterMode,
-    pub evasion_mode: ModFilterMode,
-    pub energy_shield_mode: ModFilterMode,
+    pub ilvl_filter: Option<FilterRange>,
+    pub req_lvl_filter: Option<FilterRange>,
+    pub armour_filter: Option<FilterRange>,
+    pub evasion_filter: Option<FilterRange>,
+    pub energy_shield_filter: Option<FilterRange>,
     pub match_spirit: bool,
     pub match_dps: bool,
     pub match_corrupted: bool,
@@ -33,10 +34,11 @@ impl Default for ItemFilterSpec {
         Self {
             listing_status: "securable".to_owned(),
             match_base_type: true,
-            match_ilvl: true,
-            armour_mode: ModFilterMode::Off,
-            evasion_mode: ModFilterMode::Off,
-            energy_shield_mode: ModFilterMode::Off,
+            ilvl_filter: None,
+            req_lvl_filter: None,
+            armour_filter: None,
+            evasion_filter: None,
+            energy_shield_filter: None,
             match_spirit: true,
             match_dps: true,
             match_corrupted: true,
@@ -66,26 +68,25 @@ pub struct ModFilterSpec {
 /// Builds a conservative `trade2` search request from a parsed PoE 2 item.
 #[must_use]
 pub fn build_search_request(item: &ParsedItem) -> TradeSearchRequest {
+    let tol = DEFAULT_MIN_TOLERANCE;
+    let min_range = |v: Option<u32>| {
+        v.filter(|&x| x > 0).map(|x| FilterRange {
+            min: Some(suggest_min_value(f64::from(x), tol)),
+            max: None,
+        })
+    };
     let item_filters = ItemFilterSpec {
         match_base_type: matches!(
             item.rarity,
             Some(Rarity::Unique | Rarity::Normal | Rarity::Currency | Rarity::Gem)
         ),
-        armour_mode: if item.armour.armour.is_some_and(|v| v > 0) {
-            ModFilterMode::Include
-        } else {
-            ModFilterMode::Off
-        },
-        evasion_mode: if item.armour.evasion.is_some_and(|v| v > 0) {
-            ModFilterMode::Include
-        } else {
-            ModFilterMode::Off
-        },
-        energy_shield_mode: if item.armour.energy_shield.is_some_and(|v| v > 0) {
-            ModFilterMode::Include
-        } else {
-            ModFilterMode::Off
-        },
+        ilvl_filter: item.item_level.map(|lvl| FilterRange {
+            min: Some(f64::from(lvl)),
+            max: None,
+        }),
+        armour_filter: min_range(item.armour.armour),
+        evasion_filter: min_range(item.armour.evasion),
+        energy_shield_filter: min_range(item.armour.energy_shield),
         ..ItemFilterSpec::default()
     };
 
@@ -146,15 +147,15 @@ pub fn build_search_request_with_filters(
                 }),
                 _ => None,
             }),
-            ilvl: if item_filters.match_ilvl {
-                item.item_level.map(|lvl| FilterRange {
-                    min: Some(f64::from(lvl)),
-                    max: None,
-                })
-            } else {
-                None
-            },
+            ilvl: item_filters.ilvl_filter,
             quality: None,
+        },
+    });
+
+    let req_filters = item_filters.req_lvl_filter.map(|lvl| FilterSection {
+        filters: ReqFilters {
+            lvl: Some(lvl),
+            ..ReqFilters::default()
         },
     });
 
@@ -185,7 +186,7 @@ pub fn build_search_request_with_filters(
         filters: TradeFilters {
             type_filters,
             equipment_filters,
-            req_filters: None,
+            req_filters,
             map_filters,
             misc_filters,
         },
@@ -238,29 +239,6 @@ fn build_stat_groups(mod_filters: &[ModFilterSpec]) -> Vec<TradeStatGroup> {
     stats
 }
 
-fn defence_filter_range(
-    mode: ModFilterMode,
-    item_value: Option<u32>,
-    tol: f64,
-) -> Option<FilterRange> {
-    match mode {
-        ModFilterMode::Off => None,
-        ModFilterMode::Include => {
-            let min = item_value
-                .filter(|&v| v > 0)
-                .map_or(1.0, |v| suggest_min_value(f64::from(v), tol));
-            Some(FilterRange {
-                min: Some(min),
-                max: None,
-            })
-        }
-        ModFilterMode::Exclude => Some(FilterRange {
-            min: None,
-            max: Some(0.0),
-        }),
-    }
-}
-
 fn build_equipment_filters(
     item: &ParsedItem,
     item_filters: &ItemFilterSpec,
@@ -280,13 +258,9 @@ fn build_equipment_filters(
     } else {
         None
     };
-    let ar = defence_filter_range(item_filters.armour_mode, item.armour.armour, tol);
-    let ev = defence_filter_range(item_filters.evasion_mode, item.armour.evasion, tol);
-    let es = defence_filter_range(
-        item_filters.energy_shield_mode,
-        item.armour.energy_shield,
-        tol,
-    );
+    let ar = item_filters.armour_filter;
+    let ev = item_filters.evasion_filter;
+    let es = item_filters.energy_shield_filter;
     let spirit = if item_filters.match_spirit {
         item.armour.spirit.map(|v| FilterRange {
             min: Some(f64::from(v)),

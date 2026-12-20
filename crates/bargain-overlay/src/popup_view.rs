@@ -4,7 +4,7 @@ use anomaly_rune_ui::{
     Button, ButtonSize, ButtonTone, Callout, DensityProfile, Paint, StatusPill, SurfaceLevel, Tone,
     surface,
 };
-use bargain_parser::{ParsedItem, whisper_reply_templates};
+use bargain_parser::whisper_reply_templates;
 use bargain_trade::{
     EconomyEntry, EconomySource, PriceCheckResult, PriceDistribution, TradeListing,
 };
@@ -17,13 +17,13 @@ use rune_kit::ScrollBarStyle;
 pub const TOAST_WIDTH: f32 = 216.0;
 pub const TOAST_HEIGHT: f32 = 38.0;
 
+use crate::popup_header::{close_button, header_bar, is_pure_currency, properties_and_toggles_bar};
 use crate::state::{
-    ActiveCheck, DefenceKind, ModFilterMode, ModFilterRow, OverlayState, PriceCheckPhase,
-    SearchOutcome, TravelStatus, WhisperNotice, listing_status_label,
+    ActiveCheck, ModFilterMode, ModFilterRow, OverlayState, PriceCheckPhase, SearchOutcome,
+    TravelStatus, WhisperNotice,
 };
 use crate::theme::{
-    clip_line, compact_indexed, format_amount, origin_badge, rarity_color, safe_open_url,
-    short_currency,
+    clip_line, compact_indexed, format_amount, origin_badge, safe_open_url, short_currency,
 };
 
 /// Desired scrollable height for the modifier list card based on parsed modifier count.
@@ -168,10 +168,6 @@ fn status_popup(
         .child(actions);
 
     surface::apply(card, p, SurfaceLevel::Overlay, p.m.radii.xl)
-}
-
-fn is_pure_currency(active: &ActiveCheck) -> bool {
-    active.item.rarity == Some(bargain_parser::Rarity::Currency) && active.mods.is_empty()
 }
 
 fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
@@ -462,287 +458,6 @@ fn whisper_strip(whisper: &WhisperNotice, p: Paint) -> El {
         .child(actions);
 
     surface::apply(inner, p, SurfaceLevel::Card, p.m.radii.lg)
-}
-
-fn header_bar(active: &ActiveCheck, p: Paint) -> El {
-    let item = &active.item;
-    let f = &active.item_filters;
-    let pure_currency = is_pure_currency(active);
-    let title_color = rarity_color(p, item.rarity);
-    let primary_title = item
-        .name
-        .as_deref()
-        .or(item.base_type.as_deref())
-        .unwrap_or(item.item_class.as_str());
-    let has_distinct_name = item.name.is_some() && item.base_type.is_some();
-    let show_base_toggle = !pure_currency && item.base_type.is_some();
-    let subtitle = match (item.name.as_deref(), item.base_type.as_deref()) {
-        (Some(_), Some(base)) => base.to_owned(),
-        _ => item.item_class.clone(),
-    };
-
-    let base_checkbox = || {
-        Button::new(if f.match_base_type { "✓" } else { " " })
-            .key("toggle-base")
-            .label("Match exact base type")
-            .tone(if f.match_base_type {
-                ButtonTone::Primary
-            } else {
-                ButtonTone::Neutral
-            })
-            .size(ButtonSize::Small)
-            .on_press(OverlayState::toggle_base_type)
-            .build(p)
-    };
-
-    let meta = header_meta_pills(item, f, p);
-
-    let mut title_row = row().w_full().gap(6.0).center_y();
-    if show_base_toggle && !has_distinct_name {
-        title_row = title_row.child(base_checkbox());
-    }
-    title_row = title_row
-        .child(
-            text(clip_line(primary_title, 34))
-                .font(p.strong())
-                .color(title_color),
-        )
-        .child(spacer())
-        .child(
-            Button::new("Settings")
-                .key("popup-settings")
-                .tone(ButtonTone::Ghost)
-                .size(ButtonSize::Small)
-                .on_press(OverlayState::open_settings)
-                .build(p),
-        )
-        .child(close_button(p));
-
-    let mut sub_row = row().w_full().gap(6.0).center_y();
-    if show_base_toggle && has_distinct_name {
-        sub_row = sub_row.child(base_checkbox());
-    }
-    sub_row = sub_row
-        .child(text(clip_line(&subtitle, 28)).font(p.description()).color(
-            if show_base_toggle && f.match_base_type {
-                p.text()
-            } else {
-                p.muted()
-            },
-        ))
-        .child(spacer())
-        .child(meta);
-
-    let panel = col()
-        .w_full()
-        .gap(4.0)
-        .padding(10.0)
-        .child(title_row)
-        .child(sub_row);
-
-    surface::apply(panel, p, SurfaceLevel::Card, p.m.radii.lg)
-}
-
-fn header_meta_pills(item: &ParsedItem, f: &crate::state::ItemFilterToggles, p: Paint) -> El {
-    let mut meta = row().gap(4.0).center_y();
-    if let Some(ilvl) = item.item_level {
-        let ilvl_label = if f.match_ilvl {
-            format!("✓ ilvl {ilvl}")
-        } else {
-            format!("ilvl {ilvl}")
-        };
-        meta = meta.child(
-            Button::new(ilvl_label)
-                .key("toggle-ilvl")
-                .label("Toggle minimum item level filter")
-                .tone(if f.match_ilvl {
-                    ButtonTone::Primary
-                } else {
-                    ButtonTone::Neutral
-                })
-                .size(ButtonSize::Small)
-                .on_press(OverlayState::toggle_ilvl)
-                .build(p),
-        );
-    }
-    if let Some(quality) = item.quality
-        && quality > 0
-    {
-        meta = meta.child(
-            StatusPill::new(format!("Q+{quality}%"))
-                .key("pill-qual")
-                .tone(Tone::Success)
-                .compact(true)
-                .tabular(true)
-                .build(p),
-        );
-    }
-    if item.flags.corrupted {
-        let corrupt_label = if f.match_corrupted {
-            "✓ Corrupted"
-        } else {
-            "Corrupted"
-        };
-        meta = meta.child(
-            Button::new(corrupt_label)
-                .key("toggle-corrupt")
-                .label("Toggle corrupted filter")
-                .tone(if f.match_corrupted {
-                    ButtonTone::Danger
-                } else {
-                    ButtonTone::Neutral
-                })
-                .size(ButtonSize::Small)
-                .on_press(OverlayState::toggle_corrupted)
-                .build(p),
-        );
-    }
-    meta
-}
-
-fn defence_chip(
-    key: &'static str,
-    label: &'static str,
-    value: u32,
-    mode: ModFilterMode,
-    kind: DefenceKind,
-    p: Paint,
-) -> El {
-    let (chip_label, tone) = match mode {
-        ModFilterMode::Include => (format!("+ {label} {value}"), ButtonTone::Primary),
-        ModFilterMode::Exclude => (format!("− {label} {value}"), ButtonTone::Danger),
-        ModFilterMode::Off => (
-            format!("{label} {value}"),
-            if value > 0 {
-                ButtonTone::Neutral
-            } else {
-                ButtonTone::GhostMuted
-            },
-        ),
-    };
-    el().on_secondary_press(move |s: &mut OverlayState, _, _| s.exclude_defence(kind))
-        .child(
-            Button::new(chip_label)
-                .key(key)
-                .label(format!(
-                    "Cycle {label} filter (+ min / off / − max 0); right-click to exclude"
-                ))
-                .tone(tone)
-                .size(ButtonSize::Small)
-                .on_press(move |s: &mut OverlayState| s.cycle_defence(kind))
-                .build(p),
-        )
-}
-
-fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> El {
-    let item = &active.item;
-    let f = &active.item_filters;
-    let is_armour_like = item
-        .category
-        .is_some_and(bargain_parser::ItemCategory::is_armour_or_shield)
-        || item.armour.armour.is_some()
-        || item.armour.evasion.is_some()
-        || item.armour.energy_shield.is_some();
-
-    let left = if is_armour_like {
-        defence_chips_row(item, f, p)
-    } else if let Some(dps) = item.weapon.total_dps() {
-        let lbl = if f.match_dps {
-            format!("+ DPS {dps:.0}")
-        } else {
-            format!("DPS {dps:.0}")
-        };
-        row().gap(4.0).center_y().child(
-            Button::new(lbl)
-                .key("def-dps")
-                .tone(if f.match_dps {
-                    ButtonTone::Primary
-                } else {
-                    ButtonTone::Neutral
-                })
-                .size(ButtonSize::Small)
-                .on_press(OverlayState::toggle_dps)
-                .build(p),
-        )
-    } else {
-        row().child(
-            text(clip_line(&format_item_summary(item), 36))
-                .font(p.tabular(p.description()))
-                .color(p.muted()),
-        )
-    };
-
-    let status_lbl = listing_status_label(&f.listing_status);
-    let status_btn = Button::new(status_lbl)
-        .key("toggle-listing-status")
-        .label("Cycle listing status (Instant / All Online / Online / Any)")
-        .tone(if f.listing_status == "securable" {
-            ButtonTone::Primary
-        } else {
-            ButtonTone::Neutral
-        })
-        .size(ButtonSize::Small)
-        .on_press(OverlayState::cycle_listing_status)
-        .build(p);
-
-    row()
-        .w_full()
-        .gap(8.0)
-        .px(2.0)
-        .center_y()
-        .child(left)
-        .child(spacer())
-        .child(status_btn)
-}
-
-fn defence_chips_row(item: &ParsedItem, f: &crate::state::ItemFilterToggles, p: Paint) -> El {
-    let mut chips = row()
-        .gap(4.0)
-        .center_y()
-        .child(defence_chip(
-            "def-ar",
-            "AR",
-            item.armour.armour.unwrap_or(0),
-            f.armour_mode,
-            DefenceKind::Armour,
-            p,
-        ))
-        .child(defence_chip(
-            "def-ev",
-            "EV",
-            item.armour.evasion.unwrap_or(0),
-            f.evasion_mode,
-            DefenceKind::Evasion,
-            p,
-        ))
-        .child(defence_chip(
-            "def-es",
-            "ES",
-            item.armour.energy_shield.unwrap_or(0),
-            f.energy_shield_mode,
-            DefenceKind::EnergyShield,
-            p,
-        ));
-    if let Some(spirit) = item.armour.spirit {
-        let lbl = if f.match_spirit {
-            format!("+ Spirit {spirit}")
-        } else {
-            format!("Spirit {spirit}")
-        };
-        chips = chips.child(
-            Button::new(lbl)
-                .key("def-spirit")
-                .tone(if f.match_spirit {
-                    ButtonTone::Primary
-                } else {
-                    ButtonTone::Neutral
-                })
-                .size(ButtonSize::Small)
-                .on_press(OverlayState::toggle_spirit)
-                .build(p),
-        );
-    }
-    chips
 }
 
 fn modifiers_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
@@ -1436,44 +1151,4 @@ fn footer_bar(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
     }
     bar.child(text(timing).font(p.tabular(p.meta())).color(p.faint()))
         .child(surface::mini_caps(p, "esc-hint", &["Esc"], 18.0))
-}
-
-fn close_button(p: Paint) -> El {
-    Button::new("×")
-        .key("popup-close")
-        .label("Close overlay")
-        .tone(ButtonTone::GhostMuted)
-        .size(ButtonSize::Small)
-        .on_press(OverlayState::dismiss)
-        .build(p)
-}
-
-fn format_item_summary(item: &ParsedItem) -> String {
-    let mut parts = Vec::new();
-    if let Some(dps) = item.weapon.total_dps() {
-        parts.push(format!("DPS {dps:.0}"));
-    }
-    if let Some(ar) = item.armour.armour {
-        parts.push(format!("AR {ar}"));
-    }
-    if let Some(ev) = item.armour.evasion {
-        parts.push(format!("EV {ev}"));
-    }
-    if let Some(es) = item.armour.energy_shield {
-        parts.push(format!("ES {es}"));
-    }
-    if let Some(spirit) = item.armour.spirit {
-        parts.push(format!("Spirit {spirit}"));
-    }
-    if let Some(tier) = item.waystone.tier {
-        parts.push(format!("Waystone T{tier}"));
-    }
-    if let Some(lvl) = item.gem.level {
-        parts.push(format!("Gem L{lvl}"));
-    }
-    if parts.is_empty() {
-        item.item_class.clone()
-    } else {
-        parts.join(" · ")
-    }
 }
