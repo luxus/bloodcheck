@@ -1,6 +1,6 @@
 //! Process tree inspection for detecting nested Gamescope and its inner `DISPLAY`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
@@ -112,7 +112,7 @@ pub fn detect_gamescope_in(
     };
 
     let (poe2_pid, inner_display) = if start_pid == gs_pid {
-        find_poe2_child_display(proc_root, gs_pid)
+        find_poe2_descendant_display(proc_root, gs_pid)
     } else {
         (Some(start_pid), read_proc_display(proc_root, start_pid))
     };
@@ -124,12 +124,16 @@ pub fn detect_gamescope_in(
     }))
 }
 
-fn find_poe2_child_display(proc_root: &Path, gamescope_pid: u32) -> (Option<u32>, Option<String>) {
+fn find_poe2_descendant_display(
+    proc_root: &Path,
+    gamescope_pid: u32,
+) -> (Option<u32>, Option<String>) {
     let Ok(entries) = fs::read_dir(proc_root) else {
         return (None, None);
     };
-    let mut fallback_display = None;
 
+    let host_display = read_proc_display(proc_root, gamescope_pid);
+    let mut stats: HashMap<u32, ProcStat> = HashMap::new();
     for entry in entries.flatten() {
         let Some(pid) = entry
             .file_name()
@@ -138,33 +142,104 @@ fn find_poe2_child_display(proc_root: &Path, gamescope_pid: u32) -> (Option<u32>
         else {
             continue;
         };
-        let Some(stat) = read_proc_stat(proc_root, pid) else {
-            continue;
-        };
-        if stat.ppid != gamescope_pid {
-            continue;
-        }
-        let display = read_proc_display(proc_root, pid);
-        if is_poe2_comm(&stat.comm) {
-            return (Some(pid), display);
-        }
-        if fallback_display.is_none() {
-            fallback_display = display;
+        if let Some(stat) = read_proc_stat(proc_root, pid) {
+            stats.insert(pid, stat);
         }
     }
 
-    (None, fallback_display)
+    let mut poe2_same_display: Option<(u32, String)> = None;
+    let mut fallback_inner: Option<String> = None;
+    let mut fallback_any: Option<String> = None;
+
+    let mut pids: Vec<u32> = stats.keys().copied().collect();
+    pids.sort_unstable();
+
+    for pid in pids {
+        if pid == gamescope_pid || !is_descendant_of(&stats, pid, gamescope_pid) {
+            continue;
+        }
+        let Some(stat) = stats.get(&pid) else {
+            continue;
+        };
+        let cmdline = read_proc_cmdline(proc_root, pid);
+        let display = read_proc_display(proc_root, pid);
+        let differs_from_host = display.as_deref().is_some() && display != host_display;
+
+        if is_poe2_process(&stat.comm, cmdline.as_deref()) {
+            if differs_from_host {
+                return (Some(pid), display);
+            }
+            if let Some(disp) = display
+                && poe2_same_display.is_none()
+            {
+                poe2_same_display = Some((pid, disp));
+            }
+        } else if differs_from_host && fallback_inner.is_none() {
+            fallback_inner = display;
+        } else if fallback_any.is_none() {
+            fallback_any = display;
+        }
+    }
+
+    if let Some((pid, disp)) = poe2_same_display {
+        return (Some(pid), Some(disp));
+    }
+
+    (None, fallback_inner.or(fallback_any))
 }
 
-fn is_poe2_comm(comm: &str) -> bool {
-    let lower = comm.to_ascii_lowercase();
-    lower.contains("pathofexile")
+fn is_descendant_of(stats: &HashMap<u32, ProcStat>, start_pid: u32, ancestor_pid: u32) -> bool {
+    let mut current = start_pid;
+    let mut visited = HashSet::new();
+    for _ in 0..MAX_PROC_HOPS {
+        if !visited.insert(current) {
+            return false;
+        }
+        let Some(stat) = stats.get(&current) else {
+            return false;
+        };
+        if stat.ppid == ancestor_pid {
+            return true;
+        }
+        if stat.ppid == 0 || stat.ppid == current {
+            return false;
+        }
+        current = stat.ppid;
+    }
+    false
+}
+
+fn is_poe2_process(comm: &str, cmdline: Option<&str>) -> bool {
+    let comm_lower = comm.to_ascii_lowercase();
+    if comm_lower.contains("pathofexile") {
+        return true;
+    }
+    if let Some(cmd) = cmdline {
+        let cmd_lower = cmd.to_ascii_lowercase();
+        return cmd_lower.contains("pathofexile") || cmd_lower.contains("2694490");
+    }
+    false
 }
 
 fn read_proc_stat(proc_root: &Path, pid: u32) -> Option<ProcStat> {
     let path = proc_root.join(pid.to_string()).join("stat");
     let text = read_limited_utf8(&path, MAX_STAT_BYTES)?;
     parse_proc_stat(&text)
+}
+
+fn read_proc_cmdline(proc_root: &Path, pid: u32) -> Option<String> {
+    let path = proc_root.join(pid.to_string()).join("cmdline");
+    let bytes = read_limited_bytes(&path, MAX_ENVIRON_BYTES)?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&bytes).replace('\0', " ");
+    let trimmed = text.trim().to_owned();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
 }
 
 fn read_proc_display(proc_root: &Path, pid: u32) -> Option<String> {
@@ -216,24 +291,44 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
 
-        for (pid, stat, env) in [
+        for (pid, stat, env, cmdline) in [
             (
                 100u32,
                 "100 (gamescope) S 1 1 1\n",
                 b"DISPLAY=:0\0".as_slice(),
+                b"gamescope\0".as_slice(),
+            ),
+            (
+                150u32,
+                "150 (pv-adverb) S 100 1 1\n",
+                b"DISPLAY=:0\0".as_slice(),
+                b"pv-adverb\0".as_slice(),
             ),
             (
                 200u32,
-                "200 (PathOfExile.exe) S 100 1 1\n",
+                "200 (Main) S 150 1 1\n",
                 b"DISPLAY=:1\0".as_slice(),
+                b"S:\\steamapps\\common\\Path of Exile 2\\PathOfExileSteam.exe\0--nopatch\0"
+                    .as_slice(),
             ),
-            (300u32, "300 (loop) S 301 1 1\n", b"".as_slice()),
-            (301u32, "301 (loop2) S 300 1 1\n", b"".as_slice()),
+            (
+                300u32,
+                "300 (loop) S 301 1 1\n",
+                b"".as_slice(),
+                b"".as_slice(),
+            ),
+            (
+                301u32,
+                "301 (loop2) S 300 1 1\n",
+                b"".as_slice(),
+                b"".as_slice(),
+            ),
         ] {
             let dir = root.join(pid.to_string());
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("stat"), stat).unwrap();
             fs::write(dir.join("environ"), env).unwrap();
+            fs::write(dir.join("cmdline"), cmdline).unwrap();
         }
 
         let info = detect_gamescope_in(root, 200).unwrap().unwrap();
