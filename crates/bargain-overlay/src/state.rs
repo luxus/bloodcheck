@@ -8,9 +8,11 @@ use bargain_platform::{
     AppSettings, normalize_auto_search_mode, normalize_hotkey_backend, normalize_listing_status,
     normalize_preselect_mode, normalize_primary_currency, normalize_stat_fill_mode,
 };
+#[cfg(debug_assertions)]
+use bargain_trade::EconomySource;
 use bargain_trade::{
-    EconomyEntry, EconomySource, PriceCheckResult, PriceDistribution, TradeCredentials,
-    TradeListing, now_unix_secs, trade2_browser_url_with_query,
+    EconomyEntry, PriceCheckResult, PriceDistribution, TradeCredentials, TradeListing,
+    now_unix_secs, trade2_browser_url_with_query,
 };
 use rune::{
     AppHandle, OverlayHandle, SecretInput, SecretVisibility, Shortcut, ShortcutError, TextEdit,
@@ -845,10 +847,21 @@ impl OverlayState {
         }
     }
 
+    /// Activates the fullscreen outside-press catcher with a click-through hole matching the popup.
+    pub fn enable_outside(&self, width: f32, height: f32) {
+        if let Some(handle) = &self.overlay {
+            handle.set_outside(Some(rune::OutsideArea {
+                holes: vec![[0.0, 0.0, width, height]],
+                bands: [0.0; 4],
+            }));
+        }
+    }
+
     /// Releases keyboard focus if held, cancels any pending delayed search, and hides the overlay.
     pub fn dismiss(&mut self) {
         let _ = self.worker_tx.send(WorkerCommand::CancelPendingSearch);
         if let Some(handle) = &self.overlay {
+            handle.set_outside(None);
             if self.keys_active {
                 handle.release_keys();
                 self.keys_active = false;
@@ -1252,6 +1265,7 @@ pub fn sample_demo_active(league: &str, listing_status: &str) -> ActiveCheck {
     active
 }
 
+#[cfg(debug_assertions)]
 const DEMO_CURRENCY_TEXT: &str = r"Item Class: Stackable Currency
 Rarity: Currency
 Artificer's Orb
@@ -1264,6 +1278,7 @@ Right click this item then left click an item to apply it.
 Shift click to unstack.";
 
 /// Builds an offline demo currency [`ActiveCheck`] with `poe.ninja` price and 7d sparkline.
+#[cfg(debug_assertions)]
 #[must_use]
 pub fn sample_demo_currency(league: &str) -> ActiveCheck {
     let item = parse_item_default(DEMO_CURRENCY_TEXT).unwrap_or_else(|_| ParsedItem {
@@ -1303,6 +1318,7 @@ pub fn sample_demo_currency(league: &str) -> ActiveCheck {
     active
 }
 
+#[cfg(debug_assertions)]
 const DEMO_UNIQUE_TEXT: &str = r"Item Class: Belts
 Rarity: Unique
 Byrnabas
@@ -1337,6 +1353,7 @@ The Brinerot sail without fear of storms.
 Corrupted";
 
 /// Builds an offline demo unique [`ActiveCheck`] with `poe2scout` price, sparkline, and listings.
+#[cfg(debug_assertions)]
 #[must_use]
 pub fn sample_demo_unique(league: &str, listing_status: &str) -> ActiveCheck {
     let item = parse_item_default(DEMO_UNIQUE_TEXT).unwrap_or_else(|_| ParsedItem {

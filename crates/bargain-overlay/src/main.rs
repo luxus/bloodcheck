@@ -30,8 +30,9 @@ use bargain_platform::{
 };
 use bargain_trade::{CredentialsStore, TradeCredentials};
 use rune::{
-    App, AppSpec, ExclusiveZone, GlobalShortcutEvent, KeyEvent, KeyPolicy, OverlayInput,
-    OverlayOptions, OverlayPlacement, OverlaySpec, PointerButton, ShortcutPhase, Tx, WaylandLayer,
+    App, AppSpec, ExclusiveZone, GlobalShortcutEvent, KeyEvent, KeyPolicy, OutsideHoleFrame,
+    OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec, PointerButton, ShortcutPhase, Tx,
+    WaylandLayer,
 };
 
 use crate::cli::{
@@ -135,6 +136,8 @@ fn build_overlay_spec() -> OverlaySpec<OverlayState> {
         ..Default::default()
     })
     .outside("bargain_poe2-outside", on_outside_press)
+    .outside_hole_frame(OutsideHoleFrame::Overlay)
+    .outside_all_outputs(true)
     .on_key(on_overlay_key)
     .on_created(|created| {
         eprintln!("bargain_poe2 overlay created: {created:?}");

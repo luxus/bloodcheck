@@ -518,6 +518,7 @@ fn dispatch_command(
                 state.hold_pinned = false;
                 state.popup_height = rect.height;
                 state.phase = PriceCheckPhase::Active(Box::new(demo));
+                state.enable_outside(OVERLAY_WIDTH, rect.height);
             });
             overlay.show();
         }
@@ -602,6 +603,7 @@ fn dispatch_command(
                     state.popup_height = rect.height;
                     if let Some(handle) = &state.overlay {
                         handle.set_placement(Some(to_placement(rect)));
+                        state.enable_outside(OVERLAY_WIDTH, rect.height);
                     }
                 }
             });
@@ -698,6 +700,7 @@ fn handle_toggle_overlay(
             if matches!(state.phase, PriceCheckPhase::Hidden) {
                 state.popup_height = rect.height;
                 state.phase = PriceCheckPhase::Active(Box::new(demo));
+                state.enable_outside(OVERLAY_WIDTH, rect.height);
             }
         });
         overlay.show();
@@ -1045,6 +1048,7 @@ fn handle_price_check(
             state.hold_active = false;
             state.hold_pinned = false;
             state.phase = PriceCheckPhase::GameNotFocused { active_class };
+            state.enable_outside(rect.width, rect.height);
         });
         overlay.show();
         return true;
@@ -1057,6 +1061,7 @@ fn handle_price_check(
         state.hold_pinned = false;
         state.phase = PriceCheckPhase::Hidden;
         if let Some(handle) = &state.overlay {
+            handle.set_outside(None);
             handle.hide();
         }
     });
@@ -1231,8 +1236,14 @@ fn show_phase_for_seq_with_height(
             if let Some(height) = popup_height {
                 state.popup_height = height;
             }
-            let request_keys = matches!(phase, PriceCheckPhase::Active(_)) && !state.hold_active;
+            let is_active = matches!(phase, PriceCheckPhase::Active(_));
+            let request_keys = is_active && !state.hold_active;
             state.phase = phase;
+            if is_active {
+                state.enable_outside(OVERLAY_WIDTH, state.popup_height);
+            } else if let Some(handle) = &state.overlay {
+                handle.set_outside(None);
+            }
             if request_keys && let Some(handle) = &state.overlay {
                 handle.request_keys();
                 state.keys_active = true;
