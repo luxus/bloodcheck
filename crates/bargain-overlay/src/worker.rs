@@ -73,7 +73,9 @@ pub enum WorkerCommand {
         settings: AppSettings,
         credentials: TradeCredentials,
     },
-    FetchLeagues,
+    FetchLeagues {
+        open_picker: bool,
+    },
     ImportCurlFromClipboard {
         retry_overlay_search: bool,
     },
@@ -432,8 +434,8 @@ fn dispatch_command(
                 app,
             );
         }
-        WorkerCommand::FetchLeagues => {
-            handle_fetch_leagues(trade_client.as_ref(), runtime, app);
+        WorkerCommand::FetchLeagues { open_picker } => {
+            handle_fetch_leagues(trade_client.as_ref(), runtime, app, open_picker);
         }
         WorkerCommand::ImportCurlFromClipboard {
             retry_overlay_search,
@@ -493,7 +495,8 @@ fn handle_import_curl(
         Ok(Some(text)) => text,
         Ok(None) => {
             report_import_error(
-                "Clipboard is empty — Copy as cURL from pathofexile.com first.".into(),
+                "Clipboard has no text (e.g. empty or image) — Copy as cURL from pathofexile.com first."
+                    .into(),
                 retry_overlay_search,
                 overlay,
                 app,
@@ -568,6 +571,7 @@ fn handle_import_curl(
         settings.league
     );
 
+    let curl_msg = status_text.clone();
     app.update(move |state, _| {
         state
             .poesessid
@@ -576,10 +580,11 @@ fn handle_import_curl(
             .cf_clearance
             .replace_str(merged.cf_clearance.as_deref().unwrap_or_default());
         state.user_agent = rune::TextEdit::new(merged.user_agent);
+        state.curl_status = Some((curl_msg, false));
         state.status_message = Some((status_text, false));
     });
 
-    handle_fetch_leagues(trade_client.as_ref(), runtime, app);
+    handle_fetch_leagues(trade_client.as_ref(), runtime, app, false);
     if retry_overlay_search {
         overlay.update(|state, _| state.trigger_research());
     }
@@ -591,8 +596,11 @@ fn report_import_error(
     overlay: &OverlayHandle<OverlayState>,
     app: &AppHandle<AppState>,
 ) {
+    eprintln!("bargain_poe2 import-curl: {message}");
     let app_msg = message.clone();
+    let curl_msg = message.clone();
     app.update(move |state, _| {
+        state.curl_status = Some((curl_msg, true));
         state.status_message = Some((app_msg, true));
     });
     if update_overlay {
@@ -983,6 +991,7 @@ fn handle_fetch_leagues(
     trade_client: Option<&TradeClient>,
     runtime: &tokio::runtime::Runtime,
     app: &AppHandle<AppState>,
+    open_picker: bool,
 ) {
     let Some(client) = trade_client else {
         app.update(|state, _| {
@@ -1000,6 +1009,9 @@ fn handle_fetch_leagues(
                 state.leagues_loading = false;
                 state.available_leagues = names;
                 state.status_message = Some((format!("Loaded {count} leagues."), false));
+                if open_picker && !state.available_leagues.is_empty() {
+                    state.open_league_picker();
+                }
             });
         }
         Err(err) => {

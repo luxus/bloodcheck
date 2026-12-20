@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::Sender;
 
-use anomaly_rune_ui::{PickerState, ShortcutRecorderState};
+use anomaly_rune_ui::{PickerOption, PickerState, ShortcutRecorderState};
 use bargain_parser::{
     ModifierOrigin, ParsedItem, ParsedModifier, parse_item_default, suggest_min_value,
 };
@@ -346,6 +346,7 @@ pub struct AppState {
     pub restore_clipboard: bool,
     pub min_roll_tolerance: TextEdit,
     pub status_message: Option<(String, bool)>,
+    pub curl_status: Option<(String, bool)>,
     pub saving: bool,
     pub max_fetch_listings: usize,
     pub listing_status: String,
@@ -378,6 +379,7 @@ impl AppState {
             restore_clipboard: true,
             min_roll_tolerance: TextEdit::new("90"),
             status_message: None,
+            curl_status: None,
             saving: false,
             max_fetch_listings: 20,
             listing_status: "securable".to_owned(),
@@ -423,6 +425,7 @@ impl AppState {
             restore_clipboard: settings.restore_clipboard,
             min_roll_tolerance: TextEdit::new(format!("{pct:.0}")),
             status_message: None,
+            curl_status: None,
             saving: false,
             max_fetch_listings: settings.max_fetch_listings,
             listing_status: settings.listing_status.clone(),
@@ -507,10 +510,45 @@ impl AppState {
             self.status_message = Some(("Worker thread unavailable".into(), true));
             return;
         };
-        if tx.send(WorkerCommand::FetchLeagues).is_err() {
+        if tx
+            .send(WorkerCommand::FetchLeagues { open_picker: true })
+            .is_err()
+        {
             self.leagues_loading = false;
             self.status_message = Some(("Worker thread stopped".into(), true));
         }
+    }
+
+    /// Builds dropdown options including the current league even before it appears in the fetched list.
+    #[must_use]
+    pub fn league_picker_options(&self) -> Vec<PickerOption> {
+        let mut options: Vec<PickerOption> = self
+            .available_leagues
+            .iter()
+            .map(|id| PickerOption::new(id.clone(), id.clone()))
+            .collect();
+        let current = self.league.text.trim();
+        if !current.is_empty() && !self.available_leagues.iter().any(|id| id == current) {
+            options.insert(0, PickerOption::new(current.to_owned(), current.to_owned()));
+        }
+        options
+    }
+
+    /// Opens the inline league picker listbox at the currently selected league.
+    pub fn open_league_picker(&mut self) {
+        let options = self.league_picker_options();
+        if options.is_empty() {
+            return;
+        }
+        let current = {
+            let trimmed = self.league.text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        };
+        self.league_picker.open(&options, current);
     }
 
     /// Selects a league pill inside the Settings window.
@@ -563,17 +601,23 @@ impl AppState {
     /// Imports `POESESSID`, `cf_clearance`, and `User-Agent` from a `Copy as cURL` clipboard entry.
     pub fn import_curl_from_clipboard(&mut self) {
         let Some(tx) = &self.worker_tx else {
-            self.status_message = Some(("Worker thread unavailable".into(), true));
+            let msg = "Worker thread unavailable".to_owned();
+            self.curl_status = Some((msg.clone(), true));
+            self.status_message = Some((msg, true));
             return;
         };
-        self.status_message = Some(("Importing credentials from cURL clipboard…".into(), false));
+        let msg = "Importing credentials from clipboard…".to_owned();
+        self.curl_status = Some((msg.clone(), false));
+        self.status_message = Some((msg, false));
         if tx
             .send(WorkerCommand::ImportCurlFromClipboard {
                 retry_overlay_search: false,
             })
             .is_err()
         {
-            self.status_message = Some(("Worker thread stopped".into(), true));
+            let err = "Worker thread stopped".to_owned();
+            self.curl_status = Some((err.clone(), true));
+            self.status_message = Some((err, true));
         }
     }
 

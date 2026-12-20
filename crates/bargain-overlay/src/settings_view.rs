@@ -1,9 +1,8 @@
 //! Settings window UI built on `anomaly-rune-ui` (`DensityProfile::Utility`).
 
 use anomaly_rune_ui::{
-    Button, ButtonSize, ButtonTone, Callout, DensityProfile, Paint, Picker, PickerOption,
-    PickerStyle, Reserved, Segmented, SettingsRow, SettingsSection, ShortcutRecorder, page,
-    surface,
+    Button, ButtonSize, ButtonTone, Callout, DensityProfile, Paint, Picker, PickerStyle, Reserved,
+    Segmented, SettingsRow, SettingsSection, ShortcutRecorder, page, surface,
 };
 use bargain_parser::whisper_reply_templates;
 use rune::{Cx, El, ScrollSpec, col, el, row, secret_input, spacer, text, text_input};
@@ -70,8 +69,10 @@ pub fn settings_view(state: &AppState, cx: &mut Cx<AppState>) -> El {
 fn league_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
     let load_label = if state.leagues_loading {
         "Loading…"
-    } else {
+    } else if state.available_leagues.is_empty() {
         "Load Leagues"
+    } else {
+        "Reload"
     };
     let load_btn = Button::new(load_label)
         .key("load-leagues")
@@ -81,36 +82,23 @@ fn league_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
         .on_press(AppState::request_fetch_leagues)
         .build(p);
 
-    let league_input = surface::control_field(
-        el().w(220.0).px(8.0).py(5.0).child(
-            text_input(&state.league, p.row_title())
-                .key("settings-league")
-                .label("Active league")
-                .single_line()
-                .placeholder("Standard", p.faint())
-                .color(p.text())
-                .on_edit(|s: &mut AppState| &mut s.league),
-        ),
-        p,
-        p.m.radii.md,
-        false,
-    );
-
-    let mut section = SettingsSection::new("league", "Trade League")
-        .accessory(load_btn)
-        .row(
-            SettingsRow::new("league-input", "Active league")
-                .description("Used for GGG trade2 queries and browser links.")
-                .control(league_input)
-                .build(p),
-        );
-
-    if !state.available_leagues.is_empty() {
-        let options: Vec<PickerOption> = state
-            .available_leagues
-            .iter()
-            .map(|id| PickerOption::new(id.clone(), id.clone()))
-            .collect();
+    let league_control = if state.available_leagues.is_empty() {
+        surface::control_field(
+            el().w(168.0).px(8.0).py(5.0).child(
+                text_input(&state.league, p.row_title())
+                    .key("settings-league")
+                    .label("Active league")
+                    .single_line()
+                    .placeholder("Standard", p.faint())
+                    .color(p.text())
+                    .on_edit(|s: &mut AppState| &mut s.league),
+            ),
+            p,
+            p.m.radii.md,
+            false,
+        )
+    } else {
+        let options = state.league_picker_options();
         let current = {
             let trimmed = state.league.text.trim();
             if trimmed.is_empty() {
@@ -119,7 +107,7 @@ fn league_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
                 Some(trimmed)
             }
         };
-        let picker = Picker::new(
+        Picker::new(
             "league-picker",
             &options,
             current,
@@ -127,20 +115,26 @@ fn league_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
             |s: &mut AppState| &mut s.league_picker,
         )
         .style(PickerStyle::Field)
-        .width(220.0)
-        .label("Available leagues")
+        .width(168.0)
+        .label("Active league")
         .on_choose(|s: &mut AppState, id, _| s.select_league(id))
-        .build(p, layer);
+        .build(p, layer)
+    };
 
-        section = section.row(
-            SettingsRow::new("league-pick", "Available leagues")
-                .description("Pick from the list fetched from trade2.")
-                .control(picker)
+    let inline = row()
+        .gap(6.0)
+        .center_y()
+        .child(league_control)
+        .child(load_btn);
+
+    SettingsSection::new("league", "Trade League")
+        .row(
+            SettingsRow::new("league-active", "Active league")
+                .description("Used for trade2 queries and browser links.")
+                .control(inline)
                 .build(p),
-        );
-    }
-
-    section.build(p)
+        )
+        .build(p)
 }
 
 fn secret_control(
@@ -197,9 +191,23 @@ fn credentials_section(state: &AppState, p: Paint) -> El {
         .on_press(AppState::import_curl_from_clipboard)
         .build(p);
 
+    let below = if let Some((msg, is_error)) = &state.curl_status {
+        if *is_error {
+            Callout::danger("curl-status", "Paste cURL failed")
+        } else {
+            Callout::success("curl-status", "Paste cURL")
+        }
+        .role("status")
+        .description(msg.clone())
+        .build(p)
+    } else {
+        text("Browser: F12 → Network → Copy as cURL on pathofexile.com, then Paste cURL. Saved mode 0600.")
+            .font(p.description())
+            .color(p.muted())
+    };
+
     SettingsSection::new("session", "Session & Cloudflare")
         .accessory(paste_curl_btn)
-        .caption("Browser: F12 → Network → Copy as cURL on pathofexile.com, then Paste cURL. Saved mode 0600.")
         .row(
             SettingsRow::new("poesessid", "POESESSID")
                 .description("Browser session cookie for authenticated searches.")
@@ -234,6 +242,7 @@ fn credentials_section(state: &AppState, p: Paint) -> El {
                 .control(ua_field)
                 .build(p),
         )
+        .below(below)
         .build(p)
 }
 

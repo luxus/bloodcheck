@@ -276,7 +276,45 @@ pub fn parse_curl_credentials(raw: &str) -> Result<TradeCredentials, TradeError>
         )));
     }
 
-    let tokens = tokenize_shell_words(raw)?;
+    let (mut poesessid, mut cf_clearance, mut user_agent) = match tokenize_shell_words(raw) {
+        Ok(tokens) => extract_credentials_from_tokens(&tokens),
+        Err(tokenize_err) => {
+            let fallback = extract_fallback_credentials(raw);
+            if fallback.0.is_none() && fallback.1.is_none() {
+                return Err(tokenize_err);
+            }
+            fallback
+        }
+    };
+
+    if poesessid.is_none() && cf_clearance.is_none() {
+        let (fb_sess, fb_cf, fb_ua) = extract_fallback_credentials(raw);
+        poesessid = fb_sess;
+        cf_clearance = fb_cf;
+        if user_agent.is_none() {
+            user_agent = fb_ua;
+        }
+    }
+
+    if poesessid.is_none() && cf_clearance.is_none() {
+        return Err(TradeError::CredentialsIo(
+            "no POESESSID or cf_clearance found in pasted cURL command".into(),
+        ));
+    }
+
+    let creds = TradeCredentials {
+        poesessid,
+        cf_clearance,
+        user_agent: user_agent.unwrap_or_else(default_user_agent),
+    };
+    let _ = creds.cookie_header()?;
+    let _ = creds.validated_user_agent()?;
+    Ok(creds)
+}
+
+fn extract_credentials_from_tokens(
+    tokens: &[String],
+) -> (Option<String>, Option<String>, Option<String>) {
     let mut poesessid: Option<String> = None;
     let mut cf_clearance: Option<String> = None;
     let mut user_agent: Option<String> = None;
@@ -322,20 +360,78 @@ pub fn parse_curl_credentials(raw: &str) -> Result<TradeCredentials, TradeError>
         idx += 1;
     }
 
-    if poesessid.is_none() && cf_clearance.is_none() {
-        return Err(TradeError::CredentialsIo(
-            "no POESESSID or cf_clearance found in pasted cURL command".into(),
-        ));
+    (poesessid, cf_clearance, user_agent)
+}
+
+fn extract_fallback_credentials(raw: &str) -> (Option<String>, Option<String>, Option<String>) {
+    let mut poesessid: Option<String> = None;
+    let mut cf_clearance: Option<String> = None;
+    let mut user_agent: Option<String> = None;
+
+    for line in raw.lines() {
+        let trimmed = line
+            .trim()
+            .trim_end_matches('\\')
+            .trim_end_matches('^')
+            .trim();
+        if !line_quotes_balanced(trimmed) {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(pos) = lower.find("user-agent:") {
+            let value = trim_fallback_value(&trimmed[pos + "user-agent:".len()..]);
+            if !value.is_empty() && user_agent.is_none() {
+                user_agent = Some(value.to_owned());
+            }
+        }
+        if let Some(pos) = lower.find("cookie:") {
+            let value = trim_fallback_value(&trimmed[pos + "cookie:".len()..]);
+            extract_cookie_pairs(value, &mut poesessid, &mut cf_clearance);
+        }
+        if lower.starts_with("-b ") || lower.starts_with("--cookie ") {
+            let rest = trimmed
+                .split_once(' ')
+                .map_or("", |(_, tail)| trim_fallback_value(tail));
+            extract_cookie_pairs(rest, &mut poesessid, &mut cf_clearance);
+        }
+        if lower.starts_with("-a ") || lower.starts_with("--user-agent ") {
+            let rest = trimmed
+                .split_once(' ')
+                .map_or("", |(_, tail)| trim_fallback_value(tail));
+            if !rest.is_empty() && user_agent.is_none() {
+                user_agent = Some(rest.to_owned());
+            }
+        }
     }
 
-    let creds = TradeCredentials {
-        poesessid,
-        cf_clearance,
-        user_agent: user_agent.unwrap_or_else(default_user_agent),
-    };
-    let _ = creds.cookie_header()?;
-    let _ = creds.validated_user_agent()?;
-    Ok(creds)
+    (poesessid, cf_clearance, user_agent)
+}
+
+fn line_quotes_balanced(line: &str) -> bool {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for ch in line.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            _ => {}
+        }
+    }
+    !in_single && !in_double
+}
+
+fn trim_fallback_value(raw: &str) -> &str {
+    let stripped = raw.trim().strip_prefix("$'").map_or_else(
+        || raw.trim().trim_matches(|c| matches!(c, '\'' | '"')),
+        |inner| inner.trim_end_matches('\''),
+    );
+    stripped.trim()
 }
 
 fn apply_curl_header(
@@ -412,6 +508,11 @@ fn tokenize_shell_words(input: &str) -> Result<Vec<String>, TradeError> {
                 }
                 None => {}
             },
+            '$' if chars.peek().copied() == Some('\'') => {
+                let _ = chars.next();
+                in_word = true;
+                parse_ansi_c_quoted(&mut chars, &mut current)?;
+            }
             '\'' => {
                 in_word = true;
                 let mut closed = false;
@@ -468,6 +569,43 @@ fn tokenize_shell_words(input: &str) -> Result<Vec<String>, TradeError> {
         words.push(current);
     }
     Ok(words)
+}
+
+fn parse_ansi_c_quoted(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    out: &mut String,
+) -> Result<(), TradeError> {
+    let mut closed = false;
+    while let Some(c) = chars.next() {
+        if c == '\'' {
+            closed = true;
+            break;
+        }
+        if c == '\\'
+            && let Some(escaped) = chars.next()
+        {
+            match escaped {
+                '\'' => out.push('\''),
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                other => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    if !closed {
+        return Err(TradeError::CredentialsIo(
+            "unterminated ANSI-C quote in cURL command".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -541,6 +679,38 @@ mod tests {
         assert_eq!(ff_creds.poesessid.as_deref(), Some("ff_sess"));
         assert_eq!(ff_creds.cf_clearance.as_deref(), Some("ff_cf"));
         assert_eq!(ff_creds.user_agent, "Mozilla/5.0 \"Custom\"/1.0");
+    }
+
+    #[test]
+    fn parses_ansi_c_quoted_chrome_curl_commands() {
+        let chrome = "curl 'https://www.pathofexile.com/api/trade2/search/poe2/Standard' \\\n\
+  -H $'cookie: POESESSID=ansi_sess; cf_clearance=ansi_cf' \\\n\
+  -H $'user-agent: Mozilla/5.0 Chrome/160.0' \\\n\
+  --data-raw $'{\"a\":\"b\\'c\"}'";
+        let creds = parse_curl_credentials(chrome).unwrap();
+        assert_eq!(creds.poesessid.as_deref(), Some("ansi_sess"));
+        assert_eq!(creds.cf_clearance.as_deref(), Some("ansi_cf"));
+        assert_eq!(creds.user_agent, "Mozilla/5.0 Chrome/160.0");
+
+        let b_flag = "curl 'https://www.pathofexile.com/api/trade2/data/leagues' \\\n\
+  -b $'foo=bar; POESESSID=b_sess; cf_clearance=b_cf' \\\n\
+  -H 'User-Agent: Mozilla/5.0 BFlag/1.0'";
+        let b_creds = parse_curl_credentials(b_flag).unwrap();
+        assert_eq!(b_creds.poesessid.as_deref(), Some("b_sess"));
+        assert_eq!(b_creds.cf_clearance.as_deref(), Some("b_cf"));
+        assert_eq!(b_creds.user_agent, "Mozilla/5.0 BFlag/1.0");
+    }
+
+    #[test]
+    fn fallback_handles_malformed_unrelated_body_quotes() {
+        let raw = "curl 'https://www.pathofexile.com/api/trade2/search/poe2/Standard' \\\n\
+  -H 'Cookie: POESESSID=fb_sess; cf_clearance=fb_cf' \\\n\
+  -H 'User-Agent: Mozilla/5.0 Fallback/1.0' \\\n\
+  --data-raw '{\"broken\": \"unterminated";
+        let creds = parse_curl_credentials(raw).unwrap();
+        assert_eq!(creds.poesessid.as_deref(), Some("fb_sess"));
+        assert_eq!(creds.cf_clearance.as_deref(), Some("fb_cf"));
+        assert_eq!(creds.user_agent, "Mozilla/5.0 Fallback/1.0");
     }
 
     #[test]
