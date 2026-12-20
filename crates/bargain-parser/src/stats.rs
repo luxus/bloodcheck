@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use serde::Deserialize;
 
-use crate::model::{ModValue, ModifierOrigin, ParseError};
+use crate::model::{ItemCategory, ModValue, ModifierOrigin, ParseError};
 
 const EMBEDDED_STATS_JSON: &str = include_str!("../data/trade2_stats.json");
 
@@ -85,11 +85,31 @@ struct RawStatEntry {
     r#type: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StatQualifier {
+    None,
+    Local,
+    Global,
+    Charm,
+    Flask,
+    Jewel,
+    Weapons,
+    Armour,
+    Jewellery,
+    Other,
+}
+
+#[derive(Clone, Debug)]
+struct IndexedStatEntry {
+    entry: StatEntry,
+    qualifier: StatQualifier,
+}
+
 /// Lookup index mapping normalised `#`-placeholder templates to `trade2` stat IDs.
 #[derive(Clone, Debug, Default)]
 pub struct StatDatabase {
-    by_template: HashMap<String, Vec<StatEntry>>,
-    by_singular: HashMap<String, Vec<StatEntry>>,
+    by_template: HashMap<String, Vec<IndexedStatEntry>>,
+    by_singular: HashMap<String, Vec<IndexedStatEntry>>,
 }
 
 static RUNTIME_STATS: RwLock<Option<Arc<StatDatabase>>> = RwLock::new(None);
@@ -129,8 +149,8 @@ impl StatDatabase {
         let raw: RawStatsResponse = serde_json::from_str(json)
             .map_err(|err| ParseError::InvalidStatsJson(err.to_string()))?;
 
-        let mut by_template: HashMap<String, Vec<StatEntry>> = HashMap::new();
-        let mut by_singular: HashMap<String, Vec<StatEntry>> = HashMap::new();
+        let mut by_template: HashMap<String, Vec<IndexedStatEntry>> = HashMap::new();
+        let mut by_singular: HashMap<String, Vec<IndexedStatEntry>> = HashMap::new();
         for group in raw.result {
             for entry in group.entries {
                 let kind = if group.id.is_empty() {
@@ -138,18 +158,36 @@ impl StatDatabase {
                 } else {
                     group.id.clone()
                 };
+                let (stripped_base, qualifier) = extract_stat_qualifier(&entry.text);
                 let key = normalize_template(&entry.text);
                 let singular_key = singularize_template(&key);
+                let extra_keys = (qualifier != StatQualifier::None).then(|| {
+                    let base_key = normalize_template(stripped_base);
+                    let base_singular = singularize_template(&base_key);
+                    (base_key, base_singular)
+                });
                 let stat_entry = StatEntry {
                     id: entry.id,
                     text: entry.text,
                     kind,
                 };
-                by_template.entry(key).or_default().push(stat_entry.clone());
+                let indexed = IndexedStatEntry {
+                    entry: stat_entry,
+                    qualifier,
+                };
+                by_template.entry(key).or_default().push(indexed.clone());
                 by_singular
                     .entry(singular_key)
                     .or_default()
-                    .push(stat_entry);
+                    .push(indexed.clone());
+
+                if let Some((base_key, base_singular)) = extra_keys {
+                    by_template
+                        .entry(base_key)
+                        .or_default()
+                        .push(indexed.clone());
+                    by_singular.entry(base_singular).or_default().push(indexed);
+                }
             }
         }
 
@@ -175,6 +213,24 @@ impl StatDatabase {
     /// Matches a modifier line against the database, preferring `origin`'s bucket.
     #[must_use]
     pub fn match_mod_text(&self, raw_line: &str, origin: ModifierOrigin) -> Option<StatMatch> {
+        self.match_mod_text_with_context(raw_line, origin, None)
+    }
+
+    /// Matches a modifier line (or joined multiline block) using item category for
+    /// `(Local)`/`(Global)` and slot-scoped qualifier disambiguation.
+    #[must_use]
+    pub fn match_mod_text_with_context(
+        &self,
+        raw_line: &str,
+        origin: ModifierOrigin,
+        category: Option<ItemCategory>,
+    ) -> Option<StatMatch> {
+        const ANTONYMS: &[(&str, &str)] = &[
+            ("reduced", "increased"),
+            ("increased", "reduced"),
+            ("less", "more"),
+            ("more", "less"),
+        ];
         let (cleaned, unscalable) = strip_mod_suffixes(raw_line);
         let (template, captured) = extract_numbers_and_template(&cleaned);
         let preferred_kind = origin.stat_bucket();
@@ -188,14 +244,59 @@ impl StatDatabase {
             _ => return None,
         };
 
+        if let Some(m) = self.lookup_template_passes(
+            &template,
+            &captured,
+            maps,
+            preferred_kind,
+            category,
+            unscalable,
+        ) {
+            return Some(m);
+        }
+
+        for &(from, to) in ANTONYMS {
+            if let Some(swapped) = replace_whole_word_ci(&template, from, to)
+                && let Some(mut m) = self.lookup_template_passes(
+                    &swapped,
+                    &captured,
+                    maps,
+                    preferred_kind,
+                    category,
+                    unscalable,
+                )
+            {
+                for v in &mut m.values {
+                    v.value = -v.value;
+                    let (old_min, old_max) = (v.min, v.max);
+                    v.min = old_max.map(|x| -x);
+                    v.max = old_min.map(|x| -x);
+                }
+                return Some(m);
+            }
+        }
+
+        None
+    }
+
+    fn lookup_template_passes(
+        &self,
+        template: &str,
+        captured: &[CapturedNumber],
+        maps: &[&[usize]],
+        preferred_kind: &str,
+        category: Option<ItemCategory>,
+        unscalable: bool,
+    ) -> Option<StatMatch> {
         for keep_literal in maps {
-            let candidate = render_candidate(&template, &captured, keep_literal);
+            let candidate = render_candidate(template, captured, keep_literal);
             let key = normalize_template(&candidate);
             if let Some(m) = pick_stat_match(
                 &self.by_template,
                 &key,
                 preferred_kind,
-                &captured,
+                category,
+                captured,
                 keep_literal,
                 unscalable,
             ) {
@@ -204,13 +305,14 @@ impl StatDatabase {
         }
 
         for keep_literal in maps {
-            let candidate = render_candidate(&template, &captured, keep_literal);
+            let candidate = render_candidate(template, captured, keep_literal);
             let key = singularize_template(&normalize_template(&candidate));
             if let Some(m) = pick_stat_match(
                 &self.by_singular,
                 &key,
                 preferred_kind,
-                &captured,
+                category,
+                captured,
                 keep_literal,
                 unscalable,
             ) {
@@ -223,19 +325,24 @@ impl StatDatabase {
 }
 
 fn pick_stat_match(
-    index: &HashMap<String, Vec<StatEntry>>,
+    index: &HashMap<String, Vec<IndexedStatEntry>>,
     key: &str,
     preferred_kind: &str,
+    category: Option<ItemCategory>,
     captured: &[CapturedNumber],
     keep_literal: &[usize],
     unscalable: bool,
 ) -> Option<StatMatch> {
     let entries = index.get(key)?;
-    let chosen = entries
-        .iter()
-        .find(|e| e.kind == preferred_kind)
-        .or_else(|| entries.iter().find(|e| e.kind == "explicit"))
-        .or_else(|| entries.first())?;
+    let chosen = entries.iter().max_by_key(|e| {
+        let kind_rank = if e.entry.kind == preferred_kind {
+            2u8
+        } else {
+            u8::from(e.entry.kind == "explicit")
+        };
+        let qual_rank = qualifier_rank(e.qualifier, category, key);
+        (kind_rank, qual_rank)
+    })?;
     let values = captured
         .iter()
         .enumerate()
@@ -243,12 +350,114 @@ fn pick_stat_match(
         .map(|(_, c)| c.mod_value)
         .collect();
     Some(StatMatch {
-        id: chosen.id.clone(),
-        text: chosen.text.clone(),
-        template: chosen.text.clone(),
+        id: chosen.entry.id.clone(),
+        text: chosen.entry.text.clone(),
+        template: chosen.entry.text.clone(),
         values,
         unscalable,
     })
+}
+
+fn extract_stat_qualifier(text: &str) -> (&str, StatQualifier) {
+    const QUALIFIERS: &[(&str, StatQualifier)] = &[
+        (" (Local)", StatQualifier::Local),
+        (" (Global)", StatQualifier::Global),
+        (" (Charm)", StatQualifier::Charm),
+        (" (Flask)", StatQualifier::Flask),
+        (" (Jewel)", StatQualifier::Jewel),
+        (" (Weapons)", StatQualifier::Weapons),
+        (" (Armour)", StatQualifier::Armour),
+        (" (Jewellery)", StatQualifier::Jewellery),
+        (" (Gold Piles)", StatQualifier::Other),
+        (" (Tablets)", StatQualifier::Other),
+    ];
+    let trimmed = text.trim();
+    for &(suffix, qualifier) in QUALIFIERS {
+        if let Some(prefix) = trimmed.strip_suffix(suffix) {
+            return (prefix.trim_end(), qualifier);
+        }
+    }
+    (trimmed, StatQualifier::None)
+}
+
+fn qualifier_rank(
+    qualifier: StatQualifier,
+    category: Option<ItemCategory>,
+    normalized_key: &str,
+) -> u8 {
+    match qualifier {
+        StatQualifier::Local => {
+            let matches_armour = category.is_some_and(ItemCategory::is_armour_or_shield)
+                && is_local_armour_stat(normalized_key);
+            let matches_weapon = category.is_some_and(ItemCategory::is_weapon)
+                && is_local_weapon_stat(normalized_key);
+            if matches_armour || matches_weapon {
+                3
+            } else {
+                0
+            }
+        }
+        StatQualifier::Global => {
+            if category.is_some_and(|c| c.is_armour_or_shield() || c.is_weapon()) {
+                1
+            } else {
+                2
+            }
+        }
+        StatQualifier::Charm => u8::from(category == Some(ItemCategory::Charm)) * 3,
+        StatQualifier::Flask => u8::from(category == Some(ItemCategory::Flask)) * 3,
+        StatQualifier::Jewel => u8::from(category == Some(ItemCategory::Jewel)) * 3,
+        StatQualifier::Weapons => u8::from(category.is_some_and(ItemCategory::is_weapon)) * 3,
+        StatQualifier::Armour => {
+            u8::from(category.is_some_and(ItemCategory::is_armour_or_shield)) * 3
+        }
+        StatQualifier::Jewellery => u8::from(category.is_some_and(ItemCategory::is_jewellery)) * 3,
+        StatQualifier::None => 1,
+        StatQualifier::Other => 0,
+    }
+}
+
+fn is_local_armour_stat(key: &str) -> bool {
+    key.contains("armour")
+        || key.contains("evasion rating")
+        || key.contains("maximum energy shield")
+        || key.contains("block chance")
+}
+
+fn is_local_weapon_stat(key: &str) -> bool {
+    key.contains("attack speed")
+        || key.contains("accuracy rating")
+        || key.contains("culling strike")
+}
+
+fn replace_whole_word_ci(input: &str, from: &str, to: &str) -> Option<String> {
+    let mut changed = false;
+    let mut out = String::with_capacity(input.len() + 8);
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if let Some(ch) = input.get(i..).and_then(|s| s.chars().next()) {
+            if ch.is_ascii_alphabetic() {
+                let start = i;
+                while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                let word = input.get(start..i).unwrap_or_default();
+                if word.eq_ignore_ascii_case(from) {
+                    out.push_str(to);
+                    changed = true;
+                } else {
+                    out.push_str(word);
+                }
+            } else {
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        } else {
+            break;
+        }
+    }
+    changed.then_some(out)
 }
 
 /// Extracts numeric rolls and returns a `#`-placeholder template for unrecognised mods too.
@@ -359,21 +568,38 @@ fn singularize_template(normalized: &str) -> String {
         .map(|tok| {
             let trimmed = tok.trim_end_matches([',', '.', ';', ':']);
             let suffix = &tok[trimmed.len()..];
-            let stem = trimmed.strip_suffix('s');
-            if let Some(s) = stem
-                && trimmed.len() >= 4
+            let is_word = trimmed
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-');
+            if !is_word {
+                return tok.to_owned();
+            }
+            let base = if trimmed.len() >= 5
+                && let Some(stem) = trimmed.strip_suffix("ies")
+            {
+                format!("{stem}y")
+            } else if trimmed.len() >= 5
+                && (trimmed.ends_with("ches")
+                    || trimmed.ends_with("shes")
+                    || trimmed.ends_with("xes")
+                    || trimmed.ends_with("zes"))
+            {
+                trimmed[..trimmed.len() - 2].to_owned()
+            } else if trimmed.len() >= 4
+                && let Some(stem) = trimmed.strip_suffix('s')
                 && !trimmed.ends_with("ss")
                 && !trimmed.ends_with("us")
                 && !trimmed.ends_with("is")
-                && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && !trimmed.ends_with("os")
             {
-                if suffix.is_empty() {
-                    s.to_owned()
-                } else {
-                    format!("{s}{suffix}")
-                }
+                stem.to_owned()
             } else {
-                tok.to_owned()
+                return tok.to_owned();
+            };
+            if suffix.is_empty() {
+                base
+            } else {
+                format!("{base}{suffix}")
             }
         })
         .collect::<Vec<_>>()
@@ -526,5 +752,86 @@ mod tests {
     fn suggest_min_value_applies_floor_tolerance() {
         assert!((suggest_min_value(87.0, 0.9) - 78.0).abs() < f64::EPSILON);
         assert!((suggest_min_value(100.0, 1.0) - 100.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn singularizes_ies_es_and_s_without_corrupting_words() {
+        assert_eq!(singularize_template("enemies in area"), "enemy in area");
+        assert_eq!(singularize_template("allies gain"), "ally gain");
+        assert_eq!(singularize_template("breaches open"), "breach open");
+        assert_eq!(singularize_template("hexes apply"), "hex apply");
+        assert_eq!(
+            singularize_template("has # charm slots"),
+            "has # charm slot"
+        );
+        assert_eq!(
+            singularize_template("glass status radius chaos"),
+            "glass status radius chaos"
+        );
+    }
+
+    #[test]
+    fn disambiguates_local_global_and_slot_qualifiers() {
+        let db = StatDatabase::embedded();
+        let boots_ar = db
+            .match_mod_text_with_context(
+                "+59(50-70) to Armour",
+                ModifierOrigin::Explicit,
+                Some(ItemCategory::Boots),
+            )
+            .unwrap();
+        assert_eq!(boots_ar.id, "explicit.stat_3484657501");
+
+        let ring_ar = db
+            .match_mod_text_with_context(
+                "+50 to Armour",
+                ModifierOrigin::Explicit,
+                Some(ItemCategory::Ring),
+            )
+            .unwrap();
+        assert_eq!(ring_ar.id, "explicit.stat_809229260");
+
+        let xbow_as = db
+            .match_mod_text_with_context(
+                "+15% increased Attack Speed",
+                ModifierOrigin::Explicit,
+                Some(ItemCategory::Crossbow),
+            )
+            .unwrap();
+        assert_eq!(xbow_as.id, "explicit.stat_210067635");
+
+        let charm_dur = db
+            .match_mod_text_with_context(
+                "20% increased Duration",
+                ModifierOrigin::Explicit,
+                Some(ItemCategory::Charm),
+            )
+            .unwrap();
+        assert_eq!(charm_dur.id, "explicit.stat_2541588185");
+
+        let flask_dur = db
+            .match_mod_text_with_context(
+                "20% increased Duration",
+                ModifierOrigin::Explicit,
+                Some(ItemCategory::Flask),
+            )
+            .unwrap();
+        assert_eq!(flask_dur.id, "explicit.stat_1256719186");
+    }
+
+    #[test]
+    fn matches_antonym_reduced_increased_with_negated_values() {
+        let db = StatDatabase::embedded();
+        let m = db
+            .match_mod_text_with_context(
+                "10(8-12)% reduced Movement Speed",
+                ModifierOrigin::Explicit,
+                Some(ItemCategory::Boots),
+            )
+            .unwrap();
+        assert_eq!(m.text, "#% increased Movement Speed");
+        assert!((m.values[0].value - -10.0).abs() < f64::EPSILON);
+        assert_eq!(m.values[0].min, Some(-12.0));
+        assert_eq!(m.values[0].max, Some(-8.0));
     }
 }

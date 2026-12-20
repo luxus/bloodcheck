@@ -382,6 +382,7 @@ fn parse_modifier_section(lines: &[&str], stats: &StatDatabase, item: &mut Parse
     let mut current_tier: Option<u32> = None;
     let mut current_name: Option<String> = None;
     let mut in_reminder = false;
+    let mut pending: Vec<&str> = Vec::new();
 
     for line in lines {
         let trimmed = line.trim();
@@ -389,6 +390,15 @@ fn parse_modifier_section(lines: &[&str], stats: &StatDatabase, item: &mut Parse
             continue;
         }
         if trimmed.starts_with('{') && trimmed.ends_with('}') {
+            flush_mod_lines(
+                &pending,
+                current_origin,
+                current_tier,
+                current_name.as_deref(),
+                stats,
+                item,
+            );
+            pending.clear();
             item.has_advanced_mods = true;
             let (origin, tier, name) = parse_mod_info_line(trimmed);
             current_origin = origin;
@@ -408,43 +418,151 @@ fn parse_modifier_section(lines: &[&str], stats: &StatDatabase, item: &mut Parse
             continue;
         }
         if trimmed.starts_with('(') {
+            flush_mod_lines(
+                &pending,
+                current_origin,
+                current_tier,
+                current_name.as_deref(),
+                stats,
+                item,
+            );
+            pending.clear();
             if !trimmed.ends_with(')') {
                 in_reminder = true;
             }
             continue;
         }
         if is_non_mod_help_line(trimmed, item) {
+            flush_mod_lines(
+                &pending,
+                current_origin,
+                current_tier,
+                current_name.as_deref(),
+                stats,
+                item,
+            );
+            pending.clear();
+            continue;
+        }
+        pending.push(trimmed);
+    }
+
+    flush_mod_lines(
+        &pending,
+        current_origin,
+        current_tier,
+        current_name.as_deref(),
+        stats,
+        item,
+    );
+}
+
+fn flush_mod_lines(
+    buf: &[&str],
+    default_origin: ModifierOrigin,
+    tier: Option<u32>,
+    name: Option<&str>,
+    stats: &StatDatabase,
+    item: &mut ParsedItem,
+) {
+    let mut i = 0usize;
+    while i < buf.len() {
+        let base_inline = detect_inline_origin(buf[i]);
+        let origin = base_inline.unwrap_or(default_origin);
+
+        let mut matched_span = None;
+        for span in [3usize, 2usize] {
+            if i + span > buf.len() {
+                continue;
+            }
+            let slice = &buf[i..i + span];
+            if slice.iter().any(|l| detect_inline_origin(l) != base_inline) {
+                continue;
+            }
+            let joined = join_multiline_mod(slice);
+            if let Some(m) = stats.match_mod_text_with_context(&joined, origin, item.category) {
+                matched_span = Some((span, slice.join(" "), m));
+                break;
+            }
+        }
+
+        if let Some((span, display_text, m)) = matched_span {
+            push_parsed_modifier(origin, display_text, Some(&m), tier, name, item);
+            i += span;
             continue;
         }
 
-        let origin = detect_inline_origin(trimmed).unwrap_or(current_origin);
-        let matched = stats.match_mod_text(trimmed, origin);
-        let (template, values, unscalable): (String, Vec<ModValue>, bool) = match &matched {
-            Some(m) => (m.template.clone(), m.values.clone(), m.unscalable),
-            None => extract_mod_template(trimmed),
-        };
-        let stat_id = matched.as_ref().map(|m| m.id.clone());
-        let stat_text = matched.as_ref().map(|m| m.text.clone());
-
-        if stat_id.is_none() {
-            item.unparsed.push(trimmed.to_owned());
-        }
-
-        if values.iter().any(|v| v.min.is_some() || v.max.is_some()) {
-            item.has_advanced_mods = true;
-        }
-        item.modifiers.push(ParsedModifier {
+        let single = buf[i];
+        let matched = stats.match_mod_text_with_context(single, origin, item.category);
+        push_parsed_modifier(
             origin,
-            text: trimmed.to_owned(),
-            template,
-            values,
-            tier: current_tier,
-            name: current_name.clone(),
-            stat_id,
-            stat_text,
-            unscalable,
-        });
+            single.to_owned(),
+            matched.as_ref(),
+            tier,
+            name,
+            item,
+        );
+        i += 1;
     }
+}
+
+fn join_multiline_mod(lines: &[&str]) -> String {
+    let mut unscalable = false;
+    let mut parts = Vec::with_capacity(lines.len());
+    for line in lines {
+        let mut s = (*line).trim();
+        for marker in [
+            " — Unscalable Value",
+            " - Unscalable Value",
+            " (unscalable)",
+        ] {
+            if let Some(prefix) = s.strip_suffix(marker) {
+                s = prefix.trim_end();
+                unscalable = true;
+                break;
+            }
+        }
+        parts.push(s);
+    }
+    let mut joined = parts.join(" ");
+    if unscalable {
+        joined.push_str(" (unscalable)");
+    }
+    joined
+}
+
+fn push_parsed_modifier(
+    origin: ModifierOrigin,
+    text: String,
+    matched: Option<&crate::stats::StatMatch>,
+    tier: Option<u32>,
+    name: Option<&str>,
+    item: &mut ParsedItem,
+) {
+    let (template, values, unscalable): (String, Vec<ModValue>, bool) = match matched {
+        Some(m) => (m.template.clone(), m.values.clone(), m.unscalable),
+        None => extract_mod_template(&text),
+    };
+    let stat_id = matched.map(|m| m.id.clone());
+    let stat_text = matched.map(|m| m.text.clone());
+
+    if stat_id.is_none() {
+        item.unparsed.push(text.clone());
+    }
+    if values.iter().any(|v| v.min.is_some() || v.max.is_some()) {
+        item.has_advanced_mods = true;
+    }
+    item.modifiers.push(ParsedModifier {
+        origin,
+        text,
+        template,
+        values,
+        tier,
+        name: name.map(str::to_owned),
+        stat_id,
+        stat_text,
+        unscalable,
+    });
 }
 
 fn is_non_mod_help_line(line: &str, item: &ParsedItem) -> bool {
@@ -769,5 +887,38 @@ Corrupted";
             Some("explicit.stat_491899612")
         );
         assert!(item.modifiers[8].unscalable);
+    }
+
+    #[test]
+    fn parses_multiline_unique_modifiers_into_single_entries() {
+        let raw = r"Item Class: Staves
+Rarity: Unique
+Test Staff
+Pyrophyte Staff
+--------
+Item Level: 75
+--------
+{ Unique Modifier }
+Spells fire 2 additional Projectiles
+Spells fire Projectiles in a circle
+{ Unique Modifier }
+Alternating every 5 seconds:
+Take 15% more Damage from Hits
+Take 15% more Damage over time";
+
+        let item = parse_item_default(raw).unwrap();
+        assert!(item.unparsed.is_empty(), "unparsed: {:?}", item.unparsed);
+        assert_eq!(item.modifiers.len(), 2);
+        assert_eq!(
+            item.modifiers[0].stat_id.as_deref(),
+            Some("explicit.stat_1013492127")
+        );
+        assert_eq!(item.modifiers[0].values.len(), 1);
+        assert!((item.modifiers[0].values[0].value - 2.0).abs() < f64::EPSILON);
+
+        assert_eq!(
+            item.modifiers[1].stat_id.as_deref(),
+            Some("explicit.stat_258955603")
+        );
     }
 }

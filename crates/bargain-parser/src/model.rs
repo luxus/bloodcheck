@@ -109,6 +109,54 @@ pub enum ItemCategory {
 }
 
 impl ItemCategory {
+    /// Returns `true` for armour, shields, and foci (where defence/block mods are local).
+    #[must_use]
+    pub const fn is_armour_or_shield(self) -> bool {
+        matches!(
+            self,
+            Self::BodyArmour
+                | Self::Helmet
+                | Self::Gloves
+                | Self::Boots
+                | Self::TowerShield
+                | Self::Targe
+                | Self::CrestShield
+                | Self::Buckler
+                | Self::Focus
+        )
+    }
+
+    /// Returns `true` for weapons (where attack speed, accuracy, and culling strike are local).
+    #[must_use]
+    pub const fn is_weapon(self) -> bool {
+        matches!(
+            self,
+            Self::Bow
+                | Self::Crossbow
+                | Self::OneHandedMace
+                | Self::TwoHandedMace
+                | Self::Quarterstaff
+                | Self::Spear
+                | Self::Flail
+                | Self::OneHandedSword
+                | Self::TwoHandedSword
+                | Self::OneHandedAxe
+                | Self::TwoHandedAxe
+                | Self::Claw
+                | Self::Dagger
+                | Self::Wand
+                | Self::Staff
+                | Self::Sceptre
+                | Self::Talisman
+        )
+    }
+
+    /// Returns `true` for jewellery slots (where defence mods are global).
+    #[must_use]
+    pub const fn is_jewellery(self) -> bool {
+        matches!(self, Self::Amulet | Self::Ring | Self::Belt)
+    }
+
     /// Maps a clipboard `Item Class:` string into a typed [`ItemCategory`].
     #[must_use]
     pub fn from_item_class(raw: &str) -> Self {
