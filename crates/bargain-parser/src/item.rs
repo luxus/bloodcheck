@@ -383,6 +383,7 @@ fn parse_modifier_section(lines: &[&str], stats: &StatDatabase, item: &mut Parse
             continue;
         }
         if trimmed.starts_with('{') && trimmed.ends_with('}') {
+            item.has_advanced_mods = true;
             let (origin, tier, name) = parse_mod_info_line(trimmed);
             current_origin = origin;
             current_tier = tier;
@@ -423,6 +424,9 @@ fn parse_modifier_section(lines: &[&str], stats: &StatDatabase, item: &mut Parse
             item.unparsed.push(trimmed.to_owned());
         }
 
+        if values.iter().any(|v| v.min.is_some() || v.max.is_some()) {
+            item.has_advanced_mods = true;
+        }
         item.modifiers.push(ParsedModifier {
             origin,
             text: trimmed.to_owned(),
@@ -537,4 +541,59 @@ fn parse_damage_range(raw: &str) -> Option<(f64, f64)> {
     let lo = lo_s.replace(',', "").parse::<f64>().ok()?;
     let hi = hi_s.replace(',', "").parse::<f64>().ok()?;
     Some((lo, hi))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_enfolding_dawn_advanced_variable_and_fixed_mods() {
+        let raw = r"Item Class: Body Armours
+Rarity: Unique
+Enfolding Dawn
+Pilgrim Vestments
+--------
+Armour: 48 (augmented)
+Energy Shield: 31 (augmented)
+--------
+Item Level: 45
+--------
+{ Unique Modifier — Armour, Energy Shield }
+93(50-100)% increased Armour and Energy Shield
+{ Unique Modifier }
++100 to Spirit
+{ Unique Modifier — Elemental, Fire, Cold, Lightning, Resistance }
++19(10-20)% to all Elemental Resistances
+{ Unique Modifier — Mana }
+Gain no inherent bonus from Intelligence — Unscalable Value
+--------
+The gleam of the night and howling teeth alike could not abate the rising of the sun.";
+
+        let item = parse_item_default(raw).unwrap();
+        assert_eq!(item.rarity, Some(Rarity::Unique));
+        assert!(item.has_advanced_mods);
+        assert_eq!(item.modifiers.len(), 4);
+
+        let m_ar = &item.modifiers[0];
+        assert!(m_ar.has_variable_roll());
+        assert_eq!(m_ar.values[0].value, 93.0);
+        assert_eq!(m_ar.values[0].min, Some(50.0));
+        assert_eq!(m_ar.values[0].max, Some(100.0));
+
+        let m_spirit = &item.modifiers[1];
+        assert!(!m_spirit.has_variable_roll());
+        assert!(m_spirit.is_fixed_roll());
+        assert_eq!(m_spirit.values[0].value, 100.0);
+
+        let m_res = &item.modifiers[2];
+        assert!(m_res.has_variable_roll());
+        assert_eq!(m_res.values[0].value, 19.0);
+        assert_eq!(m_res.values[0].min, Some(10.0));
+        assert_eq!(m_res.values[0].max, Some(20.0));
+
+        let m_unscal = &item.modifiers[3];
+        assert!(m_unscal.unscalable);
+        assert!(!m_unscal.has_variable_roll());
+    }
 }

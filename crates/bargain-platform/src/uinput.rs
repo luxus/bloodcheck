@@ -98,6 +98,54 @@ pub fn build_copy_sequence(
     actions
 }
 
+/// Builds a modifier-clean `Ctrl+Alt+C` sequence so PoE 2 copies advanced mod roll ranges.
+#[must_use]
+pub fn build_advanced_copy_sequence(
+    held_modifiers: &[ModifierKey],
+    restore_modifiers: bool,
+) -> Vec<KeyAction> {
+    let mut actions = Vec::with_capacity(held_modifiers.len() * 2 + 6);
+    for &modifier in held_modifiers {
+        actions.push(KeyAction {
+            key: InputKey::Modifier(modifier),
+            pressed: false,
+        });
+    }
+    actions.push(KeyAction {
+        key: InputKey::Modifier(ModifierKey::LeftCtrl),
+        pressed: true,
+    });
+    actions.push(KeyAction {
+        key: InputKey::Modifier(ModifierKey::LeftAlt),
+        pressed: true,
+    });
+    actions.push(KeyAction {
+        key: InputKey::C,
+        pressed: true,
+    });
+    actions.push(KeyAction {
+        key: InputKey::C,
+        pressed: false,
+    });
+    actions.push(KeyAction {
+        key: InputKey::Modifier(ModifierKey::LeftAlt),
+        pressed: false,
+    });
+    actions.push(KeyAction {
+        key: InputKey::Modifier(ModifierKey::LeftCtrl),
+        pressed: false,
+    });
+    if restore_modifiers {
+        for &modifier in held_modifiers {
+            actions.push(KeyAction {
+                key: InputKey::Modifier(modifier),
+                pressed: true,
+            });
+        }
+    }
+    actions
+}
+
 /// Checks whether the current process can open `/dev/uinput` for writing.
 ///
 /// # Errors
@@ -168,8 +216,29 @@ impl UinputInjector {
         restore_modifiers: bool,
     ) -> Result<(), PlatformError> {
         let actions = build_copy_sequence(held_modifiers, restore_modifiers);
-        let release_count = held_modifiers.len();
+        self.emit_copy_actions(&actions, held_modifiers.len(), timing)
+    }
 
+    /// Emits a modifier-clean `Ctrl+Alt+C` so PoE 2 includes advanced `(min-max)` roll ranges.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::UinputIo`] if writing events to `/dev/uinput` fails.
+    pub fn send_advanced_copy(
+        &mut self,
+        held_modifiers: &[ModifierKey],
+        timing: CopyTiming,
+        restore_modifiers: bool,
+    ) -> Result<(), PlatformError> {
+        let actions = build_advanced_copy_sequence(held_modifiers, restore_modifiers);
+        self.emit_copy_actions(&actions, held_modifiers.len(), timing)
+    }
+
+    fn emit_copy_actions(
+        &mut self,
+        actions: &[KeyAction],
+        release_count: usize,
+        timing: CopyTiming,
+    ) -> Result<(), PlatformError> {
         for (idx, action) in actions.iter().enumerate() {
             let code = input_key_to_code(action.key);
             let value = i32::from(action.pressed);
@@ -276,6 +345,44 @@ mod tests {
                 key: InputKey::Modifier(ModifierKey::LeftCtrl),
                 pressed: false,
             })
+        );
+    }
+
+    #[test]
+    fn advanced_copy_sequence_wraps_c_with_ctrl_and_alt() {
+        let seq = build_advanced_copy_sequence(&[ModifierKey::LeftShift], false);
+        assert_eq!(
+            seq,
+            vec![
+                KeyAction {
+                    key: InputKey::Modifier(ModifierKey::LeftShift),
+                    pressed: false,
+                },
+                KeyAction {
+                    key: InputKey::Modifier(ModifierKey::LeftCtrl),
+                    pressed: true,
+                },
+                KeyAction {
+                    key: InputKey::Modifier(ModifierKey::LeftAlt),
+                    pressed: true,
+                },
+                KeyAction {
+                    key: InputKey::C,
+                    pressed: true,
+                },
+                KeyAction {
+                    key: InputKey::C,
+                    pressed: false,
+                },
+                KeyAction {
+                    key: InputKey::Modifier(ModifierKey::LeftAlt),
+                    pressed: false,
+                },
+                KeyAction {
+                    key: InputKey::Modifier(ModifierKey::LeftCtrl),
+                    pressed: false,
+                },
+            ]
         );
     }
 }

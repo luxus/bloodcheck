@@ -17,4 +17,7 @@ pub use model::{
     ArmourStats, GemStats, ItemCategory, ItemFlags, ModValue, ModifierOrigin, ParseError,
     ParsedItem, ParsedModifier, Rarity, Requirements, StackSize, WaystoneStats, WeaponStats,
 };
-pub use stats::{StatDatabase, StatEntry, StatMatch, extract_mod_template, suggest_min_value};
+pub use stats::{
+    StatDatabase, StatEntry, StatMatch, extract_mod_template, suggest_min_value,
+    suggest_min_value_bounded,
+};

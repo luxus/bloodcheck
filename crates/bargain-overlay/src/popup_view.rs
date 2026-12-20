@@ -14,8 +14,8 @@ use rune::{
 };
 use rune_kit::ScrollBarStyle;
 
-pub const TOAST_WIDTH: f32 = 236.0;
-pub const TOAST_HEIGHT: f32 = 42.0;
+pub const TOAST_WIDTH: f32 = 216.0;
+pub const TOAST_HEIGHT: f32 = 38.0;
 
 use crate::state::{
     ActiveCheck, ModFilterRow, OverlayState, PriceCheckPhase, SearchOutcome, WhisperNotice,
@@ -60,18 +60,6 @@ pub fn overlay_view(state: &OverlayState, cx: &mut Cx<OverlayState>) -> El {
 
     let body = match &state.phase {
         PriceCheckPhase::Hidden => el().key("popup-hidden"),
-        PriceCheckPhase::Copying { source } => status_popup(
-            p,
-            "Copying item…",
-            Some(
-                Callout::info("copying", "Waiting for PoE 2 clipboard")
-                    .description(format!("Sent Ctrl+C via trigger {source:?}."))
-                    .build(p),
-            ),
-            true,
-            false,
-        )
-        .key("popup-status-copying"),
         PriceCheckPhase::GameNotFocused { active_class } => status_popup(
             p,
             "bargain_poe2",
@@ -194,11 +182,10 @@ fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         .child(header_bar(active, p))
         .child(properties_and_toggles_bar(active, p));
 
-    let pure_economy = active.economy.is_some() && active.mods.is_empty();
     if let Some(entry) = &active.economy {
         card = card.child(economy_card(entry, &active.primary_currency, p));
     }
-    if !pure_economy {
+    if !active.mods.is_empty() {
         card = card.child(modifiers_card(state, active, p));
     }
     card = card.child(outcome_card(active, p));
@@ -245,8 +232,14 @@ fn economy_card(entry: &EconomyEntry, primary_currency: &str, p: Paint) -> El {
     if let Some(vol) = entry.volume {
         let vol_label = if entry.source == EconomySource::Poe2Scout {
             format!("{} listed", format_compact_count(vol))
+        } else if let Some(cur) = entry.volume_currency.as_deref() {
+            format!(
+                "{} {}/h traded",
+                format_compact_count(vol),
+                short_currency(cur)
+            )
         } else {
-            format!("{} vol", format_compact_count(vol))
+            format!("{} traded/h", format_compact_count(vol))
         };
         badges = badges.child(text(vol_label).font(p.tabular(p.meta())).color(p.faint()));
     }
@@ -277,10 +270,20 @@ fn economy_card(entry: &EconomyEntry, primary_currency: &str, p: Paint) -> El {
     }
     if let Some(pct) = entry.change_pct {
         let sign = if pct >= 0.0 { "+" } else { "" };
+        let days = entry.sparkline_days.unwrap_or(7);
         right = right.child(
-            text(format!("{sign}{pct:.1}%"))
-                .font(p.tabular(p.strong()))
-                .color(trend_color),
+            col()
+                .gap(1.0)
+                .child(
+                    text(format!("{sign}{pct:.1}%"))
+                        .font(p.tabular(p.strong()))
+                        .color(trend_color),
+                )
+                .child(
+                    text(format!("{days}d trend"))
+                        .font(p.meta())
+                        .color(p.faint()),
+                ),
         );
     }
 
@@ -751,7 +754,7 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
         .compact(true)
         .build(p);
 
-    row()
+    let mut r = row()
         .key(format!("mod-row-{idx}"))
         .w_full()
         .gap(5.0)
@@ -765,9 +768,21 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
                     .font(p.description())
                     .color(if mod_row.enabled { p.text() } else { p.faint() }),
             ),
-        )
-        .child(bound_input(idx, true, &mod_row.min_edit, &mod_row.text, p))
-        .child(bound_input(idx, false, &mod_row.max_edit, &mod_row.text, p))
+        );
+    if mod_row.fixed_roll && !mod_row.enabled {
+        r = r.child(
+            StatusPill::new("Fixed")
+                .key(format!("mod-fixed-{idx}"))
+                .tone(Tone::Muted)
+                .compact(true)
+                .build(p),
+        );
+    } else {
+        r = r
+            .child(bound_input(idx, true, &mod_row.min_edit, &mod_row.text, p))
+            .child(bound_input(idx, false, &mod_row.max_edit, &mod_row.text, p));
+    }
+    r
 }
 
 fn outcome_card(active: &ActiveCheck, p: Paint) -> El {

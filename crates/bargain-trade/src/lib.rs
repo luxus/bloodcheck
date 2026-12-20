@@ -17,7 +17,8 @@ pub use economy::{
     CurrencyRates, DEFAULT_ECONOMY_TTL_SECS, DEFAULT_POE_NINJA_BASE_URL,
     DEFAULT_POE2SCOUT_ECONOMY_BASE_URL, EconomyCacheStore, EconomyClient, EconomyEntry,
     EconomySnapshot, EconomySource, POE_NINJA_EXCHANGE_CATEGORIES, POE2SCOUT_UNIQUE_CATEGORIES,
-    league_cache_slug, now_unix_secs, parse_ninja_exchange_overview, parse_scout_uniques,
+    STARTUP_ECONOMY_MIN_AGE_SECS, league_cache_slug, now_unix_secs, parse_ninja_exchange_overview,
+    parse_scout_uniques,
 };
 pub use error::TradeError;
 pub use models::{

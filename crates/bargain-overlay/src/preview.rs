@@ -21,7 +21,7 @@ pub fn default_preview_size(view: &str) -> Option<(f32, f32)> {
         "settings" => Some((737.0, 459.0)),
         "popup" => Some((520.0, 644.0)),
         "popup-currency" => Some((520.0, 316.0)),
-        "popup-unique" => Some((520.0, 740.0)),
+        "popup-unique" => Some((520.0, 680.0)),
         "toast" => Some((TOAST_WIDTH, TOAST_HEIGHT)),
         _ => None,
     }
@@ -33,7 +33,8 @@ pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) 
         "settings" => {
             let mut state = AppState::placeholder();
             state.league = rune::TextEdit::new("Conquerors of Wraeclast");
-            "645 economy · 511 uniques · updated just now".clone_into(&mut state.economy_status);
+            "645 economy · 511 uniques · updated just now (auto: start & 24h)"
+                .clone_into(&mut state.economy_status);
             render_view(state, settings_view, width, height, scale)
         }
         "popup" => {
@@ -65,7 +66,7 @@ pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) 
         }
         "toast" => render_overlay(
             PriceCheckPhase::NoItem {
-                detail: "No item selected".to_owned(),
+                detail: "No item under cursor".to_owned(),
             },
             width,
             height,

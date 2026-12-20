@@ -13,7 +13,7 @@ use bargain_platform::{
 };
 use bargain_trade::{
     DEFAULT_ECONOMY_TTL_SECS, EconomyCacheStore, EconomyClient, EconomyEntry, EconomySnapshot,
-    now_unix_secs,
+    STARTUP_ECONOMY_MIN_AGE_SECS, now_unix_secs,
 };
 use rune::AppHandle;
 
@@ -40,11 +40,32 @@ impl EconomyManager {
         }
     }
 
+    /// Loads disk cache on startup and refreshes when missing or older than [`STARTUP_ECONOMY_MIN_AGE_SECS`].
+    pub fn load_on_startup(
+        &mut self,
+        league: &str,
+        worker_tx: &Sender<WorkerCommand>,
+        app: &AppHandle<AppState>,
+    ) {
+        self.load_cached_with_ttl(league, false, STARTUP_ECONOMY_MIN_AGE_SECS, worker_tx, app);
+    }
+
     /// Loads the disk cache for `league` if needed and triggers an async refresh when stale or forced.
     pub fn load_cached_and_maybe_refresh(
         &mut self,
         league: &str,
         force: bool,
+        worker_tx: &Sender<WorkerCommand>,
+        app: &AppHandle<AppState>,
+    ) {
+        self.load_cached_with_ttl(league, force, DEFAULT_ECONOMY_TTL_SECS, worker_tx, app);
+    }
+
+    fn load_cached_with_ttl(
+        &mut self,
+        league: &str,
+        force: bool,
+        ttl_secs: u64,
         worker_tx: &Sender<WorkerCommand>,
         app: &AppHandle<AppState>,
     ) {
@@ -74,7 +95,7 @@ impl EconomyManager {
             || self
                 .snapshot
                 .as_ref()
-                .is_some_and(|s| s.is_stale(now, DEFAULT_ECONOMY_TTL_SECS));
+                .is_some_and(|s| s.is_stale(now, ttl_secs));
 
         if should_refresh && !self.loading {
             self.loading = true;
@@ -157,7 +178,7 @@ impl EconomyManager {
         if let Some(snap) = &self.snapshot {
             let age = EconomySnapshot::format_age(snap.updated_at_unix, now_unix_secs());
             let mut text = format!(
-                "{} economy · {} uniques · updated {age}",
+                "{} economy · {} uniques · updated {age} (auto: start & 24h)",
                 snap.ninja_count, snap.scout_count
             );
             if let Some(err) = &self.last_error {
@@ -225,6 +246,10 @@ pub fn placement_rect_for_item(
 ) -> OverlayRect {
     if pure_economy {
         return placement_rect_with_size(OVERLAY_WIDTH, 316.0);
+    }
+    if mod_count == Some(0) {
+        let height = if has_economy { 520.0 } else { 430.0 };
+        return placement_rect_with_size(OVERLAY_WIDTH, height);
     }
     let fallback_h = mod_count.map_or(OVERLAY_HEIGHT, |n| {
         let base = popup_height_for_mods(n, None);
@@ -398,7 +423,7 @@ pub fn perform_copy(
             let mut clip = WaylandClipboard::new()?;
             copy_item_with_sentinel(
                 &mut clip,
-                || dev.send_copy(held_modifiers, CopyTiming::default(), false),
+                || dev.send_advanced_copy(held_modifiers, CopyTiming::default(), false),
                 COPY_TIMEOUT,
                 COPY_POLL_INTERVAL,
                 restore_clipboard,
@@ -409,7 +434,7 @@ pub fn perform_copy(
             let mut clip = X11Clipboard::new(display.clone());
             copy_item_with_sentinel(
                 &mut clip,
-                || dev.send_copy(held_modifiers, CopyTiming::default(), false),
+                || dev.send_advanced_copy(held_modifiers, CopyTiming::default(), false),
                 COPY_TIMEOUT,
                 COPY_POLL_INTERVAL,
                 restore_clipboard,

@@ -15,7 +15,8 @@ pub const DEFAULT_POE_NINJA_BASE_URL: &str = "https://poe.ninja";
 pub const DEFAULT_POE2SCOUT_ECONOMY_BASE_URL: &str = "https://api.poe2scout.com";
 const ALLOWED_ECONOMY_HOSTS: &[&str] = &["poe.ninja", "api.poe2scout.com"];
 const MAX_ECONOMY_BYTES: usize = 4 * 1024 * 1024;
-pub const DEFAULT_ECONOMY_TTL_SECS: u64 = 1800;
+pub const DEFAULT_ECONOMY_TTL_SECS: u64 = 86_400;
+pub const STARTUP_ECONOMY_MIN_AGE_SECS: u64 = 300;
 
 pub const POE_NINJA_EXCHANGE_CATEGORIES: &[&str] = &[
     "Currency",
@@ -72,8 +73,12 @@ pub struct EconomyEntry {
     pub exalted_value: f64,
     pub divine_value: f64,
     pub sparkline: Vec<f64>,
+    #[serde(default)]
+    pub sparkline_days: Option<u16>,
     pub change_pct: Option<f64>,
     pub volume: Option<f64>,
+    #[serde(default)]
+    pub volume_currency: Option<String>,
     pub details_url: Option<String>,
 }
 
@@ -606,7 +611,7 @@ pub fn parse_ninja_exchange_overview(
             .filter(|d| !d.is_empty())
             .map(|d| format!("https://poe.ninja/poe2/economy/{league_slug}/{d}"));
 
-        let (sparkline, change_pct) = match line.sparkline {
+        let (sparkline, change_pct): (Vec<f64>, Option<f64>) = match line.sparkline {
             Some(sp) => (
                 sp.data
                     .into_iter()
@@ -616,6 +621,12 @@ pub fn parse_ninja_exchange_overview(
                 sp.total_change.filter(|v| v.is_finite()),
             ),
             None => (Vec::new(), None),
+        };
+        let sparkline_days = if sparkline.len() >= 2 { Some(7) } else { None };
+        let volume_currency = if dto.core.primary.is_empty() {
+            None
+        } else {
+            Some(dto.core.primary.clone())
         };
 
         entries.push(EconomyEntry {
@@ -627,8 +638,10 @@ pub fn parse_ninja_exchange_overview(
             exalted_value: line.primary_value * ex_rate,
             divine_value: line.primary_value * div_rate,
             sparkline,
+            sparkline_days,
             change_pct,
             volume: line.volume_primary_value.filter(|v| v.is_finite()),
+            volume_currency,
             details_url,
         });
     }
@@ -707,9 +720,10 @@ pub fn parse_scout_uniques(
             .flatten()
             .filter_map(|log| log.price)
             .filter(|v| v.is_finite() && *v > 0.0)
-            .take(14)
+            .take(7)
             .collect();
         sparkline.reverse();
+        let sparkline_days = u16::try_from(sparkline.len()).ok().filter(|&n| n >= 2);
         let change_pct = match (sparkline.first().copied(), sparkline.last().copied()) {
             (Some(first), Some(last)) if sparkline.len() >= 2 && first > 0.0 => {
                 Some(((last - first) / first) * 100.0)
@@ -726,8 +740,10 @@ pub fn parse_scout_uniques(
             exalted_value: ex_val,
             divine_value: div_val,
             sparkline,
+            sparkline_days,
             change_pct,
             volume: item.current_quantity.filter(|v| v.is_finite()),
+            volume_currency: None,
             details_url: None,
         });
     }
@@ -769,6 +785,8 @@ mod tests {
         assert!((e.chaos_value - (1.67 * 24.18)).abs() < 1e-4);
         assert!((e.exalted_value - (1.67 * 322.2)).abs() < 1e-4);
         assert_eq!(e.sparkline, vec![67.98, 30.88, 8.96]);
+        assert_eq!(e.sparkline_days, Some(7));
+        assert_eq!(e.volume_currency.as_deref(), Some("divine"));
         assert_eq!(e.change_pct, Some(8.96));
         assert_eq!(
             e.details_url.as_deref(),
@@ -836,6 +854,8 @@ mod tests {
         assert!((temp.divine_value - 10.0).abs() < 1e-6);
         assert!((temp.chaos_value - 260.0).abs() < 1e-6);
         assert_eq!(temp.sparkline, vec![1850.0, 2500.0, 3700.0]);
+        assert_eq!(temp.sparkline_days, Some(3));
+        assert_eq!(temp.volume_currency, None);
         assert!((temp.change_pct.unwrap() - 100.0).abs() < 1e-6);
 
         let snap = EconomySnapshot {
@@ -875,8 +895,10 @@ mod tests {
                 exalted_value: 322.2,
                 divine_value: 1.0,
                 sparkline: vec![1.0, 2.0, 3.0],
+                sparkline_days: Some(7),
                 change_pct: Some(12.5),
                 volume: Some(1000.0),
+                volume_currency: Some("divine".into()),
                 details_url: None,
             }],
         };
@@ -886,7 +908,9 @@ mod tests {
         assert_eq!(loaded, snap);
 
         assert!(!snap.is_stale(11_000, DEFAULT_ECONOMY_TTL_SECS));
-        assert!(snap.is_stale(12_000, DEFAULT_ECONOMY_TTL_SECS));
+        assert!(!snap.is_stale(96_399, DEFAULT_ECONOMY_TTL_SECS));
+        assert!(snap.is_stale(96_400, DEFAULT_ECONOMY_TTL_SECS));
+        assert!(snap.is_stale(10_300, STARTUP_ECONOMY_MIN_AGE_SECS));
         assert_eq!(EconomySnapshot::format_age(10_000, 10_020), "just now");
         assert_eq!(EconomySnapshot::format_age(10_000, 10_300), "5 min ago");
         assert_eq!(EconomySnapshot::format_age(10_000, 17_200), "2 h ago");

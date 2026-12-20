@@ -263,6 +263,22 @@ pub struct ParsedModifier {
     pub unscalable: bool,
 }
 
+impl ParsedModifier {
+    /// Returns `true` when any captured roll includes a real `(min-max)` range.
+    #[must_use]
+    pub fn has_variable_roll(&self) -> bool {
+        self.values.iter().any(
+            |v| matches!((v.min, v.max), (Some(lo), Some(hi)) if (hi - lo).abs() > f64::EPSILON),
+        )
+    }
+
+    /// Returns `true` when the modifier has numeric value(s) without a variable `(min-max)` range.
+    #[must_use]
+    pub fn is_fixed_roll(&self) -> bool {
+        !self.values.is_empty() && !self.has_variable_roll()
+    }
+}
+
 /// Weapon offence properties parsed from a weapon clipboard section.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WeaponStats {
@@ -409,6 +425,8 @@ pub struct ParsedItem {
     pub gem: GemStats,
     pub stack_size: Option<StackSize>,
     pub flags: ItemFlags,
+    #[serde(default)]
+    pub has_advanced_mods: bool,
     pub modifiers: Vec<ParsedModifier>,
     /// Lines that the parser did not classify or resolve to a stat ID.
     pub unparsed: Vec<String>,

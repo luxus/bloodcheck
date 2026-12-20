@@ -11,6 +11,8 @@ const EMBEDDED_STATS_JSON: &str = include_str!("../data/trade2_stats.json");
 
 const SUFFIX_MARKERS: &[&str] = &[
     " (unscalable)",
+    " — Unscalable Value",
+    " - Unscalable Value",
     " (augmented)",
     " (implicit)",
     " (rune)",
@@ -196,6 +198,24 @@ pub fn suggest_min_value(value: f64, tolerance: f64) -> f64 {
     }
 }
 
+/// Computes a conservative minimum roll clamped to an optional `(min, max)` roll range.
+#[must_use]
+pub fn suggest_min_value_bounded(
+    value: f64,
+    tolerance: f64,
+    min_bound: Option<f64>,
+    max_bound: Option<f64>,
+) -> f64 {
+    let mut suggested = suggest_min_value(value, tolerance);
+    if let Some(lo) = min_bound {
+        suggested = suggested.max(lo);
+    }
+    if let Some(hi) = max_bound {
+        suggested = suggested.min(hi);
+    }
+    suggested
+}
+
 #[derive(Clone, Debug)]
 struct CapturedNumber {
     raw: String,
@@ -209,7 +229,10 @@ fn strip_mod_suffixes(input: &str) -> (String, bool) {
         let mut stripped = false;
         for marker in SUFFIX_MARKERS {
             if let Some(prefix) = s.strip_suffix(marker) {
-                if *marker == " (unscalable)" {
+                if matches!(
+                    *marker,
+                    " (unscalable)" | " — Unscalable Value" | " - Unscalable Value"
+                ) {
                     unscalable = true;
                 }
                 s = prefix.trim_end().to_owned();

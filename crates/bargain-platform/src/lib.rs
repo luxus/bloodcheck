@@ -41,6 +41,6 @@ pub use settings::{
 };
 pub use steam::{discover_poe2_client_txt, parse_library_folders_vdf, poe2_client_txt_candidates};
 pub use uinput::{
-    CopyTiming, InputKey, KeyAction, ModifierKey, UinputInjector, build_copy_sequence,
-    check_uinput_writable,
+    CopyTiming, InputKey, KeyAction, ModifierKey, UinputInjector, build_advanced_copy_sequence,
+    build_copy_sequence, check_uinput_writable,
 };

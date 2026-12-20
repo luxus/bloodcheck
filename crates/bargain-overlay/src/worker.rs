@@ -11,8 +11,8 @@ use bargain_platform::{
     TriggerServer, UinputInjector, WaylandClipboard, looks_like_poe2_item,
 };
 use bargain_trade::{
-    CredentialsStore, EconomySnapshot, TradeClient, TradeCredentials, TradeError,
-    TradeSearchRequest, parse_curl_credentials, trade2_browser_url_with_query,
+    CredentialsStore, DEFAULT_ECONOMY_TTL_SECS, EconomySnapshot, TradeClient, TradeCredentials,
+    TradeError, TradeSearchRequest, parse_curl_credentials, trade2_browser_url_with_query,
 };
 use rune::{AppHandle, OverlayHandle, OverlayPlacement, Tray};
 
@@ -350,47 +350,43 @@ pub fn run_price_check_worker(rx: &Receiver<WorkerCommand>, ctx: WorkerContext) 
     let mut credentials = initial_credentials.clone();
     let mut trade_client = build_trade_client(initial_credentials);
     let mut economy = EconomyManager::new();
-    economy.load_cached_and_maybe_refresh(&settings.league, false, &worker_tx, &app);
+    economy.load_on_startup(&settings.league, &worker_tx, &app);
     let mut visible = false;
     let mut next_seq: u64 = 1;
     let mut poe2_log_focused: Option<bool> = None;
     let mut pending_search: Option<(Instant, u64)> = None;
     let mut auto_dismiss: Option<(Instant, u64)> = None;
+    let mut next_economy_sync = Instant::now() + Duration::from_secs(DEFAULT_ECONOMY_TTL_SECS);
 
     loop {
-        let next_deadline = match (pending_search, auto_dismiss) {
-            (Some((d1, s1)), Some((d2, s2))) => {
-                if d1 <= d2 {
-                    Some((d1, s1, true))
-                } else {
-                    Some((d2, s2, false))
-                }
-            }
-            (Some((d, s)), None) => Some((d, s, true)),
-            (None, Some((d, s))) => Some((d, s, false)),
-            (None, None) => None,
-        };
-        let next_cmd = if let Some((deadline, seq, is_search)) = next_deadline {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(remaining) {
-                Ok(cmd) => cmd,
-                Err(RecvTimeoutError::Timeout) => {
-                    if is_search {
+        let (deadline, timer) = pick_next_timer(pending_search, auto_dismiss, next_economy_sync);
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let next_cmd = match rx.recv_timeout(remaining) {
+            Ok(cmd) => cmd,
+            Err(RecvTimeoutError::Timeout) => {
+                match timer {
+                    NextTimer::PendingSearch(seq) => {
                         pending_search = None;
                         overlay.update(move |state, _| state.trigger_pending_search(seq));
-                    } else {
+                    }
+                    NextTimer::AutoDismiss(seq) => {
                         auto_dismiss = None;
                         overlay.update(move |state, _| state.dismiss_if_no_item(seq));
                     }
-                    continue;
+                    NextTimer::EconomySync => {
+                        next_economy_sync =
+                            Instant::now() + Duration::from_secs(DEFAULT_ECONOMY_TTL_SECS);
+                        economy.load_cached_and_maybe_refresh(
+                            &settings.league,
+                            true,
+                            &worker_tx,
+                            &app,
+                        );
+                    }
                 }
-                Err(RecvTimeoutError::Disconnected) => break,
+                continue;
             }
-        } else {
-            match rx.recv() {
-                Ok(cmd) => cmd,
-                Err(_) => break,
-            }
+            Err(RecvTimeoutError::Disconnected) => break,
         };
 
         if matches!(next_cmd, WorkerCommand::Quit) {
@@ -418,8 +414,34 @@ pub fn run_price_check_worker(rx: &Receiver<WorkerCommand>, ctx: WorkerContext) 
             &mut poe2_log_focused,
             &mut pending_search,
             &mut auto_dismiss,
+            &mut next_economy_sync,
         );
     }
+}
+
+enum NextTimer {
+    PendingSearch(u64),
+    AutoDismiss(u64),
+    EconomySync,
+}
+
+fn pick_next_timer(
+    pending_search: Option<(Instant, u64)>,
+    auto_dismiss: Option<(Instant, u64)>,
+    next_economy_sync: Instant,
+) -> (Instant, NextTimer) {
+    let mut best = (next_economy_sync, NextTimer::EconomySync);
+    if let Some((d, seq)) = pending_search
+        && d < best.0
+    {
+        best = (d, NextTimer::PendingSearch(seq));
+    }
+    if let Some((d, seq)) = auto_dismiss
+        && d < best.0
+    {
+        best = (d, NextTimer::AutoDismiss(seq));
+    }
+    best
 }
 
 #[allow(
@@ -448,12 +470,12 @@ fn dispatch_command(
     poe2_log_focused: &mut Option<bool>,
     pending_search: &mut Option<(Instant, u64)>,
     auto_dismiss: &mut Option<(Instant, u64)>,
+    next_economy_sync: &mut Instant,
 ) {
     match cmd {
         WorkerCommand::Quit => {}
         WorkerCommand::CancelPendingSearch => {
             *pending_search = None;
-            *auto_dismiss = None;
         }
         WorkerCommand::ReschedulePendingSearch(seq) => {
             if pending_search.is_some_and(|(_, active_seq)| active_seq == seq) {
@@ -464,6 +486,9 @@ fn dispatch_command(
             }
         }
         WorkerCommand::RefreshEconomy { force } => {
+            if force {
+                *next_economy_sync = Instant::now() + Duration::from_secs(DEFAULT_ECONOMY_TTL_SECS);
+            }
             economy.load_cached_and_maybe_refresh(&settings.league, force, worker_tx, app);
         }
         WorkerCommand::EconomyRefreshed { league, result } => {
@@ -495,7 +520,6 @@ fn dispatch_command(
         }
         WorkerCommand::PriceCheckHoldRelease => {
             *pending_search = None;
-            *auto_dismiss = None;
             overlay.update(|state, _| {
                 let _ = state.release_hold();
             });
@@ -1006,12 +1030,14 @@ fn handle_price_check(
     }
 
     let is_hold = matches!(mode, TriggerMode::Hold) && !from_clipboard_directly;
-    overlay.set_placement(Some(to_placement(rect)));
     overlay.update(move |state, _| {
         state.request_seq = seq;
         state.hold_active = is_hold;
         state.hold_pinned = false;
-        state.phase = PriceCheckPhase::Copying { source };
+        state.phase = PriceCheckPhase::Hidden;
+        if let Some(handle) = &state.overlay {
+            handle.hide();
+        }
     });
 
     let (copy_result, effective_target) = if from_clipboard_directly {
@@ -1207,9 +1233,9 @@ fn show_copy_failure(
             let rect = placement_rect_with_size(TOAST_WIDTH, TOAST_HEIGHT);
             overlay.set_placement(Some(to_placement(rect)));
             let (detail, ttl_ms) = if from_clipboard {
-                ("No PoE 2 item in clipboard", 2000)
+                ("No PoE 2 item in clipboard", 1800)
             } else {
-                ("No item selected", 1200)
+                ("No item under cursor", 1000)
             };
             *auto_dismiss = Some((Instant::now() + Duration::from_millis(ttl_ms), seq));
             PriceCheckPhase::NoItem {

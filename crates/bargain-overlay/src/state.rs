@@ -4,7 +4,7 @@ use std::sync::mpsc::Sender;
 
 use anomaly_rune_ui::{PickerOption, PickerState, ShortcutRecorderState};
 use bargain_parser::{
-    ModifierOrigin, ParsedItem, ParsedModifier, parse_item_default, suggest_min_value,
+    ModifierOrigin, ParsedItem, ParsedModifier, parse_item_default, suggest_min_value_bounded,
 };
 use bargain_platform::{
     AppSettings, normalize_auto_search_mode, normalize_hotkey_backend, normalize_listing_status,
@@ -20,7 +20,7 @@ use rune::{
 
 use crate::query_builder::{ItemFilterSpec, ModFilterSpec, build_search_request_with_filters};
 use crate::theme::format_amount;
-use crate::worker::{TriggerSource, WorkerCommand};
+use crate::worker::WorkerCommand;
 
 const DEMO_ITEM_TEXT: &str = r"Item Class: Body Armours
 Rarity: Rare
@@ -50,24 +50,45 @@ pub struct ModFilterRow {
     pub origin: ModifierOrigin,
     pub text: String,
     pub enabled: bool,
+    pub fixed_roll: bool,
     pub min_edit: TextEdit,
     pub max_edit: TextEdit,
 }
 
 impl ModFilterRow {
-    /// Builds a filter row from a parsed modifier, pre-filling `min` using `tolerance`.
+    /// Builds a filter row from a parsed modifier, keeping fixed unique rolls unchecked and exact.
     #[must_use]
-    pub fn from_parsed(modifier: &ParsedModifier, tolerance: f64) -> Self {
-        let min_text = modifier
-            .values
-            .first()
-            .map(|v| format_amount(suggest_min_value(v.value, tolerance)))
-            .unwrap_or_default();
+    pub fn from_parsed(
+        modifier: &ParsedModifier,
+        is_unique: bool,
+        has_advanced_mods: bool,
+        tolerance: f64,
+    ) -> Self {
+        let fixed_roll = is_unique
+            && ((has_advanced_mods && !modifier.has_variable_roll())
+                || modifier.unscalable
+                || modifier.values.is_empty());
+        let (enabled, min_text) = if fixed_roll {
+            let exact = modifier
+                .values
+                .first()
+                .map(|v| format_amount(v.value))
+                .unwrap_or_default();
+            (false, exact)
+        } else {
+            let suggested = modifier
+                .values
+                .first()
+                .map(|v| format_amount(suggest_min_value_bounded(v.value, tolerance, v.min, v.max)))
+                .unwrap_or_default();
+            (modifier.stat_id.is_some(), suggested)
+        };
         Self {
             stat_id: modifier.stat_id.clone(),
             origin: modifier.origin,
             text: modifier.text.clone(),
-            enabled: modifier.stat_id.is_some(),
+            enabled,
+            fixed_roll,
             min_edit: TextEdit::new(min_text),
             max_edit: TextEdit::new(""),
         }
@@ -350,10 +371,19 @@ impl ActiveCheck {
         economy: Option<EconomyEntry>,
     ) -> Self {
         let item_filters = ItemFilterToggles::for_item(&item, tolerance, listing_status);
+        let is_unique = item.rarity == Some(bargain_parser::Rarity::Unique);
+        let has_advanced_mods = item.has_advanced_mods;
         let mods = item
             .modifiers
             .iter()
-            .map(|m| ModFilterRow::from_parsed(m, item_filters.min_roll_tolerance))
+            .map(|m| {
+                ModFilterRow::from_parsed(
+                    m,
+                    is_unique,
+                    has_advanced_mods,
+                    item_filters.min_roll_tolerance,
+                )
+            })
             .collect();
         let mut active = Self {
             item,
@@ -387,7 +417,6 @@ impl ActiveCheck {
 /// Explicit state machine phase for the Wayland layer-shell price-check popup.
 pub enum PriceCheckPhase {
     Hidden,
-    Copying { source: TriggerSource },
     Active(Box<ActiveCheck>),
     GameNotFocused { active_class: String },
     NoItem { detail: String },
@@ -981,13 +1010,13 @@ impl OverlayState {
         }
     }
 
-    /// Dismisses a Hold-to-Peek overlay on key release unless the user pinned it.
+    /// Dismisses a Hold-to-Peek overlay on key release unless pinned or showing a timed toast.
     pub fn release_hold(&mut self) -> bool {
         if !self.hold_active {
             return false;
         }
         self.hold_active = false;
-        if self.hold_pinned {
+        if self.hold_pinned || matches!(self.phase, PriceCheckPhase::NoItem { .. }) {
             return false;
         }
         self.dismiss();
@@ -1301,8 +1330,10 @@ pub fn sample_demo_currency(league: &str) -> ActiveCheck {
         exalted_value: 538.1,
         divine_value: 1.67,
         sparkline: vec![67.98, 45.65, 58.98, 30.88, 2.85, -6.88, 8.96],
+        sparkline_days: Some(7),
         change_pct: Some(8.96),
         volume: Some(4972.0),
+        volume_currency: Some("divine".into()),
         details_url: Some("https://poe.ninja/poe2/economy/standard/fracturing-orb".into()),
     };
     let mut active = ActiveCheck::new(
@@ -1320,32 +1351,56 @@ pub fn sample_demo_currency(league: &str) -> ActiveCheck {
     active
 }
 
+const DEMO_UNIQUE_TEXT: &str = r"Item Class: Body Armours
+Rarity: Unique
+Enfolding Dawn
+Pilgrim Vestments
+--------
+Armour: 48 (augmented)
+Energy Shield: 31 (augmented)
+--------
+Item Level: 45
+--------
+{ Unique Modifier — Armour, Energy Shield }
+93(50-100)% increased Armour and Energy Shield
+{ Unique Modifier }
++100 to Spirit
+{ Unique Modifier — Elemental, Fire, Cold, Lightning, Resistance }
++19(10-20)% to all Elemental Resistances
+{ Unique Modifier — Mana }
+Gain no inherent bonus from Intelligence — Unscalable Value
+--------
+The gleam of the night and howling teeth alike could not abate the rising of the sun.";
+
 /// Builds an offline demo unique [`ActiveCheck`] with `poe2scout` price, sparkline, and listings.
 #[must_use]
 pub fn sample_demo_unique(league: &str, listing_status: &str) -> ActiveCheck {
-    let item = ParsedItem {
+    let item = parse_item_default(DEMO_UNIQUE_TEXT).unwrap_or_else(|_| ParsedItem {
         item_class: "Body Armours".into(),
         rarity: Some(bargain_parser::Rarity::Unique),
-        name: Some("Temporalis".into()),
-        base_type: Some("Silk Robe".into()),
-        item_level: Some(82),
+        name: Some("Enfolding Dawn".into()),
+        base_type: Some("Pilgrim Vestments".into()),
+        item_level: Some(45),
         armour: bargain_parser::ArmourStats {
-            energy_shield: Some(294),
+            armour: Some(48),
+            energy_shield: Some(31),
             ..bargain_parser::ArmourStats::default()
         },
         ..ParsedItem::default()
-    };
+    });
     let entry = EconomyEntry {
-        name: "Temporalis".into(),
-        base_type: Some("Silk Robe".into()),
+        name: "Enfolding Dawn".into(),
+        base_type: Some("Pilgrim Vestments".into()),
         category: "Unique armour".into(),
         source: EconomySource::Poe2Scout,
-        chaos_value: 34_118.0,
-        exalted_value: 486_987.0,
-        divine_value: 1312.8,
-        sparkline: vec![980.0, 1020.0, 1050.0, 995.0, 1140.0, 1210.0, 1312.8],
-        change_pct: Some(33.9),
-        volume: Some(12.0),
+        chaos_value: 26.0,
+        exalted_value: 370.0,
+        divine_value: 1.0,
+        sparkline: vec![290.0, 310.0, 305.0, 330.0, 345.0, 358.0, 370.0],
+        sparkline_days: Some(7),
+        change_pct: Some(27.6),
+        volume: Some(48.0),
+        volume_currency: None,
         details_url: None,
     };
     let mut active = ActiveCheck::new(
@@ -1362,39 +1417,39 @@ pub fn sample_demo_unique(league: &str, listing_status: &str) -> ActiveCheck {
     active.search_ms = Some(142);
     active.outcome = SearchOutcome::Results(PriceCheckResult {
         query_id: "demo-unique".into(),
-        total: 12,
+        total: 48,
         browser_url,
         distribution: Some(PriceDistribution {
-            currency: "divine".into(),
+            currency: "exalted".into(),
             count: 3,
-            min: 1250.0,
-            p25: 1290.0,
-            median: 1320.0,
-            p75: 1410.0,
-            max: 1500.0,
+            min: 300.0,
+            p25: 340.0,
+            median: 370.0,
+            p75: 420.0,
+            max: 500.0,
         }),
         listings: vec![
             TradeListing {
                 id: "u1".into(),
-                account_name: "ChronoVault".into(),
-                amount: 1250.0,
-                currency: "divine".into(),
+                account_name: "DawnBreaker".into(),
+                amount: 300.0,
+                currency: "exalted".into(),
                 indexed: Some("2026-04-18T14:00:00Z".into()),
                 listed_times: 1,
             },
             TradeListing {
                 id: "u2".into(),
-                account_name: "SilkBroker".into(),
-                amount: 1320.0,
-                currency: "divine".into(),
+                account_name: "SpiritMerchant".into(),
+                amount: 370.0,
+                currency: "exalted".into(),
                 indexed: Some("2026-04-18T13:15:00Z".into()),
                 listed_times: 1,
             },
             TradeListing {
                 id: "u3".into(),
-                account_name: "EndgameExile".into(),
-                amount: 1490.0,
-                currency: "divine".into(),
+                account_name: "SunVault".into(),
+                amount: 490.0,
+                currency: "exalted".into(),
                 indexed: Some("2026-04-18T10:30:00Z".into()),
                 listed_times: 2,
             },
