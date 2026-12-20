@@ -18,6 +18,9 @@ pub enum SpikePhase {
         latency_ms: u128,
         target_label: String,
     },
+    GameNotFocused {
+        active_class: String,
+    },
     Error {
         message: String,
         latency_ms: u128,

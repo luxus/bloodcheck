@@ -18,7 +18,7 @@ pub const OVERLAY_HEIGHT: f32 = 240.0;
 
 const COPY_TIMEOUT: Duration = Duration::from_millis(450);
 const COPY_POLL_INTERVAL: Duration = Duration::from_millis(12);
-const PREVIEW_LIMIT: usize = 140;
+const PREVIEW_LIMIT: usize = 58;
 
 /// Origin of a price-check trigger for spike latency logging.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,8 +74,15 @@ pub fn run_price_check_worker(
     rx: Receiver<WorkerCommand>,
     overlay: &OverlayHandle<OverlayState>,
     app: &AppHandle<AppState>,
+    allow_unfocused: bool,
 ) {
-    let mut injector: Option<UinputInjector> = None;
+    let mut injector = match UinputInjector::new() {
+        Ok(dev) => Some(dev),
+        Err(err) => {
+            eprintln!("bargain_poe2 uinput pre-init failed: {err}");
+            None
+        }
+    };
     let mut visible = false;
 
     for cmd in rx {
@@ -111,7 +118,7 @@ pub fn run_price_check_worker(
             }
             WorkerCommand::PriceCheck(source) => {
                 visible = true;
-                handle_price_check(source, &mut injector, overlay);
+                handle_price_check(source, &mut injector, overlay, allow_unfocused);
             }
         }
     }
@@ -121,14 +128,27 @@ fn handle_price_check(
     source: TriggerSource,
     injector: &mut Option<UinputInjector>,
     overlay: &OverlayHandle<OverlayState>,
+    allow_unfocused: bool,
 ) {
     let started = Instant::now();
     overlay.update(move |state, _| {
         state.phase = SpikePhase::Copying { source };
     });
 
-    let (target_label, clipboard_target, rect, poe2_focused) = resolve_context();
+    let (target_label, clipboard_target, rect, poe2_focused, active_class) = resolve_context();
     overlay.set_placement(Some(to_placement(rect)));
+
+    if !poe2_focused && !allow_unfocused {
+        let latency_ms = started.elapsed().as_millis();
+        eprintln!(
+            "spike price-check skipped: GameNotFocused active_class={active_class} latency_ms={latency_ms} source={source:?}"
+        );
+        overlay.update(move |state, _| {
+            state.phase = SpikePhase::GameNotFocused { active_class };
+        });
+        overlay.show();
+        return;
+    }
 
     let copy_result = perform_copy(injector, &clipboard_target);
     let latency_ms = started.elapsed().as_millis();
@@ -138,9 +158,7 @@ fn handle_price_check(
             let sections = parse_raw_sections(&text);
             let sections_count = sections.len();
             let raw_preview = truncate_preview(&text, PREVIEW_LIMIT);
-            let summary = format!(
-                "{sections_count} sections · poe2_focused={poe2_focused} · source={source:?}"
-            );
+            let summary = format!("poe2_focused={poe2_focused} · {source:?}");
             eprintln!(
                 "spike price-check ok: latency_ms={latency_ms} source={source:?} target={target_label} poe2_focused={poe2_focused} sections={sections_count} rect=({:.0},{:.0} {:.0}x{:.0})",
                 rect.x, rect.y, rect.width, rect.height
@@ -172,7 +190,7 @@ fn handle_price_check(
     overlay.show();
 }
 
-fn resolve_context() -> (String, ClipboardTarget, OverlayRect, bool) {
+fn resolve_context() -> (String, ClipboardTarget, OverlayRect, bool, String) {
     let default_rect = OverlayRect {
         x: 120.0,
         y: 120.0,
@@ -186,6 +204,7 @@ fn resolve_context() -> (String, ClipboardTarget, OverlayRect, bool) {
             ClipboardTarget::HostWayland,
             default_rect,
             false,
+            "unknown".into(),
         );
     };
 
@@ -202,10 +221,12 @@ fn resolve_context() -> (String, ClipboardTarget, OverlayRect, bool) {
             ClipboardTarget::HostWayland,
             rect,
             false,
+            "none".into(),
         );
     };
 
     let poe2_focused = is_poe2_window(&win);
+    let active_class = win.class.clone();
     if let Ok(pid) = u32::try_from(win.pid)
         && let Ok(Some(gs)) = detect_gamescope(pid)
         && let Some(display) = gs.inner_display
@@ -215,6 +236,7 @@ fn resolve_context() -> (String, ClipboardTarget, OverlayRect, bool) {
             ClipboardTarget::GamescopeX11 { display },
             rect,
             poe2_focused,
+            active_class,
         );
     }
 
@@ -224,6 +246,7 @@ fn resolve_context() -> (String, ClipboardTarget, OverlayRect, bool) {
         ClipboardTarget::HostWayland,
         rect,
         poe2_focused,
+        active_class,
     )
 }
 

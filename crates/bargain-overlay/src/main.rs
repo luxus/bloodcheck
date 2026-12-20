@@ -102,8 +102,8 @@ fn on_overlay_key(state: &mut OverlayState, event: &KeyEvent, _: &mut Tx) -> boo
     false
 }
 
-fn overlay_view(state: &OverlayState, _: &mut Cx<OverlayState>) -> El {
-    let (status_line, detail_line, target_line, status_color) = match &state.phase {
+fn phase_lines(phase: &SpikePhase) -> (String, String, String, Color) {
+    match phase {
         SpikePhase::Hidden => ("Hidden".into(), String::new(), String::new(), TEXT_MUTED),
         SpikePhase::Copying { source } => (
             "Copying hovered item…".into(),
@@ -123,6 +123,12 @@ fn overlay_view(state: &OverlayState, _: &mut Cx<OverlayState>) -> El {
             format!("target: {target_label}"),
             TEXT_MAIN,
         ),
+        SpikePhase::GameNotFocused { active_class } => (
+            "PoE 2 is not focused — Ctrl+C skipped".into(),
+            format!("focused window: {active_class}"),
+            "focus Path of Exile 2 or pass --allow-unfocused".into(),
+            TEXT_MUTED,
+        ),
         SpikePhase::Error {
             message,
             latency_ms,
@@ -132,7 +138,11 @@ fn overlay_view(state: &OverlayState, _: &mut Cx<OverlayState>) -> El {
             String::new(),
             TEXT_ERROR,
         ),
-    };
+    }
+}
+
+fn overlay_view(state: &OverlayState, _: &mut Cx<OverlayState>) -> El {
+    let (status_line, detail_line, target_line, status_color) = phase_lines(&state.phase);
 
     let keys_label = if state.keys_active {
         "Keys: Focused"
@@ -156,9 +166,21 @@ fn overlay_view(state: &OverlayState, _: &mut Cx<OverlayState>) -> El {
                     .color(TEXT_MAIN),
             ),
         )
-        .child(text(status_line).font(FONT_BODY).color(status_color))
-        .child(text(detail_line).font(FONT_DETAIL).color(TEXT_MUTED))
-        .child(text(target_line).font(FONT_DETAIL).color(TEXT_MUTED))
+        .child(
+            text(clip_line(&status_line, 52))
+                .font(FONT_BODY)
+                .color(status_color),
+        )
+        .child(
+            text(clip_line(&detail_line, 56))
+                .font(FONT_DETAIL)
+                .color(TEXT_MUTED),
+        )
+        .child(
+            text(clip_line(&target_line, 56))
+                .font(FONT_DETAIL)
+                .color(TEXT_MUTED),
+        )
         .child(
             el().w_full()
                 .padding(6.0)
@@ -194,6 +216,14 @@ fn overlay_view(state: &OverlayState, _: &mut Cx<OverlayState>) -> El {
         );
 
     el().w_full().h_full().child(card)
+}
+
+fn clip_line(s: &str, max_chars: usize) -> String {
+    let mut out: String = s.chars().take(max_chars).collect();
+    if s.chars().count() > max_chars {
+        out.push('…');
+    }
+    out
 }
 
 fn action_button(label: &'static str, on_press: fn(&mut OverlayState)) -> El {
@@ -272,8 +302,9 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
 
     let worker_overlay = overlay;
     let worker_app = app_handle.clone();
+    let allow_unfocused = opts.allow_unfocused;
     thread::spawn(move || {
-        run_price_check_worker(worker_rx, &worker_overlay, &worker_app);
+        run_price_check_worker(worker_rx, &worker_overlay, &worker_app, allow_unfocused);
     });
 
     match TriggerServer::bind() {
@@ -304,7 +335,7 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
 fn main() -> ExitCode {
     match parse_args(std::env::args().skip(1)) {
         Ok(CliMode::Daemon(opts)) => run_daemon(opts),
-        Ok(CliMode::Trigger(cmd)) => run_trigger(cmd),
+        Ok(CliMode::Trigger { cmd, delay_ms }) => run_trigger(cmd, delay_ms),
         Ok(CliMode::Probe) => run_probe(),
         Ok(CliMode::Help) => {
             print_help();

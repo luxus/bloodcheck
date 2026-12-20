@@ -13,13 +13,17 @@ pub struct DaemonOptions {
     pub show_on_start: bool,
     pub auto_exit_secs: Option<u64>,
     pub enable_portal: bool,
+    pub allow_unfocused: bool,
 }
 
 /// Top-level CLI mode selected before launching the Rune event loop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CliMode {
     Daemon(DaemonOptions),
-    Trigger(TriggerCommand),
+    Trigger {
+        cmd: TriggerCommand,
+        delay_ms: Option<u64>,
+    },
     Probe,
     Help,
 }
@@ -38,6 +42,7 @@ where
             show_on_start: false,
             auto_exit_secs: None,
             enable_portal: true,
+            allow_unfocused: false,
         }));
     };
 
@@ -53,7 +58,22 @@ where
                     "unknown trigger command `{raw_cmd}` (expected: price-check | toggle | ping | quit)"
                 ));
             };
-            Ok(CliMode::Trigger(cmd))
+            let mut delay_ms = None;
+            while let Some(flag) = iter.next() {
+                match flag.as_str() {
+                    "--delay-ms" => {
+                        let raw = iter
+                            .next()
+                            .ok_or_else(|| "missing value after --delay-ms".to_owned())?;
+                        let ms = raw
+                            .parse::<u64>()
+                            .map_err(|_| format!("invalid --delay-ms value `{raw}`"))?;
+                        delay_ms = Some(ms);
+                    }
+                    other => return Err(format!("unknown trigger argument `{other}`")),
+                }
+            }
+            Ok(CliMode::Trigger { cmd, delay_ms })
         }
         "probe" => Ok(CliMode::Probe),
         "-h" | "--help" => Ok(CliMode::Help),
@@ -69,12 +89,14 @@ where
         show_on_start: false,
         auto_exit_secs: None,
         enable_portal: true,
+        allow_unfocused: false,
     };
 
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--show-on-start" => opts.show_on_start = true,
             "--no-portal" => opts.enable_portal = false,
+            "--allow-unfocused" => opts.allow_unfocused = true,
             "--auto-exit-secs" => {
                 let raw = iter
                     .next()
@@ -95,12 +117,22 @@ where
 /// Prints short CLI usage help to stderr.
 pub fn print_help() {
     eprintln!(
-        "usage:\n  bargain_poe2 [--show-on-start] [--auto-exit-secs N] [--no-portal]\n  bargain_poe2 trigger <price-check|toggle|ping|quit>\n  bargain_poe2 probe"
+        "usage:\n  bargain_poe2 [--show-on-start] [--auto-exit-secs N] [--no-portal] [--allow-unfocused]\n  bargain_poe2 trigger <price-check|toggle|ping|quit> [--delay-ms N]\n  bargain_poe2 probe"
     );
 }
 
+/// Worker body: sleeps `delay_ms` before sending a CLI trigger outside the UI event loop.
+fn sleep_before_trigger(delay_ms: u64) {
+    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+}
+
 /// Sends a trigger command to the running daemon and prints the response.
-pub fn run_trigger(cmd: TriggerCommand) -> ExitCode {
+pub fn run_trigger(cmd: TriggerCommand, delay_ms: Option<u64>) -> ExitCode {
+    if let Some(ms) = delay_ms
+        && ms > 0
+    {
+        sleep_before_trigger(ms);
+    }
     match send_trigger(cmd) {
         Ok(reply) => {
             println!("{reply}");
