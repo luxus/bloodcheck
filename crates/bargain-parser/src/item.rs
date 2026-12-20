@@ -1,8 +1,8 @@
 //! Path of Exile 2 clipboard item text parser (plain `Ctrl+C` and advanced `Ctrl+Alt+C`).
 
 use crate::model::{
-    ItemCategory, ModValue, ModifierOrigin, ParseError, ParsedItem, ParsedModifier, Rarity,
-    StackSize,
+    AffixSlot, ItemCategory, ModValue, ModifierOrigin, ParseError, ParsedItem, ParsedModifier,
+    Rarity, StackSize,
 };
 use crate::stats::{StatDatabase, extract_mod_template};
 
@@ -379,6 +379,7 @@ fn is_flavor_text_section(lines: &[&str], item: &ParsedItem) -> bool {
 
 fn parse_modifier_section(lines: &[&str], stats: &StatDatabase, item: &mut ParsedItem) {
     let mut current_origin = ModifierOrigin::Explicit;
+    let mut current_affix_slot: Option<AffixSlot> = None;
     let mut current_tier: Option<u32> = None;
     let mut current_name: Option<String> = None;
     let mut in_reminder = false;
@@ -393,6 +394,7 @@ fn parse_modifier_section(lines: &[&str], stats: &StatDatabase, item: &mut Parse
             flush_mod_lines(
                 &pending,
                 current_origin,
+                current_affix_slot,
                 current_tier,
                 current_name.as_deref(),
                 stats,
@@ -400,10 +402,22 @@ fn parse_modifier_section(lines: &[&str], stats: &StatDatabase, item: &mut Parse
             );
             pending.clear();
             item.has_advanced_mods = true;
-            let (origin, tier, name) = parse_mod_info_line(trimmed);
+            let (origin, affix_slot, tier, name) = parse_mod_info_line(trimmed);
             current_origin = origin;
+            current_affix_slot = affix_slot;
             current_tier = tier;
             current_name = name;
+            match affix_slot {
+                Some(AffixSlot::Prefix) => {
+                    *item.prefix_count.get_or_insert(0) += 1;
+                    item.suffix_count.get_or_insert(0);
+                }
+                Some(AffixSlot::Suffix) => {
+                    *item.suffix_count.get_or_insert(0) += 1;
+                    item.prefix_count.get_or_insert(0);
+                }
+                None => {}
+            }
             if origin == ModifierOrigin::Fractured {
                 item.flags.fractured = true;
             } else if origin == ModifierOrigin::Desecrated {
@@ -421,6 +435,7 @@ fn parse_modifier_section(lines: &[&str], stats: &StatDatabase, item: &mut Parse
             flush_mod_lines(
                 &pending,
                 current_origin,
+                current_affix_slot,
                 current_tier,
                 current_name.as_deref(),
                 stats,
@@ -436,6 +451,7 @@ fn parse_modifier_section(lines: &[&str], stats: &StatDatabase, item: &mut Parse
             flush_mod_lines(
                 &pending,
                 current_origin,
+                current_affix_slot,
                 current_tier,
                 current_name.as_deref(),
                 stats,
@@ -450,6 +466,7 @@ fn parse_modifier_section(lines: &[&str], stats: &StatDatabase, item: &mut Parse
     flush_mod_lines(
         &pending,
         current_origin,
+        current_affix_slot,
         current_tier,
         current_name.as_deref(),
         stats,
@@ -460,6 +477,7 @@ fn parse_modifier_section(lines: &[&str], stats: &StatDatabase, item: &mut Parse
 fn flush_mod_lines(
     buf: &[&str],
     default_origin: ModifierOrigin,
+    default_affix_slot: Option<AffixSlot>,
     tier: Option<u32>,
     name: Option<&str>,
     stats: &StatDatabase,
@@ -469,6 +487,14 @@ fn flush_mod_lines(
     while i < buf.len() {
         let base_inline = detect_inline_origin(buf[i]);
         let origin = base_inline.unwrap_or(default_origin);
+        let affix_slot = if matches!(
+            base_inline,
+            Some(ModifierOrigin::Implicit | ModifierOrigin::Rune | ModifierOrigin::Enchant)
+        ) {
+            None
+        } else {
+            default_affix_slot
+        };
 
         let mut matched_span = None;
         for span in [3usize, 2usize] {
@@ -487,7 +513,7 @@ fn flush_mod_lines(
         }
 
         if let Some((span, display_text, m)) = matched_span {
-            push_parsed_modifier(origin, display_text, Some(&m), tier, name, item);
+            push_parsed_modifier(origin, affix_slot, display_text, Some(&m), tier, name, item);
             i += span;
             continue;
         }
@@ -496,6 +522,7 @@ fn flush_mod_lines(
         let matched = stats.match_mod_text_with_context(single, origin, item.category);
         push_parsed_modifier(
             origin,
+            affix_slot,
             single.to_owned(),
             matched.as_ref(),
             tier,
@@ -533,6 +560,7 @@ fn join_multiline_mod(lines: &[&str]) -> String {
 
 fn push_parsed_modifier(
     origin: ModifierOrigin,
+    affix_slot: Option<AffixSlot>,
     text: String,
     matched: Option<&crate::stats::StatMatch>,
     tier: Option<u32>,
@@ -554,6 +582,7 @@ fn push_parsed_modifier(
     }
     item.modifiers.push(ParsedModifier {
         origin,
+        affix_slot,
         text,
         template,
         values,
@@ -590,7 +619,14 @@ fn detect_inline_origin(line: &str) -> Option<ModifierOrigin> {
     }
 }
 
-fn parse_mod_info_line(line: &str) -> (ModifierOrigin, Option<u32>, Option<String>) {
+fn parse_mod_info_line(
+    line: &str,
+) -> (
+    ModifierOrigin,
+    Option<AffixSlot>,
+    Option<u32>,
+    Option<String>,
+) {
     let inner = line
         .strip_prefix('{')
         .and_then(|s| s.strip_suffix('}'))
@@ -620,6 +656,22 @@ fn parse_mod_info_line(line: &str) -> (ModifierOrigin, Option<u32>, Option<Strin
         ModifierOrigin::Explicit
     };
 
+    let affix_slot = if matches!(
+        origin,
+        ModifierOrigin::Implicit
+            | ModifierOrigin::Rune
+            | ModifierOrigin::Enchant
+            | ModifierOrigin::Corrupted
+    ) {
+        None
+    } else if head.contains("Prefix") {
+        Some(AffixSlot::Prefix)
+    } else if head.contains("Suffix") {
+        Some(AffixSlot::Suffix)
+    } else {
+        None
+    };
+
     let name = head
         .split_once('"')
         .and_then(|(_, rest)| rest.split_once('"'))
@@ -629,7 +681,7 @@ fn parse_mod_info_line(line: &str) -> (ModifierOrigin, Option<u32>, Option<Strin
         .split_once("Tier:")
         .and_then(|(_, rest)| parse_first_u32(rest));
 
-    (origin, tier, name)
+    (origin, affix_slot, tier, name)
 }
 
 fn parse_first_u32(raw: &str) -> Option<u32> {
@@ -920,5 +972,77 @@ Take 15% more Damage over time";
             item.modifiers[1].stat_id.as_deref(),
             Some("explicit.stat_258955603")
         );
+    }
+
+    #[test]
+    fn tracks_affix_slots_and_empty_prefix_suffix_counts() {
+        let rare = r"Item Class: Body Armours
+Rarity: Rare
+Test Plate
+Slipstrike Vest
+--------
+Item Level: 80
+--------
+{ Prefix Modifier Tier: 1 — Life }
++100(90-109) to maximum Life
+{ Fractured Prefix Modifier Tier: 2 — Defences }
++80(70-89)% increased Evasion and Energy Shield
+{ Prefix Modifier Tier: 3 — Hybrid }
++30(25-35) to maximum Life
++15(12-18)% increased Evasion Rating
+{ Suffix Modifier Tier: 2 — Resistance }
++38(36-40)% to Cold Resistance";
+
+        let item = parse_item_default(rare).unwrap();
+        assert_eq!(item.prefix_count, Some(3));
+        assert_eq!(item.suffix_count, Some(1));
+        assert_eq!(item.empty_prefix_count(), Some(0));
+        assert_eq!(item.empty_suffix_count(), Some(2));
+        assert_eq!(item.modifiers[0].affix_slot, Some(AffixSlot::Prefix));
+        assert_eq!(item.modifiers[1].origin, ModifierOrigin::Fractured);
+        assert_eq!(item.modifiers[1].affix_slot, Some(AffixSlot::Prefix));
+        assert_eq!(item.modifiers[4].affix_slot, Some(AffixSlot::Suffix));
+
+        let jewel = r"Item Class: Jewels
+Rarity: Rare
+Test Jewel
+Sapphire
+--------
+Item Level: 75
+--------
+{ Prefix Modifier Tier: 1 }
++10(8-12)% increased Spell Damage
+{ Suffix Modifier Tier: 2 }
++8(6-10)% increased Cast Speed";
+        let jewel_item = parse_item_default(jewel).unwrap();
+        assert_eq!(jewel_item.empty_prefix_count(), Some(1));
+        assert_eq!(jewel_item.empty_suffix_count(), Some(1));
+
+        let magic = r"Item Class: Boots
+Rarity: Magic
+Sprinter's Greaves
+--------
+Item Level: 60
+--------
+{ Prefix Modifier Tier: 1 }
+30% increased Movement Speed";
+        let magic_item = parse_item_default(magic).unwrap();
+        assert_eq!(magic_item.prefix_count, Some(1));
+        assert_eq!(magic_item.suffix_count, Some(0));
+        assert_eq!(magic_item.empty_prefix_count(), Some(0));
+        assert_eq!(magic_item.empty_suffix_count(), Some(1));
+
+        let unique = r"Item Class: Belts
+Rarity: Unique
+Byrnabas
+Wide Belt
+--------
+Item Level: 80
+--------
+{ Unique Modifier — Mana }
++58(40-60) to maximum Mana";
+        let unique_item = parse_item_default(unique).unwrap();
+        assert_eq!(unique_item.empty_prefix_count(), None);
+        assert_eq!(unique_item.empty_suffix_count(), None);
     }
 }

@@ -592,7 +592,7 @@ fn bound_input(idx: usize, is_min: bool, edit: &rune::TextEdit, mod_text: &str, 
 }
 
 fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
-    let (badge_label, badge_tone) = origin_badge(mod_row.origin);
+    let (badge_label, badge_tone) = origin_badge(mod_row.origin, mod_row.affix_slot);
     let can_toggle = mod_row.stat_id.is_some();
     let (check_label, check_tone, text_color) = if can_toggle {
         match mod_row.mode {

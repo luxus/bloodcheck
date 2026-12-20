@@ -19,8 +19,8 @@ use rune::{
 pub use crate::filter_state::{
     ItemFilterToggles, LISTING_STATUSES, ModFilterMode, ModFilterRow, NumericFilterField,
     NumericFilterKind, PreferencePatch, apply_preference_patch, auto_search_from_preset,
-    auto_search_preset_index, hotkey_backend_from_index, hotkey_backend_index,
-    listing_status_from_index, listing_status_index, listing_status_label,
+    auto_search_preset_index, build_sorted_mod_rows, hotkey_backend_from_index,
+    hotkey_backend_index, listing_status_from_index, listing_status_index, listing_status_label,
     preselect_mode_from_index, preselect_mode_index, primary_currency_from_index,
     primary_currency_index, stat_fill_mode_from_index, stat_fill_mode_index,
 };
@@ -44,10 +44,14 @@ Item Level: 79
 --------
 +22% to Fire Resistance (rune)
 --------
-+84% increased Evasion and Energy Shield
-+112 to maximum Life
-+38% to Cold Resistance
-+29% to Chaos Resistance";
+{ Suffix Modifier Tier: 2 — Resistance }
++38(36-40)% to Cold Resistance
+{ Prefix Modifier Tier: 2 — Defences }
++84(74-91)% increased Evasion and Energy Shield
+{ Suffix Modifier Tier: 3 — Resistance }
++29(26-30)% to Chaos Resistance
+{ Prefix Modifier Tier: 1 — Life }
++112(100-119) to maximum Life";
 
 /// User-initiated hideout travel status for a single listing row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,23 +152,7 @@ impl ActiveCheck {
         let mut item_filters = ItemFilterToggles::for_item(&item, tolerance, listing_status);
         let plan = build_preselect_plan(&item, preselect_mode);
         item_filters.ilvl = NumericFilterField::new_level(item.item_level, plan.preselect_ilvl);
-        let is_unique = item.rarity == Some(bargain_parser::Rarity::Unique);
-        let has_advanced_mods = item.has_advanced_mods;
-        let mut mods: Vec<ModFilterRow> = plan
-            .pseudo_mods
-            .iter()
-            .map(|p| ModFilterRow::from_pseudo(p, item_filters.min_roll_tolerance))
-            .collect();
-        mods.extend(item.modifiers.iter().enumerate().map(|(idx, m)| {
-            let selected = plan.selected_indices.get(idx).copied().unwrap_or(false);
-            ModFilterRow::from_parsed(
-                m,
-                is_unique,
-                has_advanced_mods,
-                item_filters.min_roll_tolerance,
-                selected,
-            )
-        }));
+        let mods = build_sorted_mod_rows(&item, &plan, item_filters.min_roll_tolerance);
         let mut active = Self {
             item,
             raw_text,

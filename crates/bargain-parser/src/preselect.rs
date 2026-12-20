@@ -1,9 +1,13 @@
 //! Smart modifier pre-selection and synthetic pseudo-stat planning for PoE 2 price checks.
 
-use crate::model::{ItemCategory, ModifierOrigin, ParsedItem, ParsedModifier, Rarity};
+use crate::model::{AffixSlot, ItemCategory, ModifierOrigin, ParsedItem, ParsedModifier, Rarity};
 
 /// Official GGG `trade2` pseudo stat ID for combined elemental resistances.
 pub const PSEUDO_TOTAL_ELE_RES_ID: &str = "pseudo.pseudo_total_elemental_resistance";
+/// Official GGG `trade2` pseudo stat ID for open prefix modifier slots.
+pub const PSEUDO_EMPTY_PREFIX_ID: &str = "pseudo.pseudo_number_of_empty_prefix_mods";
+/// Official GGG `trade2` pseudo stat ID for open suffix modifier slots.
+pub const PSEUDO_EMPTY_SUFFIX_ID: &str = "pseudo.pseudo_number_of_empty_suffix_mods";
 
 /// Controls how aggressively modifiers are pre-checked when opening the popup.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -30,13 +34,15 @@ impl PreselectMode {
     }
 }
 
-/// Synthetic aggregate modifier (e.g., total elemental resistance) prepended to the popup.
+/// Synthetic aggregate modifier (e.g., total elemental resistance or open affix slots).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PseudoModCandidate {
     pub stat_id: String,
     pub text: String,
     pub value: f64,
     pub preselected: bool,
+    pub affix_slot: Option<AffixSlot>,
+    pub exact_value: bool,
 }
 
 /// Output of [`build_preselect_plan`] consumed by the overlay filter state.
@@ -56,10 +62,12 @@ pub fn build_preselect_plan(item: &ParsedItem, mode: PreselectMode) -> Preselect
     let mod_count = item.modifiers.len();
     let is_unique = item.rarity == Some(Rarity::Unique);
 
+    let empty_affix_pseudos = build_empty_affix_pseudos(item);
+
     match mode {
         PreselectMode::None => PreselectPlan {
             selected_indices: vec![false; mod_count],
-            pseudo_mods: Vec::new(),
+            pseudo_mods: empty_affix_pseudos,
             preselect_ilvl: false,
         },
         PreselectMode::All => {
@@ -82,12 +90,41 @@ pub fn build_preselect_plan(item: &ParsedItem, mode: PreselectMode) -> Preselect
                 .collect();
             PreselectPlan {
                 selected_indices,
-                pseudo_mods: Vec::new(),
+                pseudo_mods: empty_affix_pseudos,
                 preselect_ilvl: item.item_level.is_some(),
             }
         }
-        PreselectMode::Smart => build_smart_plan(item, is_unique),
+        PreselectMode::Smart => {
+            let mut plan = build_smart_plan(item, is_unique);
+            plan.pseudo_mods.extend(empty_affix_pseudos);
+            plan
+        }
     }
+}
+
+fn build_empty_affix_pseudos(item: &ParsedItem) -> Vec<PseudoModCandidate> {
+    let mut out = Vec::new();
+    if let Some(n) = item.empty_prefix_count().filter(|&n| n > 0) {
+        out.push(PseudoModCandidate {
+            stat_id: PSEUDO_EMPTY_PREFIX_ID.to_owned(),
+            text: "Empty Prefix Modifier".to_owned(),
+            value: f64::from(n),
+            preselected: false,
+            affix_slot: Some(AffixSlot::Prefix),
+            exact_value: true,
+        });
+    }
+    if let Some(n) = item.empty_suffix_count().filter(|&n| n > 0) {
+        out.push(PseudoModCandidate {
+            stat_id: PSEUDO_EMPTY_SUFFIX_ID.to_owned(),
+            text: "Empty Suffix Modifier".to_owned(),
+            value: f64::from(n),
+            preselected: false,
+            affix_slot: Some(AffixSlot::Suffix),
+            exact_value: true,
+        });
+    }
+    out
 }
 
 fn build_smart_plan(item: &ParsedItem, is_unique: bool) -> PreselectPlan {
@@ -186,6 +223,8 @@ fn build_ele_res_pseudo(modifiers: &[ParsedModifier]) -> (Vec<PseudoModCandidate
         text: format!("+{total_rounded:.0}% total Elemental Resistance"),
         value: total_rounded,
         preselected: true,
+        affix_slot: None,
+        exact_value: false,
     };
     (vec![pseudo], covered)
 }
@@ -330,6 +369,7 @@ mod tests {
         };
         ParsedModifier {
             origin,
+            affix_slot: None,
             text: text.to_owned(),
             template: text.to_owned(),
             values: vec![ModValue {
@@ -518,5 +558,57 @@ mod tests {
         let none = build_preselect_plan(&unique, PreselectMode::None);
         assert_eq!(none.selected_indices, vec![false, false]);
         assert!(!none.preselect_ilvl);
+        assert_eq!(none.pseudo_mods, []);
+    }
+
+    #[test]
+    fn emits_opt_in_exact_empty_prefix_suffix_pseudos_for_all_modes() {
+        let open_rare = ParsedItem {
+            category: Some(ItemCategory::BodyArmour),
+            rarity: Some(Rarity::Rare),
+            item_level: Some(80),
+            prefix_count: Some(2),
+            suffix_count: Some(1),
+            modifiers: vec![mod_with(
+                ModifierOrigin::Prefix,
+                "+100 to maximum Life",
+                "explicit.life",
+                100.0,
+                true,
+            )],
+            ..ParsedItem::default()
+        };
+
+        for mode in [
+            PreselectMode::Smart,
+            PreselectMode::All,
+            PreselectMode::None,
+        ] {
+            let plan = build_preselect_plan(&open_rare, mode);
+            assert_eq!(plan.pseudo_mods.len(), 2);
+            let pre = &plan.pseudo_mods[0];
+            assert_eq!(pre.stat_id, PSEUDO_EMPTY_PREFIX_ID);
+            assert_eq!(pre.affix_slot, Some(AffixSlot::Prefix));
+            assert!(!pre.preselected);
+            assert!(pre.exact_value);
+            assert!((pre.value - 1.0).abs() < f64::EPSILON);
+
+            let suf = &plan.pseudo_mods[1];
+            assert_eq!(suf.stat_id, PSEUDO_EMPTY_SUFFIX_ID);
+            assert_eq!(suf.affix_slot, Some(AffixSlot::Suffix));
+            assert!(!suf.preselected);
+            assert!(suf.exact_value);
+            assert!((suf.value - 2.0).abs() < f64::EPSILON);
+        }
+
+        let full_rare = ParsedItem {
+            prefix_count: Some(3),
+            suffix_count: Some(3),
+            ..open_rare
+        };
+        assert_eq!(
+            build_preselect_plan(&full_rare, PreselectMode::Smart).pseudo_mods,
+            []
+        );
     }
 }

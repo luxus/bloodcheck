@@ -1,7 +1,8 @@
 //! Filter row state, toggle presets, and preference patch helpers for the overlay.
 
 use bargain_parser::{
-    ModifierOrigin, ParsedItem, ParsedModifier, PseudoModCandidate, suggest_min_value_bounded,
+    AffixSlot, ModifierOrigin, ParsedItem, ParsedModifier, PreselectPlan, PseudoModCandidate,
+    suggest_min_value_bounded,
 };
 use bargain_platform::{AppSettings, normalize_listing_status};
 use rune::TextEdit;
@@ -13,6 +14,7 @@ use crate::theme::format_amount;
 pub struct ModFilterRow {
     pub stat_id: Option<String>,
     pub origin: ModifierOrigin,
+    pub affix_slot: Option<AffixSlot>,
     pub text: String,
     pub mode: ModFilterMode,
     pub fixed_roll: bool,
@@ -28,15 +30,20 @@ impl ModFilterRow {
     /// Builds a filter row from a synthetic pseudo modifier candidate.
     #[must_use]
     pub fn from_pseudo(pseudo: &PseudoModCandidate, tolerance: f64) -> Self {
-        let suggested = format_amount(suggest_min_value_bounded(
-            pseudo.value,
-            tolerance,
-            None,
-            None,
-        ));
+        let suggested = if pseudo.exact_value {
+            format_amount(pseudo.value)
+        } else {
+            format_amount(suggest_min_value_bounded(
+                pseudo.value,
+                tolerance,
+                None,
+                None,
+            ))
+        };
         Self {
             stat_id: Some(pseudo.stat_id.clone()),
             origin: ModifierOrigin::Pseudo,
+            affix_slot: pseudo.affix_slot,
             text: pseudo.text.clone(),
             mode: if pseudo.preselected {
                 ModFilterMode::Include
@@ -91,6 +98,7 @@ impl ModFilterRow {
         Self {
             stat_id: modifier.stat_id.clone(),
             origin: modifier.origin,
+            affix_slot: modifier.affix_slot,
             text: modifier.text.clone(),
             mode,
             fixed_roll,
@@ -196,6 +204,43 @@ impl ModFilterRow {
             min,
             max,
         })
+    }
+}
+
+/// Builds and stably sorts modifier filter rows grouped by Pseudo, Enchant, Implicit, Rune,
+/// Prefixes (+ Empty Prefix), Suffixes (+ Empty Suffix), and remaining Explicit mods.
+#[must_use]
+pub fn build_sorted_mod_rows(
+    item: &ParsedItem,
+    plan: &PreselectPlan,
+    tolerance: f64,
+) -> Vec<ModFilterRow> {
+    let is_unique = item.rarity == Some(bargain_parser::Rarity::Unique);
+    let has_advanced_mods = item.has_advanced_mods;
+    let mut rows: Vec<ModFilterRow> = plan
+        .pseudo_mods
+        .iter()
+        .map(|p| ModFilterRow::from_pseudo(p, tolerance))
+        .collect();
+    rows.extend(item.modifiers.iter().enumerate().map(|(idx, m)| {
+        let selected = plan.selected_indices.get(idx).copied().unwrap_or(false);
+        ModFilterRow::from_parsed(m, is_unique, has_advanced_mods, tolerance, selected)
+    }));
+    rows.sort_by_key(mod_sort_rank);
+    rows
+}
+
+const fn mod_sort_rank(row: &ModFilterRow) -> u8 {
+    match (row.origin, row.affix_slot) {
+        (ModifierOrigin::Pseudo, None) => 0,
+        (ModifierOrigin::Corrupted | ModifierOrigin::Enchant, _) => 1,
+        (ModifierOrigin::Implicit, _) => 2,
+        (ModifierOrigin::Rune, _) => 3,
+        (ModifierOrigin::Pseudo, Some(AffixSlot::Prefix)) => 5,
+        (ModifierOrigin::Pseudo, Some(AffixSlot::Suffix)) => 7,
+        (_, Some(AffixSlot::Prefix)) | (ModifierOrigin::Prefix, _) => 4,
+        (_, Some(AffixSlot::Suffix)) | (ModifierOrigin::Suffix, _) => 6,
+        _ => 8,
     }
 }
 

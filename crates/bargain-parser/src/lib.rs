@@ -15,11 +15,13 @@ pub use client_txt::{
 };
 pub use item::{SECTION_SEPARATOR, parse_item, parse_item_default, parse_raw_sections};
 pub use model::{
-    ArmourStats, GemStats, ItemCategory, ItemFlags, ModValue, ModifierOrigin, ParseError,
-    ParsedItem, ParsedModifier, Rarity, Requirements, StackSize, WaystoneStats, WeaponStats,
+    AffixSlot, ArmourStats, GemStats, ItemCategory, ItemFlags, ModValue, ModifierOrigin,
+    ParseError, ParsedItem, ParsedModifier, Rarity, Requirements, StackSize, WaystoneStats,
+    WeaponStats,
 };
 pub use preselect::{
-    PSEUDO_TOTAL_ELE_RES_ID, PreselectMode, PreselectPlan, PseudoModCandidate, build_preselect_plan,
+    PSEUDO_EMPTY_PREFIX_ID, PSEUDO_EMPTY_SUFFIX_ID, PSEUDO_TOTAL_ELE_RES_ID, PreselectMode,
+    PreselectPlan, PseudoModCandidate, build_preselect_plan,
 };
 pub use stats::{
     StatDatabase, StatEntry, StatMatch, extract_mod_template, install_runtime_stats_json,

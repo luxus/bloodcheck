@@ -2,7 +2,7 @@
 
 use anomaly_rune_ui::color::srgb;
 use anomaly_rune_ui::{Paint, Tone};
-use bargain_parser::{ModifierOrigin, Rarity};
+use bargain_parser::{AffixSlot, ModifierOrigin, Rarity};
 use bargain_trade::{format_relative_age, now_unix_secs, validate_url};
 use rune::{Color, Tx};
 
@@ -29,19 +29,29 @@ pub fn rarity_color(p: Paint, rarity: Option<Rarity>) -> Color {
 
 /// Returns a short origin badge label and semantic `anomaly-rune-ui` tone.
 #[must_use]
-pub const fn origin_badge(origin: ModifierOrigin) -> (&'static str, Tone) {
-    match origin {
-        ModifierOrigin::Implicit => ("IMP", Tone::Accent),
-        ModifierOrigin::Rune => ("RUNE", Tone::Accent),
-        ModifierOrigin::Fractured => ("FRAC", Tone::Warning),
-        ModifierOrigin::Desecrated => ("DESC", Tone::Success),
-        ModifierOrigin::Enchant | ModifierOrigin::Corrupted => ("ENCH", Tone::Danger),
-        ModifierOrigin::Crafted => ("CRFT", Tone::Muted),
-        ModifierOrigin::Pseudo => ("PSDO", Tone::Accent),
-        ModifierOrigin::Explicit
-        | ModifierOrigin::Prefix
-        | ModifierOrigin::Suffix
-        | ModifierOrigin::Mutated => ("EXP", Tone::Muted),
+pub const fn origin_badge(
+    origin: ModifierOrigin,
+    affix_slot: Option<AffixSlot>,
+) -> (&'static str, Tone) {
+    match (origin, affix_slot) {
+        (ModifierOrigin::Pseudo, Some(AffixSlot::Prefix)) => ("PRE", Tone::Muted),
+        (ModifierOrigin::Pseudo, Some(AffixSlot::Suffix)) => ("SUF", Tone::Muted),
+        (ModifierOrigin::Pseudo, None) => ("PSDO", Tone::Accent),
+        (ModifierOrigin::Prefix, _) => ("PRE", Tone::Accent),
+        (ModifierOrigin::Suffix, _) => ("SUF", Tone::Success),
+        (ModifierOrigin::Fractured, Some(AffixSlot::Prefix)) => ("FRAC·P", Tone::Warning),
+        (ModifierOrigin::Fractured, Some(AffixSlot::Suffix)) => ("FRAC·S", Tone::Warning),
+        (ModifierOrigin::Fractured, None) => ("FRAC", Tone::Warning),
+        (ModifierOrigin::Desecrated, Some(AffixSlot::Prefix)) => ("DESC·P", Tone::Success),
+        (ModifierOrigin::Desecrated, Some(AffixSlot::Suffix)) => ("DESC·S", Tone::Success),
+        (ModifierOrigin::Desecrated, None) => ("DESC", Tone::Success),
+        (ModifierOrigin::Crafted, Some(AffixSlot::Prefix)) => ("CRFT·P", Tone::Muted),
+        (ModifierOrigin::Crafted, Some(AffixSlot::Suffix)) => ("CRFT·S", Tone::Muted),
+        (ModifierOrigin::Crafted, None) => ("CRFT", Tone::Muted),
+        (ModifierOrigin::Implicit, _) => ("IMP", Tone::Accent),
+        (ModifierOrigin::Rune, _) => ("RUNE", Tone::Accent),
+        (ModifierOrigin::Enchant | ModifierOrigin::Corrupted, _) => ("ENCH", Tone::Danger),
+        (ModifierOrigin::Explicit | ModifierOrigin::Mutated, _) => ("EXP", Tone::Muted),
     }
 }
 

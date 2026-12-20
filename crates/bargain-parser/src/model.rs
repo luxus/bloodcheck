@@ -255,6 +255,13 @@ impl ItemCategory {
     }
 }
 
+/// Explicit affix slot reported by PoE 2's advanced modifier header (`{ Prefix ... }` / `{ Suffix ... }`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AffixSlot {
+    Prefix,
+    Suffix,
+}
+
 /// Origin/bucket of a parsed modifier line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ModifierOrigin {
@@ -303,6 +310,8 @@ pub struct ModValue {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ParsedModifier {
     pub origin: ModifierOrigin,
+    #[serde(default)]
+    pub affix_slot: Option<AffixSlot>,
     pub text: String,
     pub template: String,
     pub values: Vec<ModValue>,
@@ -477,9 +486,47 @@ pub struct ParsedItem {
     pub flags: ItemFlags,
     #[serde(default)]
     pub has_advanced_mods: bool,
+    #[serde(default)]
+    pub prefix_count: Option<u32>,
+    #[serde(default)]
+    pub suffix_count: Option<u32>,
     pub modifiers: Vec<ParsedModifier>,
     /// Lines that the parser did not classify or resolve to a stat ID.
     pub unparsed: Vec<String>,
     /// Raw sections separated by `--------`.
     pub sections: Vec<String>,
+}
+
+impl ParsedItem {
+    /// Returns `(max_prefixes, max_suffixes)` for rarities with deterministic affix caps.
+    #[must_use]
+    pub const fn max_affix_slots(&self) -> Option<(u32, u32)> {
+        match self.rarity {
+            Some(Rarity::Magic) => Some((1, 1)),
+            Some(Rarity::Rare) => {
+                if matches!(self.category, Some(ItemCategory::Jewel)) {
+                    Some((2, 2))
+                } else {
+                    Some((3, 3))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Returns the number of open prefix slots when advanced modifier headers were parsed.
+    #[must_use]
+    pub fn empty_prefix_count(&self) -> Option<u32> {
+        let (max_pre, _) = self.max_affix_slots()?;
+        let used = self.prefix_count?;
+        Some(max_pre.saturating_sub(used))
+    }
+
+    /// Returns the number of open suffix slots when advanced modifier headers were parsed.
+    #[must_use]
+    pub fn empty_suffix_count(&self) -> Option<u32> {
+        let (_, max_suf) = self.max_affix_slots()?;
+        let used = self.suffix_count?;
+        Some(max_suf.saturating_sub(used))
+    }
 }
