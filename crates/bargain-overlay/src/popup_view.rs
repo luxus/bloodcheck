@@ -4,11 +4,13 @@ use anomaly_rune_ui::{
     Button, ButtonSize, ButtonTone, Callout, DensityProfile, Paint, StatusPill, SurfaceLevel, Tone,
     surface,
 };
-use bargain_parser::ParsedItem;
+use bargain_parser::{ParsedItem, whisper_reply_templates};
 use bargain_trade::{PriceCheckResult, PriceDistribution, TradeListing};
 use rune::{Cx, El, ScrollSpec, col, edit_access_opt, el, row, spacer, text, text_input};
 
-use crate::state::{ActiveCheck, ModFilterRow, OverlayState, PriceCheckPhase, SearchOutcome};
+use crate::state::{
+    ActiveCheck, ModFilterRow, OverlayState, PriceCheckPhase, SearchOutcome, WhisperNotice,
+};
 use crate::theme::{
     clip_line, compact_indexed, format_amount, origin_badge, rarity_color, safe_open_url,
     short_currency,
@@ -126,7 +128,7 @@ fn status_popup(
 }
 
 fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
-    let card = col()
+    let mut card = col()
         .w_full()
         .h_full()
         .min_h(0.0)
@@ -136,10 +138,72 @@ fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         .child(header_bar(active, p))
         .child(properties_and_toggles_bar(active, p))
         .child(modifiers_card(active, p))
-        .child(outcome_card(active, p))
-        .child(footer_bar(state, active, p));
+        .child(outcome_card(active, p));
+
+    if let Some(whisper) = &state.recent_whisper {
+        card = card.child(whisper_strip(whisper, p));
+    }
+    card = card.child(footer_bar(state, active, p));
 
     surface::apply(card, p, SurfaceLevel::Overlay, p.m.radii.xl)
+}
+
+fn whisper_strip(whisper: &WhisperNotice, p: Paint) -> El {
+    let templates = whisper_reply_templates(&whisper.sender);
+    let mut actions = row().gap(4.0).center_y();
+    for (idx, (label, text_to_copy)) in templates.into_iter().enumerate() {
+        actions = actions.child(
+            Button::new(label)
+                .key(format!("whisper-tpl-{idx}"))
+                .tone(ButtonTone::Neutral)
+                .size(ButtonSize::Small)
+                .on_press(move |s: &mut OverlayState| s.copy_text(text_to_copy.clone()))
+                .build(p),
+        );
+    }
+
+    let inner = col()
+        .key("whisper-strip")
+        .w_full()
+        .gap(4.0)
+        .px(8.0)
+        .py(6.0)
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    StatusPill::new("Whisper")
+                        .key("whisper-badge")
+                        .tone(Tone::Accent)
+                        .compact(true)
+                        .build(p),
+                )
+                .child(
+                    text(clip_line(&whisper.sender, 22))
+                        .font(p.strong())
+                        .color(p.text()),
+                )
+                .child(spacer())
+                .child(
+                    Button::new("×")
+                        .key("whisper-dismiss")
+                        .label("Dismiss whisper")
+                        .tone(ButtonTone::GhostMuted)
+                        .size(ButtonSize::Small)
+                        .on_press(OverlayState::dismiss_whisper)
+                        .build(p),
+                ),
+        )
+        .child(
+            text(clip_line(&whisper.message, 58))
+                .font(p.description())
+                .color(p.muted()),
+        )
+        .child(actions);
+
+    surface::apply(inner, p, SurfaceLevel::Card, p.m.radii.lg)
 }
 
 fn header_bar(active: &ActiveCheck, p: Paint) -> El {

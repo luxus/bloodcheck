@@ -11,6 +11,7 @@ mod theme;
 mod tray;
 mod worker;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::thread;
@@ -32,7 +33,7 @@ use crate::state::{AppState, OverlayState};
 use crate::tray::spawn_tray;
 use crate::worker::{
     OVERLAY_HEIGHT, OVERLAY_WIDTH, TriggerSource, WorkerCommand, WorkerContext,
-    run_price_check_worker, run_trigger_server,
+    run_client_log_watcher, run_price_check_worker, run_trigger_server,
 };
 
 fn on_portal_shortcut(state: &mut AppState, _: &mut Tx) {
@@ -111,12 +112,19 @@ fn build_overlay_spec() -> OverlaySpec<OverlayState> {
 fn spawn_background_services(
     worker_tx: &mpsc::Sender<WorkerCommand>,
     worker_rx: mpsc::Receiver<WorkerCommand>,
+    log_path_rx: mpsc::Receiver<Option<PathBuf>>,
+    initial_log_path: Option<PathBuf>,
     worker_ctx: WorkerContext,
     app_handle: &rune::AppHandle<AppState>,
     auto_exit_secs: Option<u64>,
 ) {
     thread::spawn(move || {
         run_price_check_worker(worker_rx, worker_ctx);
+    });
+
+    let log_worker_tx = worker_tx.clone();
+    thread::spawn(move || {
+        run_client_log_watcher(initial_log_path, &log_path_rx, &log_worker_tx);
     });
 
     match TriggerServer::bind() {
@@ -146,6 +154,13 @@ fn spawn_background_services(
 fn run_daemon(opts: DaemonOptions) -> ExitCode {
     let (settings, credentials, detected_client_txt) = load_startup_config();
     let (worker_tx, worker_rx) = mpsc::channel::<WorkerCommand>();
+    let (log_path_tx, log_path_rx) = mpsc::channel::<Option<PathBuf>>();
+
+    let initial_log_path = settings
+        .client_txt_path
+        .as_deref()
+        .or(detected_client_txt.as_deref())
+        .map(PathBuf::from);
 
     let init_tx = worker_tx.clone();
     let init_settings = settings.clone();
@@ -204,6 +219,7 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
         overlay,
         app: app_handle.clone(),
         tray,
+        log_path_tx,
         initial_settings: settings,
         initial_credentials: credentials,
         allow_unfocused: opts.allow_unfocused,
@@ -211,6 +227,8 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
     spawn_background_services(
         &worker_tx,
         worker_rx,
+        log_path_rx,
+        initial_log_path,
         worker_ctx,
         &app_handle,
         opts.auto_exit_secs,

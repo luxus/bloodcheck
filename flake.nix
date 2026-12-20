@@ -84,7 +84,7 @@
               export LD_LIBRARY_PATH="${dlopenPath}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
               echo "bargain_poe2 $(rustc --version)"
               echo "just ci   — scripts, fmt, clippy, test"
-              echo "just run  — launch Hello-Overlay"
+              echo "just run  — launch bargain_poe2"
             '';
           };
         }

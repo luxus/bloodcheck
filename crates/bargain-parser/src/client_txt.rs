@@ -55,6 +55,35 @@ pub fn parse_client_log_line(line: &str) -> Option<ClientLogEvent> {
     None
 }
 
+/// Strips an optional leading `<GUILD> ` prefix and surrounding whitespace from a whisper sender.
+#[must_use]
+pub fn clean_whisper_sender(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(after_open) = trimmed.strip_prefix('<')
+        && let Some((_, rest)) = after_open.split_once('>')
+    {
+        return rest.trim();
+    }
+    trimmed
+}
+
+/// Builds user-action clipboard reply templates for an incoming trade whisper.
+///
+/// Returns an empty list if the cleaned sender name is empty or contains CR/LF/NUL.
+#[must_use]
+pub fn whisper_reply_templates(sender: &str) -> Vec<(&'static str, String)> {
+    let name = clean_whisper_sender(sender);
+    if name.is_empty() || name.contains(['\r', '\n', '\0']) {
+        return Vec::new();
+    }
+    vec![
+        ("Invite", format!("/invite {name}")),
+        ("1 min", format!("@{name} 1 min, finishing map!")),
+        ("Sold", format!("@{name} Sorry, already sold.")),
+        ("Thanks", format!("@{name} Thanks for the trade!")),
+    ]
+}
+
 /// Parses all recognised events from a multi-line `Client.txt` chunk.
 #[must_use]
 pub fn parse_client_log_chunk(chunk: &str) -> Vec<ClientLogEvent> {
@@ -107,5 +136,33 @@ unrelated log noise\n";
                 ClientLogEvent::WindowFocusLost,
             ]
         );
+    }
+
+    #[test]
+    fn builds_whisper_templates_and_rejects_control_chars() {
+        assert_eq!(clean_whisper_sender("<GUILD> Exile"), "Exile");
+        assert_eq!(clean_whisper_sender("  PlainName "), "PlainName");
+
+        let templates = whisper_reply_templates("<TRADE> Kaelen");
+        assert_eq!(templates.len(), 4);
+        assert_eq!(templates[0], ("Invite", "/invite Kaelen".into()));
+        assert_eq!(
+            templates[1],
+            ("1 min", "@Kaelen 1 min, finishing map!".into())
+        );
+        assert_eq!(
+            templates[2],
+            ("Sold", "@Kaelen Sorry, already sold.".into())
+        );
+        assert_eq!(
+            templates[3],
+            ("Thanks", "@Kaelen Thanks for the trade!".into())
+        );
+
+        let empty: Vec<(&str, String)> = Vec::new();
+        assert_eq!(whisper_reply_templates(""), empty);
+        assert_eq!(whisper_reply_templates("<G>   "), empty);
+        assert_eq!(whisper_reply_templates("Bad\nName"), empty);
+        assert_eq!(whisper_reply_templates("Bad\0Name"), empty);
     }
 }

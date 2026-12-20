@@ -8,7 +8,10 @@ pub mod item;
 pub mod model;
 pub mod stats;
 
-pub use client_txt::{ClientLogEvent, parse_client_log_chunk, parse_client_log_line};
+pub use client_txt::{
+    ClientLogEvent, clean_whisper_sender, parse_client_log_chunk, parse_client_log_line,
+    whisper_reply_templates,
+};
 pub use item::{SECTION_SEPARATOR, parse_item, parse_item_default, parse_raw_sections};
 pub use model::{
     ArmourStats, GemStats, ItemCategory, ItemFlags, ModValue, ModifierOrigin, ParseError,

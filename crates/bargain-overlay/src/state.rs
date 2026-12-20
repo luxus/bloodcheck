@@ -232,6 +232,13 @@ pub enum PriceCheckPhase {
     Error { message: String },
 }
 
+/// Compact representation of an incoming PoE 2 trade whisper.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WhisperNotice {
+    pub sender: String,
+    pub message: String,
+}
+
 /// Top-level app state backing the Settings window (`App::open()`).
 #[allow(
     clippy::struct_excessive_bools,
@@ -256,6 +263,8 @@ pub struct AppState {
     pub status_message: Option<(String, bool)>,
     pub saving: bool,
     pub max_fetch_listings: usize,
+    pub current_zone: Option<String>,
+    pub recent_whispers: Vec<WhisperNotice>,
 }
 
 impl AppState {
@@ -281,6 +290,8 @@ impl AppState {
             status_message: None,
             saving: false,
             max_fetch_listings: 20,
+            current_zone: None,
+            recent_whispers: Vec::new(),
         }
     }
 
@@ -318,6 +329,8 @@ impl AppState {
             status_message: None,
             saving: false,
             max_fetch_listings: settings.max_fetch_listings,
+            current_zone: None,
+            recent_whispers: Vec::new(),
         }
     }
 
@@ -446,6 +459,19 @@ impl AppState {
             app.quit();
         }
     }
+
+    /// Copies text to the clipboard via the worker thread and updates the status callout.
+    pub fn copy_text(&mut self, text: String, confirmation: &'static str) {
+        let Some(tx) = &self.worker_tx else {
+            self.status_message = Some(("Worker thread unavailable".into(), true));
+            return;
+        };
+        if tx.send(WorkerCommand::CopyText(text)).is_ok() {
+            self.status_message = Some((confirmation.into(), false));
+        } else {
+            self.status_message = Some(("Worker thread stopped".into(), true));
+        }
+    }
 }
 
 /// State owned by the transparent Wayland layer-shell overlay surface.
@@ -456,6 +482,7 @@ pub struct OverlayState {
     pub worker_tx: Sender<WorkerCommand>,
     pub app: AppHandle<AppState>,
     pub overlay: Option<OverlayHandle<Self>>,
+    pub recent_whisper: Option<WhisperNotice>,
 }
 
 impl OverlayState {
@@ -469,7 +496,18 @@ impl OverlayState {
             worker_tx,
             app,
             overlay: None,
+            recent_whisper: None,
         }
+    }
+
+    /// Sends a user-action clipboard copy request to the worker thread.
+    pub fn copy_text(&self, text: String) {
+        let _ = self.worker_tx.send(WorkerCommand::CopyText(text));
+    }
+
+    /// Dismisses the recent whisper notification strip inside the popup.
+    pub fn dismiss_whisper(&mut self) {
+        self.recent_whisper = None;
     }
 
     /// Releases keyboard focus if held and hides the overlay surface.

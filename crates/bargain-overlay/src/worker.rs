@@ -1,13 +1,15 @@
 //! Background worker loops for IPC triggers, uinput copy, parsing, `trade2` API, and settings.
 
-use std::sync::mpsc::{Receiver, Sender};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use bargain_parser::parse_item_default;
+use bargain_parser::{ClientLogEvent, parse_client_log_line, parse_item_default};
 use bargain_platform::{
-    AppSettings, ClipboardTarget, CopyTiming, HyprlandClient, OverlayRect, PlatformError,
-    SettingsStore, TriggerCommand, TriggerServer, UinputInjector, WaylandClipboard, X11Clipboard,
-    copy_item_with_sentinel, detect_gamescope, is_poe2_window, placement_for_cursor,
+    AppSettings, ClientLogTailer, ClipboardBackend, ClipboardTarget, CompositorKind, CopyTiming,
+    HyprlandClient, OverlayRect, PlatformError, SettingsStore, TriggerCommand, TriggerServer,
+    UinputInjector, WaylandClipboard, X11Clipboard, copy_item_with_sentinel, detect_compositor,
+    detect_gamescope, is_poe2_window, placement_for_cursor,
 };
 use bargain_trade::{
     CredentialsStore, TradeClient, TradeCredentials, TradeError, TradeSearchRequest,
@@ -16,15 +18,18 @@ use bargain_trade::{
 use rune::{AppHandle, OverlayHandle, OverlayPlacement, Tray};
 
 use crate::state::{
-    ActiveCheck, AppState, OverlayState, PriceCheckPhase, SearchOutcome, sample_demo_active,
+    ActiveCheck, AppState, OverlayState, PriceCheckPhase, SearchOutcome, WhisperNotice,
+    sample_demo_active,
 };
 use crate::tray::build_tray_menu;
 
 pub const OVERLAY_WIDTH: f32 = 520.0;
-pub const OVERLAY_HEIGHT: f32 = 640.0;
+pub const OVERLAY_HEIGHT: f32 = 684.0;
 
 const COPY_TIMEOUT: Duration = Duration::from_millis(450);
 const COPY_POLL_INTERVAL: Duration = Duration::from_millis(12);
+const LOG_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const MAX_RECENT_WHISPERS: usize = 5;
 
 /// Origin of a price-check trigger for diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +52,8 @@ pub enum WorkerCommand {
         credentials: TradeCredentials,
     },
     FetchLeagues,
+    CopyText(String),
+    ClientLog(ClientLogEvent),
     ShowDemo,
     ToggleOverlay,
     Quit,
@@ -57,6 +64,7 @@ pub struct WorkerContext {
     pub overlay: OverlayHandle<OverlayState>,
     pub app: AppHandle<AppState>,
     pub tray: Option<Tray>,
+    pub log_path_tx: Sender<Option<PathBuf>>,
     pub initial_settings: AppSettings,
     pub initial_credentials: TradeCredentials,
     pub allow_unfocused: bool,
@@ -96,6 +104,58 @@ pub fn run_trigger_server(
     }
 }
 
+/// Worker body: incrementally tails PoE 2's `Client.txt` and forwards parsed events.
+pub fn run_client_log_watcher(
+    initial_path: Option<PathBuf>,
+    path_rx: &Receiver<Option<PathBuf>>,
+    worker_tx: &Sender<WorkerCommand>,
+) {
+    let mut watched_path = initial_path;
+    let mut tailer: Option<ClientLogTailer> = None;
+
+    loop {
+        if tailer.is_none()
+            && let Some(path) = &watched_path
+        {
+            match ClientLogTailer::open_at_end(path) {
+                Ok(opened) => tailer = Some(opened),
+                Err(err) => {
+                    eprintln!("bargain_poe2 Client.txt watch warning: {err}");
+                }
+            }
+        }
+
+        if let Some(active) = tailer.as_mut() {
+            match active.poll_lines() {
+                Ok(lines) => {
+                    for line in lines {
+                        if let Some(event) = parse_client_log_line(&line)
+                            && worker_tx.send(WorkerCommand::ClientLog(event)).is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("bargain_poe2 Client.txt poll warning: {err}");
+                    tailer = None;
+                }
+            }
+        }
+
+        match path_rx.recv_timeout(LOG_POLL_INTERVAL) {
+            Ok(next_path) => {
+                if next_path != watched_path {
+                    watched_path = next_path;
+                    tailer = None;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
 /// Worker body: executes Hyprland queries, uinput copy, `trade2` requests, and settings I/O.
 pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -121,6 +181,7 @@ pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
         overlay,
         app,
         tray,
+        log_path_tx,
         initial_settings,
         initial_credentials,
         allow_unfocused,
@@ -130,6 +191,7 @@ pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
     let mut trade_client = build_trade_client(initial_credentials);
     let mut visible = false;
     let mut next_seq: u64 = 1;
+    let mut poe2_log_focused: Option<bool> = None;
 
     for cmd in rx {
         if matches!(cmd, WorkerCommand::Quit) {
@@ -145,9 +207,11 @@ pub fn run_price_check_worker(rx: Receiver<WorkerCommand>, ctx: WorkerContext) {
             &overlay,
             &app,
             tray.as_ref(),
+            &log_path_tx,
             allow_unfocused,
             &mut visible,
             &mut next_seq,
+            &mut poe2_log_focused,
         );
     }
 }
@@ -165,9 +229,11 @@ fn dispatch_command(
     overlay: &OverlayHandle<OverlayState>,
     app: &AppHandle<AppState>,
     tray: Option<&Tray>,
+    log_path_tx: &Sender<Option<PathBuf>>,
     allow_unfocused: bool,
     visible: &mut bool,
     next_seq: &mut u64,
+    poe2_log_focused: &mut Option<bool>,
 ) {
     match cmd {
         WorkerCommand::Quit => {}
@@ -212,6 +278,7 @@ fn dispatch_command(
                 runtime,
                 overlay,
                 allow_unfocused,
+                *poe2_log_focused,
             );
         }
         WorkerCommand::SearchItem {
@@ -240,12 +307,65 @@ fn dispatch_command(
                 settings,
                 trade_client,
                 tray,
+                log_path_tx,
                 app,
             );
         }
         WorkerCommand::FetchLeagues => {
             handle_fetch_leagues(trade_client.as_ref(), runtime, app);
         }
+        WorkerCommand::CopyText(text) => {
+            handle_copy_text(&text);
+        }
+        WorkerCommand::ClientLog(event) => {
+            handle_client_log(event, settings, tray, overlay, app, poe2_log_focused);
+        }
+    }
+}
+
+fn handle_copy_text(text: &str) {
+    match WaylandClipboard::new().and_then(|mut clip| clip.write_text(text)) {
+        Ok(()) => {}
+        Err(err) => {
+            eprintln!("bargain_poe2 clipboard copy failed: {err}");
+        }
+    }
+}
+
+fn handle_client_log(
+    event: ClientLogEvent,
+    settings: &AppSettings,
+    tray: Option<&Tray>,
+    overlay: &OverlayHandle<OverlayState>,
+    app: &AppHandle<AppState>,
+    poe2_log_focused: &mut Option<bool>,
+) {
+    match event {
+        ClientLogEvent::WindowFocusGained => *poe2_log_focused = Some(true),
+        ClientLogEvent::WindowFocusLost => *poe2_log_focused = Some(false),
+        ClientLogEvent::AreaEntered { area } => {
+            if let Some(tray_handle) = tray {
+                tray_handle.set_tooltip(format!("bargain_poe2 ({} · {area})", settings.league));
+            }
+            app.update(move |state, _| {
+                state.current_zone = Some(area);
+            });
+        }
+        ClientLogEvent::IncomingWhisper { from, message } => {
+            let notice = WhisperNotice {
+                sender: from,
+                message,
+            };
+            let for_overlay = notice.clone();
+            overlay.update(move |state, _| {
+                state.recent_whisper = Some(for_overlay);
+            });
+            app.update(move |state, _| {
+                state.recent_whispers.insert(0, notice);
+                state.recent_whispers.truncate(MAX_RECENT_WHISPERS);
+            });
+        }
+        ClientLogEvent::OutgoingWhisper { .. } => {}
     }
 }
 
@@ -272,6 +392,7 @@ fn handle_price_check(
     runtime: &tokio::runtime::Runtime,
     overlay: &OverlayHandle<OverlayState>,
     allow_unfocused: bool,
+    poe2_log_focused: Option<bool>,
 ) {
     let started = Instant::now();
     overlay.update(move |state, _| {
@@ -279,7 +400,8 @@ fn handle_price_check(
         state.phase = PriceCheckPhase::Copying { source };
     });
 
-    let (target_label, clipboard_target, rect, poe2_focused, active_class) = resolve_context();
+    let (target_label, clipboard_target, rect, poe2_focused, active_class) =
+        resolve_context(poe2_log_focused);
     overlay.set_placement(Some(to_placement(rect)));
 
     if !poe2_focused && !allow_unfocused {
@@ -449,6 +571,7 @@ fn handle_save_settings(
     settings: &mut AppSettings,
     trade_client: &mut Option<TradeClient>,
     tray: Option<&Tray>,
+    log_path_tx: &Sender<Option<PathBuf>>,
     app: &AppHandle<AppState>,
 ) {
     if let Err(err) = SettingsStore::save_default(&new_settings) {
@@ -483,6 +606,7 @@ fn handle_save_settings(
 
     *settings = new_settings;
     *trade_client = Some(next_client);
+    let _ = log_path_tx.send(settings.client_txt_path.as_ref().map(PathBuf::from));
     if let Some(tray_handle) = tray {
         tray_handle.set_menu(build_tray_menu(&settings.league));
         tray_handle.set_tooltip(format!("bargain_poe2 ({})", settings.league));
@@ -546,7 +670,9 @@ fn current_placement_rect() -> OverlayRect {
     }
 }
 
-fn resolve_context() -> (String, ClipboardTarget, OverlayRect, bool, String) {
+fn resolve_context(
+    poe2_log_focused: Option<bool>,
+) -> (String, ClipboardTarget, OverlayRect, bool, String) {
     let default_rect = OverlayRect {
         x: 120.0,
         y: 80.0,
@@ -554,12 +680,28 @@ fn resolve_context() -> (String, ClipboardTarget, OverlayRect, bool, String) {
         height: OVERLAY_HEIGHT,
     };
 
+    if matches!(detect_compositor(), CompositorKind::LayerShellGeneric) {
+        let focused = poe2_log_focused.unwrap_or(true);
+        let active_label = if focused {
+            "generic-wayland (layer-shell)"
+        } else {
+            "unfocused (Client.txt)"
+        };
+        return (
+            "HostWayland (generic layer-shell)".into(),
+            ClipboardTarget::HostWayland,
+            default_rect,
+            focused,
+            active_label.into(),
+        );
+    }
+
     let Ok(client) = HyprlandClient::from_env() else {
         return (
             "HostWayland (no Hyprland IPC)".into(),
             ClipboardTarget::HostWayland,
             default_rect,
-            false,
+            poe2_log_focused.unwrap_or(false),
             "unknown".into(),
         );
     };

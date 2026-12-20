@@ -4,9 +4,13 @@ use anomaly_rune_ui::{
     Button, ButtonSize, ButtonTone, Callout, DensityProfile, Paint, Picker, PickerOption,
     PickerStyle, SettingsRow, SettingsSection, page, surface,
 };
+use bargain_parser::whisper_reply_templates;
 use rune::{Cx, El, ScrollSpec, col, el, row, secret_input, spacer, text, text_input};
 
 use crate::state::AppState;
+use crate::theme::clip_line;
+
+const HYPRLAND_BIND_SNIPPET: &str = "bind = CTRL, D, exec, bargain_poe2 trigger price-check";
 
 /// Top-level Rune view builder for the `bargain_poe2` Settings window.
 #[must_use]
@@ -30,6 +34,7 @@ pub fn settings_view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         league_section(state, p, &mut layer),
         credentials_section(state, p),
         integration_section(state, p),
+        activity_section(state, p),
         footer_section(state, p),
     ];
 
@@ -281,8 +286,26 @@ fn integration_section(state: &AppState, p: Paint) -> El {
         )
         .row(
             SettingsRow::new("hyprland-bind", "Hyprland shortcut")
-                .description("bind = CTRL, D, exec, bargain_poe2 trigger price-check")
-                .control(surface::mini_caps(p, "hotkey-caps", &["Ctrl", "D"], 20.0))
+                .description(HYPRLAND_BIND_SNIPPET)
+                .control(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(surface::mini_caps(p, "hotkey-caps", &["Ctrl", "D"], 20.0))
+                        .child(
+                            Button::new("Copy")
+                                .key("copy-hyprland-bind")
+                                .tone(ButtonTone::Ghost)
+                                .size(ButtonSize::Small)
+                                .on_press(|s: &mut AppState| {
+                                    s.copy_text(
+                                        HYPRLAND_BIND_SNIPPET.to_owned(),
+                                        "Copied Hyprland bind snippet to clipboard.",
+                                    );
+                                })
+                                .build(p),
+                        ),
+                )
                 .build(p),
         )
         .row(
@@ -292,6 +315,59 @@ fn integration_section(state: &AppState, p: Paint) -> El {
                 .build(p),
         )
         .build(p)
+}
+
+fn activity_section(state: &AppState, p: Paint) -> El {
+    let zone_copy = state
+        .current_zone
+        .as_deref()
+        .unwrap_or("Waiting for Client.txt events…");
+
+    let mut section = SettingsSection::new("activity", "Activity & Whispers").row(
+        SettingsRow::new("current-zone", "Current zone")
+            .description(zone_copy)
+            .build(p),
+    );
+
+    if state.recent_whispers.is_empty() {
+        section = section.row(
+            SettingsRow::new("no-whispers", "Recent whispers")
+                .description(
+                    "Incoming @From trade messages appear here with one-click copy replies.",
+                )
+                .build(p),
+        );
+    } else {
+        for (w_idx, whisper) in state.recent_whispers.iter().take(3).enumerate() {
+            let mut actions = row().gap(4.0).center_y();
+            for (t_idx, (label, text_to_copy)) in whisper_reply_templates(&whisper.sender)
+                .into_iter()
+                .enumerate()
+            {
+                actions = actions.child(
+                    Button::new(label)
+                        .key(format!("settings-whisper-{w_idx}-tpl-{t_idx}"))
+                        .tone(ButtonTone::Neutral)
+                        .size(ButtonSize::Small)
+                        .on_press(move |s: &mut AppState| {
+                            s.copy_text(
+                                text_to_copy.clone(),
+                                "Copied reply template to clipboard.",
+                            );
+                        })
+                        .build(p),
+                );
+            }
+            section = section.row(
+                SettingsRow::new(format!("whisper-{w_idx}"), clip_line(&whisper.sender, 26))
+                    .description(clip_line(&whisper.message, 60))
+                    .control(actions)
+                    .build(p),
+            );
+        }
+    }
+
+    section.build(p)
 }
 
 fn footer_section(state: &AppState, p: Paint) -> El {
