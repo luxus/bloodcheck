@@ -6,7 +6,13 @@ use bargain_parser::{ModifierOrigin, Rarity};
 use bargain_trade::{format_relative_age, now_unix_secs, validate_url};
 use rune::{Color, Tx};
 
-pub const ALLOWED_BROWSER_HOSTS: &[&str] = &["www.pathofexile.com", "poe2scout.com", "poe.ninja"];
+pub const ALLOWED_BROWSER_HOSTS: &[&str] = &[
+    "www.pathofexile.com",
+    "poe2scout.com",
+    "poe.ninja",
+    "beta.craftofexile.com",
+    "craftofexile.com",
+];
 
 /// Returns the PoE 2 rarity accent color decoded via `anomaly-rune-ui`.
 #[must_use]
@@ -31,6 +37,7 @@ pub const fn origin_badge(origin: ModifierOrigin) -> (&'static str, Tone) {
         ModifierOrigin::Desecrated => ("DESC", Tone::Success),
         ModifierOrigin::Enchant | ModifierOrigin::Corrupted => ("ENCH", Tone::Danger),
         ModifierOrigin::Crafted => ("CRFT", Tone::Muted),
+        ModifierOrigin::Pseudo => ("PSDO", Tone::Accent),
         ModifierOrigin::Explicit
         | ModifierOrigin::Prefix
         | ModifierOrigin::Suffix

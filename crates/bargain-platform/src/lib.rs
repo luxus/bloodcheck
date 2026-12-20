@@ -37,7 +37,8 @@ pub use process::{
 };
 pub use settings::{
     AppSettings, SettingsStore, normalize_auto_search_mode, normalize_hotkey_backend,
-    normalize_listing_status, normalize_primary_currency, normalize_stat_fill_mode,
+    normalize_listing_status, normalize_preselect_mode, normalize_primary_currency,
+    normalize_stat_fill_mode,
 };
 pub use steam::{discover_poe2_client_txt, parse_library_folders_vdf, poe2_client_txt_candidates};
 pub use uinput::{

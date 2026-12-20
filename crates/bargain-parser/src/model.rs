@@ -269,6 +269,7 @@ pub enum ModifierOrigin {
     Crafted,
     Mutated,
     Corrupted,
+    Pseudo,
 }
 
 impl ModifierOrigin {
@@ -281,6 +282,7 @@ impl ModifierOrigin {
             Self::Rune => "rune",
             Self::Fractured => "fractured",
             Self::Desecrated => "desecrated",
+            Self::Pseudo => "pseudo",
             Self::Explicit | Self::Prefix | Self::Suffix | Self::Crafted | Self::Mutated => {
                 "explicit"
             }

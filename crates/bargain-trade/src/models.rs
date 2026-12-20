@@ -336,6 +336,23 @@ pub fn trade2_browser_url_with_query(
     }
 }
 
+/// Builds the Craft of Exile (PoE 2 beta) import URL for a raw clipboard item text.
+#[must_use]
+pub fn craft_of_exile_poe2_url(raw_item_text: &str) -> String {
+    const BASE: &str = "https://beta.craftofexile.com/?game=poe2";
+    const MAX_ENCODED_BYTES: usize = 6 * 1024;
+    let trimmed = raw_item_text.trim();
+    if trimmed.is_empty() {
+        return BASE.to_owned();
+    }
+    let normalized = trimmed.replace("\r\n", "\n");
+    let encoded = encode_path_segment(&normalized);
+    if encoded.len() > MAX_ENCODED_BYTES {
+        return BASE.to_owned();
+    }
+    format!("{BASE}&eimport={encoded}")
+}
+
 fn encode_path_segment(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for byte in raw.bytes() {
@@ -741,5 +758,23 @@ mod tests {
         let grouped = group_listings(&[entry]);
         assert_eq!(grouped.len(), 1);
         assert_eq!(grouped[0].hideout_token.as_deref(), Some("tok_abc"));
+    }
+
+    #[test]
+    fn encodes_craft_of_exile_poe2_url_and_caps_oversized_input() {
+        assert_eq!(
+            craft_of_exile_poe2_url("   "),
+            "https://beta.craftofexile.com/?game=poe2"
+        );
+        let url = craft_of_exile_poe2_url("Item Class: Belts\r\nRarity: Rare\r\n+40 to Life");
+        assert!(url.starts_with("https://beta.craftofexile.com/?game=poe2&eimport="));
+        assert!(url.contains("Item%20Class%3A%20Belts%0ARarity%3A%20Rare%0A%2B40%20to%20Life"));
+        assert!(!url.contains("%0D%0A"));
+
+        let huge = "A".repeat(7 * 1024);
+        assert_eq!(
+            craft_of_exile_poe2_url(&huge),
+            "https://beta.craftofexile.com/?game=poe2"
+        );
     }
 }

@@ -23,7 +23,7 @@ use crate::economy_worker::{
 use crate::popup_view::{TOAST_HEIGHT, TOAST_WIDTH};
 use crate::state::{
     ActiveCheck, AppState, OverlayState, PreferencePatch, PriceCheckPhase, SearchOutcome,
-    WhisperNotice, sample_demo_active,
+    WhisperNotice, apply_preference_patch, sample_demo_active,
 };
 use crate::tray::build_tray_menu;
 
@@ -960,33 +960,7 @@ fn handle_update_preferences(
     tray: Option<&Tray>,
     app: &AppHandle<AppState>,
 ) {
-    let mut updated = settings.clone();
-    let league_changed = patch.league.is_some();
-    if let Some(next_league) = patch.league {
-        updated.league = next_league;
-    }
-    if let Some(next_status) = patch.listing_status {
-        updated.listing_status = next_status;
-    }
-    if let Some(next_restore) = patch.restore_clipboard {
-        updated.restore_clipboard = next_restore;
-    }
-    if let Some(next_mode) = patch.auto_search_mode {
-        updated.auto_search_mode = next_mode;
-    }
-    if let Some(next_delay) = patch.auto_search_delay_ms {
-        updated.auto_search_delay_ms = next_delay;
-    }
-    if let Some(next_fill_mode) = patch.stat_fill_mode {
-        updated.stat_fill_mode = next_fill_mode;
-    }
-    if let Some(next_fill_pct) = patch.stat_fill_percent {
-        updated.stat_fill_percent = next_fill_pct;
-    }
-    if let Some(next_currency) = patch.primary_currency {
-        updated.primary_currency = next_currency;
-    }
-    let updated = updated.sanitized();
+    let (updated, league_changed) = apply_preference_patch(patch, settings);
 
     if let Err(err) = SettingsStore::save_default(&updated) {
         let msg = format!("Failed to save settings: {err}");
@@ -1117,23 +1091,24 @@ fn handle_price_check(
     };
 
     let economy_entry = economy.lookup_item(&item);
-    let pure_economy = (economy_entry.is_some()
+    let has_economy = economy_entry.is_some();
+    let pure_economy = (has_economy
         && item.modifiers.is_empty()
         && item.rarity != Some(bargain_parser::Rarity::Unique))
         || (item.rarity == Some(bargain_parser::Rarity::Currency) && item.modifiers.is_empty());
-    let mod_count = item.modifiers.len();
-    let sized_rect =
-        placement_rect_for_item(Some(mod_count), economy_entry.is_some(), pure_economy);
-    overlay.set_placement(Some(to_placement(sized_rect)));
     let active = ActiveCheck::new(
         item,
+        raw_text,
         settings.league.clone(),
         copy_ms,
         settings.effective_min_tolerance(),
         &settings.listing_status,
         settings.primary_currency.clone(),
+        bargain_parser::PreselectMode::from_str_lossy(&settings.preselect_mode),
         economy_entry,
     );
+    let sized_rect = placement_rect_for_item(Some(active.mods.len()), has_economy, pure_economy);
+    overlay.set_placement(Some(to_placement(sized_rect)));
     dispatch_active_check(
         seq,
         active,

@@ -27,7 +27,7 @@ pub use models::{
     MiscFilters, PriceCheckResult, PriceDistribution, ReqFilters, TradeFetchEntry,
     TradeFetchResponse, TradeFilters, TradeListing, TradeListingDetails, TradeQuery,
     TradeSearchRequest, TradeSearchResponse, TradeStatFilter, TradeStatGroup, TradeStatusFilter,
-    TypeFilters, format_relative_age, group_listings, summarize_listings,
+    TypeFilters, craft_of_exile_poe2_url, format_relative_age, group_listings, summarize_listings,
     summarize_listings_preferred, trade2_browser_url, trade2_browser_url_with_query,
 };
 pub use poe2scout::{

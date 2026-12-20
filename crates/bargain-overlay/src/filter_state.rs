@@ -1,7 +1,9 @@
 //! Filter row state, toggle presets, and preference patch helpers for the overlay.
 
-use bargain_parser::{ModifierOrigin, ParsedItem, ParsedModifier, suggest_min_value_bounded};
-use bargain_platform::normalize_listing_status;
+use bargain_parser::{
+    ModifierOrigin, ParsedItem, ParsedModifier, PseudoModCandidate, suggest_min_value_bounded,
+};
+use bargain_platform::{AppSettings, normalize_listing_status};
 use rune::TextEdit;
 
 pub use crate::query_builder::{ItemFilterSpec, ModFilterMode, ModFilterSpec};
@@ -23,6 +25,34 @@ pub struct ModFilterRow {
 }
 
 impl ModFilterRow {
+    /// Builds a filter row from a synthetic pseudo modifier candidate.
+    #[must_use]
+    pub fn from_pseudo(pseudo: &PseudoModCandidate, tolerance: f64) -> Self {
+        let suggested = format_amount(suggest_min_value_bounded(
+            pseudo.value,
+            tolerance,
+            None,
+            None,
+        ));
+        Self {
+            stat_id: Some(pseudo.stat_id.clone()),
+            origin: ModifierOrigin::Pseudo,
+            text: pseudo.text.clone(),
+            mode: if pseudo.preselected {
+                ModFilterMode::Include
+            } else {
+                ModFilterMode::Off
+            },
+            fixed_roll: false,
+            has_value: true,
+            base_value: Some(pseudo.value),
+            roll_min: None,
+            roll_max: None,
+            min_edit: TextEdit::new(suggested),
+            max_edit: TextEdit::new(""),
+        }
+    }
+
     /// Builds a filter row from a parsed modifier, keeping fixed unique rolls unchecked and exact.
     #[must_use]
     pub fn from_parsed(
@@ -30,6 +60,7 @@ impl ModFilterRow {
         is_unique: bool,
         has_advanced_mods: bool,
         tolerance: f64,
+        initial_selected: bool,
     ) -> Self {
         let fixed_roll = is_unique
             && ((has_advanced_mods && !modifier.has_variable_roll())
@@ -50,7 +81,7 @@ impl ModFilterRow {
             let suggested = first_val
                 .map(|v| format_amount(suggest_min_value_bounded(v.value, tolerance, v.min, v.max)))
                 .unwrap_or_default();
-            let initial = if modifier.stat_id.is_some() {
+            let initial = if initial_selected && modifier.stat_id.is_some() {
                 ModFilterMode::Include
             } else {
                 ModFilterMode::Off
@@ -275,6 +306,26 @@ pub fn primary_currency_from_index(index: usize) -> &'static str {
     if index == 1 { "chaos" } else { "exalted" }
 }
 
+/// Returns segmented control index for `preselect_mode` (`Smart`, `All`, `None`).
+#[must_use]
+pub fn preselect_mode_index(mode: &str) -> usize {
+    match mode {
+        "all" => 1,
+        "none" => 2,
+        _ => 0,
+    }
+}
+
+/// Returns `preselect_mode` string for a segmented control index.
+#[must_use]
+pub fn preselect_mode_from_index(index: usize) -> &'static str {
+    match index {
+        1 => "all",
+        2 => "none",
+        _ => "smart",
+    }
+}
+
 /// Partial immediate preference update sent from Settings controls to the worker thread.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PreferencePatch {
@@ -286,6 +337,45 @@ pub struct PreferencePatch {
     pub stat_fill_mode: Option<String>,
     pub stat_fill_percent: Option<u32>,
     pub primary_currency: Option<String>,
+    pub preselect_mode: Option<String>,
+}
+
+/// Applies a [`PreferencePatch`] to `settings`, returning `(sanitized_settings, league_changed)`.
+#[must_use]
+pub fn apply_preference_patch(
+    patch: PreferencePatch,
+    settings: &AppSettings,
+) -> (AppSettings, bool) {
+    let mut updated = settings.clone();
+    let league_changed = patch.league.is_some();
+    if let Some(next_league) = patch.league {
+        updated.league = next_league;
+    }
+    if let Some(next_status) = patch.listing_status {
+        updated.listing_status = next_status;
+    }
+    if let Some(next_restore) = patch.restore_clipboard {
+        updated.restore_clipboard = next_restore;
+    }
+    if let Some(next_mode) = patch.auto_search_mode {
+        updated.auto_search_mode = next_mode;
+    }
+    if let Some(next_delay) = patch.auto_search_delay_ms {
+        updated.auto_search_delay_ms = next_delay;
+    }
+    if let Some(next_fill_mode) = patch.stat_fill_mode {
+        updated.stat_fill_mode = next_fill_mode;
+    }
+    if let Some(next_fill_pct) = patch.stat_fill_percent {
+        updated.stat_fill_percent = next_fill_pct;
+    }
+    if let Some(next_currency) = patch.primary_currency {
+        updated.primary_currency = next_currency;
+    }
+    if let Some(next_preselect) = patch.preselect_mode {
+        updated.preselect_mode = next_preselect;
+    }
+    (updated.sanitized(), league_changed)
 }
 
 /// Numeric item-level / defence filter fields supporting editable `+` (`min`) and `−` (`max`).

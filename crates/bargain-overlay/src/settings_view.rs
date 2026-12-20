@@ -11,8 +11,8 @@ use rune_kit::ScrollBarStyle;
 use crate::state::{
     AppState, auto_search_from_preset, auto_search_preset_index, hotkey_backend_from_index,
     hotkey_backend_index, listing_status_from_index, listing_status_index,
-    primary_currency_from_index, primary_currency_index, stat_fill_mode_from_index,
-    stat_fill_mode_index,
+    preselect_mode_from_index, preselect_mode_index, primary_currency_from_index,
+    primary_currency_index, stat_fill_mode_from_index, stat_fill_mode_index,
 };
 use crate::theme::clip_line;
 
@@ -417,6 +417,17 @@ fn integration_section(state: &AppState, p: Paint) -> El {
 
     let fill_ctrl = stat_fill_control(state, p);
 
+    let preselect_segmented = Segmented::new(
+        "preselect-mode",
+        &["Smart", "All", "None"],
+        Some(preselect_mode_index(&state.preselect_mode)),
+    )
+    .label("Mod pre-selection mode")
+    .on_pick(|s: &mut AppState, idx, _| {
+        s.apply_preselect_mode(preselect_mode_from_index(idx));
+    })
+    .build(p);
+
     let currency_segmented = Segmented::new(
         "primary-currency",
         &["Exalted Orb", "Chaos Orb"],
@@ -458,6 +469,12 @@ fn integration_section(state: &AppState, p: Paint) -> El {
             SettingsRow::new("stat-fill", "Fill stat values")
                 .description("Pre-fills modifier minimums with ±% tolerance or exact value.")
                 .control(fill_ctrl)
+                .build(p),
+        )
+        .row(
+            SettingsRow::new("preselect-mode", "Mod pre-selection")
+                .description("Smart weights core mods, adds Pseudo Ele Res, skips runes & junk.")
+                .control(preselect_segmented)
                 .build(p),
         )
         .row(

@@ -17,6 +17,7 @@ use rune_kit::ScrollBarStyle;
 pub const TOAST_WIDTH: f32 = 216.0;
 pub const TOAST_HEIGHT: f32 = 38.0;
 
+use crate::popup_footer::footer_bar;
 use crate::popup_header::{close_button, header_bar, is_pure_currency, properties_and_toggles_bar};
 use crate::state::{
     ActiveCheck, ModFilterMode, ModFilterRow, OverlayState, PriceCheckPhase, SearchOutcome,
@@ -574,8 +575,11 @@ fn bound_input(idx: usize, is_min: bool, edit: &rune::TextEdit, mod_text: &str, 
         false,
     );
 
-    field.hit().on_press(OverlayState::request_keys).on_wheel(
-        move |s: &mut OverlayState, e: rune::WheelEvent, _| {
+    field
+        .key(format!("mod-bound-{idx}-{is_min}"))
+        .hit()
+        .on_press(OverlayState::request_keys)
+        .on_wheel(move |s: &mut OverlayState, e: rune::WheelEvent, _| {
             let raw = e.ticks.unwrap_or_else(|| e.unrouted_dy.unwrap_or(e.dy));
             if raw.abs() < 0.01 {
                 return false;
@@ -584,8 +588,7 @@ fn bound_input(idx: usize, is_min: bool, edit: &rune::TextEdit, mod_text: &str, 
             let mult = if e.mods.shift { 5 } else { 1 };
             s.step_mod_bound(idx, is_min, dir * mult);
             true
-        },
-    )
+        })
 }
 
 fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
@@ -1108,47 +1111,4 @@ fn banner_panel(
     }
 
     col().w_full().gap(10.0).child(callout).child(actions)
-}
-
-fn footer_bar(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
-    let browser_url = active.outcome.browser_url().to_owned();
-    let hide_research =
-        is_pure_currency(active) && matches!(active.outcome, SearchOutcome::ManualReady { .. });
-    let timing = match active.search_ms {
-        Some(ms) => format!("{} · {}ms+{ms}ms", active.league, active.copy_ms),
-        None => format!("{} · {}ms", active.league, active.copy_ms),
-    };
-
-    let mut bar = row().w_full().gap(6.0).center_y();
-    bar = bar.child(
-        Button::new("Open in Browser")
-            .key("footer-browser")
-            .tone(ButtonTone::Neutral)
-            .size(ButtonSize::Small)
-            .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &browser_url))
-            .build(p),
-    );
-    if !hide_research {
-        bar = bar.child(
-            Button::new("Re-search")
-                .key("footer-research")
-                .tone(ButtonTone::Ghost)
-                .size(ButtonSize::Small)
-                .on_press(OverlayState::trigger_research)
-                .build(p),
-        );
-    }
-    bar = bar.child(spacer());
-    if state.hold_active && !state.hold_pinned {
-        bar = bar.child(
-            Button::new("Hold · Pin")
-                .key("footer-pin")
-                .tone(ButtonTone::GhostMuted)
-                .size(ButtonSize::Small)
-                .on_press(OverlayState::pin_overlay)
-                .build(p),
-        );
-    }
-    bar.child(text(timing).font(p.tabular(p.meta())).color(p.faint()))
-        .child(surface::mini_caps(p, "esc-hint", &["Esc"], 18.0))
 }

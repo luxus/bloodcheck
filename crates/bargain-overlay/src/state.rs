@@ -3,10 +3,10 @@
 use std::sync::mpsc::Sender;
 
 use anomaly_rune_ui::{PickerOption, PickerState, ShortcutRecorderState};
-use bargain_parser::{ParsedItem, parse_item_default};
+use bargain_parser::{ParsedItem, PreselectMode, build_preselect_plan, parse_item_default};
 use bargain_platform::{
     AppSettings, normalize_auto_search_mode, normalize_hotkey_backend, normalize_listing_status,
-    normalize_primary_currency, normalize_stat_fill_mode,
+    normalize_preselect_mode, normalize_primary_currency, normalize_stat_fill_mode,
 };
 use bargain_trade::{
     EconomyEntry, EconomySource, PriceCheckResult, PriceDistribution, TradeCredentials,
@@ -18,9 +18,10 @@ use rune::{
 
 pub use crate::filter_state::{
     ItemFilterToggles, LISTING_STATUSES, ModFilterMode, ModFilterRow, NumericFilterField,
-    NumericFilterKind, PreferencePatch, auto_search_from_preset, auto_search_preset_index,
-    hotkey_backend_from_index, hotkey_backend_index, listing_status_from_index,
-    listing_status_index, listing_status_label, primary_currency_from_index,
+    NumericFilterKind, PreferencePatch, apply_preference_patch, auto_search_from_preset,
+    auto_search_preset_index, hotkey_backend_from_index, hotkey_backend_index,
+    listing_status_from_index, listing_status_index, listing_status_label,
+    preselect_mode_from_index, preselect_mode_index, primary_currency_from_index,
     primary_currency_index, stat_fill_mode_from_index, stat_fill_mode_index,
 };
 use crate::query_builder::{ModFilterSpec, build_search_request_with_filters};
@@ -114,6 +115,7 @@ impl SearchOutcome {
 /// State of an active parsed item and its interactive trade query/results.
 pub struct ActiveCheck {
     pub item: ParsedItem,
+    pub raw_text: String,
     pub league: String,
     pub primary_currency: String,
     pub economy: Option<EconomyEntry>,
@@ -129,35 +131,43 @@ impl ActiveCheck {
     /// Initializes an active check with pre-populated mod filters and `Searching` status.
     #[allow(
         clippy::too_many_arguments,
-        reason = "constructs an ActiveCheck directly from parsed item, settings, and optional economy entry"
+        reason = "constructs an ActiveCheck directly from parsed item, raw text, settings, and optional economy entry"
     )]
     #[must_use]
     pub fn new(
         item: ParsedItem,
+        raw_text: String,
         league: String,
         copy_ms: u128,
         tolerance: f64,
         listing_status: &str,
         primary_currency: String,
+        preselect_mode: PreselectMode,
         economy: Option<EconomyEntry>,
     ) -> Self {
-        let item_filters = ItemFilterToggles::for_item(&item, tolerance, listing_status);
+        let mut item_filters = ItemFilterToggles::for_item(&item, tolerance, listing_status);
+        let plan = build_preselect_plan(&item, preselect_mode);
+        item_filters.ilvl = NumericFilterField::new_level(item.item_level, plan.preselect_ilvl);
         let is_unique = item.rarity == Some(bargain_parser::Rarity::Unique);
         let has_advanced_mods = item.has_advanced_mods;
-        let mods = item
-            .modifiers
+        let mut mods: Vec<ModFilterRow> = plan
+            .pseudo_mods
             .iter()
-            .map(|m| {
-                ModFilterRow::from_parsed(
-                    m,
-                    is_unique,
-                    has_advanced_mods,
-                    item_filters.min_roll_tolerance,
-                )
-            })
+            .map(|p| ModFilterRow::from_pseudo(p, item_filters.min_roll_tolerance))
             .collect();
+        mods.extend(item.modifiers.iter().enumerate().map(|(idx, m)| {
+            let selected = plan.selected_indices.get(idx).copied().unwrap_or(false);
+            ModFilterRow::from_parsed(
+                m,
+                is_unique,
+                has_advanced_mods,
+                item_filters.min_roll_tolerance,
+                selected,
+            )
+        }));
         let mut active = Self {
             item,
+            raw_text,
             league,
             primary_currency,
             economy,
@@ -232,6 +242,7 @@ pub struct AppState {
     pub stat_fill_mode: String,
     pub stat_fill_percent: TextEdit,
     pub primary_currency: String,
+    pub preselect_mode: String,
     pub status_message: Option<(String, bool)>,
     pub curl_status: Option<(String, bool)>,
     pub saving: bool,
@@ -271,6 +282,7 @@ impl AppState {
             stat_fill_mode: "percent".to_owned(),
             stat_fill_percent: TextEdit::new("10"),
             primary_currency: "exalted".to_owned(),
+            preselect_mode: "smart".to_owned(),
             status_message: None,
             curl_status: None,
             saving: false,
@@ -322,6 +334,7 @@ impl AppState {
             stat_fill_mode: settings.stat_fill_mode.clone(),
             stat_fill_percent: TextEdit::new(settings.stat_fill_percent.to_string()),
             primary_currency: settings.primary_currency.clone(),
+            preselect_mode: settings.preselect_mode.clone(),
             status_message: None,
             curl_status: None,
             saving: false,
@@ -358,6 +371,7 @@ impl AppState {
             stat_fill_mode: self.stat_fill_mode.clone(),
             stat_fill_percent,
             primary_currency: self.primary_currency.clone(),
+            preselect_mode: self.preselect_mode.clone(),
         }
         .sanitized();
 
@@ -563,6 +577,16 @@ impl AppState {
         self.primary_currency.clone_from(&normalized);
         self.dispatch_preferences(PreferencePatch {
             primary_currency: Some(normalized),
+            ..PreferencePatch::default()
+        });
+    }
+
+    /// Updates and immediately persists the modifier pre-selection mode (`smart` / `all` / `none`).
+    pub fn apply_preselect_mode(&mut self, mode: &str) {
+        let normalized = normalize_preselect_mode(mode).to_owned();
+        self.preselect_mode.clone_from(&normalized);
+        self.dispatch_preferences(PreferencePatch {
+            preselect_mode: Some(normalized),
             ..PreferencePatch::default()
         });
     }
@@ -1133,11 +1157,13 @@ pub fn sample_demo_active(league: &str, listing_status: &str) -> ActiveCheck {
 
     let mut active = ActiveCheck::new(
         item,
+        DEMO_ITEM_TEXT.to_owned(),
         league.to_owned(),
         38,
         0.9,
         listing_status,
         "exalted".to_owned(),
+        PreselectMode::Smart,
         None,
     );
     active.item_filters.armour.toggle_exclude();
@@ -1253,11 +1279,13 @@ pub fn sample_demo_currency(league: &str) -> ActiveCheck {
     };
     let mut active = ActiveCheck::new(
         item,
+        DEMO_CURRENCY_TEXT.to_owned(),
         league.to_owned(),
         22,
         0.9,
         "securable",
         "exalted".to_owned(),
+        PreselectMode::Smart,
         Some(entry),
     );
     let browser_url = trade2_browser_url_with_query(league, None, Some(&active.build_request()));
@@ -1326,11 +1354,13 @@ pub fn sample_demo_unique(league: &str, listing_status: &str) -> ActiveCheck {
     };
     let mut active = ActiveCheck::new(
         item,
+        DEMO_UNIQUE_TEXT.to_owned(),
         league.to_owned(),
         37,
         0.9,
         listing_status,
         "exalted".to_owned(),
+        PreselectMode::Smart,
         Some(entry),
     );
     if let Some(last) = active.mods.last_mut()

@@ -47,6 +47,8 @@ pub struct AppSettings {
     pub stat_fill_percent: u32,
     #[serde(default = "default_primary_currency")]
     pub primary_currency: String,
+    #[serde(default = "default_preselect_mode")]
+    pub preselect_mode: String,
 }
 
 impl Default for AppSettings {
@@ -67,6 +69,7 @@ impl Default for AppSettings {
             stat_fill_mode: default_stat_fill_mode(),
             stat_fill_percent: default_stat_fill_percent(),
             primary_currency: default_primary_currency(),
+            preselect_mode: default_preselect_mode(),
         }
     }
 }
@@ -109,6 +112,7 @@ impl AppSettings {
         self.stat_fill_mode = normalize_stat_fill_mode(&self.stat_fill_mode).to_owned();
         self.stat_fill_percent = self.stat_fill_percent.clamp(0, 50);
         self.primary_currency = normalize_primary_currency(&self.primary_currency).to_owned();
+        self.preselect_mode = normalize_preselect_mode(&self.preselect_mode).to_owned();
         self.min_roll_tolerance = self.effective_min_tolerance();
         self
     }
@@ -228,6 +232,16 @@ pub fn normalize_primary_currency(raw: &str) -> &'static str {
     }
 }
 
+/// Validates the modifier pre-selection mode, falling back to `"smart"`.
+#[must_use]
+pub fn normalize_preselect_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "all" => "all",
+        "none" => "none",
+        _ => "smart",
+    }
+}
+
 fn default_listing_status() -> String {
     "securable".to_owned()
 }
@@ -250,6 +264,10 @@ const fn default_stat_fill_percent() -> u32 {
 
 fn default_primary_currency() -> String {
     "exalted".to_owned()
+}
+
+fn default_preselect_mode() -> String {
+    "smart".to_owned()
 }
 
 /// XDG-config-backed settings store enforcing `0700` directory and `0600` file modes.
@@ -438,6 +456,7 @@ mod tests {
             stat_fill_mode: "exact".into(),
             stat_fill_percent: 15,
             primary_currency: "chaos".into(),
+            preselect_mode: "all".into(),
         };
 
         SettingsStore::save_to(&path, &input).unwrap();
@@ -518,6 +537,7 @@ mod tests {
             stat_fill_mode: "invalid".into(),
             stat_fill_percent: 99,
             primary_currency: "invalid".into(),
+            preselect_mode: "invalid".into(),
         }
         .sanitized();
 
@@ -535,6 +555,7 @@ mod tests {
         assert_eq!(out.stat_fill_mode, "percent");
         assert_eq!(out.stat_fill_percent, 50);
         assert_eq!(out.primary_currency, "exalted");
+        assert_eq!(out.preselect_mode, "smart");
 
         let clamped_low = AppSettings {
             auto_search_delay_ms: 1,
