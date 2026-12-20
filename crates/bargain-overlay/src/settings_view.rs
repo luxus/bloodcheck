@@ -6,6 +6,7 @@ use anomaly_rune_ui::{
 };
 use bargain_parser::whisper_reply_templates;
 use rune::{Cx, El, ScrollSpec, col, el, row, secret_input, spacer, text, text_input};
+use rune_kit::ScrollBarStyle;
 
 use crate::state::{
     AppState, auto_search_from_preset, auto_search_preset_index, hotkey_backend_from_index,
@@ -27,7 +28,6 @@ pub fn settings_view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         .key("settings-header")
         .w_full()
         .gap(2.0)
-        .px(p.m.gutter)
         .child(text("bargain_poe2").font(p.headline()).color(p.text()))
         .child(
             text("Path of Exile 2 price checker for Linux & Hyprland")
@@ -46,25 +46,36 @@ pub fn settings_view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     sections.push(footer_section(state, p));
 
-    let body =
-        col()
-            .w_full()
-            .py(18.0)
-            .gap(16.0)
-            .child(header)
-            .child(page(p, "settings-page", sections));
+    let body = col()
+        .w_full()
+        .pl(16.0)
+        .pr(22.0)
+        .py(18.0)
+        .gap(16.0)
+        .child(header)
+        .child(page(p, "settings-page", sections));
 
-    el().w_full()
+    let scroll_style = ScrollBarStyle::from_kit(p.k).always_visible();
+    let viewport = scroll_style.fill_viewport(
+        col()
+            .key("settings-scroll")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(body),
+    );
+
+    col()
+        .key("settings-root")
+        .w_full()
         .h_full()
         .min_h(0.0)
         .fill(p.k.c.surface_base)
-        .child(
-            el().w_full()
-                .h_full()
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(body),
-        )
+        .child(viewport)
         .children(layer)
 }
 
@@ -86,7 +97,7 @@ fn league_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
 
     let league_control = if state.available_leagues.is_empty() {
         surface::control_field(
-            el().w(168.0).px(8.0).py(5.0).child(
+            el().w(196.0).px(8.0).py(5.0).child(
                 text_input(&state.league, p.row_title())
                     .key("settings-league")
                     .label("Active league")
@@ -118,7 +129,7 @@ fn league_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
             |s: &mut AppState| &mut s.league_picker,
         )
         .style(PickerStyle::Field)
-        .width(168.0)
+        .width(196.0)
         .label("Active league")
         .on_choose(|s: &mut AppState, id, _| s.select_league(id))
         .build(p, layer)
@@ -580,7 +591,7 @@ fn activity_section(state: &AppState, p: Paint) -> El {
 }
 
 fn footer_section(state: &AppState, p: Paint) -> El {
-    let mut wrap = col().w_full().gap(12.0).px(p.m.gutter);
+    let mut wrap = col().w_full().gap(12.0);
     if let Some((msg, is_error)) = &state.status_message {
         let callout = if *is_error {
             Callout::danger("settings-status", "Error")

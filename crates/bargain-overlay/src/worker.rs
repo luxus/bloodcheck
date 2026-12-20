@@ -18,6 +18,7 @@ use bargain_trade::{
 };
 use rune::{AppHandle, OverlayHandle, OverlayPlacement, Tray};
 
+use crate::popup_view::popup_height_for_mods;
 use crate::state::{
     ActiveCheck, AppState, OverlayState, PreferencePatch, PriceCheckPhase, SearchOutcome,
     WhisperNotice, sample_demo_active,
@@ -424,14 +425,15 @@ fn dispatch_command(
         }
         WorkerCommand::ShowDemo => {
             *visible = true;
-            let rect = current_placement_rect();
-            overlay.set_placement(Some(to_placement(rect)));
             let demo = sample_demo_active(&settings.league, &settings.listing_status);
+            let rect = placement_rect_for_mods(Some(demo.mods.len()));
+            overlay.set_placement(Some(to_placement(rect)));
             let seq = *next_seq;
             overlay.update(move |state, _| {
                 state.request_seq = seq;
                 state.hold_active = false;
                 state.hold_pinned = false;
+                state.popup_height = rect.height;
                 state.phase = PriceCheckPhase::Active(Box::new(demo));
             });
             overlay.show();
@@ -560,14 +562,13 @@ fn handle_toggle_overlay(
 ) {
     *visible = !*visible;
     if *visible {
-        let rect = current_placement_rect();
+        let demo = sample_demo_active(&settings.league, &settings.listing_status);
+        let rect = placement_rect_for_mods(Some(demo.mods.len()));
         overlay.set_placement(Some(to_placement(rect)));
-        let league = settings.league.clone();
-        let status = settings.listing_status.clone();
         overlay.update(move |state, _| {
             if matches!(state.phase, PriceCheckPhase::Hidden) {
-                state.phase =
-                    PriceCheckPhase::Active(Box::new(sample_demo_active(&league, &status)));
+                state.popup_height = rect.height;
+                state.phase = PriceCheckPhase::Active(Box::new(demo));
             }
         });
         overlay.show();
@@ -991,6 +992,9 @@ fn handle_price_check(
         }
     };
 
+    let mod_count = item.modifiers.len();
+    let sized_rect = placement_rect_for_mods(Some(mod_count));
+    overlay.set_placement(Some(to_placement(sized_rect)));
     let active = ActiveCheck::new(
         item,
         settings.league.clone(),
@@ -1002,6 +1006,7 @@ fn handle_price_check(
     dispatch_active_check(
         seq,
         active,
+        sized_rect.height,
         settings,
         trade_client,
         runtime,
@@ -1011,9 +1016,14 @@ fn handle_price_check(
     true
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "dispatcher forwards popup height and runtime references without wrapper allocation"
+)]
 fn dispatch_active_check(
     seq: u64,
     mut active: ActiveCheck,
+    popup_height: f32,
     settings: &AppSettings,
     trade_client: Option<&TradeClient>,
     runtime: &tokio::runtime::Runtime,
@@ -1027,7 +1037,12 @@ fn dispatch_active_check(
     match settings.auto_search_mode.as_str() {
         "manual" => {
             active.outcome = SearchOutcome::ManualReady { browser_url };
-            show_phase_for_seq(overlay, seq, PriceCheckPhase::Active(Box::new(active)));
+            show_phase_for_seq_with_height(
+                overlay,
+                seq,
+                PriceCheckPhase::Active(Box::new(active)),
+                Some(popup_height),
+            );
         }
         "delay" => {
             let delay_ms = settings.auto_search_delay_ms;
@@ -1035,11 +1050,21 @@ fn dispatch_active_check(
                 delay_ms,
                 browser_url,
             };
-            show_phase_for_seq(overlay, seq, PriceCheckPhase::Active(Box::new(active)));
+            show_phase_for_seq_with_height(
+                overlay,
+                seq,
+                PriceCheckPhase::Active(Box::new(active)),
+                Some(popup_height),
+            );
             *pending_search = Some((Instant::now() + Duration::from_millis(delay_ms), seq));
         }
         _ => {
-            show_phase_for_seq(overlay, seq, PriceCheckPhase::Active(Box::new(active)));
+            show_phase_for_seq_with_height(
+                overlay,
+                seq,
+                PriceCheckPhase::Active(Box::new(active)),
+                Some(popup_height),
+            );
             execute_search_update(
                 seq,
                 &league,
@@ -1066,8 +1091,20 @@ fn read_item_from_clipboard() -> Result<String, PlatformError> {
 }
 
 fn show_phase_for_seq(overlay: &OverlayHandle<OverlayState>, seq: u64, phase: PriceCheckPhase) {
+    show_phase_for_seq_with_height(overlay, seq, phase, None);
+}
+
+fn show_phase_for_seq_with_height(
+    overlay: &OverlayHandle<OverlayState>,
+    seq: u64,
+    phase: PriceCheckPhase,
+    popup_height: Option<f32>,
+) {
     overlay.update(move |state, _| {
         if state.request_seq == seq {
+            if let Some(height) = popup_height {
+                state.popup_height = height;
+            }
             state.phase = phase;
         }
     });
@@ -1279,22 +1316,50 @@ fn handle_fetch_leagues(
     }
 }
 
-fn current_placement_rect() -> OverlayRect {
+fn placement_rect_for_mods(mod_count: Option<usize>) -> OverlayRect {
+    let fallback_h = mod_count.map_or(OVERLAY_HEIGHT, |n| popup_height_for_mods(n, None));
     let default_rect = OverlayRect {
         x: 120.0,
         y: 80.0,
         width: OVERLAY_WIDTH,
-        height: OVERLAY_HEIGHT,
+        height: fallback_h,
     };
     let Ok(client) = HyprlandClient::from_env() else {
         return default_rect;
     };
-    match (client.cursor_pos(), client.monitors()) {
-        (Ok(cursor), Ok(monitors)) => {
-            placement_for_cursor(cursor, &monitors, OVERLAY_WIDTH, OVERLAY_HEIGHT).1
-        }
-        _ => default_rect,
-    }
+    let (Ok(cursor), Ok(monitors)) = (client.cursor_pos(), client.monitors()) else {
+        return default_rect;
+    };
+    let mon_logical_h = monitors
+        .iter()
+        .find(|m| {
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "monitor coordinates and dimensions fit comfortably in f32 mantissa"
+            )]
+            {
+                let (ox, oy, mw, mh) = (m.x as f32, m.y as f32, m.width as f32, m.height as f32);
+                cursor.x >= ox && cursor.x < ox + mw && cursor.y >= oy && cursor.y < oy + mh
+            }
+        })
+        .or_else(|| monitors.iter().find(|m| m.focused))
+        .or_else(|| monitors.first())
+        .map(|m| {
+            let scale = if m.scale.is_finite() && m.scale > 0.0 {
+                m.scale
+            } else {
+                1.0
+            };
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "monitor dimensions fit comfortably in f32 mantissa"
+            )]
+            {
+                m.height as f32 / scale
+            }
+        });
+    let height = mod_count.map_or(OVERLAY_HEIGHT, |n| popup_height_for_mods(n, mon_logical_h));
+    placement_for_cursor(cursor, &monitors, OVERLAY_WIDTH, height).1
 }
 
 fn resolve_context(

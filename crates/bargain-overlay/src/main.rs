@@ -77,10 +77,6 @@ fn on_outside_press(state: &mut OverlayState, _: PointerButton, _: &mut Tx) {
 
 fn on_overlay_key(state: &mut OverlayState, event: &KeyEvent, _: &mut Tx) -> bool {
     if matches!(event.key, rune::Key::Escape) {
-        if state.keys_active {
-            state.release_keys();
-            return true;
-        }
         state.dismiss();
         return true;
     }

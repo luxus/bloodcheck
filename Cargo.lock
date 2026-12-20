@@ -79,6 +79,7 @@ dependencies = [
  "bargain-platform",
  "bargain-trade",
  "rune",
+ "rune-kit",
  "serde_json",
  "tokio",
 ]
@@ -1343,6 +1344,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-highlights"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=23ebebb2218e56fea9c26bad68ba08919e4ed3ee#23ebebb2218e56fea9c26bad68ba08919e4ed3ee"
+dependencies = [
+ "js-sys",
+ "procwatch",
+ "rune-core",
+ "rune-unicode",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "rune-host"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=23ebebb2218e56fea9c26bad68ba08919e4ed3ee#23ebebb2218e56fea9c26bad68ba08919e4ed3ee"
@@ -1419,6 +1433,7 @@ dependencies = [
  "rune",
  "rune-core",
  "rune-headless",
+ "rune-highlights",
  "rune-motion",
  "rune-unicode",
 ]

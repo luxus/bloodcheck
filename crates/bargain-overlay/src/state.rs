@@ -905,6 +905,7 @@ pub struct OverlayState {
     pub keys_active: bool,
     pub hold_active: bool,
     pub hold_pinned: bool,
+    pub popup_height: f32,
     pub worker_tx: Sender<WorkerCommand>,
     pub app: AppHandle<AppState>,
     pub overlay: Option<OverlayHandle<Self>>,
@@ -921,6 +922,7 @@ impl OverlayState {
             keys_active: false,
             hold_active: false,
             hold_pinned: false,
+            popup_height: crate::worker::OVERLAY_HEIGHT,
             worker_tx,
             app,
             overlay: None,
@@ -932,6 +934,12 @@ impl OverlayState {
     pub fn pin_overlay(&mut self) {
         if self.hold_active {
             self.hold_pinned = true;
+        }
+        if !self.keys_active
+            && let Some(handle) = &self.overlay
+        {
+            handle.request_keys();
+            self.keys_active = true;
         }
     }
 
@@ -1103,10 +1111,9 @@ impl OverlayState {
         None
     }
 
-    /// Releases keyboard grab and dispatches a fresh `trade2` search from current filters.
+    /// Dispatches a fresh `trade2` search from current filters while keeping `Escape` responsive.
     pub fn trigger_research(&mut self) {
         self.pin_overlay();
-        self.release_keys();
         let next_seq = self.request_seq.wrapping_add(1);
         let (league, request) = match &self.phase {
             PriceCheckPhase::Active(active) => (active.league.clone(), active.build_request()),

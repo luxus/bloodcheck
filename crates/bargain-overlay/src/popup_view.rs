@@ -7,6 +7,7 @@ use anomaly_rune_ui::{
 use bargain_parser::{ParsedItem, whisper_reply_templates};
 use bargain_trade::{PriceCheckResult, PriceDistribution, TradeListing};
 use rune::{Cx, El, ScrollSpec, col, edit_access_opt, el, row, spacer, text, text_input};
+use rune_kit::ScrollBarStyle;
 
 use crate::state::{
     ActiveCheck, ModFilterRow, OverlayState, PriceCheckPhase, SearchOutcome, WhisperNotice,
@@ -16,6 +17,33 @@ use crate::theme::{
     clip_line, compact_indexed, format_amount, origin_badge, rarity_color, safe_open_url,
     short_currency,
 };
+
+/// Desired scrollable height for the modifier list card based on parsed modifier count.
+#[must_use]
+pub fn desired_mods_height(mod_count: usize) -> f32 {
+    if mod_count == 0 {
+        return 42.0;
+    }
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "modifier count is small and fits exactly in f32 mantissa"
+    )]
+    let raw = (mod_count as f32) * 34.0 + 4.0;
+    raw.clamp(72.0, 340.0)
+}
+
+/// Computes popup logical height for `mod_count` modifiers, clamped to the active monitor height.
+#[must_use]
+pub fn popup_height_for_mods(mod_count: usize, monitor_logical_height: Option<f32>) -> f32 {
+    let desired = (470.0 + desired_mods_height(mod_count)).clamp(580.0, 860.0);
+    if let Some(mon_h) = monitor_logical_height
+        && mon_h.is_finite()
+        && mon_h > 0.0
+    {
+        return desired.min((mon_h - 48.0).max(480.0));
+    }
+    desired
+}
 
 /// Top-level Rune view builder for the `bargain_poe2-overlay` layer-shell surface.
 #[must_use]
@@ -75,7 +103,13 @@ pub fn overlay_view(state: &OverlayState, cx: &mut Cx<OverlayState>) -> El {
         PriceCheckPhase::Active(active) => active_popup(state, active, p).key("popup-active"),
     };
 
-    el().w_full().h_full().child(body)
+    let is_visible = !matches!(state.phase, PriceCheckPhase::Hidden);
+    let root = el().w_full().h_full().child(body);
+    if is_visible {
+        root.on_escape(|s: &mut OverlayState, _| s.dismiss())
+    } else {
+        root
+    }
 }
 
 fn status_popup(
@@ -143,7 +177,7 @@ fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         .on_press(OverlayState::pin_overlay)
         .child(header_bar(active, p))
         .child(properties_and_toggles_bar(active, p))
-        .child(modifiers_card(active, p))
+        .child(modifiers_card(state, active, p))
         .child(outcome_card(active, p));
 
     if let Some(whisper) = &state.recent_whisper {
@@ -377,11 +411,11 @@ fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> El {
         .child(pills)
 }
 
-fn modifiers_card(active: &ActiveCheck, p: Paint) -> El {
+fn modifiers_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
     let enabled_count = active.mods.iter().filter(|m| m.enabled).count();
     let total_count = active.mods.len();
 
-    let mut list = col().w_full().gap(4.0);
+    let mut list = col().w_full().gap(4.0).pr(10.0);
     if active.mods.is_empty() {
         list = list.child(
             el().padding(8.0).child(
@@ -396,12 +430,20 @@ fn modifiers_card(active: &ActiveCheck, p: Paint) -> El {
         }
     }
 
-    let scroll_list = el()
-        .w_full()
-        .h(176.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .child(list);
+    let max_mods_h = (state.popup_height - 440.0).clamp(110.0, 340.0);
+    let mods_h = desired_mods_height(total_count).min(max_mods_h);
+    let scroll_style = ScrollBarStyle::from_kit(p.k).always_visible();
+    let scroll_list = scroll_style.fill_viewport(
+        col()
+            .key("mods-scroll")
+            .w_full()
+            .h(mods_h)
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(list),
+    );
 
     let panel = col()
         .w_full()
@@ -586,6 +628,7 @@ fn outcome_card(active: &ActiveCheck, p: Paint) -> El {
     let card = col()
         .w_full()
         .grow(1.0)
+        .shrink()
         .min_h(0.0)
         .padding(10.0)
         .child(content);
@@ -681,12 +724,19 @@ fn results_panel(result: &PriceCheckResult, p: Paint) -> El {
         }
     }
 
-    let scroll_rows = el()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .child(rows);
+    let scroll_style = ScrollBarStyle::from_kit(p.k).always_visible();
+    let scroll_rows = scroll_style.fill_viewport(
+        col()
+            .key("results-scroll")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(rows.pr(10.0)),
+    );
 
     let mut panel = col().w_full().grow(1.0).min_h(0.0).gap(6.0);
     if let Some(dist) = &result.distribution {
@@ -899,16 +949,6 @@ fn footer_bar(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
                 .tone(ButtonTone::GhostMuted)
                 .size(ButtonSize::Small)
                 .on_press(OverlayState::pin_overlay)
-                .build(p),
-        );
-    }
-    if state.keys_active {
-        bar = bar.child(
-            Button::new("Keys: On")
-                .key("footer-keys")
-                .tone(ButtonTone::Neutral)
-                .size(ButtonSize::Small)
-                .on_press(OverlayState::release_keys)
                 .build(p),
         );
     }
