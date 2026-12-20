@@ -1,0 +1,281 @@
+//! Virtual keyboard `Ctrl+C` injection via `/dev/uinput` with modifier hygiene.
+
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
+use std::thread;
+use std::time::Duration;
+
+use evdev::uinput::VirtualDevice;
+use evdev::{AttributeSet, EventType, InputEvent, KeyCode};
+
+use crate::error::PlatformError;
+
+const UINPUT_PATH: &str = "/dev/uinput";
+
+/// Physical modifier keys that must be released before injecting `Ctrl+C`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ModifierKey {
+    LeftCtrl,
+    RightCtrl,
+    LeftShift,
+    RightShift,
+    LeftAlt,
+    RightAlt,
+    LeftMeta,
+    RightMeta,
+}
+
+/// Keys emitted in a synthetic copy sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InputKey {
+    Modifier(ModifierKey),
+    C,
+}
+
+/// Single key press or release step in a synthetic sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyAction {
+    pub key: InputKey,
+    pub pressed: bool,
+}
+
+/// Configurable press/release timings (in milliseconds) for `/dev/uinput`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyTiming {
+    pub pre_release_ms: u64,
+    pub key_hold_ms: u64,
+    pub post_release_ms: u64,
+}
+
+impl Default for CopyTiming {
+    fn default() -> Self {
+        Self {
+            pre_release_ms: 15,
+            key_hold_ms: 20,
+            post_release_ms: 15,
+        }
+    }
+}
+
+/// Builds a modifier-clean `Ctrl+C` sequence that releases any held modifiers,
+/// sends `LeftCtrl+C`, and optionally restores previously held modifiers.
+#[must_use]
+pub fn build_copy_sequence(
+    held_modifiers: &[ModifierKey],
+    restore_modifiers: bool,
+) -> Vec<KeyAction> {
+    let mut actions = Vec::with_capacity(held_modifiers.len() * 2 + 4);
+    for &modifier in held_modifiers {
+        actions.push(KeyAction {
+            key: InputKey::Modifier(modifier),
+            pressed: false,
+        });
+    }
+    actions.push(KeyAction {
+        key: InputKey::Modifier(ModifierKey::LeftCtrl),
+        pressed: true,
+    });
+    actions.push(KeyAction {
+        key: InputKey::C,
+        pressed: true,
+    });
+    actions.push(KeyAction {
+        key: InputKey::C,
+        pressed: false,
+    });
+    actions.push(KeyAction {
+        key: InputKey::Modifier(ModifierKey::LeftCtrl),
+        pressed: false,
+    });
+    if restore_modifiers {
+        for &modifier in held_modifiers {
+            actions.push(KeyAction {
+                key: InputKey::Modifier(modifier),
+                pressed: true,
+            });
+        }
+    }
+    actions
+}
+
+/// Checks whether the current process can open `/dev/uinput` for writing.
+///
+/// # Errors
+/// Returns [`PlatformError::UinputPermissionDenied`] on `EACCES`/`EPERM`, or
+/// [`PlatformError::UinputIo`] on other errors (such as missing kernel module).
+pub fn check_uinput_writable() -> Result<(), PlatformError> {
+    OpenOptions::new()
+        .write(true)
+        .open(UINPUT_PATH)
+        .map(|_| ())
+        .map_err(|err| {
+            if err.kind() == ErrorKind::PermissionDenied {
+                PlatformError::UinputPermissionDenied
+            } else {
+                PlatformError::UinputIo(format!("open {UINPUT_PATH}: {err}"))
+            }
+        })
+}
+
+/// Persistent `/dev/uinput` virtual keyboard for sending `Ctrl+C` into the focused game window.
+pub struct UinputInjector {
+    device: VirtualDevice,
+}
+
+impl UinputInjector {
+    /// Creates a new virtual keyboard registered with the Linux input subsystem.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::UinputPermissionDenied`] if `/dev/uinput` is not
+    /// writable, or [`PlatformError::UinputIo`] if device creation fails.
+    pub fn new() -> Result<Self, PlatformError> {
+        check_uinput_writable()?;
+
+        let mut keys = AttributeSet::<KeyCode>::new();
+        for key in [
+            KeyCode::KEY_LEFTCTRL,
+            KeyCode::KEY_RIGHTCTRL,
+            KeyCode::KEY_LEFTSHIFT,
+            KeyCode::KEY_RIGHTSHIFT,
+            KeyCode::KEY_LEFTALT,
+            KeyCode::KEY_RIGHTALT,
+            KeyCode::KEY_LEFTMETA,
+            KeyCode::KEY_RIGHTMETA,
+            KeyCode::KEY_C,
+        ] {
+            keys.insert(key);
+        }
+
+        let device = VirtualDevice::builder()
+            .map_err(|err| map_uinput_err("builder", &err))?
+            .name("bargain_poe2 virtual keyboard")
+            .with_keys(&keys)
+            .map_err(|err| map_uinput_err("with_keys", &err))?
+            .build()
+            .map_err(|err| map_uinput_err("build", &err))?;
+
+        Ok(Self { device })
+    }
+
+    /// Emits a modifier-clean `Ctrl+C` using the supplied press/release timings.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::UinputIo`] if writing events to `/dev/uinput` fails.
+    pub fn send_copy(
+        &mut self,
+        held_modifiers: &[ModifierKey],
+        timing: CopyTiming,
+        restore_modifiers: bool,
+    ) -> Result<(), PlatformError> {
+        let actions = build_copy_sequence(held_modifiers, restore_modifiers);
+        let release_count = held_modifiers.len();
+
+        for (idx, action) in actions.iter().enumerate() {
+            let code = input_key_to_code(action.key);
+            let value = i32::from(action.pressed);
+            let event = InputEvent::new(EventType::KEY.0, code.0, value);
+            self.device
+                .emit(&[event])
+                .map_err(|err| map_uinput_err("emit", &err))?;
+
+            if idx + 1 == release_count && timing.pre_release_ms > 0 {
+                thread::sleep(Duration::from_millis(timing.pre_release_ms));
+            } else if action.key == InputKey::C && action.pressed && timing.key_hold_ms > 0 {
+                thread::sleep(Duration::from_millis(timing.key_hold_ms));
+            } else if action.key == InputKey::Modifier(ModifierKey::LeftCtrl)
+                && !action.pressed
+                && idx >= release_count
+                && timing.post_release_ms > 0
+            {
+                thread::sleep(Duration::from_millis(timing.post_release_ms));
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn input_key_to_code(key: InputKey) -> KeyCode {
+    match key {
+        InputKey::Modifier(ModifierKey::LeftCtrl) => KeyCode::KEY_LEFTCTRL,
+        InputKey::Modifier(ModifierKey::RightCtrl) => KeyCode::KEY_RIGHTCTRL,
+        InputKey::Modifier(ModifierKey::LeftShift) => KeyCode::KEY_LEFTSHIFT,
+        InputKey::Modifier(ModifierKey::RightShift) => KeyCode::KEY_RIGHTSHIFT,
+        InputKey::Modifier(ModifierKey::LeftAlt) => KeyCode::KEY_LEFTALT,
+        InputKey::Modifier(ModifierKey::RightAlt) => KeyCode::KEY_RIGHTALT,
+        InputKey::Modifier(ModifierKey::LeftMeta) => KeyCode::KEY_LEFTMETA,
+        InputKey::Modifier(ModifierKey::RightMeta) => KeyCode::KEY_RIGHTMETA,
+        InputKey::C => KeyCode::KEY_C,
+    }
+}
+
+fn map_uinput_err(step: &str, err: &std::io::Error) -> PlatformError {
+    if err.kind() == ErrorKind::PermissionDenied {
+        PlatformError::UinputPermissionDenied
+    } else {
+        PlatformError::UinputIo(format!("{step}: {err}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_sequence_releases_modifiers_before_ctrl_c_and_balances_c() {
+        let held = [ModifierKey::LeftShift, ModifierKey::LeftAlt];
+        let seq = build_copy_sequence(&held, true);
+
+        let c_press_idx = seq
+            .iter()
+            .position(|a| a.key == InputKey::C && a.pressed)
+            .unwrap();
+        let before_c = &seq[..c_press_idx];
+        assert!(before_c.contains(&KeyAction {
+            key: InputKey::Modifier(ModifierKey::LeftShift),
+            pressed: false
+        }));
+        assert!(before_c.contains(&KeyAction {
+            key: InputKey::Modifier(ModifierKey::LeftAlt),
+            pressed: false
+        }));
+        assert!(before_c.contains(&KeyAction {
+            key: InputKey::Modifier(ModifierKey::LeftCtrl),
+            pressed: true
+        }));
+
+        let ctrl_presses = seq
+            .iter()
+            .filter(|a| a.key == InputKey::Modifier(ModifierKey::LeftCtrl) && a.pressed)
+            .count();
+        let ctrl_releases = seq
+            .iter()
+            .filter(|a| a.key == InputKey::Modifier(ModifierKey::LeftCtrl) && !a.pressed)
+            .count();
+        let c_presses = seq
+            .iter()
+            .filter(|a| a.key == InputKey::C && a.pressed)
+            .count();
+        let c_releases = seq
+            .iter()
+            .filter(|a| a.key == InputKey::C && !a.pressed)
+            .count();
+        assert_eq!(ctrl_presses, ctrl_releases);
+        assert_eq!(c_presses, 1);
+        assert_eq!(c_releases, 1);
+        assert_eq!(seq.len(), held.len() * 2 + 4);
+    }
+
+    #[test]
+    fn copy_sequence_without_restore_omits_trailing_presses() {
+        let seq = build_copy_sequence(&[ModifierKey::LeftAlt], false);
+        assert_eq!(seq.len(), 5);
+        assert_eq!(
+            seq.last(),
+            Some(&KeyAction {
+                key: InputKey::Modifier(ModifierKey::LeftCtrl),
+                pressed: false,
+            })
+        );
+    }
+}
