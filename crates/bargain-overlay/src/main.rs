@@ -3,6 +3,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]
 
 mod cli;
+mod query_builder;
 mod state;
 mod worker;
 
@@ -18,7 +19,9 @@ use rune::{
     text_input,
 };
 
-use crate::cli::{CliMode, DaemonOptions, parse_args, print_help, run_probe, run_trigger};
+use crate::cli::{
+    CliMode, DaemonOptions, parse_args, print_help, run_parse, run_probe, run_search, run_trigger,
+};
 use crate::state::{AppState, OverlayState, SpikePhase};
 use crate::worker::{
     OVERLAY_HEIGHT, OVERLAY_WIDTH, TriggerSource, WorkerCommand, run_price_check_worker,
@@ -336,6 +339,8 @@ fn main() -> ExitCode {
     match parse_args(std::env::args().skip(1)) {
         Ok(CliMode::Daemon(opts)) => run_daemon(opts),
         Ok(CliMode::Trigger { cmd, delay_ms }) => run_trigger(cmd, delay_ms),
+        Ok(CliMode::Parse { file }) => run_parse(file.as_ref()),
+        Ok(CliMode::Search { league, file }) => run_search(&league, file.as_ref()),
         Ok(CliMode::Probe) => run_probe(),
         Ok(CliMode::Help) => {
             print_help();

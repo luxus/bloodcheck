@@ -1,12 +1,18 @@
-//! Command-line parsing and non-GUI subcommands (`trigger`, `probe`).
+//! Command-line parsing and non-GUI subcommands (`trigger`, `probe`, `parse`, `search`).
 
+use std::io::Read;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
+use bargain_parser::parse_item_default;
 use bargain_platform::{
     ClipboardBackend, HyprlandClient, TriggerCommand, X11Clipboard, check_uinput_writable,
     detect_gamescope, discover_poe2_client_txt, find_running_gamescope_poe2, is_poe2_window,
     send_trigger,
 };
+use bargain_trade::{CredentialsStore, TradeClient, TradeError};
+
+use crate::query_builder::build_search_request;
 
 /// Daemon startup flags for the interactive Phase 1 spike overlay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,12 +24,19 @@ pub struct DaemonOptions {
 }
 
 /// Top-level CLI mode selected before launching the Rune event loop.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CliMode {
     Daemon(DaemonOptions),
     Trigger {
         cmd: TriggerCommand,
         delay_ms: Option<u64>,
+    },
+    Parse {
+        file: Option<PathBuf>,
+    },
+    Search {
+        league: String,
+        file: Option<PathBuf>,
     },
     Probe,
     Help,
@@ -76,10 +89,60 @@ where
             }
             Ok(CliMode::Trigger { cmd, delay_ms })
         }
+        "parse" => parse_item_cli_flags(iter),
+        "search" => parse_search_cli_flags(iter),
         "probe" => Ok(CliMode::Probe),
         "-h" | "--help" => Ok(CliMode::Help),
         _ => parse_daemon_flags(std::iter::once(first).chain(iter)),
     }
+}
+
+fn parse_item_cli_flags<I>(mut iter: I) -> Result<CliMode, String>
+where
+    I: Iterator<Item = String>,
+{
+    let mut file = None;
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--file" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing path after --file".to_owned())?;
+                file = Some(PathBuf::from(raw));
+            }
+            other => return Err(format!("unknown parse argument `{other}`")),
+        }
+    }
+    Ok(CliMode::Parse { file })
+}
+
+fn parse_search_cli_flags<I>(mut iter: I) -> Result<CliMode, String>
+where
+    I: Iterator<Item = String>,
+{
+    let mut league = None;
+    let mut file = None;
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--league" => {
+                league = Some(
+                    iter.next()
+                        .ok_or_else(|| "missing value after --league".to_owned())?,
+                );
+            }
+            "--file" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing path after --file".to_owned())?;
+                file = Some(PathBuf::from(raw));
+            }
+            other => return Err(format!("unknown search argument `{other}`")),
+        }
+    }
+    let Some(league) = league else {
+        return Err("missing required --league <NAME>".into());
+    };
+    Ok(CliMode::Search { league, file })
 }
 
 fn parse_daemon_flags<I>(mut iter: I) -> Result<CliMode, String>
@@ -118,8 +181,117 @@ where
 /// Prints short CLI usage help to stderr.
 pub fn print_help() {
     eprintln!(
-        "usage:\n  bargain_poe2 [--show-on-start] [--auto-exit-secs N] [--no-portal] [--allow-unfocused]\n  bargain_poe2 trigger <price-check|toggle|ping|quit> [--delay-ms N]\n  bargain_poe2 probe"
+        "usage:\n  bargain_poe2 [--show-on-start] [--auto-exit-secs N] [--no-portal] [--allow-unfocused]\n  bargain_poe2 trigger <price-check|toggle|ping|quit> [--delay-ms N]\n  bargain_poe2 parse [--file PATH]\n  bargain_poe2 search --league <NAME> [--file PATH]\n  bargain_poe2 probe"
     );
+}
+
+/// Worker body: reads item text from a file or stdin outside the UI event loop.
+fn read_item_input(file: Option<&PathBuf>) -> Result<String, String> {
+    if let Some(path) = file {
+        std::fs::read_to_string(path).map_err(|err| format!("read {}: {err}", path.display()))
+    } else {
+        let mut buf = String::new();
+        std::io::stdin()
+            .take(256 * 1024)
+            .read_to_string(&mut buf)
+            .map_err(|err| format!("read stdin: {err}"))?;
+        Ok(buf)
+    }
+}
+
+/// Parses a PoE 2 item from `--file` or stdin and prints JSON output.
+pub fn run_parse(file: Option<&PathBuf>) -> ExitCode {
+    let raw = match read_item_input(file) {
+        Ok(text) => text,
+        Err(err) => {
+            eprintln!("parse failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match parse_item_default(&raw) {
+        Ok(item) => match serde_json::to_string_pretty(&item) {
+            Ok(json) => {
+                println!("{json}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("serialize failed: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Err(err) => {
+            eprintln!("parse failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Parses a PoE 2 item, builds a `trade2` query, and prints listings or browser fallback.
+pub fn run_search(league: &str, file: Option<&PathBuf>) -> ExitCode {
+    let raw = match read_item_input(file) {
+        Ok(text) => text,
+        Err(err) => {
+            eprintln!("search failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let item = match parse_item_default(&raw) {
+        Ok(item) => item,
+        Err(err) => {
+            eprintln!("parse failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let request = build_search_request(&item);
+    let creds = match CredentialsStore::load_default() {
+        Ok(Some(c)) => c,
+        Ok(None) => bargain_trade::TradeCredentials::default(),
+        Err(err) => {
+            eprintln!("credentials load failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let client = match TradeClient::new(creds) {
+        Ok(c) => c,
+        Err(err) => {
+            eprintln!("trade client init failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("tokio runtime init failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    match runtime.block_on(client.search_and_fetch(league, &request, 10)) {
+        Ok(result) => match serde_json::to_string_pretty(&result) {
+            Ok(json) => {
+                println!("{json}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("serialize failed: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Err(TradeError::CloudflareChallenge { search_url }) => {
+            eprintln!("Cloudflare challenge (HTTP 403). Open in browser:");
+            if let Some(url) = search_url {
+                eprintln!("  {url}");
+            }
+            ExitCode::FAILURE
+        }
+        Err(err) => {
+            eprintln!("search failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Worker body: sleeps `delay_ms` before sending a CLI trigger outside the UI event loop.
