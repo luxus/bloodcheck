@@ -421,6 +421,46 @@ impl UinputInjector {
     }
 }
 
+impl crate::traits::InputInjector for UinputInjector {
+    type Modifier = ModifierKey;
+    type Timing = CopyTiming;
+
+    fn send_copy(
+        &mut self,
+        held_modifiers: &[ModifierKey],
+        timing: CopyTiming,
+        restore_modifiers: bool,
+    ) -> Result<(), PlatformError> {
+        Self::send_copy(self, held_modifiers, timing, restore_modifiers)
+    }
+
+    fn send_advanced_copy(
+        &mut self,
+        held_modifiers: &[ModifierKey],
+        timing: CopyTiming,
+        restore_modifiers: bool,
+    ) -> Result<(), PlatformError> {
+        Self::send_advanced_copy(self, held_modifiers, timing, restore_modifiers)
+    }
+
+    fn send_paste(
+        &mut self,
+        held_modifiers: &[ModifierKey],
+        timing: CopyTiming,
+    ) -> Result<(), PlatformError> {
+        Self::send_paste(self, held_modifiers, timing)
+    }
+
+    fn send_chat_command(
+        &mut self,
+        held_modifiers: &[ModifierKey],
+        submit: bool,
+        timing: CopyTiming,
+    ) -> Result<(), PlatformError> {
+        Self::send_chat_command(self, held_modifiers, submit, timing)
+    }
+}
+
 fn input_key_to_code(key: InputKey) -> KeyCode {
     match key {
         InputKey::Modifier(ModifierKey::LeftCtrl) => KeyCode::KEY_LEFTCTRL,

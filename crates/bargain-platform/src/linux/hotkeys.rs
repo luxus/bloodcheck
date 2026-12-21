@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use evdev::{Device, EventType, KeyCode};
 
 use crate::error::PlatformError;
+use crate::linux::uinput::ModifierKey;
 use crate::settings::AppSettings;
-use crate::uinput::ModifierKey;
 
 const RESCAN_INTERVAL: Duration = Duration::from_secs(5);
 const SELF_DEVICE_MARKER: &str = "bargain_poe2";

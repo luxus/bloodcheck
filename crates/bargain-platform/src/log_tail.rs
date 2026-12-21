@@ -1,16 +1,14 @@
 //! Incremental `Client.txt` tailer with EOF-start, rotation detection, and symlink refusal.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::error::PlatformError;
+use crate::platform_fs::{file_identity, open_read_nofollow};
 
 const MAX_POLL_BYTES: u64 = 64 * 1024;
 const MAX_PARTIAL_BYTES: usize = 8 * 1024;
-const O_NOFOLLOW_FLAG: i32 = 0o400_000;
-const O_NONBLOCK_FLAG: i32 = 0o4_000;
 
 /// Incremental reader for Path of Exile 2's append-only `Client.txt` log file.
 #[derive(Debug)]
@@ -32,7 +30,7 @@ impl ClientLogTailer {
         Ok(Self {
             path,
             offset: meta.len(),
-            dev_ino: Some((meta.dev(), meta.ino())),
+            dev_ino: file_identity(&meta),
             partial: Vec::new(),
         })
     }
@@ -52,24 +50,20 @@ impl ClientLogTailer {
     /// or cannot be read.
     pub fn poll_lines(&mut self) -> Result<Vec<String>, PlatformError> {
         let meta = inspect_regular_file(&self.path)?;
-        let current_dev_ino = (meta.dev(), meta.ino());
-        if self.dev_ino != Some(current_dev_ino) || meta.len() < self.offset {
+        let current_dev_ino = file_identity(&meta);
+        if (current_dev_ino.is_some() && self.dev_ino != current_dev_ino)
+            || meta.len() < self.offset
+        {
             self.offset = 0;
             self.partial.clear();
-            self.dev_ino = Some(current_dev_ino);
+            self.dev_ino = current_dev_ino;
         }
 
         if meta.len() == self.offset {
             return Ok(Vec::new());
         }
 
-        let mut file = OpenOptions::new()
-            .read(true)
-            .custom_flags(O_NOFOLLOW_FLAG | O_NONBLOCK_FLAG)
-            .open(&self.path)
-            .map_err(|err| {
-                PlatformError::SettingsIo(format!("open {}: {err}", self.path.display()))
-            })?;
+        let mut file = open_read_nofollow(&self.path)?;
 
         let open_meta = file.metadata().map_err(|err| {
             PlatformError::SettingsIo(format!("fstat {}: {err}", self.path.display()))
@@ -147,7 +141,9 @@ fn inspect_regular_file(path: &Path) -> Result<fs::Metadata, PlatformError> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::OpenOptions;
     use std::io::Write;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     use tempfile::tempdir;
@@ -191,6 +187,7 @@ mod tests {
         assert_eq!(tailer.poll_lines().unwrap(), vec!["after rename"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_symlinks() {
         let dir = tempdir().unwrap();

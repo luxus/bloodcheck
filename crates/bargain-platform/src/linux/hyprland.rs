@@ -55,14 +55,7 @@ pub struct MonitorInfo {
     pub focused: bool,
 }
 
-/// Monitor-local logical rectangle for Wayland layer-shell overlay placement.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct OverlayRect {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-}
+pub use crate::traits::OverlayRect;
 
 /// Direct request client for Hyprland's `.socket.sock`.
 #[derive(Clone, Debug)]
@@ -679,6 +672,16 @@ impl HyprlandHotkeyManager {
 impl Drop for HyprlandHotkeyManager {
     fn drop(&mut self) {
         self.unbind_all();
+    }
+}
+
+impl crate::traits::HotkeyBackend for HyprlandHotkeyManager {
+    fn apply_settings(&mut self, settings: &AppSettings) -> Result<usize, PlatformError> {
+        Self::apply_settings(self, settings)
+    }
+
+    fn unbind_all(&mut self) {
+        Self::unbind_all(self);
     }
 }
 

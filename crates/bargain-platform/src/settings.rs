@@ -1,20 +1,20 @@
 //! Persistent XDG user settings store with `0700`/`0600` modes and atomic writes.
 
-use std::env;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::PlatformError;
+use crate::platform_fs::{
+    create_private_temp, default_config_dir, open_read_nofollow, set_private_dir_mode,
+    set_private_file_mode,
+};
 
 const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
 const MAX_MACRO_ENTRIES: usize = 32;
 const MAX_MACRO_ID_LEN: usize = 48;
-const O_NOFOLLOW_FLAG: i32 = 0o400_000;
-const O_NONBLOCK_FLAG: i32 = 0o4_000;
 
 /// User-configured in-game chat command bound to an optional global shortcut.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -456,25 +456,12 @@ pub fn normalize_theme(raw: &str) -> String {
 pub struct SettingsStore;
 
 impl SettingsStore {
-    /// Resolves `$XDG_CONFIG_HOME/bargain_poe2/settings.json` (fallback `~/.config`).
+    /// Resolves the platform config directory path for `settings.json`.
     ///
     /// # Errors
-    /// Returns [`PlatformError::SettingsIo`] if neither `XDG_CONFIG_HOME` nor `HOME` is set.
+    /// Returns [`PlatformError::SettingsIo`] if no suitable environment variable is set.
     pub fn default_path() -> Result<PathBuf, PlatformError> {
-        if let Some(cfg) = env::var_os("XDG_CONFIG_HOME") {
-            return Ok(PathBuf::from(cfg)
-                .join("bargain_poe2")
-                .join("settings.json"));
-        }
-        if let Some(home) = env::var_os("HOME") {
-            return Ok(PathBuf::from(home)
-                .join(".config")
-                .join("bargain_poe2")
-                .join("settings.json"));
-        }
-        Err(PlatformError::SettingsIo(
-            "neither XDG_CONFIG_HOME nor HOME is set".into(),
-        ))
+        Ok(default_config_dir()?.join("settings.json"))
     }
 
     /// Loads settings from `path`, refusing symlinks, special files, and oversized payloads.
@@ -508,11 +495,7 @@ impl SettingsStore {
             )));
         }
 
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(O_NOFOLLOW_FLAG | O_NONBLOCK_FLAG)
-            .open(path)
-            .map_err(|err| PlatformError::SettingsIo(format!("open {}: {err}", path.display())))?;
+        let file = open_read_nofollow(path)?;
 
         let meta = file
             .metadata()
@@ -551,32 +534,20 @@ impl SettingsStore {
         fs::create_dir_all(parent).map_err(|err| {
             PlatformError::SettingsIo(format!("mkdir {}: {err}", parent.display()))
         })?;
-        fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).map_err(|err| {
-            PlatformError::SettingsIo(format!("chmod {}: {err}", parent.display()))
-        })?;
+        set_private_dir_mode(parent)?;
 
         let serialized = serde_json::to_vec_pretty(&normalized)
             .map_err(|err| PlatformError::SettingsIo(format!("serialize JSON: {err}")))?;
 
         let tmp_path = parent.join(format!(".settings.tmp.{}", std::process::id()));
-        let mut tmp = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .custom_flags(O_NOFOLLOW_FLAG)
-            .open(&tmp_path)
-            .map_err(|err| {
-                PlatformError::SettingsIo(format!("create temp {}: {err}", tmp_path.display()))
-            })?;
+        let mut tmp = create_private_temp(&tmp_path)?;
 
         let write_result = (|| -> Result<(), PlatformError> {
             tmp.write_all(&serialized)
                 .map_err(|err| PlatformError::SettingsIo(format!("write temp: {err}")))?;
             tmp.sync_all()
                 .map_err(|err| PlatformError::SettingsIo(format!("sync temp: {err}")))?;
-            fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
-                .map_err(|err| PlatformError::SettingsIo(format!("chmod temp: {err}")))?;
+            set_private_file_mode(&tmp_path)?;
             drop(tmp);
             fs::rename(&tmp_path, path)
                 .map_err(|err| PlatformError::SettingsIo(format!("rename temp: {err}")))?;
@@ -610,6 +581,9 @@ impl SettingsStore {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     use tempfile::tempdir;
@@ -652,10 +626,13 @@ mod tests {
         };
 
         SettingsStore::save_to(&path, &input).unwrap();
-        let dir_mode = fs::metadata(&cfg_dir).unwrap().permissions().mode() & 0o777;
-        let file_mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(dir_mode, 0o700);
-        assert_eq!(file_mode, 0o600);
+        #[cfg(unix)]
+        {
+            let dir_mode = fs::metadata(&cfg_dir).unwrap().permissions().mode() & 0o777;
+            let file_mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(file_mode, 0o600);
+        }
 
         let loaded = SettingsStore::load_from(&path).unwrap().unwrap();
         assert_eq!(loaded, input);
@@ -696,13 +673,16 @@ mod tests {
     #[test]
     fn load_refuses_symlinks_and_oversized_files() {
         let dir = tempdir().unwrap();
-        let target = dir.path().join("real.json");
-        let link = dir.path().join("link.json");
-        fs::write(&target, b"{}").unwrap();
-        symlink(&target, &link).unwrap();
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("real.json");
+            let link = dir.path().join("link.json");
+            fs::write(&target, b"{}").unwrap();
+            symlink(&target, &link).unwrap();
 
-        let err = SettingsStore::load_from(&link).unwrap_err();
-        assert!(err.to_string().contains("symlink"));
+            let err = SettingsStore::load_from(&link).unwrap_err();
+            assert!(err.to_string().contains("symlink"));
+        }
 
         let big = dir.path().join("big.json");
         let payload = vec![b' '; usize::try_from(MAX_SETTINGS_BYTES).unwrap() + 1];

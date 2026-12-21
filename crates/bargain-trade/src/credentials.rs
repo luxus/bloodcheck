@@ -4,6 +4,7 @@ use std::env;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -111,26 +112,38 @@ fn validate_header_token(name: &str, value: &str) -> Result<(), TradeError> {
 pub struct CredentialsStore;
 
 impl CredentialsStore {
-    /// Resolves `$XDG_STATE_HOME/bargain_poe2/credentials.json` (fallback `~/.local/state`).
+    /// Resolves the platform state directory path for `credentials.json`.
     ///
     /// # Errors
-    /// Returns [`TradeError::CredentialsIo`] if neither `XDG_STATE_HOME` nor `HOME` is set.
+    /// Returns [`TradeError::CredentialsIo`] if no suitable environment variable is set.
     pub fn default_path() -> Result<PathBuf, TradeError> {
-        if let Some(state) = env::var_os("XDG_STATE_HOME") {
-            return Ok(PathBuf::from(state)
-                .join("bargain_poe2")
-                .join("credentials.json"));
+        #[cfg(windows)]
+        {
+            if let Some(appdata) = env::var_os("APPDATA") {
+                return Ok(PathBuf::from(appdata)
+                    .join("bargain_poe2")
+                    .join("credentials.json"));
+            }
+            Err(TradeError::CredentialsIo("APPDATA is unset".into()))
         }
-        if let Some(home) = env::var_os("HOME") {
-            return Ok(PathBuf::from(home)
-                .join(".local")
-                .join("state")
-                .join("bargain_poe2")
-                .join("credentials.json"));
+        #[cfg(not(windows))]
+        {
+            if let Some(state) = env::var_os("XDG_STATE_HOME") {
+                return Ok(PathBuf::from(state)
+                    .join("bargain_poe2")
+                    .join("credentials.json"));
+            }
+            if let Some(home) = env::var_os("HOME") {
+                return Ok(PathBuf::from(home)
+                    .join(".local")
+                    .join("state")
+                    .join("bargain_poe2")
+                    .join("credentials.json"));
+            }
+            Err(TradeError::CredentialsIo(
+                "neither XDG_STATE_HOME nor HOME is set".into(),
+            ))
         }
-        Err(TradeError::CredentialsIo(
-            "neither XDG_STATE_HOME nor HOME is set".into(),
-        ))
     }
 
     /// Loads credentials from `path` using `O_NOFOLLOW | O_NONBLOCK` and a hard byte cap.
@@ -141,11 +154,11 @@ impl CredentialsStore {
     /// Returns [`TradeError::CredentialsIo`] if `path` is a symlink, special file,
     /// oversized, unreadable, or malformed JSON.
     pub fn load_from(path: &Path) -> Result<Option<TradeCredentials>, TradeError> {
-        let file = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-        {
+        let mut open_opts = OpenOptions::new();
+        open_opts.read(true);
+        #[cfg(unix)]
+        open_opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        let file = match open_opts.open(path) {
             Ok(f) => f,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
             Err(err) => {
@@ -197,6 +210,7 @@ impl CredentialsStore {
         fs::create_dir_all(parent).map_err(|err| {
             TradeError::CredentialsIo(format!("mkdir {}: {err}", parent.display()))
         })?;
+        #[cfg(unix)]
         fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).map_err(|err| {
             TradeError::CredentialsIo(format!("chmod {}: {err}", parent.display()))
         })?;
@@ -205,22 +219,20 @@ impl CredentialsStore {
             .map_err(|err| TradeError::CredentialsIo(format!("serialize JSON: {err}")))?;
 
         let tmp_path = parent.join(format!(".credentials.tmp.{}", std::process::id()));
-        let mut tmp = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&tmp_path)
-            .map_err(|err| {
-                TradeError::CredentialsIo(format!("create temp {}: {err}", tmp_path.display()))
-            })?;
+        let mut tmp_opts = OpenOptions::new();
+        tmp_opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        tmp_opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        let mut tmp = tmp_opts.open(&tmp_path).map_err(|err| {
+            TradeError::CredentialsIo(format!("create temp {}: {err}", tmp_path.display()))
+        })?;
 
         let write_result = (|| -> Result<(), TradeError> {
             tmp.write_all(&serialized)
                 .map_err(|err| TradeError::CredentialsIo(format!("write temp: {err}")))?;
             tmp.sync_all()
                 .map_err(|err| TradeError::CredentialsIo(format!("sync temp: {err}")))?;
+            #[cfg(unix)]
             fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
                 .map_err(|err| TradeError::CredentialsIo(format!("chmod temp: {err}")))?;
             drop(tmp);
