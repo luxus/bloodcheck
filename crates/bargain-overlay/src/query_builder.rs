@@ -237,7 +237,7 @@ pub fn build_search_request_with_filters(
 }
 
 fn build_stat_groups(mod_filters: &[ModFilterSpec]) -> Vec<TradeStatGroup> {
-    let to_trade_filter = |m: &ModFilterSpec| {
+    let to_trade_filter = |m: &ModFilterSpec, disabled: bool| {
         let value = if m.min.is_some() || m.max.is_some() {
             Some(FilterRange {
                 min: m.min,
@@ -249,19 +249,19 @@ fn build_stat_groups(mod_filters: &[ModFilterSpec]) -> Vec<TradeStatGroup> {
         TradeStatFilter {
             id: m.stat_id.clone(),
             value,
-            disabled: false,
+            disabled,
         }
     };
 
     let and_filters: Vec<TradeStatFilter> = mod_filters
         .iter()
-        .filter(|m| m.mode == ModFilterMode::Include && !m.stat_id.is_empty())
-        .map(to_trade_filter)
+        .filter(|m| m.mode != ModFilterMode::Exclude && !m.stat_id.is_empty())
+        .map(|m| to_trade_filter(m, m.mode == ModFilterMode::Off))
         .collect();
     let not_filters: Vec<TradeStatFilter> = mod_filters
         .iter()
         .filter(|m| m.mode == ModFilterMode::Exclude && !m.stat_id.is_empty())
-        .map(to_trade_filter)
+        .map(|m| to_trade_filter(m, false))
         .collect();
 
     let mut stats = Vec::new();
