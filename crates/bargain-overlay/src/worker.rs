@@ -95,6 +95,7 @@ pub enum WorkerCommand {
     RefreshEconomy {
         force: bool,
     },
+    FetchIcons(Vec<String>),
     EconomyRefreshed {
         league: String,
         result: Result<Box<EconomySnapshot>, String>,
@@ -509,6 +510,11 @@ fn dispatch_command(
                     seq,
                 ));
             }
+        }
+        WorkerCommand::FetchIcons(urls) => {
+            overlay.update(move |state, _| {
+                crate::icon_cache::request_icons(state, urls);
+            });
         }
         WorkerCommand::RefreshEconomy { force } => {
             if force {
@@ -1165,6 +1171,13 @@ fn show_phase_for_seq_with_height(
             state.phase = phase;
             if is_active {
                 state.enable_outside(OVERLAY_WIDTH, state.popup_height);
+                if let PriceCheckPhase::Active(active) = &state.phase {
+                    let urls = crate::icon_cache::active_check_icon_urls(
+                        active,
+                        state.economy_snapshot.as_deref(),
+                    );
+                    crate::icon_cache::request_icons(state, urls);
+                }
             } else if let Some(handle) = &state.overlay {
                 handle.set_outside(None);
             }
@@ -1281,6 +1294,11 @@ fn apply_search_outcome(
         {
             active.search_ms = Some(elapsed_ms);
             active.outcome = outcome;
+            let urls = crate::icon_cache::active_check_icon_urls(
+                active,
+                state.economy_snapshot.as_deref(),
+            );
+            crate::icon_cache::request_icons(state, urls);
         }
     });
 }

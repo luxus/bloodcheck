@@ -967,12 +967,13 @@ pub struct OverlayState {
     pub overlay: Option<OverlayHandle<Self>>,
     pub recent_whisper: Option<WhisperNotice>,
     pub economy_snapshot: Option<Arc<EconomySnapshot>>,
+    pub icons: crate::icon_cache::IconStore,
 }
 
 impl OverlayState {
     /// Creates the initial hidden overlay state.
     #[must_use]
-    pub const fn new(app: Option<AppHandle<AppState>>, worker_tx: Sender<WorkerCommand>) -> Self {
+    pub fn new(app: Option<AppHandle<AppState>>, worker_tx: Sender<WorkerCommand>) -> Self {
         Self {
             phase: PriceCheckPhase::Hidden,
             request_seq: 0,
@@ -991,6 +992,7 @@ impl OverlayState {
             overlay: None,
             recent_whisper: None,
             economy_snapshot: None,
+            icons: crate::icon_cache::IconStore::new(),
         }
     }
 
@@ -1004,8 +1006,22 @@ impl OverlayState {
 
     /// Updates the active category filter inside the quick Item Search popup.
     pub fn set_item_search_category(&mut self, category: Option<String>) {
-        if let PriceCheckPhase::ItemSearch(search) = &mut self.phase {
+        let urls = if let PriceCheckPhase::ItemSearch(search) = &mut self.phase {
             search.category_filter = category;
+            self.economy_snapshot.as_deref().map(|snap| {
+                let matches = crate::item_search::search_economy_entries(
+                    snap,
+                    &search.query.text,
+                    search.category_filter.as_deref(),
+                    40,
+                );
+                crate::icon_cache::entry_icon_urls(matches)
+            })
+        } else {
+            None
+        };
+        if let Some(urls) = urls {
+            crate::icon_cache::request_icons(self, urls);
         }
     }
 

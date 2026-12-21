@@ -25,6 +25,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "23ebebb2218e56fea9c26
     "embedded-sans",
     "embedded-mono",
     "png",
+    "webp",
     "accessibility",
     "text-edit",
     "text-selection",

@@ -6,6 +6,7 @@ mod cli;
 mod demo_fixtures;
 mod economy_worker;
 mod filter_state;
+mod icon_cache;
 mod item_search;
 mod macro_worker;
 mod macros;
@@ -367,6 +368,17 @@ fn acquire_daemon_instance() -> InstanceAcquire {
     }
 }
 
+fn attach_overlay_handles(overlay: &rune::OverlayHandle<OverlayState>) {
+    let overlay_for_state = overlay.clone();
+    let overlay_for_waker = overlay.clone();
+    overlay.update(move |state, _| {
+        state.overlay = Some(overlay_for_state);
+        state.icons.attach_waker(std::sync::Arc::new(move || {
+            overlay_for_waker.update(|_, _| {});
+        }));
+    });
+}
+
 fn run_daemon(opts: DaemonOptions) -> ExitCode {
     let InstanceAcquire::Primary(trigger_server) = acquire_daemon_instance() else {
         return ExitCode::SUCCESS;
@@ -427,10 +439,7 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
     overlay_state.dark = settings.dark_mode;
     overlay_state.theme.clone_from(&settings.theme);
     let overlay = app.overlay(build_overlay_spec(), overlay_state);
-    let overlay_for_state = overlay.clone();
-    overlay.update(move |state, _| {
-        state.overlay = Some(overlay_for_state);
-    });
+    attach_overlay_handles(&overlay);
 
     let tray = if opts.enable_tray {
         spawn_tray(&settings.league, worker_tx.clone(), app_handle.clone())

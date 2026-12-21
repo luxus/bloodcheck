@@ -1,0 +1,303 @@
+//! Lazy in-memory + disk-cached PoE 2 item and currency icon manager backed by `rune::ImageCache`.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::thread;
+
+use bargain_trade::{
+    EconomyEntry, EconomySnapshot, IconCacheStore, build_icon_client, fetch_icon_bytes,
+};
+use rune::{El, Image, ImageCache, ImageLimits, OverlayHandle, Pixels, SurfaceFit, el};
+
+use crate::state::OverlayState;
+
+const MAX_ICON_BATCH: usize = 24;
+const PREFETCH_CURRENCIES: &[&str] = &[
+    "Divine Orb",
+    "Exalted Orb",
+    "Chaos Orb",
+    "Regal Orb",
+    "Orb of Alchemy",
+    "Orb of Transmutation",
+    "Orb of Augmentation",
+    "Mirror of Kalandra",
+];
+
+/// Maps short GGG `trade2` currency IDs to canonical `poe.ninja` economy entry names.
+#[must_use]
+pub fn currency_name_for_id(id: &str) -> Option<&'static str> {
+    match id {
+        "divine" => Some("Divine Orb"),
+        "exalted" => Some("Exalted Orb"),
+        "chaos" => Some("Chaos Orb"),
+        "regal" => Some("Regal Orb"),
+        "alchemy" => Some("Orb of Alchemy"),
+        "transmute" => Some("Orb of Transmutation"),
+        "aug" => Some("Orb of Augmentation"),
+        "mirror" => Some("Mirror of Kalandra"),
+        "vaal" | "vaals" => Some("Vaal Orb"),
+        "annul" => Some("Orb of Annulment"),
+        "chance" => Some("Orb of Chance"),
+        _ => None,
+    }
+}
+
+/// Looks up the validated CDN icon URL for a GGG `trade2` currency ID in `snapshot`.
+#[must_use]
+pub fn currency_icon_url<'a>(
+    snapshot: Option<&'a EconomySnapshot>,
+    currency_id: &str,
+) -> Option<&'a str> {
+    let snap = snapshot?;
+    let name = currency_name_for_id(currency_id)?;
+    snap.lookup(name, None)?.icon_url.as_deref()
+}
+
+/// Non-blocking icon store owned by `OverlayState`.
+pub struct IconStore {
+    cache: Option<ImageCache>,
+    images: HashMap<String, Image>,
+    direct_pixels: HashMap<String, Pixels>,
+    in_flight: HashSet<String>,
+    failed: HashSet<String>,
+}
+
+impl Default for IconStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl IconStore {
+    /// Creates an empty icon store (lazy `ImageCache` initialized on first image insert or via [`Self::attach_waker`]).
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            cache: None,
+            images: HashMap::new(),
+            direct_pixels: HashMap::new(),
+            in_flight: HashSet::new(),
+            failed: HashSet::new(),
+        }
+    }
+
+    /// Attaches a UI wake callback so `rune::ImageCache` repaints as soon as an icon finishes decoding.
+    pub fn attach_waker(&mut self, waker: rune::Waker) {
+        self.cache = Some(ImageCache::new(waker).with_default_limits(icon_limits()));
+    }
+
+    /// Returns decoded `Pixels` for `url` when available.
+    #[must_use]
+    pub fn pixels(&self, url: &str) -> Option<&Pixels> {
+        if let Some(px) = self.direct_pixels.get(url) {
+            return Some(px);
+        }
+        let img = self.images.get(url)?;
+        if matches!(img.size(), Some([w, h]) if w > 0 && h > 0) {
+            Some(img.pixels())
+        } else {
+            None
+        }
+    }
+
+    /// Stores pre-decoded `Pixels` directly (used by synchronous headless previews).
+    #[cfg(debug_assertions)]
+    pub fn insert_pixels(&mut self, url: String, pixels: Pixels) {
+        self.direct_pixels.insert(url, pixels);
+    }
+
+    /// Registers encoded PNG/WebP icon bytes for asynchronous decoding inside `rune::ImageCache`.
+    pub fn insert_encoded(&mut self, url: String, bytes: Vec<u8>) {
+        self.in_flight.remove(&url);
+        let cache = self.cache.get_or_insert_with(|| {
+            ImageCache::new(Arc::new(|| {})).with_default_limits(icon_limits())
+        });
+        let img = cache.load_with_limits(bytes, icon_limits());
+        self.images.insert(url, img);
+    }
+
+    /// Marks `url` as failed for the current session so we don't spam retries on broken CDN links.
+    pub fn mark_failed(&mut self, url: String) {
+        self.in_flight.remove(&url);
+        self.failed.insert(url);
+    }
+
+    /// Returns `true` when `url` has not been loaded, failed, or queued yet.
+    #[must_use]
+    pub fn is_unrequested(&self, url: &str) -> bool {
+        !self.images.contains_key(url)
+            && !self.direct_pixels.contains_key(url)
+            && !self.in_flight.contains(url)
+            && !self.failed.contains(url)
+    }
+
+    /// Claims up to [`MAX_ICON_BATCH`] uncached, non-in-flight URLs for background fetching.
+    pub fn claim_missing(&mut self, urls: impl IntoIterator<Item = String>) -> Vec<String> {
+        let mut claimed = Vec::new();
+        for url in urls {
+            if claimed.len() >= MAX_ICON_BATCH {
+                break;
+            }
+            if !self.is_unrequested(&url) {
+                continue;
+            }
+            self.in_flight.insert(url.clone());
+            claimed.push(url);
+        }
+        claimed
+    }
+}
+
+fn icon_limits() -> ImageLimits {
+    ImageLimits::new()
+        .with_max_side(512)
+        .with_max_alloc(4 * 1024 * 1024)
+        .with_max_encoded_bytes(512 * 1024)
+        .with_first_frame_only(true)
+}
+
+/// Renders an aspect-ratio-preserving icon element when `pixels` is loaded.
+#[must_use]
+pub fn icon_el(pixels: Option<&Pixels>, size: f32) -> Option<El> {
+    let px = pixels?;
+    Some(
+        el().size(size, size)
+            .min_w(size)
+            .min_h(size)
+            .pixels_fit(px, SurfaceFit::Fit),
+    )
+}
+
+/// Claims uncached icon URLs from `urls` and spawns a background fetch using `state.overlay`.
+pub fn request_icons(state: &mut OverlayState, urls: impl IntoIterator<Item = String>) {
+    let Some(overlay) = state.overlay.clone() else {
+        return;
+    };
+    let missing = state.icons.claim_missing(urls);
+    if !missing.is_empty() {
+        spawn_icon_fetch(missing, overlay);
+    }
+}
+
+/// Collects the icon URL for the active item plus any currency icon URLs used in its search results.
+#[must_use]
+pub fn active_check_icon_urls(
+    active: &crate::state::ActiveCheck,
+    snapshot: Option<&EconomySnapshot>,
+) -> Vec<String> {
+    let mut urls = Vec::new();
+    if let Some(url) = active.economy.as_ref().and_then(|e| e.icon_url.clone()) {
+        urls.push(url);
+    }
+    if let crate::state::SearchOutcome::Results(result) = &active.outcome {
+        if let Some(dist) = &result.distribution
+            && let Some(url) = currency_icon_url(snapshot, &dist.currency)
+        {
+            urls.push(url.to_owned());
+        }
+        for listing in &result.listings {
+            if let Some(url) = currency_icon_url(snapshot, &listing.currency) {
+                urls.push(url.to_owned());
+            }
+        }
+    }
+    urls
+}
+
+/// Collects common currency icon URLs from `snapshot` for eager background prefetching.
+#[must_use]
+pub fn common_currency_icon_urls(snapshot: &EconomySnapshot) -> Vec<String> {
+    PREFETCH_CURRENCIES
+        .iter()
+        .filter_map(|name| {
+            snapshot
+                .lookup(name, None)
+                .and_then(|entry| entry.icon_url.clone())
+        })
+        .collect()
+}
+
+/// Collects unique icon URLs from an iterator of economy entries.
+#[must_use]
+pub fn entry_icon_urls<'a>(entries: impl IntoIterator<Item = &'a EconomyEntry>) -> Vec<String> {
+    entries
+        .into_iter()
+        .filter_map(|entry| entry.icon_url.clone())
+        .collect()
+}
+
+/// Spawns a background thread loading requested icons from disk cache or allowlisted HTTPS CDNs.
+pub fn spawn_icon_fetch(urls: Vec<String>, overlay: OverlayHandle<OverlayState>) {
+    if urls.is_empty() {
+        return;
+    }
+    thread::spawn(move || {
+        fetch_and_push_icons(&urls, &overlay);
+    });
+}
+
+/// Worker body: loads icons from disk cache or HTTPS CDN (`web.poecdn.com` / `assets.poe.ninja`).
+fn fetch_and_push_icons(urls: &[String], overlay: &OverlayHandle<OverlayState>) {
+    let mut missing_remote = Vec::new();
+    for url in urls {
+        if let Some(bytes) = IconCacheStore::load_cached(url) {
+            let owned = url.clone();
+            overlay.update(move |state, _| {
+                state.icons.insert_encoded(owned, bytes);
+            });
+        } else {
+            missing_remote.push(url.clone());
+        }
+    }
+    if missing_remote.is_empty() {
+        return;
+    }
+
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("bargain_poe2 icon tokio init warning: {err}");
+            mark_batch_failed(&missing_remote, overlay);
+            return;
+        }
+    };
+    let client = match build_icon_client() {
+        Ok(c) => c,
+        Err(err) => {
+            eprintln!("bargain_poe2 icon client init warning: {err}");
+            mark_batch_failed(&missing_remote, overlay);
+            return;
+        }
+    };
+
+    for url in missing_remote {
+        match rt.block_on(fetch_icon_bytes(&client, &url)) {
+            Ok(bytes) => {
+                let _ = IconCacheStore::save_cached(&url, &bytes);
+                let owned = url.clone();
+                overlay.update(move |state, _| {
+                    state.icons.insert_encoded(owned, bytes);
+                });
+            }
+            Err(err) => {
+                eprintln!("bargain_poe2 icon fetch warning ({url}): {err}");
+                let owned = url.clone();
+                overlay.update(move |state, _| {
+                    state.icons.mark_failed(owned);
+                });
+            }
+        }
+    }
+}
+
+fn mark_batch_failed(urls: &[String], overlay: &OverlayHandle<OverlayState>) {
+    let failed = urls.to_vec();
+    overlay.update(move |state, _| {
+        for url in failed {
+            state.icons.mark_failed(url);
+        }
+    });
+}

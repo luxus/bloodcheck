@@ -7,6 +7,7 @@ pub mod client;
 pub mod credentials;
 pub mod economy;
 pub mod error;
+pub mod icons;
 pub mod models;
 pub mod poe2scout;
 pub mod rate_limit;
@@ -22,6 +23,10 @@ pub use economy::{
     parse_ninja_exchange_overview, parse_scout_uniques,
 };
 pub use error::TradeError;
+pub use icons::{
+    ALLOWED_ICON_HOSTS, IconCacheStore, MAX_ICON_BYTES, build_icon_client, fetch_icon_bytes,
+    icon_cache_key, icon_extension, normalize_icon_url,
+};
 pub use models::{
     EquipmentFilters, ExchangeQuery, ExchangeRequest, ExchangeResponse, FilterOption, FilterRange,
     FilterSection, LeagueInfo, LeaguesResponse, ListingAccount, ListingPrice, MapFilters,

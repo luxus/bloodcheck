@@ -204,6 +204,7 @@ pub fn sample_demo_currency(league: &str) -> ActiveCheck {
         volume: Some(38.52),
         volume_currency: Some("divine".into()),
         details_url: Some("https://poe.ninja/poe2/economy/standard/artificers-orb".into()),
+        icon_url: None,
     };
     let mut active = ActiveCheck::new(
         item,
@@ -281,6 +282,7 @@ pub fn sample_demo_unique(league: &str, listing_status: &str) -> ActiveCheck {
         volume: Some(142.0),
         volume_currency: None,
         details_url: None,
+        icon_url: None,
     };
     let mut active = ActiveCheck::new(
         item,

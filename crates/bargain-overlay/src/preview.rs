@@ -98,15 +98,7 @@ pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) 
                 scale,
             )
         }
-        "popup-unique" => {
-            let active = sample_demo_unique("Conquerors of Wraeclast", "securable");
-            render_overlay(
-                PriceCheckPhase::Active(Box::new(active)),
-                width,
-                height,
-                scale,
-            )
-        }
+        "popup-unique" => render_unique_icons_preview(width, height, scale),
         "toast" => render_overlay(
             PriceCheckPhase::NoItem {
                 detail: "No item under cursor".to_owned(),
@@ -201,97 +193,138 @@ fn render_levels_preview(width: f32, height: f32, scale: f32) -> Result<Vec<u8>,
     )
 }
 
-fn render_item_search_preview(width: f32, height: f32, scale: f32) -> Result<Vec<u8>, String> {
-    use bargain_trade::{EconomyEntry, EconomySnapshot, EconomySource};
+fn sample_item_search_entries() -> Vec<bargain_trade::EconomyEntry> {
+    use bargain_trade::{EconomyEntry, EconomySource};
 
-    let snap = EconomySnapshot {
+    vec![
+        EconomyEntry {
+            name: "Divine Orb".into(),
+            base_type: None,
+            category: "Currency".into(),
+            source: EconomySource::PoeNinja,
+            chaos_value: 24.0,
+            exalted_value: 180.0,
+            divine_value: 1.0,
+            sparkline: vec![0.92, 0.95, 0.98, 1.0, 1.02, 1.0],
+            sparkline_days: Some(7),
+            change_pct: Some(8.7),
+            volume: Some(250_000.0),
+            volume_currency: Some("exalted".into()),
+            details_url: None,
+            icon_url: Some(
+                "https://assets.poe.ninja/poe2/items/stackablecurrency/divine.webp".into(),
+            ),
+        },
+        EconomyEntry {
+            name: "Byrnabas".into(),
+            base_type: Some("Wide Belt".into()),
+            category: "Unique accessory".into(),
+            source: EconomySource::Poe2Scout,
+            chaos_value: 2.0,
+            exalted_value: 28.0,
+            divine_value: 0.15,
+            sparkline: vec![34.0, 32.0, 30.0, 29.0, 28.0],
+            sparkline_days: Some(6),
+            change_pct: Some(-17.6),
+            volume: Some(142.0),
+            volume_currency: None,
+            details_url: None,
+            icon_url: Some("https://web.poecdn.com/gen/image/preview/byrnabas.png".into()),
+        },
+        EconomyEntry {
+            name: "Perfect Jeweller's Orb".into(),
+            base_type: None,
+            category: "Currency".into(),
+            source: EconomySource::PoeNinja,
+            chaos_value: 18.0,
+            exalted_value: 135.0,
+            divine_value: 0.75,
+            sparkline: vec![120.0, 128.0, 130.0, 132.0, 135.0],
+            sparkline_days: Some(7),
+            change_pct: Some(12.5),
+            volume: Some(12_000.0),
+            volume_currency: Some("exalted".into()),
+            details_url: None,
+            icon_url: Some(
+                "https://assets.poe.ninja/poe2/items/stackablecurrency/jeweller.webp".into(),
+            ),
+        },
+        EconomyEntry {
+            name: "Astramentis".into(),
+            base_type: Some("Stellar Amulet".into()),
+            category: "Unique accessory".into(),
+            source: EconomySource::Poe2Scout,
+            chaos_value: 1440.0,
+            exalted_value: 10800.0,
+            divine_value: 60.0,
+            sparkline: vec![52.0, 55.0, 58.0, 61.0, 60.0],
+            sparkline_days: Some(7),
+            change_pct: Some(15.4),
+            volume: Some(18.0),
+            volume_currency: None,
+            details_url: None,
+            icon_url: Some("https://web.poecdn.com/gen/image/preview/astramentis.png".into()),
+        },
+        EconomyEntry {
+            name: "Fracturing Orb".into(),
+            base_type: None,
+            category: "Currency".into(),
+            source: EconomySource::PoeNinja,
+            chaos_value: 40.0,
+            exalted_value: 300.0,
+            divine_value: 1.67,
+            sparkline: vec![1.5, 1.6, 1.55, 1.65, 1.67],
+            sparkline_days: Some(7),
+            change_pct: Some(11.3),
+            volume: Some(5_000.0),
+            volume_currency: Some("exalted".into()),
+            details_url: None,
+            icon_url: Some(
+                "https://assets.poe.ninja/poe2/items/stackablecurrency/fracturing.webp".into(),
+            ),
+        },
+    ]
+}
+
+fn render_item_search_preview(width: f32, height: f32, scale: f32) -> Result<Vec<u8>, String> {
+    let snap = bargain_trade::EconomySnapshot {
         league: "Conquerors of Wraeclast".into(),
         updated_at_unix: bargain_trade::now_unix_secs(),
         divine_to_exalted: 180.0,
         divine_to_chaos: 24.0,
         ninja_count: 3,
         scout_count: 2,
-        entries: vec![
-            EconomyEntry {
-                name: "Divine Orb".into(),
-                base_type: None,
-                category: "Currency".into(),
-                source: EconomySource::PoeNinja,
-                chaos_value: 24.0,
-                exalted_value: 180.0,
-                divine_value: 1.0,
-                sparkline: vec![0.92, 0.95, 0.98, 1.0, 1.02, 1.0],
-                sparkline_days: Some(7),
-                change_pct: Some(8.7),
-                volume: Some(250_000.0),
-                volume_currency: Some("exalted".into()),
-                details_url: None,
-            },
-            EconomyEntry {
-                name: "Byrnabas".into(),
-                base_type: Some("Wide Belt".into()),
-                category: "Unique accessory".into(),
-                source: EconomySource::Poe2Scout,
-                chaos_value: 2.0,
-                exalted_value: 28.0,
-                divine_value: 0.15,
-                sparkline: vec![34.0, 32.0, 30.0, 29.0, 28.0],
-                sparkline_days: Some(6),
-                change_pct: Some(-17.6),
-                volume: Some(142.0),
-                volume_currency: None,
-                details_url: None,
-            },
-            EconomyEntry {
-                name: "Perfect Jeweller's Orb".into(),
-                base_type: None,
-                category: "Currency".into(),
-                source: EconomySource::PoeNinja,
-                chaos_value: 18.0,
-                exalted_value: 135.0,
-                divine_value: 0.75,
-                sparkline: vec![120.0, 128.0, 130.0, 132.0, 135.0],
-                sparkline_days: Some(7),
-                change_pct: Some(12.5),
-                volume: Some(12_000.0),
-                volume_currency: Some("exalted".into()),
-                details_url: None,
-            },
-            EconomyEntry {
-                name: "Astramentis".into(),
-                base_type: Some("Stellar Amulet".into()),
-                category: "Unique accessory".into(),
-                source: EconomySource::Poe2Scout,
-                chaos_value: 1440.0,
-                exalted_value: 10800.0,
-                divine_value: 60.0,
-                sparkline: vec![52.0, 55.0, 58.0, 61.0, 60.0],
-                sparkline_days: Some(7),
-                change_pct: Some(15.4),
-                volume: Some(18.0),
-                volume_currency: None,
-                details_url: None,
-            },
-            EconomyEntry {
-                name: "Fracturing Orb".into(),
-                base_type: None,
-                category: "Currency".into(),
-                source: EconomySource::PoeNinja,
-                chaos_value: 40.0,
-                exalted_value: 300.0,
-                divine_value: 1.67,
-                sparkline: vec![1.5, 1.6, 1.55, 1.65, 1.67],
-                sparkline_days: Some(7),
-                change_pct: Some(11.3),
-                volume: Some(5_000.0),
-                volume_currency: Some("exalted".into()),
-                details_url: None,
-            },
-        ],
+        entries: sample_item_search_entries(),
     };
     let (tx, _rx) = mpsc::channel();
     let mut state = OverlayState::new(None, tx);
     state.popup_height = height;
+    for (url, rgb) in [
+        (
+            "https://assets.poe.ninja/poe2/items/stackablecurrency/divine.webp",
+            [225, 195, 120],
+        ),
+        (
+            "https://web.poecdn.com/gen/image/preview/byrnabas.png",
+            [185, 110, 60],
+        ),
+        (
+            "https://assets.poe.ninja/poe2/items/stackablecurrency/jeweller.webp",
+            [160, 175, 220],
+        ),
+        (
+            "https://web.poecdn.com/gen/image/preview/astramentis.png",
+            [140, 200, 240],
+        ),
+        (
+            "https://assets.poe.ninja/poe2/items/stackablecurrency/fracturing.webp",
+            [195, 155, 85],
+        ),
+    ] {
+        state
+            .icons
+            .insert_pixels(url.into(), sample_orb_pixels(rgb));
+    }
     state.economy_snapshot = Some(std::sync::Arc::new(snap));
     state.phase = PriceCheckPhase::ItemSearch(Box::new(crate::item_search::ItemSearchState::new(
         "Conquerors of Wraeclast".into(),
@@ -426,6 +459,105 @@ fn preview_settings_state() -> AppState {
     "645 economy · 511 uniques · updated just now (auto: start & 24h)"
         .clone_into(&mut state.economy_status);
     state
+}
+
+fn render_unique_icons_preview(width: f32, height: f32, scale: f32) -> Result<Vec<u8>, String> {
+    use bargain_trade::{EconomyEntry, EconomySnapshot, EconomySource};
+
+    let mut active = sample_demo_unique("Conquerors of Wraeclast", "securable");
+    let unique_url = "https://web.poecdn.com/gen/image/preview/byrnabas.png".to_owned();
+    let exalted_url =
+        "https://assets.poe.ninja/poe2/items/stackablecurrency/exalted.webp".to_owned();
+    let divine_url = "https://assets.poe.ninja/poe2/items/stackablecurrency/divine.webp".to_owned();
+    if let Some(econ) = &mut active.economy {
+        econ.icon_url = Some(unique_url.clone());
+    }
+    let snap = EconomySnapshot {
+        league: "Conquerors of Wraeclast".into(),
+        updated_at_unix: bargain_trade::now_unix_secs(),
+        divine_to_exalted: 180.0,
+        divine_to_chaos: 24.0,
+        ninja_count: 2,
+        scout_count: 1,
+        entries: vec![
+            EconomyEntry {
+                name: "Exalted Orb".into(),
+                base_type: None,
+                category: "Currency".into(),
+                source: EconomySource::PoeNinja,
+                chaos_value: 0.13,
+                exalted_value: 1.0,
+                divine_value: 0.005,
+                sparkline: vec![1.0, 1.0],
+                sparkline_days: Some(7),
+                change_pct: Some(0.0),
+                volume: None,
+                volume_currency: None,
+                details_url: None,
+                icon_url: Some(exalted_url.clone()),
+            },
+            EconomyEntry {
+                name: "Divine Orb".into(),
+                base_type: None,
+                category: "Currency".into(),
+                source: EconomySource::PoeNinja,
+                chaos_value: 24.0,
+                exalted_value: 180.0,
+                divine_value: 1.0,
+                sparkline: vec![1.0, 1.0],
+                sparkline_days: Some(7),
+                change_pct: Some(0.0),
+                volume: None,
+                volume_currency: None,
+                details_url: None,
+                icon_url: Some(divine_url.clone()),
+            },
+        ],
+    };
+    let (tx, _rx) = mpsc::channel();
+    let mut state = OverlayState::new(None, tx);
+    state.popup_height = height;
+    state.economy_snapshot = Some(std::sync::Arc::new(snap));
+    state
+        .icons
+        .insert_pixels(unique_url, sample_orb_pixels([185, 110, 60]));
+    state
+        .icons
+        .insert_pixels(exalted_url, sample_orb_pixels([200, 175, 120]));
+    state
+        .icons
+        .insert_pixels(divine_url, sample_orb_pixels([235, 200, 95]));
+    state.phase = PriceCheckPhase::Active(Box::new(active));
+    render_view(state, overlay_view, width, height, scale)
+}
+
+fn sample_orb_pixels(rgb: [u8; 3]) -> rune::Pixels {
+    let side: usize = 32;
+    let mut rgba = Vec::with_capacity(side * side * 4);
+    for y in 0..side {
+        for x in 0..side {
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "preview icon coordinates are strictly 0..32"
+            )]
+            let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
+            let dist = (dx * dx + dy * dy).sqrt() / 14.0;
+            if dist <= 1.0 {
+                let shade = (1.15 - dist * 0.65).clamp(0.35, 1.15);
+                let rim = if dist > 0.82 { 0.65 } else { 1.0 };
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "RGB channels are clamped to 0..=255 before casting"
+                )]
+                let chan = |c: u8| ((f32::from(c) * shade * rim).clamp(0.0, 255.0)) as u8;
+                rgba.extend_from_slice(&[chan(rgb[0]), chan(rgb[1]), chan(rgb[2]), 255]);
+            } else {
+                rgba.extend_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+    rune::Pixels::from_rgba(32, 32, rgba)
 }
 
 fn render_overlay(

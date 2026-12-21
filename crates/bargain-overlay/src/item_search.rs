@@ -148,6 +148,7 @@ pub fn handle_open_item_search(
     }));
     let league = settings.league.clone();
     let currency = settings.primary_currency.clone();
+    let overlay_for_icons = overlay.clone();
     overlay.update(move |state, _| {
         state.request_seq = seq;
         state.hold_active = false;
@@ -155,6 +156,14 @@ pub fn handle_open_item_search(
         state.popup_height = rect.height;
         if snapshot.is_some() {
             state.economy_snapshot = snapshot;
+        }
+        if let Some(snap) = &state.economy_snapshot {
+            let initial = search_economy_entries(snap, "", None, MAX_RESULTS);
+            let urls = crate::icon_cache::entry_icon_urls(initial);
+            let missing = state.icons.claim_missing(urls);
+            if !missing.is_empty() {
+                crate::icon_cache::spawn_icon_fetch(missing, overlay_for_icons);
+            }
         }
         state.phase = PriceCheckPhase::ItemSearch(Box::new(ItemSearchState::new(league, currency)));
         state.enable_outside(ITEM_SEARCH_WIDTH, ITEM_SEARCH_HEIGHT);
@@ -294,11 +303,26 @@ fn search_results_card(state: &OverlayState, search: &ItemSearchState, p: Paint)
                 .description("Try a shorter query or switch category to All.")
                 .build(p)
         } else {
+            let missing: Vec<String> = matches
+                .iter()
+                .filter_map(|entry| entry.icon_url.as_deref())
+                .filter(|url| state.icons.is_unrequested(url))
+                .take(24)
+                .map(str::to_owned)
+                .collect();
+            if !missing.is_empty() {
+                let _ = state.worker_tx.send(WorkerCommand::FetchIcons(missing));
+            }
             let mut list = col().w_full().gap(3.0).pr(10.0);
             for (idx, entry) in matches.into_iter().enumerate() {
+                let icon_pixels = entry
+                    .icon_url
+                    .as_deref()
+                    .and_then(|u| state.icons.pixels(u));
                 list = list.child(search_result_row(
                     idx,
                     entry,
+                    icon_pixels,
                     &search.league,
                     &search.primary_currency,
                     p,
@@ -354,6 +378,7 @@ fn search_results_card(state: &OverlayState, search: &ItemSearchState, p: Paint)
 fn search_result_row(
     idx: usize,
     entry: &EconomyEntry,
+    icon_pixels: Option<&rune::Pixels>,
     league: &str,
     primary_currency: &str,
     p: Paint,
@@ -367,7 +392,7 @@ fn search_result_row(
     });
 
     let mut name_col = col().gap(1.0).child(
-        text(clip_line(&entry.name, 22))
+        text(clip_line(&entry.name, 18))
             .font(p.strong())
             .color(p.text()),
     );
@@ -375,7 +400,7 @@ fn search_result_row(
         .base_type
         .as_deref()
         .unwrap_or(entry.category.as_str());
-    name_col = name_col.child(text(clip_line(sub, 22)).font(p.meta()).color(p.faint()));
+    name_col = name_col.child(text(clip_line(sub, 20)).font(p.meta()).color(p.faint()));
 
     let trade_url = build_entry_trade_url(entry, league);
     let wiki_url = poe2wiki_url(&entry.name);
@@ -388,7 +413,11 @@ fn search_result_row(
         .px(6.0)
         .py(4.0)
         .radius(p.m.radii.sm)
-        .center_y()
+        .center_y();
+    if let Some(img) = crate::icon_cache::icon_el(icon_pixels, 24.0) {
+        line = line.child(img);
+    }
+    line = line
         .child(el().grow(1.0).min_w(0.0).child(name_col))
         .child(text(price_text).font(p.tabular(p.strong())).color(p.text()));
 

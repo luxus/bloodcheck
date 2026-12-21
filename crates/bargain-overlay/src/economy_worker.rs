@@ -178,8 +178,17 @@ impl EconomyManager {
 
     fn push_snapshot(&self, overlay: &OverlayHandle<OverlayState>) {
         let snap = self.snapshot.clone();
+        let prefetch = snap
+            .as_deref()
+            .map(crate::icon_cache::common_currency_icon_urls)
+            .unwrap_or_default();
+        let overlay_for_icons = overlay.clone();
         overlay.update(move |state, _| {
             state.economy_snapshot = snap;
+            let missing = state.icons.claim_missing(prefetch);
+            if !missing.is_empty() {
+                crate::icon_cache::spawn_icon_fetch(missing, overlay_for_icons);
+            }
         });
     }
 

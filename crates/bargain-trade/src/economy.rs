@@ -80,6 +80,8 @@ pub struct EconomyEntry {
     #[serde(default)]
     pub volume_currency: Option<String>,
     pub details_url: Option<String>,
+    #[serde(default)]
+    pub icon_url: Option<String>,
 }
 
 /// Cached per-league snapshot combining `poe.ninja` exchange items and `poe2scout` uniques.
@@ -647,6 +649,8 @@ struct NinjaItemDto {
     category: Option<String>,
     #[serde(rename = "detailsId", default)]
     details_id: Option<String>,
+    #[serde(default)]
+    image: Option<String>,
 }
 
 /// Parses a `poe.ninja` PoE 2 exchange overview payload into normalized entries.
@@ -705,6 +709,9 @@ pub fn parse_ninja_exchange_overview(
             .and_then(|m| m.details_id.as_deref())
             .filter(|d| !d.is_empty())
             .map(|d| format!("https://poe.ninja/poe2/economy/{league_slug}/{d}"));
+        let icon_url = meta
+            .and_then(|m| m.image.as_deref())
+            .and_then(crate::icons::normalize_icon_url);
 
         let (sparkline, change_pct): (Vec<f64>, Option<f64>) = match line.sparkline {
             Some(sp) => (
@@ -738,6 +745,7 @@ pub fn parse_ninja_exchange_overview(
             volume: line.volume_primary_value.filter(|v| v.is_finite()),
             volume_currency,
             details_url,
+            icon_url,
         });
     }
 
@@ -770,6 +778,8 @@ struct ScoutUniqueItemDto {
     current_price: Option<f64>,
     #[serde(rename = "CurrentQuantity")]
     current_quantity: Option<f64>,
+    #[serde(rename = "IconUrl", default)]
+    icon_url: Option<String>,
     #[serde(rename = "PriceLogs", default)]
     price_logs: Vec<Option<ScoutPriceLogDto>>,
 }
@@ -840,6 +850,10 @@ pub fn parse_scout_uniques(
             volume: item.current_quantity.filter(|v| v.is_finite()),
             volume_currency: None,
             details_url: None,
+            icon_url: item
+                .icon_url
+                .as_deref()
+                .and_then(crate::icons::normalize_icon_url),
         });
     }
     Ok(entries)
@@ -995,6 +1009,7 @@ mod tests {
                 volume: Some(1000.0),
                 volume_currency: Some("divine".into()),
                 details_url: None,
+                icon_url: Some("https://assets.poe.ninja/poe2/items/stackablecurrency/currencyaddmodtorare.webp".into()),
             }],
         };
 
