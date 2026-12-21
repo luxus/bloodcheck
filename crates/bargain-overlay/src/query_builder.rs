@@ -100,6 +100,7 @@ pub enum ModFilterMode {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModFilterSpec {
     pub stat_id: String,
+    pub alt_stat_ids: Vec<String>,
     pub mode: ModFilterMode,
     pub min: Option<f64>,
     pub max: Option<f64>,
@@ -136,17 +137,27 @@ pub fn build_search_request(item: &ParsedItem) -> TradeSearchRequest {
         .iter()
         .filter_map(|m| {
             let id = m.stat_id.as_ref()?;
-            let stat_id = id
-                .strip_prefix("fractured.")
-                .or_else(|| id.strip_prefix("desecrated."))
-                .or_else(|| id.strip_prefix("crafted."))
-                .map_or_else(|| id.clone(), |rest| format!("explicit.{rest}"));
+            let normalize_explicit = |raw: &str| {
+                raw.strip_prefix("fractured.")
+                    .or_else(|| raw.strip_prefix("desecrated."))
+                    .or_else(|| raw.strip_prefix("crafted."))
+                    .map_or_else(|| raw.to_owned(), |rest| format!("explicit.{rest}"))
+            };
+            let stat_id = normalize_explicit(id);
+            let mut alt_stat_ids = Vec::new();
+            for raw_alt in &m.alt_stat_ids {
+                let norm = normalize_explicit(raw_alt);
+                if !norm.is_empty() && norm != stat_id && !alt_stat_ids.contains(&norm) {
+                    alt_stat_ids.push(norm);
+                }
+            }
             let min = m
                 .values
                 .first()
                 .map(|v| suggest_min_value(v.value, item_filters.min_roll_tolerance));
             Some(ModFilterSpec {
                 stat_id,
+                alt_stat_ids,
                 mode: ModFilterMode::Include,
                 min,
                 max: None,
@@ -237,7 +248,7 @@ pub fn build_search_request_with_filters(
 }
 
 fn build_stat_groups(mod_filters: &[ModFilterSpec]) -> Vec<TradeStatGroup> {
-    let to_trade_filter = |m: &ModFilterSpec, disabled: bool| {
+    let make_filter = |id: &str, m: &ModFilterSpec, disabled: bool| {
         let value = if m.min.is_some() || m.max.is_some() {
             Some(FilterRange {
                 min: m.min,
@@ -247,34 +258,68 @@ fn build_stat_groups(mod_filters: &[ModFilterSpec]) -> Vec<TradeStatGroup> {
             None
         };
         TradeStatFilter {
-            id: m.stat_id.clone(),
+            id: id.to_owned(),
             value,
             disabled,
         }
     };
 
-    let and_filters: Vec<TradeStatFilter> = mod_filters
-        .iter()
-        .filter(|m| m.mode != ModFilterMode::Exclude && !m.stat_id.is_empty())
-        .map(|m| to_trade_filter(m, m.mode == ModFilterMode::Off))
-        .collect();
-    let not_filters: Vec<TradeStatFilter> = mod_filters
-        .iter()
-        .filter(|m| m.mode == ModFilterMode::Exclude && !m.stat_id.is_empty())
-        .map(|m| to_trade_filter(m, false))
-        .collect();
+    let mut and_filters = Vec::new();
+    let mut count_groups = Vec::new();
+    let mut not_filters = Vec::new();
+
+    for m in mod_filters {
+        if m.stat_id.is_empty() {
+            continue;
+        }
+        let mut all_ids = vec![m.stat_id.as_str()];
+        for alt in &m.alt_stat_ids {
+            if !alt.is_empty() && !all_ids.contains(&alt.as_str()) {
+                all_ids.push(alt.as_str());
+            }
+        }
+        match m.mode {
+            ModFilterMode::Exclude => {
+                for id in all_ids {
+                    not_filters.push(make_filter(id, m, false));
+                }
+            }
+            ModFilterMode::Include | ModFilterMode::Off => {
+                let disabled = m.mode == ModFilterMode::Off;
+                if all_ids.len() == 1 {
+                    and_filters.push(make_filter(all_ids[0], m, disabled));
+                } else {
+                    count_groups.push(TradeStatGroup {
+                        group_type: "count".to_owned(),
+                        value: Some(FilterRange {
+                            min: Some(1.0),
+                            max: None,
+                        }),
+                        filters: all_ids
+                            .into_iter()
+                            .map(|id| make_filter(id, m, false))
+                            .collect(),
+                        disabled,
+                    });
+                }
+            }
+        }
+    }
 
     let mut stats = Vec::new();
     if !and_filters.is_empty() {
         stats.push(TradeStatGroup {
             group_type: "and".to_owned(),
+            value: None,
             filters: and_filters,
             disabled: false,
         });
     }
+    stats.extend(count_groups);
     if !not_filters.is_empty() {
         stats.push(TradeStatGroup {
             group_type: "not".to_owned(),
+            value: None,
             filters: not_filters,
             disabled: false,
         });

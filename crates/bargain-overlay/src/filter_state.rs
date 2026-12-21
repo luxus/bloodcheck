@@ -17,6 +17,7 @@ use crate::theme::format_amount;
 )]
 pub struct ModFilterRow {
     pub stat_id: Option<String>,
+    pub alt_stat_ids: Vec<String>,
     pub origin: ModifierOrigin,
     pub affix_slot: Option<AffixSlot>,
     pub text: String,
@@ -48,6 +49,7 @@ impl ModFilterRow {
         };
         Self {
             stat_id: Some(pseudo.stat_id.clone()),
+            alt_stat_ids: Vec::new(),
             origin: ModifierOrigin::Pseudo,
             affix_slot: pseudo.affix_slot,
             text: pseudo.text.clone(),
@@ -105,6 +107,7 @@ impl ModFilterRow {
         };
         Self {
             stat_id: modifier.stat_id.clone(),
+            alt_stat_ids: modifier.alt_stat_ids.clone(),
             origin: modifier.origin,
             affix_slot: modifier.affix_slot,
             text: modifier.text.clone(),
@@ -220,19 +223,23 @@ impl ModFilterRow {
         })
     }
 
+    fn normalize_stat_id_for_origin(&self, id: &str) -> String {
+        if self.is_origin_toggleable() && !self.match_exact_origin {
+            for prefix in ["fractured.", "desecrated.", "crafted."] {
+                if let Some(rest) = id.strip_prefix(prefix) {
+                    return format!("explicit.{rest}");
+                }
+            }
+        }
+        id.to_owned()
+    }
+
     /// Returns the stat ID sent to `trade2`: `explicit.*` by default for fractured, desecrated,
     /// and crafted mods, or the exact tagged ID when opted in.
     #[must_use]
     pub fn effective_stat_id(&self) -> Option<String> {
         let id = self.stat_id.as_ref()?;
-        if self.is_origin_toggleable() && !self.match_exact_origin {
-            for prefix in ["fractured.", "desecrated.", "crafted."] {
-                if let Some(rest) = id.strip_prefix(prefix) {
-                    return Some(format!("explicit.{rest}"));
-                }
-            }
-        }
-        Some(id.clone())
+        Some(self.normalize_stat_id_for_origin(id))
     }
 
     /// Toggles exact-origin filtering (`fractured.*`, `desecrated.*`, `crafted.*`) on this row.
@@ -261,6 +268,13 @@ impl ModFilterRow {
 
     pub(crate) fn to_spec(&self) -> Option<ModFilterSpec> {
         let id = self.effective_stat_id()?;
+        let mut alt_stat_ids = Vec::new();
+        for raw_alt in &self.alt_stat_ids {
+            let norm = self.normalize_stat_id_for_origin(raw_alt);
+            if !norm.is_empty() && norm != id && !alt_stat_ids.contains(&norm) {
+                alt_stat_ids.push(norm);
+            }
+        }
         let (min, max) = if self.has_value {
             (
                 parse_optional_f64(&self.min_edit.text),
@@ -271,6 +285,7 @@ impl ModFilterRow {
         };
         Some(ModFilterSpec {
             stat_id: id,
+            alt_stat_ids,
             mode: self.mode,
             min,
             max,

@@ -550,6 +550,7 @@ mod tests {
             tier: None,
             name: None,
             stat_id: Some(stat_id.to_owned()),
+            alt_stat_ids: Vec::new(),
             stat_text: Some(text.to_owned()),
             unscalable: false,
         }

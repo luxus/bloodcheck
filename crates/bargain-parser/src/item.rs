@@ -572,6 +572,7 @@ fn push_parsed_modifier(
         None => extract_mod_template(&text),
     };
     let stat_id = matched.map(|m| m.id.clone());
+    let alt_stat_ids = matched.map(|m| m.alt_ids.clone()).unwrap_or_default();
     let stat_text = matched.map(|m| m.text.clone());
 
     if stat_id.is_none() {
@@ -589,6 +590,7 @@ fn push_parsed_modifier(
         tier,
         name: name.map(str::to_owned),
         stat_id,
+        alt_stat_ids,
         stat_text,
         unscalable,
     });

@@ -318,6 +318,8 @@ pub struct ParsedModifier {
     pub tier: Option<u32>,
     pub name: Option<String>,
     pub stat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alt_stat_ids: Vec<String>,
     pub stat_text: Option<String>,
     pub unscalable: bool,
 }

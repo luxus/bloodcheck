@@ -61,6 +61,7 @@ pub struct StatEntry {
 #[derive(Clone, Debug, PartialEq)]
 pub struct StatMatch {
     pub id: String,
+    pub alt_ids: Vec<String>,
     pub text: String,
     pub template: String,
     pub values: Vec<ModValue>,
@@ -417,23 +418,28 @@ fn pick_stat_match(
     unscalable: bool,
 ) -> Option<StatMatch> {
     let entries = index.get(key)?;
-    let (_, chosen) = entries.iter().enumerate().max_by_key(|(idx, e)| {
-        let kind_rank = if e.entry.kind == preferred_kind {
-            2u8
-        } else {
-            u8::from(e.entry.kind == "explicit")
-        };
-        let direct_rank = u8::from(!e.is_alias);
-        let ctx_rank = stat_id_context_rank(&e.entry.id, preferred_kind, category);
-        let qual_rank = qualifier_rank(e.qualifier, category, key);
-        (
-            kind_rank,
-            direct_rank,
-            ctx_rank,
-            qual_rank,
-            std::cmp::Reverse(*idx),
-        )
-    })?;
+    let ranked: Vec<_> = entries
+        .iter()
+        .map(|e| {
+            let kind_rank = if e.entry.kind == preferred_kind {
+                2u8
+            } else {
+                u8::from(e.entry.kind == "explicit")
+            };
+            let direct_rank = u8::from(!e.is_alias);
+            let ctx_rank = stat_id_context_rank(&e.entry.id, preferred_kind, category);
+            let qual_rank = qualifier_rank(e.qualifier, category, key);
+            ((kind_rank, direct_rank, ctx_rank, qual_rank), e)
+        })
+        .collect();
+    let best_rank = ranked.iter().map(|(r, _)| *r).max()?;
+    let chosen = ranked.iter().find(|(r, _)| *r == best_rank)?.1;
+    let mut alt_ids = Vec::new();
+    for &(r, e) in &ranked {
+        if r == best_rank && e.entry.id != chosen.entry.id && !alt_ids.contains(&e.entry.id) {
+            alt_ids.push(e.entry.id.clone());
+        }
+    }
     let mut values: Vec<ModValue> = captured
         .iter()
         .enumerate()
@@ -460,6 +466,7 @@ fn pick_stat_match(
     }
     Some(StatMatch {
         id: chosen.entry.id.clone(),
+        alt_ids,
         text: chosen.entry.text.clone(),
         template: chosen.entry.text.clone(),
         values,
@@ -1106,6 +1113,51 @@ mod tests {
                 .match_mod_text_with_context(text, origin, Some(cat))
                 .unwrap();
             assert_eq!(m.id, expected, "{text} on {cat:?} ({origin:?})");
+            assert!(
+                m.alt_ids.is_empty(),
+                "expected unique stat ID for {text} on {cat:?}, got alt_ids={:?}",
+                m.alt_ids
+            );
         }
+    }
+
+    #[test]
+    fn preserves_tied_alt_ids_for_unresolved_duplicates() {
+        let db = StatDatabase::embedded();
+        let tied_blind = db
+            .match_mod_text_with_context(
+                "Enemies in your Presence are Blinded",
+                ModifierOrigin::Explicit,
+                Some(ItemCategory::Helmet),
+            )
+            .unwrap();
+        assert_eq!(tied_blind.alt_ids.len(), 1);
+        assert_ne!(tied_blind.id, tied_blind.alt_ids[0]);
+
+        let tied_fog = db
+            .match_mod_text_with_context(
+                "Delirium Fog in Map lasts 5 additional seconds before dissipating",
+                ModifierOrigin::Explicit,
+                Some(ItemCategory::Waystone),
+            )
+            .unwrap();
+        assert_eq!(tied_fog.alt_ids.len(), 1);
+        assert_ne!(tied_fog.id, tied_fog.alt_ids[0]);
+
+        let synthetic_tie = r##"{
+            "result": [{
+                "id": "explicit",
+                "entries": [
+                    { "id": "explicit.stat_111", "text": "# to Frogs", "type": "explicit" },
+                    { "id": "explicit.stat_222", "text": "# to Frogs", "type": "explicit" }
+                ]
+            }]
+        }"##;
+        let tie_db = StatDatabase::from_trade2_json(synthetic_tie).unwrap();
+        let m = tie_db
+            .match_mod_text("+5 to Frogs", ModifierOrigin::Explicit)
+            .unwrap();
+        assert_eq!(m.id, "explicit.stat_111");
+        assert_eq!(m.alt_ids, vec!["explicit.stat_222".to_owned()]);
     }
 }

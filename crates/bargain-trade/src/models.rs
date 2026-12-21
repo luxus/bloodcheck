@@ -55,6 +55,8 @@ impl Default for TradeStatusFilter {
 pub struct TradeStatGroup {
     #[serde(rename = "type")]
     pub group_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<FilterRange>,
     #[serde(default)]
     pub filters: Vec<TradeStatFilter>,
     #[serde(default)]
@@ -566,6 +568,35 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serializes_count_group_value_and_omits_when_none() {
+        let count_group = TradeStatGroup {
+            group_type: "count".to_owned(),
+            value: Some(FilterRange {
+                min: Some(1.0),
+                max: None,
+            }),
+            filters: vec![TradeStatFilter {
+                id: "explicit.stat_1".to_owned(),
+                value: None,
+                disabled: false,
+            }],
+            disabled: false,
+        };
+        let count_json = serde_json::to_string(&count_group).unwrap();
+        assert!(count_json.contains(r#""type":"count""#));
+        assert!(count_json.contains(r#""value":{"min":1.0}"#));
+
+        let and_group = TradeStatGroup {
+            group_type: "and".to_owned(),
+            value: None,
+            filters: Vec::new(),
+            disabled: false,
+        };
+        let and_json = serde_json::to_string(&and_group).unwrap();
+        assert!(!and_json.contains(r#""value""#));
+    }
 
     #[test]
     fn encodes_browser_url_and_summarizes_listings() {
