@@ -949,7 +949,7 @@ impl OverlayState {
         }
     }
 
-    fn reschedule_if_waiting(&self) {
+    pub(crate) fn reschedule_if_waiting(&self) {
         if let PriceCheckPhase::Active(active) = &self.phase
             && matches!(active.outcome, SearchOutcome::Waiting { .. })
         {

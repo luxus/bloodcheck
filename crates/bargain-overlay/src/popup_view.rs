@@ -24,8 +24,8 @@ use crate::state::{
     TravelStatus, WhisperNotice,
 };
 use crate::theme::{
-    clip_line, compact_indexed, compact_mod_toggle, format_amount, origin_badge, safe_open_url,
-    short_currency,
+    clip_line, compact_filter_chip, compact_indexed, compact_mod_toggle, format_amount,
+    origin_badge, safe_open_url, short_currency,
 };
 
 /// Desired scrollable height for the modifier list card based on parsed modifier count.
@@ -639,11 +639,23 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
     }
     let checkbox = chip;
 
-    let badge = StatusPill::new(badge_label)
-        .key(format!("mod-badge-{idx}"))
-        .tone(badge_tone)
-        .compact(true)
-        .build(p);
+    let badge = if mod_row.is_fractured_toggleable() {
+        compact_filter_chip(
+            format!("mod-frac-{idx}"),
+            badge_label,
+            "Toggle fractured-only search for this mod (off = matches normal explicit)",
+            Tone::Warning,
+            !mod_row.match_fractured,
+            p,
+        )
+        .on_press(move |s: &mut OverlayState| s.toggle_mod_fractured(idx))
+    } else {
+        StatusPill::new(badge_label)
+            .key(format!("mod-badge-{idx}"))
+            .tone(badge_tone)
+            .compact(true)
+            .build(p)
+    };
 
     let mut r = row()
         .key(format!("mod-row-{idx}"))

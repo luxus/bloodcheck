@@ -7,8 +7,8 @@ use bargain_parser::ParsedItem;
 use rune::{El, col, edit_access_opt, el, row, spacer, text, text_input};
 
 use crate::state::{
-    ActiveCheck, ItemFilterToggles, ModFilterMode, NumericFilterField, NumericFilterKind,
-    OverlayState,
+    ActiveCheck, ItemFilterToggles, ModFilterMode, ModFilterRow, NumericFilterField,
+    NumericFilterKind, OverlayState,
 };
 use crate::theme::{clip_line, compact_filter_chip, compact_mod_toggle, rarity_color};
 
@@ -65,12 +65,24 @@ pub fn header_bar(active: &ActiveCheck, p: Paint) -> El {
         .on_press(OverlayState::toggle_base_type)
     };
 
+    let has_fractured_mods = active
+        .mods
+        .iter()
+        .any(ModFilterRow::is_fractured_toggleable);
+    let fractured_chip = has_fractured_mods.then(|| {
+        active
+            .mods
+            .iter()
+            .any(|m| m.is_fractured_toggleable() && m.match_fractured)
+    });
+
     let title_row = header_title_row(
         item,
         f,
         primary_title,
         title_color,
         show_base_toggle && !has_distinct_name,
+        fractured_chip,
         p,
     );
 
@@ -127,6 +139,7 @@ fn header_title_row(
     primary_title: &str,
     title_color: rune::Color,
     show_base_inline: bool,
+    fractured_chip: Option<bool>,
     p: Paint,
 ) -> El {
     let mut title_row = row().w_full().gap(6.0).center_y();
@@ -180,6 +193,24 @@ fn header_title_row(
                 p,
             )
             .on_press(OverlayState::toggle_corrupted),
+        );
+    }
+    if let Some(active_frac) = fractured_chip {
+        let frac_label = if active_frac {
+            "✓ Fractured"
+        } else {
+            "Fractured"
+        };
+        title_row = title_row.child(
+            compact_filter_chip(
+                "toggle-fractured",
+                frac_label,
+                "Toggle fractured-only search (for crafting bases)",
+                Tone::Warning,
+                !active_frac,
+                p,
+            )
+            .on_press(OverlayState::toggle_all_fractured),
         );
     }
     title_row

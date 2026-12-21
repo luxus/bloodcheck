@@ -22,7 +22,7 @@ pub fn default_preview_size(view: &str) -> Option<(f32, f32)> {
         "settings" | "settings-chat" | "settings-regex" | "settings-account" => {
             Some((860.0, 620.0))
         }
-        "popup" => Some((520.0, 680.0)),
+        "popup" | "popup-fractured" => Some((520.0, 680.0)),
         "popup-currency" => Some((520.0, 285.0)),
         "popup-unique" => Some((520.0, 750.0)),
         "toast" => Some((TOAST_WIDTH, TOAST_HEIGHT)),
@@ -74,6 +74,7 @@ pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) 
                 scale,
             )
         }
+        "popup-fractured" => render_fractured_preview(width, height, scale),
         "popup-currency" => {
             let active = sample_demo_currency("Conquerors of Wraeclast");
             render_overlay(
@@ -121,6 +122,51 @@ pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) 
             ExitCode::FAILURE
         }
     }
+}
+
+fn render_fractured_preview(width: f32, height: f32, scale: f32) -> Result<Vec<u8>, String> {
+    const RAW_FRACTURED: &str = r"Item Class: Body Armours
+Rarity: Rare
+Fate Shell
+Slipstrike Vest
+--------
+Quality: +20% (augmented)
+Evasion Rating: 412 (augmented)
+Energy Shield: 164 (augmented)
+--------
+Requires: Level 65, 86 Dex, 54 Int
+--------
+Item Level: 81
+--------
+{ Fractured Prefix Modifier Tier: 1 — Life }
++118(110-129) to maximum Life
+{ Prefix Modifier Tier: 2 — Defences }
++84(74-91)% increased Evasion and Energy Shield
+{ Suffix Modifier Tier: 2 — Resistance }
++38(36-40)% to Cold Resistance
+{ Suffix Modifier Tier: 3 — Resistance }
++29(26-30)% to Chaos Resistance
+--------
+Fractured Item";
+    let item = bargain_parser::parse_item_default(RAW_FRACTURED)
+        .map_err(|err| format!("fractured demo parse failed: {err}"))?;
+    let active = crate::state::ActiveCheck::new(
+        item,
+        RAW_FRACTURED.to_owned(),
+        "Conquerors of Wraeclast".to_owned(),
+        32,
+        0.9,
+        "securable",
+        "exalted".to_owned(),
+        bargain_parser::PreselectMode::Smart,
+        None,
+    );
+    render_overlay(
+        PriceCheckPhase::Active(Box::new(active)),
+        width,
+        height,
+        scale,
+    )
 }
 
 fn render_regex_preview(width: f32, height: f32, scale: f32) -> Result<Vec<u8>, String> {

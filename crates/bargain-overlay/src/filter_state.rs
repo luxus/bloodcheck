@@ -19,6 +19,7 @@ pub struct ModFilterRow {
     pub mode: ModFilterMode,
     pub fixed_roll: bool,
     pub has_value: bool,
+    pub match_fractured: bool,
     pub base_value: Option<f64>,
     pub roll_min: Option<f64>,
     pub roll_max: Option<f64>,
@@ -52,6 +53,7 @@ impl ModFilterRow {
             },
             fixed_roll: false,
             has_value: true,
+            match_fractured: false,
             base_value: Some(pseudo.value),
             roll_min: None,
             roll_max: None,
@@ -103,6 +105,7 @@ impl ModFilterRow {
             mode,
             fixed_roll,
             has_value,
+            match_fractured: false,
             base_value,
             roll_min,
             roll_max,
@@ -188,8 +191,43 @@ impl ModFilterRow {
         true
     }
 
-    pub(crate) fn to_spec(&self) -> Option<ModFilterSpec> {
+    /// Returns `true` when this row came from a fractured mod with a `fractured.*` stat ID.
+    #[must_use]
+    pub fn is_fractured_toggleable(&self) -> bool {
+        self.origin == ModifierOrigin::Fractured
+            && self
+                .stat_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("fractured."))
+    }
+
+    /// Returns the stat ID sent to `trade2`: `explicit.*` by default, `fractured.*` when opted in.
+    #[must_use]
+    pub fn effective_stat_id(&self) -> Option<String> {
         let id = self.stat_id.as_ref()?;
+        if self.origin == ModifierOrigin::Fractured
+            && !self.match_fractured
+            && let Some(rest) = id.strip_prefix("fractured.")
+        {
+            return Some(format!("explicit.{rest}"));
+        }
+        Some(id.clone())
+    }
+
+    /// Toggles fractured-only filtering on this row (enabling `Include` when turned on).
+    pub fn toggle_fractured_only(&mut self) -> bool {
+        if !self.is_fractured_toggleable() {
+            return false;
+        }
+        self.match_fractured = !self.match_fractured;
+        if self.match_fractured && self.mode == ModFilterMode::Off {
+            self.mode = ModFilterMode::Include;
+        }
+        true
+    }
+
+    pub(crate) fn to_spec(&self) -> Option<ModFilterSpec> {
+        let id = self.effective_stat_id()?;
         let (min, max) = if self.has_value {
             (
                 parse_optional_f64(&self.min_edit.text),
@@ -199,11 +237,56 @@ impl ModFilterRow {
             (None, None)
         };
         Some(ModFilterSpec {
-            stat_id: id.clone(),
+            stat_id: id,
             mode: self.mode,
             min,
             max,
         })
+    }
+}
+
+impl crate::state::OverlayState {
+    /// Toggles fractured-only search (`fractured.*` vs `explicit.*`) on one modifier row.
+    pub fn toggle_mod_fractured(&mut self, index: usize) {
+        self.pin_overlay();
+        let changed = if let crate::state::PriceCheckPhase::Active(active) = &mut self.phase
+            && let Some(row) = active.mods.get_mut(index)
+        {
+            row.toggle_fractured_only()
+        } else {
+            false
+        };
+        if changed {
+            self.reschedule_if_waiting();
+        }
+    }
+
+    /// Toggles fractured-only search on all fractured modifier rows at once.
+    pub fn toggle_all_fractured(&mut self) {
+        self.pin_overlay();
+        let changed = if let crate::state::PriceCheckPhase::Active(active) = &mut self.phase {
+            let any_on = active
+                .mods
+                .iter()
+                .any(|m| m.is_fractured_toggleable() && m.match_fractured);
+            let next = !any_on;
+            let mut updated = false;
+            for row in &mut active.mods {
+                if row.is_fractured_toggleable() {
+                    row.match_fractured = next;
+                    if next && row.mode == ModFilterMode::Off {
+                        row.mode = ModFilterMode::Include;
+                    }
+                    updated = true;
+                }
+            }
+            updated
+        } else {
+            false
+        };
+        if changed {
+            self.reschedule_if_waiting();
+        }
     }
 }
 

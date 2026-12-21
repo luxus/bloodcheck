@@ -95,12 +95,15 @@ pub fn build_search_request(item: &ParsedItem) -> TradeSearchRequest {
         .iter()
         .filter_map(|m| {
             let id = m.stat_id.as_ref()?;
+            let stat_id = id
+                .strip_prefix("fractured.")
+                .map_or_else(|| id.clone(), |rest| format!("explicit.{rest}"));
             let min = m
                 .values
                 .first()
                 .map(|v| suggest_min_value(v.value, item_filters.min_roll_tolerance));
             Some(ModFilterSpec {
-                stat_id: id.clone(),
+                stat_id,
                 mode: ModFilterMode::Include,
                 min,
                 max: None,
