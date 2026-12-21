@@ -809,14 +809,15 @@ pub enum NumericFilterKind {
 }
 
 /// Interactive numeric chip (`Off`, `Include (+ min)`, `Exclude (− max)`) with inline editor.
-/// Level filters (`is_level == true`) toggle cleanly between `Off` and `min–max` range inputs.
+/// Range fields (`is_range == true`) toggle cleanly between `Off` and `min–max` range inputs.
 /// Inverted fields (`invert_include_max == true`, e.g. Reload Time) emit `max` on `Include`.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "orthogonal numeric chip behavior flags: level range, decimal step, inverted bound"
+    reason = "orthogonal numeric chip behavior flags: range mode, tolerance sync, decimal step, inverted bound"
 )]
 pub struct NumericFilterField {
-    pub is_level: bool,
+    pub is_range: bool,
+    pub respects_tolerance: bool,
     pub is_decimal: bool,
     pub invert_include_max: bool,
     pub mode: ModFilterMode,
@@ -828,10 +829,33 @@ pub struct NumericFilterField {
 }
 
 impl NumericFilterField {
-    /// Creates an `AR`/`EV`/`ES`/DPS chip starting `Include` for non-zero values and `Off` for `0`.
+    /// Creates an `AR`/`EV`/`ES` min–max range chip starting `Include` (`min = q20*tol`) when
+    /// non-zero, or `Off` with `max = 0` ready for one-click exclusion when zero.
     #[must_use]
     pub fn new_defence(item_value: Option<u32>, tolerance: f64) -> Self {
-        Self::new_numeric(item_value.map(f64::from), tolerance, true, false, false)
+        let nonzero = item_value.filter(|&v| v > 0).map(f64::from);
+        let include_default = numeric_include_default(nonzero, tolerance, false);
+        let (mode, min_text, max_text) = if nonzero.is_some() {
+            (
+                ModFilterMode::Include,
+                format_amount(include_default),
+                String::new(),
+            )
+        } else {
+            (ModFilterMode::Off, String::new(), "0".to_owned())
+        };
+        Self {
+            is_range: true,
+            respects_tolerance: true,
+            is_decimal: false,
+            invert_include_max: false,
+            mode,
+            item_value: item_value.map(f64::from),
+            include_default,
+            exclude_default: 0.0,
+            edit: TextEdit::new(min_text),
+            max_edit: TextEdit::new(max_text),
+        }
     }
 
     /// Creates a generic numeric filter chip with optional auto-enable, decimal formatting, or inverted bound.
@@ -870,7 +894,8 @@ impl NumericFilterField {
             (ModFilterMode::Off, "0".to_owned())
         };
         Self {
-            is_level: false,
+            is_range: false,
+            respects_tolerance: true,
             is_decimal,
             invert_include_max,
             mode,
@@ -892,7 +917,8 @@ impl NumericFilterField {
             ModFilterMode::Off
         };
         Self {
-            is_level: true,
+            is_range: true,
+            respects_tolerance: false,
             is_decimal: false,
             invert_include_max: false,
             mode,
@@ -906,7 +932,7 @@ impl NumericFilterField {
 
     /// Updates a numeric field's default bound for a new tolerance multiplier.
     pub fn apply_defence_tolerance(&mut self, tolerance: f64) {
-        if self.is_level {
+        if !self.respects_tolerance {
             return;
         }
         let nonzero = self.item_value.filter(|&v| v > 0.0 && v.is_finite());
@@ -935,14 +961,20 @@ impl NumericFilterField {
         }
     }
 
-    /// Cycles mode on left-click (`Off ↔ Include` for level ranges, 3-state for defences).
+    /// Cycles mode on left-click (`Off ↔ active` for range chips, 3-state for single-bound chips).
     pub fn cycle(&mut self, zero_prefers_exclude: bool) {
-        if self.is_level {
+        if self.is_range {
             self.mode = if self.mode == ModFilterMode::Off {
-                if self.edit.text.trim().is_empty() && self.max_edit.text.trim().is_empty() {
-                    self.edit = TextEdit::new(format_amount(self.include_default));
+                if zero_prefers_exclude && self.item_value.unwrap_or(0.0) <= 0.0 {
+                    self.edit = TextEdit::new("");
+                    self.max_edit = TextEdit::new(format_amount(self.exclude_default));
+                    ModFilterMode::Exclude
+                } else {
+                    if self.edit.text.trim().is_empty() && self.max_edit.text.trim().is_empty() {
+                        self.edit = TextEdit::new(format_amount(self.include_default));
+                    }
+                    ModFilterMode::Include
                 }
-                ModFilterMode::Include
             } else {
                 ModFilterMode::Off
             };
@@ -961,15 +993,20 @@ impl NumericFilterField {
         }
     }
 
-    /// Directly toggles `Exclude (−)` / `Off` on right-click (no-op for range-based level chips).
+    /// Directly toggles `Exclude (max = 0)` / `Off` on right-click (`AR`/`EV`/`ES` and single chips).
     pub fn toggle_exclude(&mut self) {
-        if self.is_level {
+        if self.is_range && !self.respects_tolerance {
             self.mode = ModFilterMode::Off;
             return;
         }
         self.mode = toggle_defence_exclude(self.mode);
         if self.mode == ModFilterMode::Exclude {
-            self.edit = TextEdit::new(format_amount(self.exclude_default));
+            if self.is_range {
+                self.edit = TextEdit::new("");
+                self.max_edit = TextEdit::new(format_amount(self.exclude_default));
+            } else {
+                self.edit = TextEdit::new(format_amount(self.exclude_default));
+            }
         }
     }
 
@@ -1020,7 +1057,7 @@ impl NumericFilterField {
         if self.mode == ModFilterMode::Off {
             return None;
         }
-        if self.is_level {
+        if self.is_range {
             let min = parse_optional_f64(&self.edit.text);
             let max = parse_optional_f64(&self.max_edit.text);
             if min.is_none() && max.is_none() {

@@ -342,39 +342,43 @@ pub fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> Option<El> 
         return None;
     }
 
-    let mut left = if is_armour_like {
-        defence_chips_row(item, f, p)
-    } else if is_weapon {
-        weapon_chips_row(item, f, p)
-    } else if is_waystone {
-        waystone_chips_row(item, f, p)
-    } else if has_any {
-        row().gap(4.0).center_y().child(
-            text(clip_line(&format_item_summary(item), 36))
-                .font(p.tabular(p.description()))
-                .color(p.muted()),
-        )
+    let bar = if is_armour_like {
+        let def_row = defence_chips_row(f, p);
+        let meta_row = armour_meta_row(active, has_sockets, show_rarity, p);
+        col().w_full().gap(5.0).child(def_row).child(meta_row)
     } else {
-        row().gap(4.0).center_y()
+        let mut left = if is_weapon {
+            weapon_chips_row(item, f, p)
+        } else if is_waystone {
+            waystone_chips_row(item, f, p)
+        } else if has_any {
+            row().gap(4.0).center_y().child(
+                text(clip_line(&format_item_summary(item), 36))
+                    .font(p.tabular(p.description()))
+                    .color(p.muted()),
+            )
+        } else {
+            row().gap(4.0).center_y()
+        };
+        if has_sockets {
+            left = left.child(numeric_filter_chip(
+                "prop-sockets",
+                "Sock",
+                &f.rune_sockets,
+                NumericFilterKind::RuneSockets,
+                false,
+                p,
+            ));
+        }
+        let mut row_bar = row().w_full().gap(6.0).px(2.0).center_y().child(left);
+        if show_rarity {
+            row_bar =
+                row_bar
+                    .child(spacer())
+                    .child(rarity_chips_row(f.rarity_filter, &active.mods, p));
+        }
+        row_bar
     };
-
-    if has_sockets {
-        left = left.child(numeric_filter_chip(
-            "prop-sockets",
-            "Sock",
-            &f.rune_sockets,
-            NumericFilterKind::RuneSockets,
-            false,
-            p,
-        ));
-    }
-
-    let mut bar = row().w_full().gap(6.0).px(2.0).center_y().child(left);
-    if show_rarity {
-        bar = bar
-            .child(spacer())
-            .child(rarity_chips_row(f.rarity_filter, &active.mods, p));
-    }
 
     if active.waystone_dangers.is_empty() {
         return Some(bar);
@@ -550,36 +554,12 @@ fn rarity_chips_row(current: RarityFilter, mods: &[ModFilterRow], p: Paint) -> E
     chips
 }
 
-fn defence_chips_row(item: &ParsedItem, f: &ItemFilterToggles, p: Paint) -> El {
-    let mut chips = row()
-        .gap(4.0)
-        .center_y()
-        .child(numeric_filter_chip(
-            "def-ar",
-            "AR",
-            &f.armour,
-            NumericFilterKind::Armour,
-            true,
-            p,
-        ))
-        .child(numeric_filter_chip(
-            "def-ev",
-            "EV",
-            &f.evasion,
-            NumericFilterKind::Evasion,
-            true,
-            p,
-        ))
-        .child(numeric_filter_chip(
-            "def-es",
-            "ES",
-            &f.energy_shield,
-            NumericFilterKind::EnergyShield,
-            true,
-            p,
-        ));
+fn armour_meta_row(active: &ActiveCheck, has_sockets: bool, show_rarity: bool, p: Paint) -> El {
+    let item = &active.item;
+    let f = &active.item_filters;
+    let mut meta_row = row().w_full().gap(6.0).px(2.0).center_y();
     if item.armour.block_chance.is_some() {
-        chips = chips.child(numeric_filter_chip(
+        meta_row = meta_row.child(numeric_filter_chip(
             "def-block",
             "Block%",
             &f.block,
@@ -594,7 +574,7 @@ fn defence_chips_row(item: &ParsedItem, f: &ItemFilterToggles, p: Paint) -> El {
         } else {
             (format!("Spirit {spirit}"), Tone::Neutral)
         };
-        chips = chips.child(
+        meta_row = meta_row.child(
             compact_filter_chip(
                 "def-spirit",
                 lbl,
@@ -606,7 +586,108 @@ fn defence_chips_row(item: &ParsedItem, f: &ItemFilterToggles, p: Paint) -> El {
             .on_press(OverlayState::toggle_spirit),
         );
     }
-    chips
+    if has_sockets {
+        meta_row = meta_row.child(numeric_filter_chip(
+            "prop-sockets",
+            "Sock",
+            &f.rune_sockets,
+            NumericFilterKind::RuneSockets,
+            false,
+            p,
+        ));
+    }
+    if show_rarity {
+        meta_row =
+            meta_row
+                .child(spacer())
+                .child(rarity_chips_row(f.rarity_filter, &active.mods, p));
+    }
+    meta_row
+}
+
+fn defence_chips_row(f: &ItemFilterToggles, p: Paint) -> El {
+    row()
+        .w_full()
+        .gap(5.0)
+        .px(2.0)
+        .center_y()
+        .child(defence_range_chip(
+            "def-ar",
+            "AR",
+            &f.armour,
+            NumericFilterKind::Armour,
+            p,
+        ))
+        .child(defence_range_chip(
+            "def-ev",
+            "EV",
+            &f.evasion,
+            NumericFilterKind::Evasion,
+            p,
+        ))
+        .child(defence_range_chip(
+            "def-es",
+            "ES",
+            &f.energy_shield,
+            NumericFilterKind::EnergyShield,
+            p,
+        ))
+}
+
+fn defence_range_chip(
+    key: &'static str,
+    label: &'static str,
+    field: &NumericFilterField,
+    kind: NumericFilterKind,
+    p: Paint,
+) -> El {
+    let raw_val = field.item_value.unwrap_or(0.0);
+    let val = format_amount(raw_val);
+    if field.mode == ModFilterMode::Off {
+        return el()
+            .on_secondary_press(move |s: &mut OverlayState, _, _| s.exclude_numeric_filter(kind))
+            .child(
+                compact_filter_chip(
+                    key,
+                    format!("{label} {val}"),
+                    format!("Click to enable {label} min–max range; right-click for max 0"),
+                    Tone::Neutral,
+                    raw_val <= 0.0,
+                    p,
+                )
+                .on_press(move |s: &mut OverlayState| s.cycle_numeric_filter(kind)),
+            );
+    }
+
+    let (btn_text, tone) = match field.mode {
+        ModFilterMode::Exclude => (format!("− {label}"), Tone::Danger),
+        ModFilterMode::Include => (label.to_owned(), Tone::Accent),
+        ModFilterMode::Off => (label.to_owned(), Tone::Neutral),
+    };
+    let mode_btn = el()
+        .on_secondary_press(move |s: &mut OverlayState, _, _| s.exclude_numeric_filter(kind))
+        .child(
+            compact_filter_chip(
+                key,
+                btn_text,
+                format!("Click to disable {label} range; right-click for max 0"),
+                tone,
+                false,
+                p,
+            )
+            .on_press(move |s: &mut OverlayState| s.cycle_numeric_filter(kind)),
+        );
+
+    let min_box = level_bound_input(key, label, kind, true, &field.edit, p);
+    let max_box = level_bound_input(key, label, kind, false, &field.max_edit, p);
+
+    row()
+        .gap(3.0)
+        .center_y()
+        .child(mode_btn)
+        .child(min_box)
+        .child(text("–").font(p.meta()).color(p.faint()))
+        .child(max_box)
 }
 
 fn level_range_chip(
