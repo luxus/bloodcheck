@@ -23,6 +23,7 @@ mod theme;
 mod themes;
 mod themes_data;
 mod tray;
+mod updater_worker;
 mod worker;
 
 use std::path::PathBuf;

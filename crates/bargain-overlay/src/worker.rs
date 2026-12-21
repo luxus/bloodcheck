@@ -117,6 +117,13 @@ pub enum WorkerCommand {
     },
     CopyText(String),
     ClientLog(ClientLogEvent),
+    CheckUpdates,
+    ApplyUpdate {
+        tag: String,
+        asset_url: String,
+        sha256_url: String,
+    },
+    RestartAfterUpdate,
     ShowDemo,
     ToggleOverlay,
     Quit,
@@ -364,6 +371,7 @@ pub fn run_price_check_worker(rx: &Receiver<WorkerCommand>, ctx: WorkerContext) 
     let mut trade_client = build_trade_client(initial_credentials);
     let mut economy = EconomyManager::new();
     economy.load_on_startup(&settings.league, &worker_tx, &app, &overlay);
+    crate::updater_worker::init_updater_on_startup(settings.auto_check_updates, &app);
     let mut visible = false;
     let mut next_seq: u64 = 1;
     let mut poe2_log_focused: Option<bool> = None;
@@ -727,6 +735,19 @@ fn dispatch_command(
         }
         WorkerCommand::CopyText(text) => {
             handle_copy_text(&text);
+        }
+        WorkerCommand::CheckUpdates => {
+            crate::updater_worker::spawn_update_check(app.clone());
+        }
+        WorkerCommand::ApplyUpdate {
+            tag,
+            asset_url,
+            sha256_url,
+        } => {
+            crate::updater_worker::spawn_update_apply(tag, asset_url, sha256_url, app.clone());
+        }
+        WorkerCommand::RestartAfterUpdate => {
+            crate::updater_worker::restart_after_update(worker_tx, app);
         }
         WorkerCommand::TravelToHideout {
             listing_id,

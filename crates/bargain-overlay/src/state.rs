@@ -270,6 +270,7 @@ pub struct AppState {
     pub show_poe2db_link: bool,
     pub show_coe_link: bool,
     pub auto_check_updates: bool,
+    pub update_status: crate::updater_worker::UpdateStatus,
     pub status_message: Option<(String, bool)>,
     pub curl_status: Option<(String, bool)>,
     pub saving: bool,
@@ -325,6 +326,7 @@ impl AppState {
             show_poe2db_link: true,
             show_coe_link: true,
             auto_check_updates: true,
+            update_status: crate::updater_worker::UpdateStatus::Idle,
             status_message: None,
             curl_status: None,
             saving: false,
@@ -392,6 +394,7 @@ impl AppState {
             show_poe2db_link: settings.show_poe2db_link,
             show_coe_link: settings.show_coe_link,
             auto_check_updates: settings.auto_check_updates,
+            update_status: crate::updater_worker::UpdateStatus::Idle,
             status_message: None,
             curl_status: None,
             saving: false,
@@ -709,6 +712,48 @@ impl AppState {
             show_coe_link: Some(enabled),
             ..PreferencePatch::default()
         });
+    }
+
+    /// Toggles automatic GitHub release checks on daemon startup.
+    pub fn apply_auto_check_updates(&mut self, enabled: bool) {
+        self.auto_check_updates = enabled;
+        self.dispatch_preferences(PreferencePatch {
+            auto_check_updates: Some(enabled),
+            ..PreferencePatch::default()
+        });
+    }
+
+    /// Requests an immediate background check for newer GitHub releases.
+    pub fn check_for_updates(&mut self) {
+        if let Some(tx) = &self.worker_tx {
+            let _ = tx.send(WorkerCommand::CheckUpdates);
+        }
+    }
+
+    /// Downloads, verifies, and installs the available `AppImage` update.
+    pub fn apply_available_update(&mut self) {
+        if let crate::updater_worker::UpdateStatus::Available {
+            tag,
+            asset_url: Some(asset_url),
+            sha256_url: Some(sha256_url),
+            can_self_update: true,
+            ..
+        } = &self.update_status
+            && let Some(tx) = &self.worker_tx
+        {
+            let _ = tx.send(WorkerCommand::ApplyUpdate {
+                tag: tag.clone(),
+                asset_url: asset_url.clone(),
+                sha256_url: sha256_url.clone(),
+            });
+        }
+    }
+
+    /// Relaunches the newly installed binary and quits the current daemon.
+    pub fn restart_after_update(&mut self) {
+        if let Some(tx) = &self.worker_tx {
+            let _ = tx.send(WorkerCommand::RestartAfterUpdate);
+        }
     }
 
     pub(crate) fn dispatch_preferences(&mut self, patch: PreferencePatch) {

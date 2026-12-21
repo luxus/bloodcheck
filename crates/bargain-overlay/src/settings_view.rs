@@ -32,6 +32,7 @@ pub fn settings_view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             let mut sections = vec![
                 league_section(state, p, &mut layer),
                 integration_section(state, p, &mut layer),
+                updates_section(state, p),
             ];
             if state.current_zone.is_some() || !state.recent_whispers.is_empty() {
                 sections.push(activity_section(state, p));
@@ -128,6 +129,110 @@ pub fn settings_view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         .min_h(0.0)
         .child(shell)
         .children(layer)
+}
+
+fn updates_section(state: &AppState, p: Paint) -> El {
+    use crate::updater_worker::UpdateStatus;
+
+    let (status_desc, checking_or_busy) = match &state.update_status {
+        UpdateStatus::Idle => (
+            format!("Current version: v{}", env!("CARGO_PKG_VERSION")),
+            false,
+        ),
+        UpdateStatus::Checking => ("Checking GitHub Releases…".to_owned(), true),
+        UpdateStatus::UpToDate => (
+            format!("Up to date (v{}).", env!("CARGO_PKG_VERSION")),
+            false,
+        ),
+        UpdateStatus::Available {
+            tag, channel_hint, ..
+        } => {
+            let mut msg = format!("Update {tag} is available.");
+            if let Some(hint) = channel_hint {
+                msg.push(' ');
+                msg.push_str(hint);
+            }
+            (msg, false)
+        }
+        UpdateStatus::Downloading => ("Downloading and verifying SHA-256…".to_owned(), true),
+        UpdateStatus::ReadyToRestart { tag } => (
+            format!("Update {tag} installed — restart to finish."),
+            false,
+        ),
+        UpdateStatus::Failed(err) => (
+            format!("Update check failed: {}", clip_line(err, 72)),
+            false,
+        ),
+    };
+
+    let mut actions = row().gap(6.0).center_y();
+    match &state.update_status {
+        UpdateStatus::Available {
+            notes_url,
+            can_self_update,
+            ..
+        } => {
+            if *can_self_update {
+                actions = actions.child(
+                    Button::new("Download & Update")
+                        .key("update-apply")
+                        .tone(ButtonTone::Primary)
+                        .size(ButtonSize::Small)
+                        .on_press(AppState::apply_available_update)
+                        .build(p),
+                );
+            }
+            let url = notes_url.clone();
+            actions = actions.child(
+                Button::new("Release notes")
+                    .key("update-notes")
+                    .tone(ButtonTone::Neutral)
+                    .size(ButtonSize::Small)
+                    .on_press_tx(move |_: &mut AppState, tx| crate::theme::safe_open_url(tx, &url))
+                    .build(p),
+            );
+        }
+        UpdateStatus::ReadyToRestart { .. } => {
+            actions = actions.child(
+                Button::new("Restart now")
+                    .key("update-restart")
+                    .tone(ButtonTone::Primary)
+                    .size(ButtonSize::Small)
+                    .on_press(AppState::restart_after_update)
+                    .build(p),
+            );
+        }
+        _ => {}
+    }
+
+    actions = actions.child(
+        Button::new(if checking_or_busy {
+            "Checking…"
+        } else {
+            "Check now"
+        })
+        .key("update-check-now")
+        .tone(ButtonTone::Neutral)
+        .size(ButtonSize::Small)
+        .disabled(checking_or_busy)
+        .on_press(AppState::check_for_updates)
+        .build(p),
+    );
+
+    crate::themes::ThemedSection::new("updates", "Updates")
+        .row(
+            SettingsRow::new("update-status", format!("v{}", env!("CARGO_PKG_VERSION")))
+                .description(status_desc)
+                .control(actions)
+                .build(p),
+        )
+        .row(
+            SettingsRow::new("update-auto-check", "Auto-check on startup")
+                .description("Checks GitHub Releases in the background when bargain_poe2 starts.")
+                .switch(state.auto_check_updates, AppState::apply_auto_check_updates)
+                .build(p),
+        )
+        .build(p)
 }
 
 fn league_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
