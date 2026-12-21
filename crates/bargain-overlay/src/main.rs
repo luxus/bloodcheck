@@ -6,6 +6,7 @@ mod cli;
 mod demo_fixtures;
 mod economy_worker;
 mod filter_state;
+mod item_search;
 mod macro_worker;
 mod macros;
 mod native_host;
@@ -93,6 +94,12 @@ fn on_portal_locked_shortcut(state: &mut AppState, _: &mut Tx) {
 fn on_portal_settings_shortcut(state: &mut AppState, _: &mut Tx) {
     if let Some(tx) = &state.worker_tx {
         let _ = tx.send(WorkerCommand::OpenSettings);
+    }
+}
+
+fn on_portal_item_search_shortcut(state: &mut AppState, _: &mut Tx) {
+    if let Some(tx) = &state.worker_tx {
+        let _ = tx.send(WorkerCommand::OpenItemSearch);
     }
 }
 
@@ -320,6 +327,14 @@ fn register_portal_shortcuts(mut app: App<AppState>, settings: &AppSettings) -> 
             "open-settings",
             "Open bargain_poe2 settings",
             on_portal_settings_shortcut,
+        );
+    }
+    if let Some(hotkey) = &settings.hotkey_item_search {
+        app = app.global_shortcut_named(
+            hotkey,
+            "item-search",
+            "Open bargain_poe2 quick Item Search",
+            on_portal_item_search_shortcut,
         );
     }
     app

@@ -87,6 +87,9 @@ pub fn overlay_view(state: &OverlayState, cx: &mut Cx<OverlayState>) -> El {
             true,
         )
         .key("popup-status-error"),
+        PriceCheckPhase::ItemSearch(search) => {
+            crate::item_search::item_search_view(state, search, p).key("popup-item-search")
+        }
         PriceCheckPhase::Active(active) => active_popup(state, active, p).key("popup-active"),
     };
 
@@ -310,7 +313,10 @@ fn economy_card(entry: &EconomyEntry, primary_currency: &str, p: Paint) -> El {
     crate::themes::themed_surface(inner, p, SurfaceLevel::Card, p.m.radii.lg)
 }
 
-fn format_economy_price(entry: &EconomyEntry, primary_currency: &str) -> (String, String) {
+pub(crate) fn format_economy_price(
+    entry: &EconomyEntry,
+    primary_currency: &str,
+) -> (String, String) {
     if entry.divine_value >= 0.8 {
         let secondary = if entry.chaos_value > 0.0 && entry.exalted_value > 0.0 {
             format!(
@@ -371,7 +377,12 @@ fn format_compact_count(val: f64) -> String {
     }
 }
 
-fn build_sparkline_shape(points: &[f64], width: f32, height: f32, color: Color) -> Shape {
+pub(crate) fn build_sparkline_shape(
+    points: &[f64],
+    width: f32,
+    height: f32,
+    color: Color,
+) -> Shape {
     let mut min_v = f64::INFINITY;
     let mut max_v = f64::NEG_INFINITY;
     for &v in points {

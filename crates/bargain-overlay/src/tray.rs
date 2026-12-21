@@ -8,6 +8,7 @@ use crate::state::AppState;
 use crate::worker::{TriggerMode, TriggerSource, WorkerCommand};
 
 const ITEM_PRICE_CHECK: &str = "price-check";
+const ITEM_SEARCH: &str = "item-search";
 const ITEM_TOGGLE: &str = "toggle";
 const ITEM_SETTINGS: &str = "settings";
 const ITEM_QUIT: &str = "quit";
@@ -19,6 +20,11 @@ pub fn build_tray_menu(league: &str) -> Vec<TrayItem> {
         TrayItem::Action {
             id: ITEM_PRICE_CHECK.to_owned(),
             label: "Price Check".to_owned(),
+            enabled: true,
+        },
+        TrayItem::Action {
+            id: ITEM_SEARCH.to_owned(),
+            label: "Item Search".to_owned(),
             enabled: true,
         },
         TrayItem::Action {
@@ -68,6 +74,9 @@ pub fn spawn_tray(
                     mode: TriggerMode::Locked,
                     held_modifiers: Vec::new(),
                 });
+            }
+            ITEM_SEARCH => {
+                let _ = worker_tx.send(WorkerCommand::OpenItemSearch);
             }
             ITEM_TOGGLE => {
                 let _ = worker_tx.send(WorkerCommand::ToggleOverlay);

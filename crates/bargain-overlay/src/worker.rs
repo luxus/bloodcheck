@@ -63,11 +63,13 @@ pub enum WorkerCommand {
         held_modifiers: Vec<ModifierKey>,
     },
     PriceCheckHoldRelease,
+    OpenItemSearch,
     OpenSettings,
     UpdateHotkeys {
         hotkey_hold: Option<String>,
         hotkey_locked: Option<String>,
         hotkey_settings: Option<String>,
+        hotkey_item_search: Option<String>,
         hotkey_backend: String,
     },
     UpdatePreferences(Box<PreferencePatch>),
@@ -174,6 +176,7 @@ pub fn run_trigger_server(
                 held_modifiers: Vec::new(),
             },
             Ok(TriggerCommand::ToggleOverlay) => WorkerCommand::ToggleOverlay,
+            Ok(TriggerCommand::ItemSearch) => WorkerCommand::OpenItemSearch,
             Ok(TriggerCommand::Settings) => WorkerCommand::OpenSettings,
             Ok(TriggerCommand::ReloadCredentials) => WorkerCommand::ReloadCredentials,
             Ok(TriggerCommand::Ping) => continue,
@@ -246,6 +249,7 @@ fn forward_hotkey_event(event: HotkeyEvent, worker_tx: &Sender<WorkerCommand>) -
             held_modifiers,
         },
         HotkeyEvent::OpenSettings => WorkerCommand::OpenSettings,
+        HotkeyEvent::ItemSearch => WorkerCommand::OpenItemSearch,
         HotkeyEvent::ChatCommand(id) => WorkerCommand::ChatCommand {
             id,
             held_modifiers: Vec::new(),
@@ -359,7 +363,7 @@ pub fn run_price_check_worker(rx: &Receiver<WorkerCommand>, ctx: WorkerContext) 
     let mut credentials = initial_credentials.clone();
     let mut trade_client = build_trade_client(initial_credentials);
     let mut economy = EconomyManager::new();
-    economy.load_on_startup(&settings.league, &worker_tx, &app);
+    economy.load_on_startup(&settings.league, &worker_tx, &app, &overlay);
     let mut visible = false;
     let mut next_seq: u64 = 1;
     let mut poe2_log_focused: Option<bool> = None;
@@ -391,6 +395,7 @@ pub fn run_price_check_worker(rx: &Receiver<WorkerCommand>, ctx: WorkerContext) 
                             true,
                             &worker_tx,
                             &app,
+                            &overlay,
                         );
                     }
                 }
@@ -501,10 +506,16 @@ fn dispatch_command(
             if force {
                 *next_economy_sync = Instant::now() + Duration::from_secs(DEFAULT_ECONOMY_TTL_SECS);
             }
-            economy.load_cached_and_maybe_refresh(&settings.league, force, worker_tx, app);
+            economy.load_cached_and_maybe_refresh(&settings.league, force, worker_tx, app, overlay);
         }
         WorkerCommand::EconomyRefreshed { league, result } => {
-            economy.apply_refresh_result(&settings.league, &league, result.map(|b| *b), app);
+            economy.apply_refresh_result(
+                &settings.league,
+                &league,
+                result.map(|b| *b),
+                app,
+                overlay,
+            );
         }
         WorkerCommand::ShowDemo => {
             *auto_dismiss = None;
@@ -527,6 +538,17 @@ fn dispatch_command(
             *auto_dismiss = None;
             handle_toggle_overlay(visible, settings, overlay);
         }
+        WorkerCommand::OpenItemSearch => {
+            *pending_search = None;
+            *visible = true;
+            crate::item_search::handle_open_item_search(
+                settings,
+                economy.snapshot_arc(),
+                overlay,
+                next_seq,
+                auto_dismiss,
+            );
+        }
         WorkerCommand::OpenSettings => {
             overlay.update(|state, _| state.release_keys());
             app.open();
@@ -542,12 +564,14 @@ fn dispatch_command(
             hotkey_hold,
             hotkey_locked,
             hotkey_settings,
+            hotkey_item_search,
             hotkey_backend,
         } => {
             handle_update_hotkeys(
                 hotkey_hold,
                 hotkey_locked,
                 hotkey_settings,
+                hotkey_item_search,
                 hotkey_backend,
                 settings,
                 hotkey_cfg_tx,
@@ -573,7 +597,13 @@ fn dispatch_command(
                 s.show_coe_link = show_coe;
             });
             if !settings.league.eq_ignore_ascii_case(&prev_league) {
-                economy.load_cached_and_maybe_refresh(&settings.league, false, worker_tx, app);
+                economy.load_cached_and_maybe_refresh(
+                    &settings.league,
+                    false,
+                    worker_tx,
+                    app,
+                    overlay,
+                );
             }
         }
         WorkerCommand::PriceCheck {
@@ -670,7 +700,13 @@ fn dispatch_command(
                 s.show_coe_link = show_coe;
             });
             if !settings.league.eq_ignore_ascii_case(&prev_league) {
-                economy.load_cached_and_maybe_refresh(&settings.league, false, worker_tx, app);
+                economy.load_cached_and_maybe_refresh(
+                    &settings.league,
+                    false,
+                    worker_tx,
+                    app,
+                    overlay,
+                );
             }
         }
         WorkerCommand::FetchLeagues { open_picker } => {

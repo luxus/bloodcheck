@@ -19,12 +19,15 @@ use crate::state::{
 #[must_use]
 pub fn default_preview_size(view: &str) -> Option<(f32, f32)> {
     match view {
-        "settings" | "settings-chat" | "settings-regex" | "settings-account" => {
-            Some((860.0, 620.0))
-        }
+        "settings" | "settings-shortcuts" | "settings-chat" | "settings-regex"
+        | "settings-account" => Some((860.0, 620.0)),
         "popup" | "popup-fractured" | "popup-levels" | "popup-base" | "popup-waystone" => {
             Some((520.0, 680.0))
         }
+        "popup-item-search" => Some((
+            crate::item_search::ITEM_SEARCH_WIDTH,
+            crate::item_search::ITEM_SEARCH_HEIGHT,
+        )),
         "popup-currency" => Some((520.0, 285.0)),
         "popup-unique" => Some((520.0, 750.0)),
         "toast" => Some((TOAST_WIDTH, TOAST_HEIGHT)),
@@ -40,6 +43,11 @@ pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) 
         "settings" => {
             let mut state = preview_settings_state();
             state.active_tab = SettingsTab::General;
+            render_view(state, settings_view, width, height, scale)
+        }
+        "settings-shortcuts" => {
+            let mut state = preview_settings_state();
+            state.active_tab = SettingsTab::Shortcuts;
             render_view(state, settings_view, width, height, scale)
         }
         "settings-chat" => {
@@ -80,6 +88,7 @@ pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) 
         "popup-levels" => render_levels_preview(width, height, scale),
         "popup-base" => render_base_preview(width, height, scale),
         "popup-waystone" => render_waystone_preview(width, height, scale),
+        "popup-item-search" => render_item_search_preview(width, height, scale),
         "popup-currency" => {
             let active = sample_demo_currency("Conquerors of Wraeclast");
             render_overlay(
@@ -190,6 +199,105 @@ fn render_levels_preview(width: f32, height: f32, scale: f32) -> Result<Vec<u8>,
         height,
         scale,
     )
+}
+
+fn render_item_search_preview(width: f32, height: f32, scale: f32) -> Result<Vec<u8>, String> {
+    use bargain_trade::{EconomyEntry, EconomySnapshot, EconomySource};
+
+    let snap = EconomySnapshot {
+        league: "Conquerors of Wraeclast".into(),
+        updated_at_unix: bargain_trade::now_unix_secs(),
+        divine_to_exalted: 180.0,
+        divine_to_chaos: 24.0,
+        ninja_count: 3,
+        scout_count: 2,
+        entries: vec![
+            EconomyEntry {
+                name: "Divine Orb".into(),
+                base_type: None,
+                category: "Currency".into(),
+                source: EconomySource::PoeNinja,
+                chaos_value: 24.0,
+                exalted_value: 180.0,
+                divine_value: 1.0,
+                sparkline: vec![0.92, 0.95, 0.98, 1.0, 1.02, 1.0],
+                sparkline_days: Some(7),
+                change_pct: Some(8.7),
+                volume: Some(250_000.0),
+                volume_currency: Some("exalted".into()),
+                details_url: None,
+            },
+            EconomyEntry {
+                name: "Byrnabas".into(),
+                base_type: Some("Wide Belt".into()),
+                category: "Unique accessory".into(),
+                source: EconomySource::Poe2Scout,
+                chaos_value: 2.0,
+                exalted_value: 28.0,
+                divine_value: 0.15,
+                sparkline: vec![34.0, 32.0, 30.0, 29.0, 28.0],
+                sparkline_days: Some(6),
+                change_pct: Some(-17.6),
+                volume: Some(142.0),
+                volume_currency: None,
+                details_url: None,
+            },
+            EconomyEntry {
+                name: "Perfect Jeweller's Orb".into(),
+                base_type: None,
+                category: "Currency".into(),
+                source: EconomySource::PoeNinja,
+                chaos_value: 18.0,
+                exalted_value: 135.0,
+                divine_value: 0.75,
+                sparkline: vec![120.0, 128.0, 130.0, 132.0, 135.0],
+                sparkline_days: Some(7),
+                change_pct: Some(12.5),
+                volume: Some(12_000.0),
+                volume_currency: Some("exalted".into()),
+                details_url: None,
+            },
+            EconomyEntry {
+                name: "Astramentis".into(),
+                base_type: Some("Stellar Amulet".into()),
+                category: "Unique accessory".into(),
+                source: EconomySource::Poe2Scout,
+                chaos_value: 1440.0,
+                exalted_value: 10800.0,
+                divine_value: 60.0,
+                sparkline: vec![52.0, 55.0, 58.0, 61.0, 60.0],
+                sparkline_days: Some(7),
+                change_pct: Some(15.4),
+                volume: Some(18.0),
+                volume_currency: None,
+                details_url: None,
+            },
+            EconomyEntry {
+                name: "Fracturing Orb".into(),
+                base_type: None,
+                category: "Currency".into(),
+                source: EconomySource::PoeNinja,
+                chaos_value: 40.0,
+                exalted_value: 300.0,
+                divine_value: 1.67,
+                sparkline: vec![1.5, 1.6, 1.55, 1.65, 1.67],
+                sparkline_days: Some(7),
+                change_pct: Some(11.3),
+                volume: Some(5_000.0),
+                volume_currency: Some("exalted".into()),
+                details_url: None,
+            },
+        ],
+    };
+    let (tx, _rx) = mpsc::channel();
+    let mut state = OverlayState::new(None, tx);
+    state.popup_height = height;
+    state.economy_snapshot = Some(std::sync::Arc::new(snap));
+    state.phase = PriceCheckPhase::ItemSearch(Box::new(crate::item_search::ItemSearchState::new(
+        "Conquerors of Wraeclast".into(),
+        "exalted".into(),
+    )));
+    render_view(state, overlay_view, width, height, scale)
 }
 
 fn render_waystone_preview(width: f32, height: f32, scale: f32) -> Result<Vec<u8>, String> {

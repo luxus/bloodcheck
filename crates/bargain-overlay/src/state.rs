@@ -1,5 +1,6 @@
 //! Explicit state machine types for the `bargain_poe2` overlay popup and settings window.
 
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use anomaly_rune_ui::{PickerOption, PickerState, ShortcutRecorderState, SidebarState};
@@ -215,6 +216,7 @@ impl ActiveCheck {
 pub enum PriceCheckPhase {
     Hidden,
     Active(Box<ActiveCheck>),
+    ItemSearch(Box<crate::item_search::ItemSearchState>),
     GameNotFocused { active_class: String },
     NoItem { detail: String },
     Error { message: String },
@@ -252,6 +254,7 @@ pub struct AppState {
     pub hotkey_hold: ShortcutRecorderState,
     pub hotkey_locked: ShortcutRecorderState,
     pub hotkey_settings: ShortcutRecorderState,
+    pub hotkey_item_search: ShortcutRecorderState,
     pub hotkey_backend: String,
     pub active_hotkey_backend_label: String,
     pub restore_clipboard: bool,
@@ -306,6 +309,7 @@ impl AppState {
             hotkey_hold: recorder_from_spec(Some("ctrl+d")),
             hotkey_locked: recorder_from_spec(Some("ctrl+alt+d")),
             hotkey_settings: recorder_from_spec(Some("ctrl+alt+s")),
+            hotkey_item_search: recorder_from_spec(Some("ctrl+space")),
             hotkey_backend: "auto".to_owned(),
             active_hotkey_backend_label: "Initializing…".to_owned(),
             restore_clipboard: true,
@@ -372,6 +376,7 @@ impl AppState {
             hotkey_hold: recorder_from_spec(settings.hotkey_hold.as_deref()),
             hotkey_locked: recorder_from_spec(settings.hotkey_locked.as_deref()),
             hotkey_settings: recorder_from_spec(settings.hotkey_settings.as_deref()),
+            hotkey_item_search: recorder_from_spec(settings.hotkey_item_search.as_deref()),
             hotkey_backend: settings.hotkey_backend.clone(),
             active_hotkey_backend_label,
             restore_clipboard: settings.restore_clipboard,
@@ -426,7 +431,7 @@ impl AppState {
             hotkey_hold: shortcut_spec_string(&self.hotkey_hold),
             hotkey_locked: shortcut_spec_string(&self.hotkey_locked),
             hotkey_settings: shortcut_spec_string(&self.hotkey_settings),
-            hotkey_item_search: Some("ctrl+space".to_owned()),
+            hotkey_item_search: shortcut_spec_string(&self.hotkey_item_search),
             hotkey_backend: self.hotkey_backend.clone(),
             client_txt_path: Some(self.client_txt_path.text.clone()),
             restore_clipboard: self.restore_clipboard,
@@ -793,6 +798,7 @@ impl AppState {
             next.map(ToString::to_string),
             shortcut_spec_string(&self.hotkey_locked),
             shortcut_spec_string(&self.hotkey_settings),
+            shortcut_spec_string(&self.hotkey_item_search),
             self.hotkey_backend.clone(),
         )
     }
@@ -806,6 +812,7 @@ impl AppState {
             shortcut_spec_string(&self.hotkey_hold),
             next.map(ToString::to_string),
             shortcut_spec_string(&self.hotkey_settings),
+            shortcut_spec_string(&self.hotkey_item_search),
             self.hotkey_backend.clone(),
         )
     }
@@ -818,6 +825,24 @@ impl AppState {
         self.dispatch_hotkey_update(
             shortcut_spec_string(&self.hotkey_hold),
             shortcut_spec_string(&self.hotkey_locked),
+            next.map(ToString::to_string),
+            shortcut_spec_string(&self.hotkey_item_search),
+            self.hotkey_backend.clone(),
+        )
+    }
+
+    /// Applies and persists a new Item-Search global shortcut immediately.
+    ///
+    /// # Errors
+    /// Returns [`ShortcutError::Backend`] if the background worker channel is unavailable.
+    pub fn apply_hotkey_item_search(
+        &mut self,
+        next: Option<&Shortcut>,
+    ) -> Result<(), ShortcutError> {
+        self.dispatch_hotkey_update(
+            shortcut_spec_string(&self.hotkey_hold),
+            shortcut_spec_string(&self.hotkey_locked),
+            shortcut_spec_string(&self.hotkey_settings),
             next.map(ToString::to_string),
             self.hotkey_backend.clone(),
         )
@@ -834,6 +859,7 @@ impl AppState {
             shortcut_spec_string(&self.hotkey_hold),
             shortcut_spec_string(&self.hotkey_locked),
             shortcut_spec_string(&self.hotkey_settings),
+            shortcut_spec_string(&self.hotkey_item_search),
             normalized,
         );
     }
@@ -843,6 +869,7 @@ impl AppState {
         hotkey_hold: Option<String>,
         hotkey_locked: Option<String>,
         hotkey_settings: Option<String>,
+        hotkey_item_search: Option<String>,
         hotkey_backend: String,
     ) -> Result<(), ShortcutError> {
         let Some(tx) = &self.worker_tx else {
@@ -852,6 +879,7 @@ impl AppState {
             hotkey_hold,
             hotkey_locked,
             hotkey_settings,
+            hotkey_item_search,
             hotkey_backend,
         })
         .map_err(|_| ShortcutError::Backend("worker thread stopped".into()))
@@ -893,6 +921,7 @@ pub struct OverlayState {
     pub app: Option<AppHandle<AppState>>,
     pub overlay: Option<OverlayHandle<Self>>,
     pub recent_whisper: Option<WhisperNotice>,
+    pub economy_snapshot: Option<Arc<EconomySnapshot>>,
 }
 
 impl OverlayState {
@@ -916,6 +945,22 @@ impl OverlayState {
             app,
             overlay: None,
             recent_whisper: None,
+            economy_snapshot: None,
+        }
+    }
+
+    /// Returns a mutable reference to the quick Item Search query input when open.
+    pub fn item_search_query_mut(&mut self) -> Option<&mut TextEdit> {
+        if let PriceCheckPhase::ItemSearch(search) = &mut self.phase {
+            return Some(&mut search.query);
+        }
+        None
+    }
+
+    /// Updates the active category filter inside the quick Item Search popup.
+    pub fn set_item_search_category(&mut self, category: Option<String>) {
+        if let PriceCheckPhase::ItemSearch(search) = &mut self.phase {
+            search.category_filter = category;
         }
     }
 

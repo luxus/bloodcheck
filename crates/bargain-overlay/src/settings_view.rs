@@ -351,6 +351,7 @@ fn shortcuts_section(state: &AppState, p: Paint) -> El {
         )
         .row(hotkey_hold_row(state, p))
         .row(hotkey_locked_row(state, p))
+        .row(hotkey_item_search_row(state, p))
         .row(hotkey_settings_row(state, p))
         .row(
             SettingsRow::new("hyprland-bind", "Manual CLI bind")
@@ -382,6 +383,7 @@ fn hotkey_hold_row(state: &AppState, p: Paint) -> El {
     .reserved(
         Reserved::new()
             .with_state(&state.hotkey_locked, "Price Check (Keep Open)")
+            .with_state(&state.hotkey_item_search, "Item Search")
             .with_state(&state.hotkey_settings, "Open Settings"),
     )
     .reset_to_spec("ctrl+d")
@@ -407,6 +409,7 @@ fn hotkey_locked_row(state: &AppState, p: Paint) -> El {
     .reserved(
         Reserved::new()
             .with_state(&state.hotkey_hold, "Price Check (Hold)")
+            .with_state(&state.hotkey_item_search, "Item Search")
             .with_state(&state.hotkey_settings, "Open Settings"),
     )
     .reset_to_spec("ctrl+alt+d")
@@ -434,7 +437,8 @@ fn hotkey_settings_row(state: &AppState, p: Paint) -> El {
     .reserved(
         Reserved::new()
             .with_state(&state.hotkey_hold, "Price Check (Hold)")
-            .with_state(&state.hotkey_locked, "Price Check (Keep Open)"),
+            .with_state(&state.hotkey_locked, "Price Check (Keep Open)")
+            .with_state(&state.hotkey_item_search, "Item Search"),
     )
     .reset_to_spec("ctrl+alt+s")
     .clearable(true)
@@ -445,6 +449,34 @@ fn hotkey_settings_row(state: &AppState, p: Paint) -> El {
         .description_or_problem(
             &state.hotkey_settings,
             "Opens this Settings window from anywhere.",
+        )
+        .control(rec)
+        .build(p)
+}
+
+fn hotkey_item_search_row(state: &AppState, p: Paint) -> El {
+    let rec = ShortcutRecorder::new(
+        "rec-item-search",
+        &state.hotkey_item_search,
+        |s: &mut AppState| &mut s.hotkey_item_search,
+    )
+    .inline()
+    .label("Item Search")
+    .reserved(
+        Reserved::new()
+            .with_state(&state.hotkey_hold, "Price Check (Hold)")
+            .with_state(&state.hotkey_locked, "Price Check (Keep Open)")
+            .with_state(&state.hotkey_settings, "Open Settings"),
+    )
+    .reset_to_spec("ctrl+space")
+    .clearable(true)
+    .on_change(|s: &mut AppState, next, _| s.apply_hotkey_item_search(next))
+    .build(p);
+
+    SettingsRow::new("hotkey-item-search-row", "Item Search")
+        .description_or_problem(
+            &state.hotkey_item_search,
+            "Opens quick economy search for currencies, uniques, and fragments.",
         )
         .control(rec)
         .build(p)

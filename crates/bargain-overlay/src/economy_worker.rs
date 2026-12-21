@@ -1,5 +1,6 @@
 //! Cached `poe.ninja` / `poe2scout` economy refresh coordinator and overlay placement helpers.
 
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::thread;
 
@@ -15,16 +16,16 @@ use bargain_trade::{
     CredentialsStore, DEFAULT_ECONOMY_TTL_SECS, EconomyCacheStore, EconomyClient, EconomyEntry,
     EconomySnapshot, STARTUP_ECONOMY_MIN_AGE_SECS, StatsCacheStore, TradeClient, now_unix_secs,
 };
-use rune::AppHandle;
+use rune::{AppHandle, OverlayHandle};
 
 use crate::popup_view::popup_height_for_mods;
-use crate::state::AppState;
+use crate::state::{AppState, OverlayState};
 use crate::worker::{OVERLAY_HEIGHT, OVERLAY_WIDTH, WorkerCommand};
 
 /// Holds the active league's cached economy snapshot and coordinates background refreshes.
 #[derive(Default)]
 pub struct EconomyManager {
-    snapshot: Option<EconomySnapshot>,
+    snapshot: Option<Arc<EconomySnapshot>>,
     loading: bool,
     last_error: Option<String>,
 }
@@ -46,13 +47,21 @@ impl EconomyManager {
         league: &str,
         worker_tx: &Sender<WorkerCommand>,
         app: &AppHandle<AppState>,
+        overlay: &OverlayHandle<OverlayState>,
     ) {
         if let Ok(Some((json, _))) = StatsCacheStore::load_default()
             && let Err(err) = bargain_parser::install_runtime_stats_json(&json)
         {
             eprintln!("bargain_poe2 cached stats load warning: {err}");
         }
-        self.load_cached_with_ttl(league, false, STARTUP_ECONOMY_MIN_AGE_SECS, worker_tx, app);
+        self.load_cached_with_ttl(
+            league,
+            false,
+            STARTUP_ECONOMY_MIN_AGE_SECS,
+            worker_tx,
+            app,
+            overlay,
+        );
     }
 
     /// Loads the disk cache for `league` if needed and triggers an async refresh when stale or forced.
@@ -62,8 +71,16 @@ impl EconomyManager {
         force: bool,
         worker_tx: &Sender<WorkerCommand>,
         app: &AppHandle<AppState>,
+        overlay: &OverlayHandle<OverlayState>,
     ) {
-        self.load_cached_with_ttl(league, force, DEFAULT_ECONOMY_TTL_SECS, worker_tx, app);
+        self.load_cached_with_ttl(
+            league,
+            force,
+            DEFAULT_ECONOMY_TTL_SECS,
+            worker_tx,
+            app,
+            overlay,
+        );
     }
 
     fn load_cached_with_ttl(
@@ -73,6 +90,7 @@ impl EconomyManager {
         ttl_secs: u64,
         worker_tx: &Sender<WorkerCommand>,
         app: &AppHandle<AppState>,
+        overlay: &OverlayHandle<OverlayState>,
     ) {
         let needs_disk_load = self
             .snapshot
@@ -81,7 +99,7 @@ impl EconomyManager {
         if needs_disk_load {
             match EconomyCacheStore::load_for_league(league) {
                 Ok(Some(snap)) => {
-                    self.snapshot = Some(snap);
+                    self.snapshot = Some(Arc::new(snap));
                     self.last_error = None;
                 }
                 Ok(None) => {
@@ -92,6 +110,7 @@ impl EconomyManager {
                     self.snapshot = None;
                 }
             }
+            self.push_snapshot(overlay);
         }
 
         let now = now_unix_secs();
@@ -126,13 +145,15 @@ impl EconomyManager {
         league: &str,
         result: Result<EconomySnapshot, String>,
         app: &AppHandle<AppState>,
+        overlay: &OverlayHandle<OverlayState>,
     ) {
         self.loading = false;
         match result {
             Ok(snap) => {
                 self.last_error = None;
                 if league.eq_ignore_ascii_case(current_league.trim()) {
-                    self.snapshot = Some(snap);
+                    self.snapshot = Some(Arc::new(snap));
+                    self.push_snapshot(overlay);
                 }
             }
             Err(err) => {
@@ -145,8 +166,21 @@ impl EconomyManager {
 
     /// Returns the cached economy snapshot for the current league, if loaded.
     #[must_use]
-    pub const fn snapshot(&self) -> Option<&EconomySnapshot> {
-        self.snapshot.as_ref()
+    pub fn snapshot(&self) -> Option<&EconomySnapshot> {
+        self.snapshot.as_deref()
+    }
+
+    /// Returns a cheap `Arc` clone of the cached economy snapshot for UI views.
+    #[must_use]
+    pub fn snapshot_arc(&self) -> Option<Arc<EconomySnapshot>> {
+        self.snapshot.clone()
+    }
+
+    fn push_snapshot(&self, overlay: &OverlayHandle<OverlayState>) {
+        let snap = self.snapshot.clone();
+        overlay.update(move |state, _| {
+            state.economy_snapshot = snap;
+        });
     }
 
     /// Looks up a parsed item in the current cached economy snapshot.

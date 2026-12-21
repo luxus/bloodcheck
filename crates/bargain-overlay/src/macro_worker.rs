@@ -285,6 +285,7 @@ pub fn handle_update_hotkeys(
     hotkey_hold: Option<String>,
     hotkey_locked: Option<String>,
     hotkey_settings: Option<String>,
+    hotkey_item_search: Option<String>,
     hotkey_backend: String,
     settings: &mut AppSettings,
     hotkey_cfg_tx: Option<&Sender<HotkeyConfig>>,
@@ -296,6 +297,7 @@ pub fn handle_update_hotkeys(
         hotkey_hold,
         hotkey_locked,
         hotkey_settings,
+        hotkey_item_search,
         hotkey_backend,
         ..settings.clone()
     }

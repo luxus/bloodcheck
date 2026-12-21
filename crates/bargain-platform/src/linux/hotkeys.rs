@@ -40,6 +40,7 @@ pub struct HotkeyConfig {
     pub price_check_hold: Option<HotkeyBinding>,
     pub price_check_locked: Option<HotkeyBinding>,
     pub open_settings: Option<HotkeyBinding>,
+    pub item_search: Option<HotkeyBinding>,
     pub macros: Vec<(HotkeyBinding, MacroAction)>,
 }
 
@@ -68,6 +69,10 @@ impl HotkeyConfig {
                 .hotkey_settings
                 .as_deref()
                 .and_then(parse_hotkey_spec),
+            item_search: settings
+                .hotkey_item_search
+                .as_deref()
+                .and_then(parse_hotkey_spec),
             macros,
         }
     }
@@ -80,6 +85,7 @@ pub enum HotkeyEvent {
     PriceCheckHoldReleased,
     PriceCheckLocked { held_modifiers: Vec<ModifierKey> },
     OpenSettings,
+    ItemSearch,
     ChatCommand(String),
     RegexHotkey(String),
 }
@@ -343,6 +349,13 @@ impl HotkeyMatcher {
             return Some(HotkeyEvent::OpenSettings);
         }
 
+        if let Some(binding) = self.config.item_search
+            && code == binding.key
+            && self.modifiers_match(binding)
+        {
+            return Some(HotkeyEvent::ItemSearch);
+        }
+
         for (binding, action) in &self.config.macros {
             if code == binding.key && self.modifiers_match(*binding) {
                 return Some(match action {
@@ -571,6 +584,16 @@ mod tests {
         assert_eq!(
             matcher.handle_key(KeyCode::KEY_S, 1),
             Some(HotkeyEvent::OpenSettings)
+        );
+    }
+
+    #[test]
+    fn matcher_emits_item_search_on_ctrl_space() {
+        let mut matcher = HotkeyMatcher::new(HotkeyConfig::from_settings(&AppSettings::default()));
+        matcher.handle_key(KeyCode::KEY_LEFTCTRL, 1);
+        assert_eq!(
+            matcher.handle_key(KeyCode::KEY_SPACE, 1),
+            Some(HotkeyEvent::ItemSearch)
         );
     }
 

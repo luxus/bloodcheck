@@ -91,13 +91,13 @@ where
         "trigger" => {
             let Some(raw_cmd) = iter.next() else {
                 return Err(
-                    "missing trigger command (expected: price-check | toggle | settings | ping | quit)"
+                    "missing trigger command (expected: price-check | item-search | toggle | settings | ping | quit)"
                         .into(),
                 );
             };
             let Some(cmd) = TriggerCommand::parse(&raw_cmd) else {
                 return Err(format!(
-                    "unknown trigger command `{raw_cmd}` (expected: price-check | toggle | settings | ping | quit)"
+                    "unknown trigger command `{raw_cmd}` (expected: price-check | item-search | toggle | settings | ping | quit)"
                 ));
             };
             let mut delay_ms = None;
@@ -341,7 +341,7 @@ where
 /// Prints short CLI usage help to stderr.
 pub fn print_help() {
     eprintln!(
-        "usage:\n  bargain_poe2 [--show-on-start] [--demo-item] [--open-settings] [--no-tray] [--auto-exit-secs N] [--no-portal] [--allow-unfocused]\n  bargain_poe2 trigger <price-check|toggle|settings|ping|quit> [--delay-ms N]\n  bargain_poe2 import-curl [--clipboard | --file PATH]\n  bargain_poe2 install-chrome-host [--extension-id ID] [--binary PATH]\n  bargain_poe2 native-host\n  bargain_poe2 parse [--file PATH]\n  bargain_poe2 search --league <NAME> [--file PATH]\n  bargain_poe2 preview --view <settings|popup|popup-currency|popup-unique|toast> --out <PATH> [--size WxH] [--scale S]  (debug builds)\n  bargain_poe2 probe"
+        "usage:\n  bargain_poe2 [--show-on-start] [--demo-item] [--open-settings] [--no-tray] [--auto-exit-secs N] [--no-portal] [--allow-unfocused]\n  bargain_poe2 trigger <price-check|item-search|toggle|settings|ping|quit> [--delay-ms N]\n  bargain_poe2 import-curl [--clipboard | --file PATH]\n  bargain_poe2 install-chrome-host [--extension-id ID] [--binary PATH]\n  bargain_poe2 native-host\n  bargain_poe2 parse [--file PATH]\n  bargain_poe2 search --league <NAME> [--file PATH]\n  bargain_poe2 preview --view <settings|popup|popup-currency|popup-unique|toast> --out <PATH> [--size WxH] [--scale S]  (debug builds)\n  bargain_poe2 probe"
     );
 }
 

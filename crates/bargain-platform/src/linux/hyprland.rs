@@ -557,6 +557,15 @@ impl HyprlandHotkeyManager {
             count += 1;
         }
 
+        if let Some(spec) = settings.hotkey_item_search.as_deref()
+            && let Some(chord) = format_hyprland_lua_chord(spec)
+        {
+            entries.push(format!(
+                "hl.bind(\"{chord}\", hl.dsp.exec_cmd(\"{exe} trigger item-search\"), {{ description = \"bargain_poe2: Item Search\" }})"
+            ));
+            count += 1;
+        }
+
         for cmd in &settings.chat_commands {
             if crate::settings::is_valid_macro_id(&cmd.id)
                 && let Some(spec) = cmd.hotkey.as_deref()
@@ -627,6 +636,16 @@ impl HyprlandHotkeyManager {
         {
             self.client
                 .keyword(&format!("bind {mods}, {key}, exec, {exe} trigger settings"))?;
+            self.record_registered(mods, key);
+            count += 1;
+        }
+
+        if let Some(spec) = settings.hotkey_item_search.as_deref()
+            && let Some((mods, key)) = format_hyprland_shortcut(spec)
+        {
+            self.client.keyword(&format!(
+                "bind {mods}, {key}, exec, {exe} trigger item-search"
+            ))?;
             self.record_registered(mods, key);
             count += 1;
         }
@@ -864,12 +883,13 @@ mod tests {
         let client = HyprlandClient::from_socket_path(&sock_path);
         let mut mgr =
             HyprlandHotkeyManager::new(client, Path::new("/opt/bargain_poe2/bin")).unwrap();
-        assert_eq!(mgr.apply_settings(&AppSettings::default()).unwrap(), 5);
+        assert_eq!(mgr.apply_settings(&AppSettings::default()).unwrap(), 6);
 
         let rebound = AppSettings {
             hotkey_hold: Some("alt+f".into()),
             hotkey_locked: None,
             hotkey_settings: None,
+            hotkey_item_search: None,
             chat_commands: Vec::new(),
             regex_hotkeys: Vec::new(),
             ..AppSettings::default()
@@ -893,6 +913,7 @@ mod tests {
         ));
         assert!(cmds[0].contains("hl.bind(\"CTRL + ALT + D\", function() if not __bargain_is_poe2() then return { ok = false } end; hl.exec_cmd(\"/opt/bargain_poe2/bin trigger price-check-locked\"); return { ok = true } end, { auto_consuming = true"));
         assert!(cmds[0].contains("hl.bind(\"CTRL + ALT + S\", hl.dsp.exec_cmd(\"/opt/bargain_poe2/bin trigger settings\")"));
+        assert!(cmds[0].contains("hl.bind(\"CTRL + space\", hl.dsp.exec_cmd(\"/opt/bargain_poe2/bin trigger item-search\")"));
         assert!(cmds[0].contains("hl.bind(\"F5\", function() if not __bargain_is_poe2() then return { ok = false } end; hl.exec_cmd(\"/opt/bargain_poe2/bin trigger chat:hideout\"); return { ok = true } end, { auto_consuming = true"));
         assert!(cmds[0].contains("trigger chat:leave"));
         assert!(cmds[1].contains("b:remove()"));
@@ -913,7 +934,7 @@ mod tests {
         let seen_srv = Arc::clone(&seen);
 
         let srv = thread::spawn(move || {
-            for idx in 0..11 {
+            for idx in 0..13 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut buf = [0u8; 8192];
                 let n = stream.read(&mut buf).unwrap();
@@ -938,12 +959,13 @@ mod tests {
             regex_hotkeys: Vec::new(),
             ..AppSettings::default()
         };
-        assert_eq!(mgr.apply_settings(&settings).unwrap(), 3);
+        assert_eq!(mgr.apply_settings(&settings).unwrap(), 4);
 
         let rebound = AppSettings {
             hotkey_hold: Some("alt+f".into()),
             hotkey_locked: None,
             hotkey_settings: None,
+            hotkey_item_search: None,
             ..settings
         };
         assert_eq!(mgr.apply_settings(&rebound).unwrap(), 1);
@@ -968,17 +990,22 @@ mod tests {
             cmds[4],
             "keyword bind CTRL ALT, S, exec, /opt/bargain_poe2/bin trigger settings"
         );
-        assert_eq!(cmds[5], "keyword unbind CTRL, D");
-        assert_eq!(cmds[6], "keyword unbind CTRL ALT, D");
-        assert_eq!(cmds[7], "keyword unbind CTRL ALT, S");
         assert_eq!(
-            cmds[8],
+            cmds[5],
+            "keyword bind CTRL, space, exec, /opt/bargain_poe2/bin trigger item-search"
+        );
+        assert_eq!(cmds[6], "keyword unbind CTRL, D");
+        assert_eq!(cmds[7], "keyword unbind CTRL ALT, D");
+        assert_eq!(cmds[8], "keyword unbind CTRL ALT, S");
+        assert_eq!(cmds[9], "keyword unbind CTRL, space");
+        assert_eq!(
+            cmds[10],
             "keyword bindn ALT, F, exec, /opt/bargain_poe2/bin trigger price-check-hold"
         );
         assert_eq!(
-            cmds[9],
+            cmds[11],
             "keyword bindrn ALT, F, exec, /opt/bargain_poe2/bin trigger price-check-hold-release"
         );
-        assert_eq!(cmds[10], "keyword unbind ALT, F");
+        assert_eq!(cmds[12], "keyword unbind ALT, F");
     }
 }
