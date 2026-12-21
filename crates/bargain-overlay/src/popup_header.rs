@@ -6,7 +6,7 @@ use anomaly_rune_ui::{
 use bargain_parser::{ParsedItem, Rarity};
 use rune::{El, col, edit_access_opt, el, row, spacer, text, text_input};
 
-use crate::filter_state::RarityFilter;
+use crate::filter_state::{RarityFilter, allowed_non_unique_rarities, effective_rarity_filter};
 use crate::state::{
     ActiveCheck, ItemFilterToggles, ModFilterMode, ModFilterRow, NumericFilterField,
     NumericFilterKind, OverlayState,
@@ -278,15 +278,18 @@ pub fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> Option<El> 
     if show_rarity {
         bar = bar
             .child(spacer())
-            .child(rarity_chips_row(f.rarity_filter, p));
+            .child(rarity_chips_row(f.rarity_filter, &active.mods, p));
     }
     Some(bar)
 }
 
-fn rarity_chips_row(current: RarityFilter, p: Paint) -> El {
+fn rarity_chips_row(current: RarityFilter, mods: &[ModFilterRow], p: Paint) -> El {
+    let (allow_normal, allow_magic) = allowed_non_unique_rarities(mods);
+    let effective = effective_rarity_filter(current, mods);
     let mut chips = row().gap(4.0).center_y();
-    for (key, label, tooltip, rarity, filter) in [
+    for (visible, key, label, tooltip, rarity, filter) in [
         (
+            allow_normal,
             "rarity-normal",
             "Normal",
             "Filter Normal (white) items; click again for Any Non-Unique",
@@ -294,6 +297,7 @@ fn rarity_chips_row(current: RarityFilter, p: Paint) -> El {
             RarityFilter::Normal,
         ),
         (
+            allow_magic,
             "rarity-magic",
             "Magic",
             "Filter Magic (blue) items; click again for Any Non-Unique",
@@ -301,6 +305,7 @@ fn rarity_chips_row(current: RarityFilter, p: Paint) -> El {
             RarityFilter::Magic,
         ),
         (
+            true,
             "rarity-rare",
             "Rare",
             "Filter Rare (yellow) items; click again for Any Non-Unique",
@@ -308,8 +313,11 @@ fn rarity_chips_row(current: RarityFilter, p: Paint) -> El {
             RarityFilter::Rare,
         ),
     ] {
+        if !visible {
+            continue;
+        }
         chips = chips.child(
-            rarity_filter_chip(key, label, tooltip, rarity, current == filter, p)
+            rarity_filter_chip(key, label, tooltip, rarity, effective == filter, p)
                 .on_press(move |s: &mut OverlayState| s.toggle_rarity_filter(filter)),
         );
     }

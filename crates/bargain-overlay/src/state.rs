@@ -183,7 +183,11 @@ impl ActiveCheck {
     pub fn build_request(&self) -> bargain_trade::TradeSearchRequest {
         let specs: Vec<ModFilterSpec> =
             self.mods.iter().filter_map(ModFilterRow::to_spec).collect();
-        build_search_request_with_filters(&self.item, &self.item_filters.to_spec(), &specs)
+        build_search_request_with_filters(
+            &self.item,
+            &self.item_filters.to_spec_for_mods(&self.mods),
+            &specs,
+        )
     }
 }
 

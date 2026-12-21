@@ -939,6 +939,64 @@ impl ItemFilterToggles {
             min_roll_tolerance: self.min_roll_tolerance,
         }
     }
+
+    /// Returns an [`ItemFilterSpec`] with `rarity_filter` clamped to match included modifiers.
+    #[must_use]
+    pub fn to_spec_for_mods(&self, mods: &[ModFilterRow]) -> ItemFilterSpec {
+        let mut spec = self.to_spec();
+        spec.rarity_filter = effective_rarity_filter(spec.rarity_filter, mods);
+        spec
+    }
+}
+
+/// Returns `(allow_normal, allow_magic)` based on included affix and aggregate pseudo modifiers.
+///
+/// Non-affix sources (implicits, enchants, corruptions, runes) and empty-affix pseudos are ignored.
+#[must_use]
+pub fn allowed_non_unique_rarities(mods: &[ModFilterRow]) -> (bool, bool) {
+    let mut total = 0usize;
+    let mut prefixes = 0usize;
+    let mut suffixes = 0usize;
+    for row in mods {
+        if row.mode != ModFilterMode::Include {
+            continue;
+        }
+        if matches!(
+            row.origin,
+            ModifierOrigin::Implicit
+                | ModifierOrigin::Enchant
+                | ModifierOrigin::Corrupted
+                | ModifierOrigin::Rune
+        ) {
+            continue;
+        }
+        if row.origin == ModifierOrigin::Pseudo && row.affix_slot.is_some() {
+            continue;
+        }
+        total += 1;
+        if row.affix_slot == Some(AffixSlot::Prefix) || row.origin == ModifierOrigin::Prefix {
+            prefixes += 1;
+        } else if row.affix_slot == Some(AffixSlot::Suffix) || row.origin == ModifierOrigin::Suffix
+        {
+            suffixes += 1;
+        }
+    }
+    let allow_normal = total == 0;
+    let allow_magic = prefixes < 2 && suffixes < 2 && total < 3;
+    (allow_normal, allow_magic)
+}
+
+/// Clamps `Normal` / `Magic` back to `NonUnique` when incompatible with included modifiers.
+#[must_use]
+pub fn effective_rarity_filter(current: RarityFilter, mods: &[ModFilterRow]) -> RarityFilter {
+    let (allow_normal, allow_magic) = allowed_non_unique_rarities(mods);
+    if (current == RarityFilter::Normal && !allow_normal)
+        || (current == RarityFilter::Magic && !allow_magic)
+    {
+        RarityFilter::NonUnique
+    } else {
+        current
+    }
 }
 
 /// Parses an optional numeric filter input, ignoring empty or non-finite values.
