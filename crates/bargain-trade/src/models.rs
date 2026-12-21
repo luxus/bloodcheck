@@ -101,6 +101,17 @@ pub struct TradeFilters {
     pub map_filters: Option<FilterSection<MapFilters>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub misc_filters: Option<FilterSection<MiscFilters>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trade_filters: Option<FilterSection<TradeQueryFilters>>,
+}
+
+/// Listing-level filters (`filters.trade_filters`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct TradeQueryFilters {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collapse: Option<FilterOption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indexed: Option<FilterOption>,
 }
 
 /// Wrapper for `{ "filters": T }`.
@@ -132,11 +143,19 @@ pub struct EquipmentFilters {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edps: Option<FilterRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub aps: Option<FilterRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crit: Option<FilterRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reload_time: Option<FilterRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ar: Option<FilterRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ev: Option<FilterRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub es: Option<FilterRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<FilterRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spirit: Option<FilterRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -165,6 +184,14 @@ pub struct MapFilters {
     pub map_packsize: Option<FilterRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub map_iir: Option<FilterRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub map_revives: Option<FilterRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub map_bonus: Option<FilterRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub map_magic_monsters: Option<FilterRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub map_rare_monsters: Option<FilterRange>,
 }
 
 /// Miscellaneous item state filters.
@@ -173,9 +200,15 @@ pub struct MiscFilters {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub corrupted: Option<FilterOption>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub twice_corrupted: Option<FilterOption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mirrored: Option<FilterOption>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sanctified: Option<FilterOption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identified: Option<FilterOption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fractured_item: Option<FilterOption>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gem_level: Option<FilterRange>,
 }
@@ -344,6 +377,25 @@ pub fn trade2_browser_url_with_query(
             base
         }
     }
+}
+
+/// Builds the `poe2wiki.net` lookup URL for an item name or base type.
+#[must_use]
+pub fn poe2wiki_url(name: &str) -> String {
+    let normalized = name.trim().replace(' ', "_");
+    format!(
+        "https://www.poe2wiki.net/wiki/{}",
+        encode_path_segment(&normalized)
+    )
+}
+
+/// Builds the `poe2db.tw` search URL for an item name or base type.
+#[must_use]
+pub fn poe2db_url(name: &str) -> String {
+    format!(
+        "https://poe2db.tw/us/search?q={}",
+        encode_path_segment(name.trim())
+    )
 }
 
 /// Builds the Craft of Exile (PoE 2 beta) import URL for a raw clipboard item text.
@@ -568,6 +620,18 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builds_wiki_and_poe2db_urls() {
+        assert_eq!(
+            poe2wiki_url("Artificer's Orb"),
+            "https://www.poe2wiki.net/wiki/Artificer%27s_Orb"
+        );
+        assert_eq!(
+            poe2db_url("Slipstrike Vest"),
+            "https://poe2db.tw/us/search?q=Slipstrike%20Vest"
+        );
+    }
 
     #[test]
     fn serializes_count_group_value_and_omits_when_none() {

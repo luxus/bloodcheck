@@ -401,6 +401,60 @@ impl WeaponStats {
         }
         if any { Some(total * aps) } else { None }
     }
+
+    /// Physical DPS normalized to 20% quality when the weapon is modifiable.
+    #[must_use]
+    pub fn physical_dps_q20(&self, quality: Option<u32>, modifiable: bool) -> Option<f64> {
+        let pdps = self.physical_dps()?;
+        Some(scale_to_quality_20(pdps, quality, modifiable))
+    }
+
+    /// Total DPS with only the physical portion scaled to 20% quality (PoE 2 multiplicative rule).
+    #[must_use]
+    pub fn total_dps_q20(&self, quality: Option<u32>, modifiable: bool) -> Option<f64> {
+        let _ = self.attacks_per_second?;
+        let mut total = 0.0;
+        let mut any = false;
+        if let Some(pdps) = self.physical_dps_q20(quality, modifiable) {
+            total += pdps;
+            any = true;
+        }
+        if let Some(edps) = self.elemental_dps() {
+            total += edps;
+            any = true;
+        }
+        if let Some(cdps) = self.chaos_dps() {
+            total += cdps;
+            any = true;
+        }
+        if any { Some(total) } else { None }
+    }
+}
+
+/// Scales a PoE 2 physical/defence property multiplicatively up to 20% quality.
+#[must_use]
+pub fn scale_to_quality_20(val: f64, current_quality: Option<u32>, modifiable: bool) -> f64 {
+    if !modifiable {
+        return val;
+    }
+    let q = current_quality.unwrap_or(0);
+    if q >= 20 {
+        return val;
+    }
+    val * 1.20 / (1.0 + f64::from(q) / 100.0)
+}
+
+fn scale_u32_q20(val: Option<u32>, quality: Option<u32>, modifiable: bool) -> Option<u32> {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "scaled defence values are non-negative integers fitting well within u32"
+    )]
+    val.map(|v| {
+        scale_to_quality_20(f64::from(v), quality, modifiable)
+            .max(0.0)
+            .round() as u32
+    })
 }
 
 /// Defence properties parsed from armour, shield, focus, or spirit items.
@@ -411,6 +465,26 @@ pub struct ArmourStats {
     pub energy_shield: Option<u32>,
     pub block_chance: Option<f64>,
     pub spirit: Option<u32>,
+}
+
+impl ArmourStats {
+    /// Armour normalized to 20% quality when modifiable.
+    #[must_use]
+    pub fn armour_q20(&self, quality: Option<u32>, modifiable: bool) -> Option<u32> {
+        scale_u32_q20(self.armour, quality, modifiable)
+    }
+
+    /// Evasion rating normalized to 20% quality when modifiable.
+    #[must_use]
+    pub fn evasion_q20(&self, quality: Option<u32>, modifiable: bool) -> Option<u32> {
+        scale_u32_q20(self.evasion, quality, modifiable)
+    }
+
+    /// Energy shield normalized to 20% quality when modifiable.
+    #[must_use]
+    pub fn energy_shield_q20(&self, quality: Option<u32>, modifiable: bool) -> Option<u32> {
+        scale_u32_q20(self.energy_shield, quality, modifiable)
+    }
 }
 
 /// Endgame Waystone properties.
@@ -500,6 +574,12 @@ pub struct ParsedItem {
 }
 
 impl ParsedItem {
+    /// Returns `true` when currency/quality can still modify this item.
+    #[must_use]
+    pub const fn is_modifiable(&self) -> bool {
+        !self.flags.corrupted && !self.flags.mirrored && !self.flags.sanctified
+    }
+
     /// Returns `(max_prefixes, max_suffixes)` for rarities with deterministic affix caps.
     #[must_use]
     pub const fn max_affix_slots(&self) -> Option<(u32, u32)> {
@@ -530,5 +610,35 @@ impl ParsedItem {
         let (_, max_suf) = self.max_affix_slots()?;
         let used = self.suffix_count?;
         Some(max_suf.saturating_sub(used))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scales_poe2_quality_to_20_multiplicatively() {
+        assert!((scale_to_quality_20(100.0, None, true) - 120.0).abs() < 1e-6);
+        assert!((scale_to_quality_20(110.0, Some(10), true) - 120.0).abs() < 1e-6);
+        assert!((scale_to_quality_20(125.0, Some(25), true) - 125.0).abs() < 1e-6);
+        assert!((scale_to_quality_20(100.0, None, false) - 100.0).abs() < 1e-6);
+
+        let armour = ArmourStats {
+            armour: Some(100),
+            ..ArmourStats::default()
+        };
+        assert_eq!(armour.armour_q20(None, true), Some(120));
+        assert_eq!(armour.armour_q20(None, false), Some(100));
+
+        let weapon = WeaponStats {
+            physical_damage: Some((100.0, 100.0)),
+            elemental_damage: vec![(50.0, 50.0)],
+            attacks_per_second: Some(1.0),
+            ..WeaponStats::default()
+        };
+        // Only physical scales: 100 * 1.2 + 50 = 170.
+        assert!((weapon.physical_dps_q20(None, true).unwrap() - 120.0).abs() < 1e-6);
+        assert!((weapon.total_dps_q20(None, true).unwrap() - 170.0).abs() < 1e-6);
     }
 }

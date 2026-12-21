@@ -5,6 +5,8 @@ use crate::preselect::PseudoModCandidate;
 
 /// Official GGG `trade2` pseudo stat ID for combined elemental resistances.
 pub const PSEUDO_TOTAL_ELE_RES_ID: &str = "pseudo.pseudo_total_elemental_resistance";
+/// Official GGG `trade2` pseudo stat ID for minimum guaranteed resistance across all elements.
+pub const PSEUDO_TOTAL_ALL_ELE_RES_ID: &str = "pseudo.pseudo_total_all_elemental_resistances";
 /// Official GGG `trade2` pseudo stat ID for combined chaos resistance.
 pub const PSEUDO_TOTAL_CHAOS_RES_ID: &str = "pseudo.pseudo_total_chaos_resistance";
 /// Official GGG `trade2` pseudo stat ID for combined maximum life (flat + Strength × 2).
@@ -31,9 +33,15 @@ pub const PSEUDO_USES_REMAINING_ID: &str = "pseudo.pseudo_number_of_uses_remaini
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PseudoKind {
     AllEleRes,
-    DualEleRes,
-    SingleEleRes,
-    EleChaosRes,
+    FireColdRes,
+    FireLightRes,
+    ColdLightRes,
+    FireRes,
+    ColdRes,
+    LightRes,
+    FireChaosRes,
+    ColdChaosRes,
+    LightChaosRes,
     ChaosRes,
     FlatLife,
     FlatMana,
@@ -57,6 +65,10 @@ enum PseudoKind {
 #[derive(Default)]
 struct PseudoAccumulator {
     ele_total: f64,
+    all_ele_total: f64,
+    fire_total: f64,
+    cold_total: f64,
+    light_total: f64,
     ele_has_non_rune: bool,
     ele_indices: Vec<usize>,
 
@@ -97,39 +109,57 @@ struct PseudoAccumulator {
 }
 
 impl PseudoAccumulator {
+    fn record_ele(&mut self, idx: usize, val: f64, non_rune: bool, mask: u8) {
+        let count = f64::from(mask.count_ones());
+        self.ele_total += val * count;
+        if mask == 0b111 {
+            self.all_ele_total += val;
+        } else {
+            if mask & 0b001 != 0 {
+                self.fire_total += val;
+            }
+            if mask & 0b010 != 0 {
+                self.cold_total += val;
+            }
+            if mask & 0b100 != 0 {
+                self.light_total += val;
+            }
+        }
+        self.ele_has_non_rune |= non_rune;
+        self.ele_indices.push(idx);
+    }
+
+    fn record_chaos(&mut self, idx: usize, val: f64, non_rune: bool) {
+        self.chaos_total += val;
+        self.chaos_has_non_rune |= non_rune;
+        self.chaos_indices.push(idx);
+    }
+
     fn record(&mut self, idx: usize, kind: PseudoKind, val: f64, origin: ModifierOrigin) {
         let non_rune = origin != ModifierOrigin::Rune;
         let non_implicit_non_rune = non_rune && origin != ModifierOrigin::Implicit;
 
         match kind {
-            PseudoKind::AllEleRes => {
-                self.ele_total += val * 3.0;
-                self.ele_has_non_rune |= non_rune;
-                self.ele_indices.push(idx);
+            PseudoKind::AllEleRes => self.record_ele(idx, val, non_rune, 0b111),
+            PseudoKind::FireColdRes => self.record_ele(idx, val, non_rune, 0b011),
+            PseudoKind::FireLightRes => self.record_ele(idx, val, non_rune, 0b101),
+            PseudoKind::ColdLightRes => self.record_ele(idx, val, non_rune, 0b110),
+            PseudoKind::FireRes => self.record_ele(idx, val, non_rune, 0b001),
+            PseudoKind::ColdRes => self.record_ele(idx, val, non_rune, 0b010),
+            PseudoKind::LightRes => self.record_ele(idx, val, non_rune, 0b100),
+            PseudoKind::FireChaosRes => {
+                self.record_ele(idx, val, non_rune, 0b001);
+                self.record_chaos(idx, val, non_rune);
             }
-            PseudoKind::DualEleRes => {
-                self.ele_total += val * 2.0;
-                self.ele_has_non_rune |= non_rune;
-                self.ele_indices.push(idx);
+            PseudoKind::ColdChaosRes => {
+                self.record_ele(idx, val, non_rune, 0b010);
+                self.record_chaos(idx, val, non_rune);
             }
-            PseudoKind::SingleEleRes => {
-                self.ele_total += val;
-                self.ele_has_non_rune |= non_rune;
-                self.ele_indices.push(idx);
+            PseudoKind::LightChaosRes => {
+                self.record_ele(idx, val, non_rune, 0b100);
+                self.record_chaos(idx, val, non_rune);
             }
-            PseudoKind::EleChaosRes => {
-                self.ele_total += val;
-                self.ele_has_non_rune |= non_rune;
-                self.ele_indices.push(idx);
-                self.chaos_total += val;
-                self.chaos_has_non_rune |= non_rune;
-                self.chaos_indices.push(idx);
-            }
-            PseudoKind::ChaosRes => {
-                self.chaos_total += val;
-                self.chaos_has_non_rune |= non_rune;
-                self.chaos_indices.push(idx);
-            }
+            PseudoKind::ChaosRes => self.record_chaos(idx, val, non_rune),
             PseudoKind::FlatLife => {
                 self.flat_life_total += val;
                 self.flat_life_has_source = true;
@@ -198,16 +228,12 @@ impl PseudoAccumulator {
         }
     }
 
-    fn emit(
-        self,
-        item: &ParsedItem,
+    fn emit_resistances(
+        &self,
         preselect: bool,
+        out: &mut Vec<PseudoModCandidate>,
         covered: &mut [bool],
-    ) -> Vec<PseudoModCandidate> {
-        let mut out = Vec::new();
-        let is_armour = item.category.is_some_and(ItemCategory::is_armour_or_shield);
-        let is_tablet = item.category == Some(ItemCategory::Tablet);
-
+    ) {
         if self.ele_total > 0.0 {
             let val = self.ele_total.round();
             out.push(pseudo_candidate(
@@ -217,6 +243,18 @@ impl PseudoAccumulator {
                 preselect && self.ele_has_non_rune,
                 false,
             ));
+            let min_all = (self.all_ele_total
+                + self.fire_total.min(self.cold_total).min(self.light_total))
+            .round();
+            if min_all > 0.0 {
+                out.push(pseudo_candidate(
+                    PSEUDO_TOTAL_ALL_ELE_RES_ID,
+                    format!("+{min_all:.0}% total to all Elemental Resistances"),
+                    min_all,
+                    false,
+                    false,
+                ));
+            }
             mark_covered(covered, &self.ele_indices);
         }
 
@@ -231,6 +269,19 @@ impl PseudoAccumulator {
             ));
             mark_covered(covered, &self.chaos_indices);
         }
+    }
+
+    fn emit(
+        self,
+        item: &ParsedItem,
+        preselect: bool,
+        covered: &mut [bool],
+    ) -> Vec<PseudoModCandidate> {
+        let mut out = Vec::new();
+        let is_armour = item.category.is_some_and(ItemCategory::is_armour_or_shield);
+        let is_tablet = item.category == Some(ItemCategory::Tablet);
+
+        self.emit_resistances(preselect, &mut out, covered);
 
         if self.flat_life_has_source {
             let total = (self.flat_life_total + self.str_total * 2.0).round();
@@ -407,9 +458,15 @@ fn classify_pseudo_stat(m: &ParsedModifier, is_armour: bool) -> Option<PseudoKin
 fn classify_by_stat_suffix(suffix: &str) -> Option<PseudoKind> {
     match suffix {
         "stat_2901986750" => Some(PseudoKind::AllEleRes),
-        "stat_2915988346" | "stat_3441501978" | "stat_4277795662" => Some(PseudoKind::DualEleRes),
-        "stat_3372524247" | "stat_4220027924" | "stat_1671376347" => Some(PseudoKind::SingleEleRes),
-        "stat_378817135" | "stat_3393628375" | "stat_3465022881" => Some(PseudoKind::EleChaosRes),
+        "stat_2915988346" => Some(PseudoKind::FireColdRes),
+        "stat_3441501978" => Some(PseudoKind::FireLightRes),
+        "stat_4277795662" => Some(PseudoKind::ColdLightRes),
+        "stat_3372524247" => Some(PseudoKind::FireRes),
+        "stat_4220027924" => Some(PseudoKind::ColdRes),
+        "stat_1671376347" => Some(PseudoKind::LightRes),
+        "stat_378817135" => Some(PseudoKind::FireChaosRes),
+        "stat_3393628375" => Some(PseudoKind::ColdChaosRes),
+        "stat_3465022881" => Some(PseudoKind::LightChaosRes),
         "stat_2923486259" => Some(PseudoKind::ChaosRes),
         "stat_3299347043" => Some(PseudoKind::FlatLife),
         "stat_1050105434" => Some(PseudoKind::FlatMana),
@@ -443,22 +500,24 @@ fn classify_by_text(lower: &str, is_armour: bool) -> Option<PseudoKind> {
 
     if lower.contains("to all elemental resistances") {
         Some(PseudoKind::AllEleRes)
-    } else if lower.contains("to fire and cold resistances")
-        || lower.contains("to fire and lightning resistances")
-        || lower.contains("to cold and lightning resistances")
-    {
-        Some(PseudoKind::DualEleRes)
-    } else if lower.contains("to fire and chaos resistances")
-        || lower.contains("to cold and chaos resistances")
-        || lower.contains("to lightning and chaos resistances")
-    {
-        Some(PseudoKind::EleChaosRes)
-    } else if (lower.contains("to fire resistance")
-        || lower.contains("to cold resistance")
-        || lower.contains("to lightning resistance"))
-        && !lower.contains("and")
-    {
-        Some(PseudoKind::SingleEleRes)
+    } else if lower.contains("to fire and cold resistances") {
+        Some(PseudoKind::FireColdRes)
+    } else if lower.contains("to fire and lightning resistances") {
+        Some(PseudoKind::FireLightRes)
+    } else if lower.contains("to cold and lightning resistances") {
+        Some(PseudoKind::ColdLightRes)
+    } else if lower.contains("to fire and chaos resistances") {
+        Some(PseudoKind::FireChaosRes)
+    } else if lower.contains("to cold and chaos resistances") {
+        Some(PseudoKind::ColdChaosRes)
+    } else if lower.contains("to lightning and chaos resistances") {
+        Some(PseudoKind::LightChaosRes)
+    } else if lower.contains("to fire resistance") && !lower.contains("and") {
+        Some(PseudoKind::FireRes)
+    } else if lower.contains("to cold resistance") && !lower.contains("and") {
+        Some(PseudoKind::ColdRes)
+    } else if lower.contains("to lightning resistance") && !lower.contains("and") {
+        Some(PseudoKind::LightRes)
     } else if lower.contains("to chaos resistance") && !lower.contains("and") {
         Some(PseudoKind::ChaosRes)
     } else if lower.contains("to maximum life")
@@ -831,5 +890,55 @@ mod tests {
         assert!(uses.preselected);
         assert!(uses.exact_value);
         assert_eq!(cov, vec![true]);
+    }
+
+    #[test]
+    fn emits_total_all_ele_res_when_all_three_elements_are_covered() {
+        let tri_res = ParsedItem {
+            category: Some(ItemCategory::Ring),
+            rarity: Some(Rarity::Rare),
+            modifiers: vec![
+                make_mod(
+                    ModifierOrigin::Implicit,
+                    "implicit.stat_2901986750",
+                    "+10% to all Elemental Resistances",
+                    10.0,
+                ),
+                make_mod(
+                    ModifierOrigin::Explicit,
+                    "explicit.stat_2915988346",
+                    "+20% to Fire and Cold Resistances",
+                    20.0,
+                ),
+                make_mod(
+                    ModifierOrigin::Explicit,
+                    "explicit.stat_1671376347",
+                    "+15% to Lightning Resistance",
+                    15.0,
+                ),
+            ],
+            ..ParsedItem::default()
+        };
+        let (p, _) = build_aggregate_pseudos(&tri_res, true);
+        let total = find_pseudo(&p, PSEUDO_TOTAL_ELE_RES_ID).unwrap();
+        assert!((total.value - 85.0).abs() < f64::EPSILON);
+        let all_ele = find_pseudo(&p, PSEUDO_TOTAL_ALL_ELE_RES_ID).unwrap();
+        // 10 all + min(20, 20, 15) = 25
+        assert!((all_ele.value - 25.0).abs() < f64::EPSILON);
+        assert!(!all_ele.preselected);
+
+        let dual_only = ParsedItem {
+            category: Some(ItemCategory::Ring),
+            rarity: Some(Rarity::Rare),
+            modifiers: vec![make_mod(
+                ModifierOrigin::Explicit,
+                "explicit.stat_2915988346",
+                "+20% to Fire and Cold Resistances",
+                20.0,
+            )],
+            ..ParsedItem::default()
+        };
+        let (p, _) = build_aggregate_pseudos(&dual_only, true);
+        assert!(find_pseudo(&p, PSEUDO_TOTAL_ALL_ELE_RES_ID).is_none());
     }
 }

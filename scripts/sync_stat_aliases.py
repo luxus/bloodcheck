@@ -14,6 +14,7 @@ GGG_STATS_URL = "https://www.pathofexile.com/api/trade2/data/stats"
 EE2_STATS_URL = "https://raw.githubusercontent.com/Kvan7/Exiled-Exchange-2/master/renderer/public/data/en/stats.ndjson"
 TRADE2_STATS_PATH = ROOT / "crates" / "bargain-parser" / "data" / "trade2_stats.json"
 STAT_ALIASES_PATH = ROOT / "crates" / "bargain-parser" / "data" / "stat_aliases.json"
+ANOINTMENTS_PATH = ROOT / "crates" / "bargain-parser" / "data" / "anointments.json"
 USER_AGENT = "bargain_poe2/0.1 (stat-sync)"
 
 
@@ -77,6 +78,29 @@ def extract_aliases(ndjson_text: str) -> list[dict[str, object]]:
     return aliases
 
 
+def extract_anointments(ndjson_text: str) -> dict[str, list[int]]:
+    anoints: dict[str, list[int]] = {}
+    for line in ndjson_text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        doc = json.loads(line)
+        records = doc["stats"] if isinstance(doc.get("stats"), list) else [doc]
+        for rec in records:
+            if (rec.get("ref") or "").strip() != "Allocates #":
+                continue
+            for matcher in rec.get("matchers") or []:
+                ms = (matcher.get("string") or "").strip()
+                oils = matcher.get("oils")
+                if not ms.startswith("Allocates ") or not isinstance(oils, str):
+                    continue
+                notable = ms[len("Allocates ") :].strip().lower()
+                parts = [int(p) for p in oils.split(",") if p.strip().isdigit()]
+                if notable and len(parts) == 3 and all(0 <= p <= 12 for p in parts):
+                    anoints[notable] = parts
+    return dict(sorted(anoints.items()))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--aliases-only", action="store_true", help="skip refreshing trade2_stats.json")
@@ -103,6 +127,15 @@ def main() -> int:
         encoding="utf-8",
     )
     print(f"updated {STAT_ALIASES_PATH.relative_to(ROOT)} ({len(aliases)} aliases)")
+
+    anointments = extract_anointments(raw_ee2)
+    if len(anointments) < 20:
+        raise SystemExit(f"refusing unexpectedly small anointment set ({len(anointments)})")
+    ANOINTMENTS_PATH.write_text(
+        json.dumps(anointments, separators=(",", ":"), ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    print(f"updated {ANOINTMENTS_PATH.relative_to(ROOT)} ({len(anointments)} anointments)")
     return 0
 
 

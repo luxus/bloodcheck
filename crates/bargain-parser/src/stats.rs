@@ -664,6 +664,34 @@ pub fn suggest_min_value_bounded(
     suggested
 }
 
+/// Computes a Unique minimum roll relative to the `(min, max)` roll span (exact on perfect rolls).
+#[must_use]
+pub fn suggest_unique_min_value(
+    value: f64,
+    tolerance: f64,
+    min_bound: Option<f64>,
+    max_bound: Option<f64>,
+) -> f64 {
+    if let (Some(lo), Some(hi)) = (min_bound, max_bound)
+        && (hi - lo).abs() > 1e-6
+    {
+        if value >= hi - 1e-6 {
+            return value;
+        }
+        let frac = 1.0 - tolerance.clamp(0.5, 1.0);
+        let raw = (value - (hi - lo) * frac).max(lo);
+        let whole = (value - value.round()).abs() < 1e-6
+            && (lo - lo.round()).abs() < 1e-6
+            && (hi - hi.round()).abs() < 1e-6;
+        return if whole {
+            raw.floor()
+        } else {
+            (raw * 10.0).floor() / 10.0
+        };
+    }
+    suggest_min_value_bounded(value, tolerance, min_bound, max_bound)
+}
+
 #[derive(Clone, Debug)]
 struct CapturedNumber {
     raw: String,
@@ -1119,6 +1147,17 @@ mod tests {
                 m.alt_ids
             );
         }
+    }
+
+    #[test]
+    fn suggest_unique_min_value_uses_roll_span_and_keeps_perfect_exact() {
+        assert!((suggest_unique_min_value(60.0, 0.9, Some(40.0), Some(60.0)) - 60.0).abs() < 1e-6);
+        // Span = 20, 10% delta = 2 -> 58 - 2 = 56 (instead of floor(58 * 0.9) = 52).
+        assert!((suggest_unique_min_value(58.0, 0.9, Some(40.0), Some(60.0)) - 56.0).abs() < 1e-6);
+        // Decimal range: span = 5, 10% delta = 0.5 -> 8.8 - 0.5 = 8.3.
+        assert!((suggest_unique_min_value(8.8, 0.9, Some(7.0), Some(12.0)) - 8.3).abs() < 1e-6);
+        // Clamped to lower bound.
+        assert!((suggest_unique_min_value(40.0, 0.9, Some(40.0), Some(60.0)) - 40.0).abs() < 1e-6);
     }
 
     #[test]

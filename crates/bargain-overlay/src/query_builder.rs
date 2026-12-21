@@ -221,8 +221,7 @@ pub fn build_search_request_with_filters(
                 min: Some(f64::from(tier)),
                 max: Some(f64::from(tier)),
             }),
-            map_packsize: None,
-            map_iir: None,
+            ..MapFilters::default()
         },
     });
 
@@ -243,6 +242,7 @@ pub fn build_search_request_with_filters(
             req_filters,
             map_filters,
             misc_filters,
+            trade_filters: None,
         },
     })
 }
@@ -365,13 +365,11 @@ fn build_equipment_filters(
     Some(FilterSection {
         filters: EquipmentFilters {
             dps,
-            pdps: None,
-            edps: None,
             ar,
             ev,
             es,
             spirit,
-            rune_sockets: None,
+            ..EquipmentFilters::default()
         },
     })
 }
@@ -416,6 +414,7 @@ fn build_misc_filters(
             mirrored,
             sanctified,
             gem_level,
+            ..MiscFilters::default()
         },
     })
 }

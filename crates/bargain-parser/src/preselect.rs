@@ -3,10 +3,38 @@
 use crate::model::{AffixSlot, ItemCategory, ModifierOrigin, ParsedItem, ParsedModifier, Rarity};
 use crate::pseudo::build_aggregate_pseudos;
 pub use crate::pseudo::{
-    PSEUDO_INC_ES_ID, PSEUDO_INC_MS_ID, PSEUDO_TOTAL_ALL_ATTRS_ID, PSEUDO_TOTAL_CHAOS_RES_ID,
-    PSEUDO_TOTAL_DEX_ID, PSEUDO_TOTAL_ELE_RES_ID, PSEUDO_TOTAL_ES_ID, PSEUDO_TOTAL_INT_ID,
-    PSEUDO_TOTAL_LIFE_ID, PSEUDO_TOTAL_MANA_ID, PSEUDO_TOTAL_STR_ID, PSEUDO_USES_REMAINING_ID,
+    PSEUDO_INC_ES_ID, PSEUDO_INC_MS_ID, PSEUDO_TOTAL_ALL_ATTRS_ID, PSEUDO_TOTAL_ALL_ELE_RES_ID,
+    PSEUDO_TOTAL_CHAOS_RES_ID, PSEUDO_TOTAL_DEX_ID, PSEUDO_TOTAL_ELE_RES_ID, PSEUDO_TOTAL_ES_ID,
+    PSEUDO_TOTAL_INT_ID, PSEUDO_TOTAL_LIFE_ID, PSEUDO_TOTAL_MANA_ID, PSEUDO_TOTAL_STR_ID,
+    PSEUDO_USES_REMAINING_ID,
 };
+
+/// Official GGG `trade2` implicit stat ID for Trarthan Cannon crossbows (excluded on regular crossbows).
+pub const IMPLICIT_CANNOT_LOAD_AMMO_ID: &str = "implicit.stat_3663551379";
+
+/// User-configured case-insensitive keyword rules applied during [`PreselectMode::Smart`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PreselectOverrides {
+    pub always_include: Vec<String>,
+    pub always_ignore: Vec<String>,
+}
+
+impl PreselectOverrides {
+    /// Parses comma-separated include and ignore keyword lists into trimmed lowercase terms.
+    #[must_use]
+    pub fn from_csv(include_csv: &str, ignore_csv: &str) -> Self {
+        let parse = |raw: &str| {
+            raw.split(',')
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect()
+        };
+        Self {
+            always_include: parse(include_csv),
+            always_ignore: parse(ignore_csv),
+        }
+    }
+}
 
 /// Official GGG `trade2` pseudo stat ID for open prefix modifier slots.
 pub const PSEUDO_EMPTY_PREFIX_ID: &str = "pseudo.pseudo_number_of_empty_prefix_mods";
@@ -63,6 +91,16 @@ pub struct PreselectPlan {
 /// Computes initial modifier, pseudo-stat, and `ilvl` selections for a parsed item.
 #[must_use]
 pub fn build_preselect_plan(item: &ParsedItem, mode: PreselectMode) -> PreselectPlan {
+    build_preselect_plan_with_overrides(item, mode, &PreselectOverrides::default())
+}
+
+/// Computes initial modifier selections honoring user-configured always-include/ignore rules.
+#[must_use]
+pub fn build_preselect_plan_with_overrides(
+    item: &ParsedItem,
+    mode: PreselectMode,
+    overrides: &PreselectOverrides,
+) -> PreselectPlan {
     let mod_count = item.modifiers.len();
     let is_unique = item.rarity == Some(Rarity::Unique);
 
@@ -107,7 +145,7 @@ pub fn build_preselect_plan(item: &ParsedItem, mode: PreselectMode) -> Preselect
             }
         }
         PreselectMode::Smart => {
-            let mut plan = build_smart_plan(item, is_unique);
+            let mut plan = build_smart_plan(item, is_unique, overrides);
             plan.pseudo_mods.extend(empty_affix_pseudos);
             plan
         }
@@ -139,7 +177,11 @@ fn build_empty_affix_pseudos(item: &ParsedItem) -> Vec<PseudoModCandidate> {
     out
 }
 
-fn build_smart_plan(item: &ParsedItem, is_unique: bool) -> PreselectPlan {
+fn build_smart_plan(
+    item: &ParsedItem,
+    is_unique: bool,
+    overrides: &PreselectOverrides,
+) -> PreselectPlan {
     let mod_count = item.modifiers.len();
     if is_unique {
         let selected_indices = item
@@ -171,6 +213,22 @@ fn build_smart_plan(item: &ParsedItem, is_unique: bool) -> PreselectPlan {
         .enumerate()
         .filter_map(|(idx, m)| {
             if m.stat_id.is_none() || covered_by_pseudo[idx] {
+                return None;
+            }
+            let lower = m.text.to_ascii_lowercase();
+            if overrides
+                .always_ignore
+                .iter()
+                .any(|kw| !kw.is_empty() && lower.contains(kw.as_str()))
+            {
+                return None;
+            }
+            if overrides
+                .always_include
+                .iter()
+                .any(|kw| !kw.is_empty() && lower.contains(kw.as_str()))
+            {
+                selected_indices[idx] = true;
                 return None;
             }
             let score = score_modifier(m, item.category, has_weapon_dps);
@@ -210,6 +268,18 @@ fn score_modifier(m: &ParsedModifier, category: Option<ItemCategory>, has_weapon
 
     if has_weapon_dps && is_local_weapon_mod(&lower) {
         return -2;
+    }
+
+    if lower.starts_with("grants skill:")
+        || m.stat_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("skill."))
+    {
+        return if m.values.first().is_some_and(|v| v.value >= 19.0) {
+            4
+        } else {
+            0
+        };
     }
 
     if is_top_priority_mod(&lower, category) {
@@ -786,5 +856,49 @@ Item Level: 79
                 .iter()
                 .all(|p| p.stat_id != PSEUDO_EMPTY_PREFIX_ID && p.stat_id != PSEUDO_EMPTY_SUFFIX_ID)
         );
+    }
+
+    #[test]
+    fn overrides_and_granted_skill_level_threshold_apply_in_smart_mode() {
+        let item = ParsedItem {
+            category: Some(ItemCategory::Staff),
+            rarity: Some(Rarity::Rare),
+            item_level: Some(80),
+            modifiers: vec![
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "Grants Skill: Level 18 Fireball",
+                    "skill.fireball",
+                    18.0,
+                    false,
+                ),
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "Grants Skill: Level 19 Lightning Bolt",
+                    "skill.lightning_bolt",
+                    19.0,
+                    false,
+                ),
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "15% increased Light Radius",
+                    "explicit.light",
+                    15.0,
+                    true,
+                ),
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "+40 to Spirit",
+                    "explicit.spirit",
+                    40.0,
+                    true,
+                ),
+            ],
+            ..ParsedItem::default()
+        };
+        let overrides = PreselectOverrides::from_csv("light radius", "spirit");
+        let plan = build_preselect_plan_with_overrides(&item, PreselectMode::Smart, &overrides);
+        // skill 18 < 19 -> off; skill 19 >= 19 -> on; light radius forced on; spirit forced off.
+        assert_eq!(plan.selected_indices, vec![false, true, true, false]);
     }
 }
