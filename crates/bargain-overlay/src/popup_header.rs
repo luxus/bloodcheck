@@ -73,7 +73,7 @@ pub fn header_bar(active: &ActiveCheck, p: Paint) -> El {
         active
             .mods
             .iter()
-            .any(|m| m.is_fractured_toggleable() && m.match_fractured)
+            .any(|m| m.is_fractured_toggleable() && m.match_exact_origin)
     });
 
     let title_row = header_title_row(

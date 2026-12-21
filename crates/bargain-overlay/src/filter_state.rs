@@ -24,7 +24,7 @@ pub struct ModFilterRow {
     pub fixed_roll: bool,
     pub exact_pseudo: bool,
     pub has_value: bool,
-    pub match_fractured: bool,
+    pub match_exact_origin: bool,
     pub base_value: Option<f64>,
     pub roll_min: Option<f64>,
     pub roll_max: Option<f64>,
@@ -59,7 +59,7 @@ impl ModFilterRow {
             fixed_roll: false,
             exact_pseudo: pseudo.exact_value,
             has_value: true,
-            match_fractured: false,
+            match_exact_origin: false,
             base_value: Some(pseudo.value),
             roll_min: None,
             roll_max: None,
@@ -112,7 +112,7 @@ impl ModFilterRow {
             fixed_roll,
             exact_pseudo: false,
             has_value,
-            match_fractured: false,
+            match_exact_origin: false,
             base_value,
             roll_min,
             roll_max,
@@ -208,26 +208,40 @@ impl ModFilterRow {
                 .is_some_and(|id| id.starts_with("fractured."))
     }
 
-    /// Returns the stat ID sent to `trade2`: `explicit.*` by default, `fractured.*` when opted in.
+    /// Returns `true` when this row can switch between its special tag (`fractured.*`,
+    /// `desecrated.*`, `crafted.*`) and normalized `explicit.*`.
+    #[must_use]
+    pub fn is_origin_toggleable(&self) -> bool {
+        self.stat_id.as_deref().is_some_and(|id| match self.origin {
+            ModifierOrigin::Fractured => id.starts_with("fractured."),
+            ModifierOrigin::Desecrated => id.starts_with("desecrated."),
+            ModifierOrigin::Crafted => id.starts_with("crafted."),
+            _ => false,
+        })
+    }
+
+    /// Returns the stat ID sent to `trade2`: `explicit.*` by default for fractured, desecrated,
+    /// and crafted mods, or the exact tagged ID when opted in.
     #[must_use]
     pub fn effective_stat_id(&self) -> Option<String> {
         let id = self.stat_id.as_ref()?;
-        if self.origin == ModifierOrigin::Fractured
-            && !self.match_fractured
-            && let Some(rest) = id.strip_prefix("fractured.")
-        {
-            return Some(format!("explicit.{rest}"));
+        if self.is_origin_toggleable() && !self.match_exact_origin {
+            for prefix in ["fractured.", "desecrated.", "crafted."] {
+                if let Some(rest) = id.strip_prefix(prefix) {
+                    return Some(format!("explicit.{rest}"));
+                }
+            }
         }
         Some(id.clone())
     }
 
-    /// Toggles fractured-only filtering on this row (enabling `Include` when turned on).
-    pub fn toggle_fractured_only(&mut self) -> bool {
-        if !self.is_fractured_toggleable() {
+    /// Toggles exact-origin filtering (`fractured.*`, `desecrated.*`, `crafted.*`) on this row.
+    pub fn toggle_origin_only(&mut self) -> bool {
+        if !self.is_origin_toggleable() {
             return false;
         }
-        self.match_fractured = !self.match_fractured;
-        if self.match_fractured && self.mode == ModFilterMode::Off {
+        self.match_exact_origin = !self.match_exact_origin;
+        if self.match_exact_origin && self.mode == ModFilterMode::Off {
             self.mode = ModFilterMode::Include;
         }
         true
@@ -265,13 +279,13 @@ impl ModFilterRow {
 }
 
 impl crate::state::OverlayState {
-    /// Toggles fractured-only search (`fractured.*` vs `explicit.*`) on one modifier row.
-    pub fn toggle_mod_fractured(&mut self, index: usize) {
+    /// Toggles exact-origin search (`fractured.*`/`desecrated.*`/`crafted.*` vs `explicit.*`).
+    pub fn toggle_mod_origin(&mut self, index: usize) {
         self.pin_overlay();
         let changed = if let crate::state::PriceCheckPhase::Active(active) = &mut self.phase
             && let Some(row) = active.mods.get_mut(index)
         {
-            row.toggle_fractured_only()
+            row.toggle_origin_only()
         } else {
             false
         };
@@ -287,12 +301,12 @@ impl crate::state::OverlayState {
             let any_on = active
                 .mods
                 .iter()
-                .any(|m| m.is_fractured_toggleable() && m.match_fractured);
+                .any(|m| m.is_fractured_toggleable() && m.match_exact_origin);
             let next = !any_on;
             let mut updated = false;
             for row in &mut active.mods {
                 if row.is_fractured_toggleable() {
-                    row.match_fractured = next;
+                    row.match_exact_origin = next;
                     if next && row.mode == ModFilterMode::Off {
                         row.mode = ModFilterMode::Include;
                     }

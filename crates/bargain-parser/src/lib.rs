@@ -7,6 +7,7 @@ pub mod client_txt;
 pub mod item;
 pub mod model;
 pub mod preselect;
+pub mod pseudo;
 pub mod stats;
 
 pub use client_txt::{
@@ -20,9 +21,13 @@ pub use model::{
     WeaponStats,
 };
 pub use preselect::{
-    PSEUDO_EMPTY_PREFIX_ID, PSEUDO_EMPTY_SUFFIX_ID, PSEUDO_TOTAL_ELE_RES_ID, PreselectMode,
+    PSEUDO_EMPTY_PREFIX_ID, PSEUDO_EMPTY_SUFFIX_ID, PSEUDO_INC_ES_ID, PSEUDO_INC_MS_ID,
+    PSEUDO_TOTAL_ALL_ATTRS_ID, PSEUDO_TOTAL_CHAOS_RES_ID, PSEUDO_TOTAL_DEX_ID,
+    PSEUDO_TOTAL_ELE_RES_ID, PSEUDO_TOTAL_ES_ID, PSEUDO_TOTAL_INT_ID, PSEUDO_TOTAL_LIFE_ID,
+    PSEUDO_TOTAL_MANA_ID, PSEUDO_TOTAL_STR_ID, PSEUDO_USES_REMAINING_ID, PreselectMode,
     PreselectPlan, PseudoModCandidate, build_preselect_plan,
 };
+pub use pseudo::build_aggregate_pseudos;
 pub use stats::{
     StatDatabase, StatEntry, StatMatch, extract_mod_template, install_runtime_stats_json,
     runtime_stats, suggest_min_value, suggest_min_value_bounded,

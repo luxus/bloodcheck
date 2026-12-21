@@ -673,16 +673,23 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
     }
     let checkbox = chip;
 
-    let badge = if mod_row.is_fractured_toggleable() {
+    let badge = if mod_row.is_origin_toggleable() {
+        let origin_label = match mod_row.origin {
+            bargain_parser::ModifierOrigin::Desecrated => "desecrated",
+            bargain_parser::ModifierOrigin::Crafted => "crafted",
+            _ => "fractured",
+        };
         compact_filter_chip(
-            format!("mod-frac-{idx}"),
+            format!("mod-origin-{idx}"),
             badge_label,
-            "Toggle fractured-only search for this mod (off = matches normal explicit)",
-            Tone::Warning,
-            !mod_row.match_fractured,
+            format!(
+                "Toggle {origin_label}-only search for this mod (off = matches normal explicit)"
+            ),
+            badge_tone,
+            !mod_row.match_exact_origin,
             p,
         )
-        .on_press(move |s: &mut OverlayState| s.toggle_mod_fractured(idx))
+        .on_press(move |s: &mut OverlayState| s.toggle_mod_origin(idx))
     } else {
         StatusPill::new(badge_label)
             .key(format!("mod-badge-{idx}"))

@@ -97,6 +97,8 @@ pub fn build_search_request(item: &ParsedItem) -> TradeSearchRequest {
             let id = m.stat_id.as_ref()?;
             let stat_id = id
                 .strip_prefix("fractured.")
+                .or_else(|| id.strip_prefix("desecrated."))
+                .or_else(|| id.strip_prefix("crafted."))
                 .map_or_else(|| id.clone(), |rest| format!("explicit.{rest}"));
             let min = m
                 .values

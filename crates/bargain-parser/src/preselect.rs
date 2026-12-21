@@ -1,9 +1,13 @@
 //! Smart modifier pre-selection and synthetic pseudo-stat planning for PoE 2 price checks.
 
 use crate::model::{AffixSlot, ItemCategory, ModifierOrigin, ParsedItem, ParsedModifier, Rarity};
+use crate::pseudo::build_aggregate_pseudos;
+pub use crate::pseudo::{
+    PSEUDO_INC_ES_ID, PSEUDO_INC_MS_ID, PSEUDO_TOTAL_ALL_ATTRS_ID, PSEUDO_TOTAL_CHAOS_RES_ID,
+    PSEUDO_TOTAL_DEX_ID, PSEUDO_TOTAL_ELE_RES_ID, PSEUDO_TOTAL_ES_ID, PSEUDO_TOTAL_INT_ID,
+    PSEUDO_TOTAL_LIFE_ID, PSEUDO_TOTAL_MANA_ID, PSEUDO_TOTAL_STR_ID, PSEUDO_USES_REMAINING_ID,
+};
 
-/// Official GGG `trade2` pseudo stat ID for combined elemental resistances.
-pub const PSEUDO_TOTAL_ELE_RES_ID: &str = "pseudo.pseudo_total_elemental_resistance";
 /// Official GGG `trade2` pseudo stat ID for open prefix modifier slots.
 pub const PSEUDO_EMPTY_PREFIX_ID: &str = "pseudo.pseudo_number_of_empty_prefix_mods";
 /// Official GGG `trade2` pseudo stat ID for open suffix modifier slots.
@@ -65,11 +69,19 @@ pub fn build_preselect_plan(item: &ParsedItem, mode: PreselectMode) -> Preselect
     let empty_affix_pseudos = build_empty_affix_pseudos(item);
 
     match mode {
-        PreselectMode::None => PreselectPlan {
-            selected_indices: vec![false; mod_count],
-            pseudo_mods: empty_affix_pseudos,
-            preselect_ilvl: false,
-        },
+        PreselectMode::None => {
+            let mut pseudo_mods = if is_unique {
+                Vec::new()
+            } else {
+                build_aggregate_pseudos(item, false).0
+            };
+            pseudo_mods.extend(empty_affix_pseudos);
+            PreselectPlan {
+                selected_indices: vec![false; mod_count],
+                pseudo_mods,
+                preselect_ilvl: false,
+            }
+        }
         PreselectMode::All => {
             let selected_indices = item
                 .modifiers
@@ -147,19 +159,21 @@ fn build_smart_plan(item: &ParsedItem, is_unique: bool) -> PreselectPlan {
         };
     }
 
-    let (pseudo_mods, covered_ele_res) = build_ele_res_pseudo(&item.modifiers);
+    let (pseudo_mods, covered_by_pseudo) = build_aggregate_pseudos(item, true);
     let mut selected_indices = vec![false; mod_count];
 
-    let max_picks = if pseudo_mods.is_empty() { 4 } else { 3 };
+    let preselected_pseudos = pseudo_mods.iter().filter(|p| p.preselected).count();
+    let max_picks = 4usize.saturating_sub(preselected_pseudos);
+    let has_weapon_dps = item.weapon.total_dps().is_some();
     let mut scored: Vec<(i32, usize)> = item
         .modifiers
         .iter()
         .enumerate()
         .filter_map(|(idx, m)| {
-            if m.stat_id.is_none() || covered_ele_res[idx] {
+            if m.stat_id.is_none() || covered_by_pseudo[idx] {
                 return None;
             }
-            let score = score_modifier(m, item.category);
+            let score = score_modifier(m, item.category, has_weapon_dps);
             (score > 0).then_some((score, idx))
         })
         .collect();
@@ -179,67 +193,7 @@ fn build_smart_plan(item: &ParsedItem, is_unique: bool) -> PreselectPlan {
     }
 }
 
-fn build_ele_res_pseudo(modifiers: &[ParsedModifier]) -> (Vec<PseudoModCandidate>, Vec<bool>) {
-    let mut covered = vec![false; modifiers.len()];
-    let mut res_indices = Vec::new();
-    let mut total = 0.0;
-    let mut saw_all_ele = false;
-    let mut saw_single = false;
-
-    for (idx, m) in modifiers.iter().enumerate() {
-        if m.origin == ModifierOrigin::Rune || m.stat_id.is_none() {
-            continue;
-        }
-        let Some(val) = m.values.first().map(|v| v.value) else {
-            continue;
-        };
-        if val <= 0.0 {
-            continue;
-        }
-        let lower = m.text.to_ascii_lowercase();
-        if lower.contains("to all elemental resistances") {
-            total += val * 3.0;
-            saw_all_ele = true;
-            res_indices.push(idx);
-        } else if is_single_elemental_resistance(&lower) {
-            total += val;
-            saw_single = true;
-            res_indices.push(idx);
-        }
-    }
-
-    let qualifies = (res_indices.len() >= 2 || (saw_single && saw_all_ele)) && total >= 30.0;
-    if !qualifies {
-        return (Vec::new(), covered);
-    }
-
-    for idx in res_indices {
-        covered[idx] = true;
-    }
-
-    let total_rounded = total.round();
-    let pseudo = PseudoModCandidate {
-        stat_id: PSEUDO_TOTAL_ELE_RES_ID.to_owned(),
-        text: format!("+{total_rounded:.0}% total Elemental Resistance"),
-        value: total_rounded,
-        preselected: true,
-        affix_slot: None,
-        exact_value: false,
-    };
-    (vec![pseudo], covered)
-}
-
-fn is_single_elemental_resistance(lower: &str) -> bool {
-    (lower.contains("to fire resistance")
-        || lower.contains("to cold resistance")
-        || lower.contains("to lightning resistance"))
-        && !lower.contains("and")
-        || lower.contains("to fire and cold resistances")
-        || lower.contains("to fire and lightning resistances")
-        || lower.contains("to cold and lightning resistances")
-}
-
-fn score_modifier(m: &ParsedModifier, category: Option<ItemCategory>) -> i32 {
+fn score_modifier(m: &ParsedModifier, category: Option<ItemCategory>, has_weapon_dps: bool) -> i32 {
     if m.origin == ModifierOrigin::Rune {
         return -3;
     }
@@ -251,6 +205,10 @@ fn score_modifier(m: &ParsedModifier, category: Option<ItemCategory>) -> i32 {
     }
 
     if category.is_some_and(ItemCategory::is_armour_or_shield) && is_local_defence_mod(&lower) {
+        return -2;
+    }
+
+    if has_weapon_dps && is_local_weapon_mod(&lower) {
         return -2;
     }
 
@@ -268,6 +226,22 @@ fn score_modifier(m: &ParsedModifier, category: Option<ItemCategory>) -> i32 {
 
     // Unknown resolved mod: neutral, opt-in (avoid over-constraining trade2 searches).
     0
+}
+
+fn is_local_weapon_mod(lower: &str) -> bool {
+    let local_phys = lower.contains("increased physical damage") && !lower.contains("global");
+    let local_flat = lower.starts_with("adds ")
+        && (lower.contains("physical damage")
+            || lower.contains("fire damage")
+            || lower.contains("cold damage")
+            || lower.contains("lightning damage"))
+        && !lower.contains("to attacks")
+        && !lower.contains("to spells");
+    let local_as = lower.contains("increased attack speed");
+    let local_crit = lower.contains("to critical hit chance")
+        && !lower.contains("spell")
+        && !lower.contains("global");
+    local_phys || local_flat || local_as || local_crit
 }
 
 fn is_junk_mod(lower: &str) -> bool {
@@ -448,14 +422,25 @@ mod tests {
 
         let plan = build_preselect_plan(&item, PreselectMode::Smart);
         assert!(plan.preselect_ilvl);
-        assert_eq!(plan.pseudo_mods.len(), 1);
-        assert_eq!(plan.pseudo_mods[0].stat_id, PSEUDO_TOTAL_ELE_RES_ID);
-        assert!((plan.pseudo_mods[0].value - 67.0).abs() < f64::EPSILON);
-        assert!(plan.pseudo_mods[0].preselected);
-        // Rune off, local defence off, individual covered res off, junk off; life + spirit on.
+        assert_eq!(plan.pseudo_mods.len(), 2);
+        let ele = plan
+            .pseudo_mods
+            .iter()
+            .find(|p| p.stat_id == PSEUDO_TOTAL_ELE_RES_ID)
+            .unwrap();
+        assert!((ele.value - 79.0).abs() < f64::EPSILON);
+        assert!(ele.preselected);
+        let life = plan
+            .pseudo_mods
+            .iter()
+            .find(|p| p.stat_id == PSEUDO_TOTAL_LIFE_ID)
+            .unwrap();
+        assert!((life.value - 102.0).abs() < f64::EPSILON);
+        assert!(life.preselected);
+        // Rune off, local defence off, life/res covered by pseudos, junk off; spirit on.
         assert_eq!(
             plan.selected_indices,
-            vec![false, false, true, false, false, false, true]
+            vec![false, false, false, false, false, false, true]
         );
     }
 
@@ -513,12 +498,194 @@ mod tests {
         };
         let plan = build_preselect_plan(&item, PreselectMode::Smart);
         assert!(!plan.preselect_ilvl);
-        assert_eq!(plan.pseudo_mods, []);
-        // Top 4: MS (+4), Life (+3), Chaos (+3), Mana (+3). Str (+1) and Block (+1) excluded.
+        let chaos = plan
+            .pseudo_mods
+            .iter()
+            .find(|p| p.stat_id == PSEUDO_TOTAL_CHAOS_RES_ID)
+            .unwrap();
+        assert!(chaos.preselected);
+        let life = plan
+            .pseudo_mods
+            .iter()
+            .find(|p| p.stat_id == PSEUDO_TOTAL_LIFE_ID)
+            .unwrap();
+        // 60 flat Life + 25 Str * 2 = 110
+        assert!((life.value - 110.0).abs() < f64::EPSILON);
+        assert!(life.preselected);
+        let ms = plan
+            .pseudo_mods
+            .iter()
+            .find(|p| p.stat_id == PSEUDO_INC_MS_ID)
+            .unwrap();
+        assert!(ms.preselected);
+        let mana = plan
+            .pseudo_mods
+            .iter()
+            .find(|p| p.stat_id == PSEUDO_TOTAL_MANA_ID)
+            .unwrap();
+        assert!(!mana.preselected);
+        let str_p = plan
+            .pseudo_mods
+            .iter()
+            .find(|p| p.stat_id == PSEUDO_TOTAL_STR_ID)
+            .unwrap();
+        assert!(!str_p.preselected);
+        // 3 preselected pseudos leave 1 slot -> Block (+1) is picked; all others are covered.
         assert_eq!(
             plan.selected_indices,
-            vec![false, true, true, true, true, false]
+            vec![false, false, false, false, false, true]
         );
+    }
+
+    #[test]
+    fn none_mode_still_exposes_unchecked_aggregate_pseudos() {
+        let item = ParsedItem {
+            category: Some(ItemCategory::Ring),
+            rarity: Some(Rarity::Rare),
+            modifiers: vec![mod_with(
+                ModifierOrigin::Explicit,
+                "+38% to Fire Resistance",
+                "explicit.stat_3372524247",
+                38.0,
+                true,
+            )],
+            ..ParsedItem::default()
+        };
+        let plan = build_preselect_plan(&item, PreselectMode::None);
+        assert_eq!(plan.selected_indices, vec![false]);
+        let ele = plan
+            .pseudo_mods
+            .iter()
+            .find(|p| p.stat_id == PSEUDO_TOTAL_ELE_RES_ID)
+            .unwrap();
+        assert!(!ele.preselected);
+        assert!((ele.value - 38.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn weapon_local_mods_are_suppressed_only_when_total_dps_present() {
+        let bow = ParsedItem {
+            category: Some(ItemCategory::Bow),
+            rarity: Some(Rarity::Rare),
+            weapon: crate::model::WeaponStats {
+                physical_damage: Some((100.0, 200.0)),
+                attacks_per_second: Some(1.5),
+                ..crate::model::WeaponStats::default()
+            },
+            modifiers: vec![
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "140% increased Physical Damage",
+                    "explicit.phys_inc",
+                    140.0,
+                    true,
+                ),
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "Adds 20 to 40 Fire Damage",
+                    "explicit.fire_flat",
+                    20.0,
+                    true,
+                ),
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "18% increased Attack Speed",
+                    "explicit.as",
+                    18.0,
+                    true,
+                ),
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "+4 to Level of all Projectile Skills",
+                    "explicit.proj_lvl",
+                    4.0,
+                    true,
+                ),
+            ],
+            ..ParsedItem::default()
+        };
+        let bow_plan = build_preselect_plan(&bow, PreselectMode::Smart);
+        assert_eq!(bow_plan.selected_indices, vec![false, false, false, true]);
+
+        let wand = ParsedItem {
+            category: Some(ItemCategory::Wand),
+            rarity: Some(Rarity::Rare),
+            modifiers: vec![
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "80% increased Spell Damage",
+                    "explicit.spell_dmg",
+                    80.0,
+                    true,
+                ),
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "18% increased Cast Speed",
+                    "explicit.cast_spd",
+                    18.0,
+                    true,
+                ),
+            ],
+            ..ParsedItem::default()
+        };
+        let wand_plan = build_preselect_plan(&wand, PreselectMode::Smart);
+        assert_eq!(wand_plan.selected_indices, vec![true, true]);
+    }
+
+    #[test]
+    fn real_clipboard_item_aggregates_trade2_stat_ids() {
+        let raw = r"Item Class: Rings
+Rarity: Rare
+Storm Band
+Prismatic Ring
+--------
+Requires: Level 52
+--------
+Item Level: 79
+--------
+{ Implicit Modifier — Elemental, Fire, Cold, Lightning, Resistance }
++10(7-10)% to all Elemental Resistances
+--------
+{ Prefix Modifier Tier: 2 — Life }
++72(70-79) to maximum Life
+{ Suffix Modifier Tier: 2 — Resistance }
++36(36-40)% to Fire Resistance
+{ Suffix Modifier Tier: 3 — Resistance }
++22(21-25)% to Fire and Chaos Resistances
+{ Suffix Modifier Tier: 3 — Attribute }
++25(23-27) to Strength";
+        let item = crate::parse_item_default(raw).unwrap();
+        let plan = build_preselect_plan(&item, PreselectMode::Smart);
+        let ele = plan
+            .pseudo_mods
+            .iter()
+            .find(|p| p.stat_id == PSEUDO_TOTAL_ELE_RES_ID)
+            .unwrap();
+        // 10 * 3 + 36 + 22 = 88
+        assert!((ele.value - 88.0).abs() < f64::EPSILON);
+        assert!(ele.preselected);
+        let chaos = plan
+            .pseudo_mods
+            .iter()
+            .find(|p| p.stat_id == PSEUDO_TOTAL_CHAOS_RES_ID)
+            .unwrap();
+        assert!((chaos.value - 22.0).abs() < f64::EPSILON);
+        assert!(chaos.preselected);
+        let life = plan
+            .pseudo_mods
+            .iter()
+            .find(|p| p.stat_id == PSEUDO_TOTAL_LIFE_ID)
+            .unwrap();
+        // 72 + 25 * 2 = 122
+        assert!((life.value - 122.0).abs() < f64::EPSILON);
+        assert!(life.preselected);
+        let str_p = plan
+            .pseudo_mods
+            .iter()
+            .find(|p| p.stat_id == PSEUDO_TOTAL_STR_ID)
+            .unwrap();
+        assert!((str_p.value - 25.0).abs() < f64::EPSILON);
+        assert!(!str_p.preselected);
     }
 
     #[test]
@@ -585,16 +752,21 @@ mod tests {
             PreselectMode::None,
         ] {
             let plan = build_preselect_plan(&open_rare, mode);
-            assert_eq!(plan.pseudo_mods.len(), 2);
-            let pre = &plan.pseudo_mods[0];
-            assert_eq!(pre.stat_id, PSEUDO_EMPTY_PREFIX_ID);
+            let pre = plan
+                .pseudo_mods
+                .iter()
+                .find(|p| p.stat_id == PSEUDO_EMPTY_PREFIX_ID)
+                .unwrap();
             assert_eq!(pre.affix_slot, Some(AffixSlot::Prefix));
             assert!(!pre.preselected);
             assert!(pre.exact_value);
             assert!((pre.value - 1.0).abs() < f64::EPSILON);
 
-            let suf = &plan.pseudo_mods[1];
-            assert_eq!(suf.stat_id, PSEUDO_EMPTY_SUFFIX_ID);
+            let suf = plan
+                .pseudo_mods
+                .iter()
+                .find(|p| p.stat_id == PSEUDO_EMPTY_SUFFIX_ID)
+                .unwrap();
             assert_eq!(suf.affix_slot, Some(AffixSlot::Suffix));
             assert!(!suf.preselected);
             assert!(suf.exact_value);
@@ -606,9 +778,12 @@ mod tests {
             suffix_count: Some(3),
             ..open_rare
         };
-        assert_eq!(
-            build_preselect_plan(&full_rare, PreselectMode::Smart).pseudo_mods,
-            []
+        let full_plan = build_preselect_plan(&full_rare, PreselectMode::Smart);
+        assert!(
+            full_plan
+                .pseudo_mods
+                .iter()
+                .all(|p| p.stat_id != PSEUDO_EMPTY_PREFIX_ID && p.stat_id != PSEUDO_EMPTY_SUFFIX_ID)
         );
     }
 }
