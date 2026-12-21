@@ -3,6 +3,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]
 
 mod cli;
+mod demo_fixtures;
 mod economy_worker;
 mod filter_state;
 mod macro_worker;
