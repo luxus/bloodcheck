@@ -143,6 +143,12 @@ impl EconomyManager {
         self.push_status(app);
     }
 
+    /// Returns the cached economy snapshot for the current league, if loaded.
+    #[must_use]
+    pub const fn snapshot(&self) -> Option<&EconomySnapshot> {
+        self.snapshot.as_ref()
+    }
+
     /// Looks up a parsed item in the current cached economy snapshot.
     #[must_use]
     pub fn lookup_item(&self, item: &ParsedItem) -> Option<EconomyEntry> {

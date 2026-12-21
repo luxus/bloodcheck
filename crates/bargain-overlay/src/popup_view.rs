@@ -182,7 +182,7 @@ fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         .gap(8.0)
         .hit()
         .on_press(OverlayState::pin_overlay)
-        .child(header_bar(active, p));
+        .child(header_bar(state, active, p));
 
     if !pure_currency && let Some(bar) = properties_and_toggles_bar(active, p) {
         card = card.child(bar);
@@ -673,30 +673,20 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
     }
     let checkbox = chip;
 
-    let badge = if mod_row.is_origin_toggleable() {
-        let origin_label = match mod_row.origin {
-            bargain_parser::ModifierOrigin::Desecrated => "desecrated",
-            bargain_parser::ModifierOrigin::Crafted => "crafted",
-            _ => "fractured",
-        };
-        compact_filter_chip(
-            format!("mod-origin-{idx}"),
-            badge_label,
-            format!(
-                "Toggle {origin_label}-only search for this mod (off = matches normal explicit)"
-            ),
-            badge_tone,
-            !mod_row.match_exact_origin,
-            p,
-        )
-        .on_press(move |s: &mut OverlayState| s.toggle_mod_origin(idx))
-    } else {
-        StatusPill::new(badge_label)
-            .key(format!("mod-badge-{idx}"))
-            .tone(badge_tone)
-            .compact(true)
-            .build(p)
-    };
+    let badge = mod_badge_pill(idx, mod_row, badge_label, badge_tone, p);
+
+    let mut text_col = col().w_full().gap(1.0).child(
+        text(clip_line(&mod_row.text, 38))
+            .font(p.description())
+            .color(text_color),
+    );
+    if let Some(anoint) = &mod_row.anoint_summary {
+        text_col = text_col.child(
+            text(format!("↳ {anoint}"))
+                .font(p.meta())
+                .color(p.tone(Tone::Accent)),
+        );
+    }
 
     let mut r = row()
         .key(format!("mod-row-{idx}"))
@@ -705,14 +695,14 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
         .py(2.0)
         .center_y()
         .child(checkbox)
-        .child(badge)
-        .child(
-            el().grow(1.0).min_w(0.0).child(
-                text(clip_line(&mod_row.text, 40))
-                    .font(p.description())
-                    .color(text_color),
-            ),
-        );
+        .child(badge);
+    if let Some(pill) = mod_tier_pill(idx, mod_row.tier, p) {
+        r = r.child(pill);
+    }
+    if let Some(pill) = mod_danger_pill(idx, mod_row.danger_tag, p) {
+        r = r.child(pill);
+    }
+    r = r.child(el().grow(1.0).min_w(0.0).child(text_col));
     if !mod_row.has_value {
         let (pill_label, pill_tone) = match mod_row.mode {
             ModFilterMode::Exclude => ("NOT", Tone::Danger),
@@ -742,6 +732,75 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
     r
 }
 
+fn mod_badge_pill(
+    idx: usize,
+    mod_row: &ModFilterRow,
+    badge_label: &'static str,
+    badge_tone: Tone,
+    p: Paint,
+) -> El {
+    if mod_row.is_origin_toggleable() {
+        let origin_label = match mod_row.origin {
+            bargain_parser::ModifierOrigin::Desecrated => "desecrated",
+            bargain_parser::ModifierOrigin::Crafted => "crafted",
+            _ => "fractured",
+        };
+        compact_filter_chip(
+            format!("mod-origin-{idx}"),
+            badge_label,
+            format!(
+                "Toggle {origin_label}-only search for this mod (off = matches normal explicit)"
+            ),
+            badge_tone,
+            !mod_row.match_exact_origin,
+            p,
+        )
+        .on_press(move |s: &mut OverlayState| s.toggle_mod_origin(idx))
+    } else {
+        StatusPill::new(badge_label)
+            .key(format!("mod-badge-{idx}"))
+            .tone(badge_tone)
+            .compact(true)
+            .build(p)
+    }
+}
+
+fn mod_tier_pill(idx: usize, tier: Option<u32>, p: Paint) -> Option<El> {
+    let t = tier?;
+    let tone = match t {
+        1 => Tone::Success,
+        2 | 3 => Tone::Accent,
+        _ => Tone::Muted,
+    };
+    Some(
+        StatusPill::new(format!("T{t}"))
+            .key(format!("mod-tier-{idx}"))
+            .tone(tone)
+            .compact(true)
+            .tabular(true)
+            .build(p),
+    )
+}
+
+fn mod_danger_pill(
+    idx: usize,
+    danger_tag: Option<(&'static str, bargain_parser::WaystoneDanger)>,
+    p: Paint,
+) -> Option<El> {
+    let (label, severity) = danger_tag?;
+    let tone = match severity {
+        bargain_parser::WaystoneDanger::High => Tone::Danger,
+        bargain_parser::WaystoneDanger::Medium => Tone::Warning,
+    };
+    Some(
+        StatusPill::new(label)
+            .key(format!("mod-danger-{idx}"))
+            .tone(tone)
+            .compact(true)
+            .build(p),
+    )
+}
+
 fn outcome_card(active: &ActiveCheck, has_poesessid: bool, p: Paint) -> El {
     let content = match &active.outcome {
         SearchOutcome::Waiting { delay_ms, .. } => waiting_panel(*delay_ms, p),
@@ -768,9 +827,14 @@ fn outcome_card(active: &ActiveCheck, has_poesessid: bool, p: Paint) -> El {
                     .font(p.strong())
                     .color(p.text()),
             ),
-        SearchOutcome::Results(result) => {
-            results_panel(result, active.travel_status.as_ref(), has_poesessid, p)
-        }
+        SearchOutcome::Results(result) => results_panel(
+            result,
+            active.item_filters.collapse_sellers,
+            active.item_filters.indexed_age.as_deref(),
+            active.travel_status.as_ref(),
+            has_poesessid,
+            p,
+        ),
         SearchOutcome::CloudflareChallenge { search_url } => banner_panel(
             Callout::warning("cf-banner", "Cloudflare verification required (HTTP 403)")
                 .description(
@@ -900,8 +964,19 @@ fn currency_exchange_panel(ninja_url: Option<&str>, p: Paint) -> El {
         .child(actions)
 }
 
+fn indexed_age_label(raw: Option<&str>) -> &'static str {
+    match raw {
+        Some("1day") => "Listed: 1d",
+        Some("3days") => "Listed: 3d",
+        Some("1week") => "Listed: 1w",
+        _ => "Listed: Any",
+    }
+}
+
 fn results_panel(
     result: &PriceCheckResult,
+    collapse_sellers: bool,
+    indexed_age: Option<&str>,
     travel_status: Option<&TravelStatus>,
     has_poesessid: bool,
     p: Paint,
@@ -937,20 +1012,82 @@ fn results_panel(
             .child(rows.pr(10.0)),
     );
 
+    let filter_chips = results_filter_chips(collapse_sellers, indexed_age, p);
+
     let mut panel = col().w_full().grow(1.0).min_h(0.0).gap(6.0);
     if let Some(dist) = &result.distribution {
-        panel = panel.child(distribution_strip(dist, result.total, p));
+        panel = panel.child(distribution_strip(dist, result.total, filter_chips, p));
     } else {
         panel = panel.child(
-            text(format!("{} total matches", result.total))
-                .font(p.tabular(p.description()))
-                .color(p.muted()),
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text(format!("{} total matches", result.total))
+                        .font(p.tabular(p.description()))
+                        .color(p.muted()),
+                )
+                .child(spacer())
+                .child(filter_chips),
         );
     }
+    if let Some(banner) = travel_status_banner(travel_status, result, has_poesessid, p) {
+        panel = panel.child(banner);
+    }
+    panel.child(scroll_rows)
+}
+
+fn results_filter_chips(collapse_sellers: bool, indexed_age: Option<&str>, p: Paint) -> El {
+    row()
+        .gap(4.0)
+        .center_y()
+        .child(
+            compact_filter_chip(
+                "results-collapse",
+                if collapse_sellers {
+                    "1/seller"
+                } else {
+                    "All sellers"
+                },
+                "Toggle collapsing duplicate listings per account",
+                if collapse_sellers {
+                    Tone::Accent
+                } else {
+                    Tone::Neutral
+                },
+                !collapse_sellers,
+                p,
+            )
+            .on_press(OverlayState::toggle_collapse_sellers),
+        )
+        .child(
+            compact_filter_chip(
+                "results-indexed",
+                indexed_age_label(indexed_age),
+                "Cycle max listing age (Any / 1d / 3d / 1w)",
+                if indexed_age.is_some() {
+                    Tone::Accent
+                } else {
+                    Tone::Neutral
+                },
+                indexed_age.is_none(),
+                p,
+            )
+            .on_press(OverlayState::cycle_indexed_age),
+        )
+}
+
+fn travel_status_banner(
+    travel_status: Option<&TravelStatus>,
+    result: &PriceCheckResult,
+    has_poesessid: bool,
+    p: Paint,
+) -> Option<El> {
     match travel_status {
         Some(TravelStatus::NeedsAuth { .. }) => {
             let browser_url = result.browser_url.clone();
-            panel = panel.child(
+            Some(
                 col()
                     .key("hideout-needs-auth")
                     .w_full()
@@ -995,21 +1132,18 @@ fn results_panel(
                                     .build(p),
                             ),
                     ),
-            );
+            )
         }
-        Some(TravelStatus::Failed { message, .. }) => {
-            panel = panel.child(
-                text(format!("Hideout failed: {}", clip_line(message, 56)))
-                    .font(p.meta())
-                    .color(p.tone(Tone::Danger)),
-            );
-        }
-        _ => {}
+        Some(TravelStatus::Failed { message, .. }) => Some(
+            text(format!("Hideout failed: {}", clip_line(message, 56)))
+                .font(p.meta())
+                .color(p.tone(Tone::Danger)),
+        ),
+        _ => None,
     }
-    panel.child(scroll_rows)
 }
 
-fn distribution_strip(dist: &PriceDistribution, total: usize, p: Paint) -> El {
+fn distribution_strip(dist: &PriceDistribution, total: usize, filter_chips: El, p: Paint) -> El {
     let cur = short_currency(&dist.currency);
     let inner = col()
         .w_full()
@@ -1018,7 +1152,7 @@ fn distribution_strip(dist: &PriceDistribution, total: usize, p: Paint) -> El {
         .child(
             row()
                 .w_full()
-                .gap(8.0)
+                .gap(6.0)
                 .center_y()
                 .child(
                     text(format!("{} {cur}", format_amount(dist.median)))
@@ -1027,8 +1161,9 @@ fn distribution_strip(dist: &PriceDistribution, total: usize, p: Paint) -> El {
                 )
                 .child(text("median").font(p.meta()).color(p.muted()))
                 .child(spacer())
+                .child(filter_chips)
                 .child(
-                    StatusPill::new(format!("{} / {total} listings", dist.count))
+                    StatusPill::new(format!("{} / {total}", dist.count))
                         .key("dist-count")
                         .tone(Tone::Muted)
                         .compact(true)

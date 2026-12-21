@@ -1,7 +1,6 @@
-//! Popup footer bar with `Instant` status toggle, Craft of Exile (`CoE`), fallback actions, and `Esc` hint.
+//! Popup footer bar with `Instant` status toggle, fallback actions, and `Esc` hint.
 
 use anomaly_rune_ui::{Button, ButtonSize, ButtonTone, Paint, surface};
-use bargain_trade::craft_of_exile_poe2_url;
 use rune::{El, row, spacer, text};
 
 use crate::popup_header::is_pure_currency;
@@ -15,8 +14,6 @@ pub fn footer_bar(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
     let pure_currency = is_pure_currency(active);
     let hide_status = pure_currency && matches!(active.outcome, SearchOutcome::ManualReady { .. });
     let no_mod_card = active.mods.is_empty();
-    let coe_url = (!pure_currency && !active.raw_text.trim().is_empty())
-        .then(|| craft_of_exile_poe2_url(&active.raw_text));
     let timing = match active.search_ms {
         Some(ms) => format!("{} · {}ms+{ms}ms", active.league, active.copy_ms),
         None => format!("{} · {}ms", active.league, active.copy_ms),
@@ -53,17 +50,6 @@ pub fn footer_bar(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
                 .tone(ButtonTone::Neutral)
                 .size(ButtonSize::Small)
                 .on_press(OverlayState::cycle_listing_status)
-                .build(p),
-        );
-    }
-    if let Some(url) = coe_url {
-        bar = bar.child(
-            Button::new("CoE")
-                .key("footer-coe")
-                .label("Send item to Craft of Exile (PoE 2)")
-                .tone(ButtonTone::Neutral)
-                .size(ButtonSize::Small)
-                .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &url))
                 .build(p),
         );
     }

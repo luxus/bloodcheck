@@ -1,18 +1,22 @@
 //! Popup header bar, inline `Base`/`ilvl`/`Req`/`Corrupted` selectors, and defence chips.
 
 use anomaly_rune_ui::{
-    Button, ButtonSize, ButtonTone, Paint, StatusPill, SurfaceLevel, Tone, surface,
+    Button, ButtonSize, ButtonTone, Callout, Paint, StatusPill, SurfaceLevel, Tone, surface,
 };
-use bargain_parser::{ParsedItem, Rarity};
+use bargain_parser::{ParsedItem, Rarity, WaystoneDanger};
+use bargain_trade::{craft_of_exile_poe2_url, poe2db_url, poe2wiki_url};
 use rune::{El, col, edit_access_opt, el, row, spacer, text, text_input};
 
-use crate::filter_state::{RarityFilter, allowed_non_unique_rarities, effective_rarity_filter};
+use crate::filter_state::{
+    CorruptedFilter, RarityFilter, allowed_non_unique_rarities, effective_rarity_filter,
+};
 use crate::state::{
     ActiveCheck, ItemFilterToggles, ModFilterMode, ModFilterRow, NumericFilterField,
     NumericFilterKind, OverlayState,
 };
 use crate::theme::{
-    clip_line, compact_filter_chip, compact_mod_toggle, rarity_color, rarity_filter_chip,
+    clip_line, compact_filter_chip, compact_mod_toggle, format_amount, rarity_color,
+    rarity_filter_chip, safe_open_url,
 };
 
 /// Returns `true` when the active item is pure stackable currency with no modifiers.
@@ -33,9 +37,9 @@ pub fn close_button(p: Paint) -> El {
         .build(p)
 }
 
-/// Renders the top item header with inline `Base`, `ilvl`, `Req Lvl`, and `Corrupted` controls.
+/// Renders the top item header with inline `Base`, `Wiki`/`poe2db`/`CoE`, `ilvl`, `Req`, and `Corrupted` controls.
 #[must_use]
-pub fn header_bar(active: &ActiveCheck, p: Paint) -> El {
+pub fn header_bar(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
     let item = &active.item;
     let f = &active.item_filters;
     let pure_currency = is_pure_currency(active);
@@ -52,22 +56,6 @@ pub fn header_bar(active: &ActiveCheck, p: Paint) -> El {
         _ => item.item_class.clone(),
     };
 
-    let base_checkbox = || {
-        compact_mod_toggle(
-            "toggle-base",
-            if f.match_base_type { "✓" } else { " " },
-            "Match exact base type",
-            if f.match_base_type {
-                Tone::Accent
-            } else {
-                Tone::Muted
-            },
-            false,
-            p,
-        )
-        .on_press(OverlayState::toggle_base_type)
-    };
-
     let has_fractured_mods = active
         .mods
         .iter()
@@ -80,15 +68,48 @@ pub fn header_bar(active: &ActiveCheck, p: Paint) -> El {
     });
 
     let title_row = header_title_row(
-        item,
-        f,
+        state,
+        active,
+        pure_currency,
         primary_title,
         title_color,
         show_base_toggle && !has_distinct_name,
         fractured_chip,
         p,
     );
+    let sub_row = header_sub_row(
+        item,
+        f,
+        pure_currency,
+        show_base_toggle && has_distinct_name,
+        &subtitle,
+        fractured_chip,
+        p,
+    );
 
+    let panel = col()
+        .w_full()
+        .gap(5.0)
+        .padding(10.0)
+        .child(title_row)
+        .child(sub_row);
+
+    crate::themes::themed_surface(panel, p, SurfaceLevel::Card, p.m.radii.lg)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "sub-row helper takes header toggle flags without wrapper allocation"
+)]
+fn header_sub_row(
+    item: &ParsedItem,
+    f: &ItemFilterToggles,
+    pure_currency: bool,
+    show_base_checkbox: bool,
+    subtitle: &str,
+    fractured_chip: Option<bool>,
+    p: Paint,
+) -> El {
     let mut level_chips = row().gap(4.0).center_y();
     if item.item_level.is_some() {
         level_chips = level_chips.child(level_range_chip(
@@ -110,40 +131,86 @@ pub fn header_bar(active: &ActiveCheck, p: Paint) -> El {
     }
 
     let mut sub_row = row().w_full().gap(6.0).center_y();
-    if show_base_toggle && has_distinct_name {
-        sub_row = sub_row.child(base_checkbox());
+    if show_base_checkbox {
+        sub_row = sub_row.child(
+            compact_mod_toggle(
+                "toggle-base",
+                if f.match_base_type { "✓" } else { " " },
+                "Match exact base type",
+                if f.match_base_type {
+                    Tone::Accent
+                } else {
+                    Tone::Muted
+                },
+                false,
+                p,
+            )
+            .on_press(OverlayState::toggle_base_type),
+        );
     }
-    sub_row = sub_row
-        .child(text(clip_line(&subtitle, 22)).font(p.description()).color(
-            if show_base_toggle && f.match_base_type {
-                p.text()
-            } else {
-                p.muted()
-            },
-        ))
-        .child(spacer())
-        .child(level_chips);
-
-    let panel = col()
-        .w_full()
-        .gap(5.0)
-        .padding(10.0)
-        .child(title_row)
-        .child(sub_row);
-
-    crate::themes::themed_surface(panel, p, SurfaceLevel::Card, p.m.radii.lg)
+    sub_row = sub_row.child(text(clip_line(subtitle, 22)).font(p.description()).color(
+        if !pure_currency && item.base_type.is_some() && f.match_base_type {
+            p.text()
+        } else {
+            p.muted()
+        },
+    ));
+    if item.flags.corrupted || (!pure_currency && item.is_modifiable()) {
+        let (corrupt_label, tone, quiet) = match f.corrupted_filter {
+            CorruptedFilter::Yes => ("✓ Corrupted", Tone::Danger, false),
+            CorruptedFilter::No => ("✕ Uncorrupted", Tone::Success, false),
+            CorruptedFilter::Any => ("Corrupted", Tone::Neutral, !item.flags.corrupted),
+        };
+        sub_row = sub_row.child(
+            compact_filter_chip(
+                "toggle-corrupt",
+                corrupt_label,
+                "Cycle Corrupted filter (Any / Corrupted / Uncorrupted)",
+                tone,
+                quiet,
+                p,
+            )
+            .on_press(OverlayState::cycle_corrupted_filter),
+        );
+    }
+    if let Some(active_frac) = fractured_chip {
+        let frac_label = if active_frac {
+            "✓ Fractured"
+        } else {
+            "Fractured"
+        };
+        sub_row = sub_row.child(
+            compact_filter_chip(
+                "toggle-fractured",
+                frac_label,
+                "Toggle fractured-only search (for crafting bases)",
+                Tone::Warning,
+                !active_frac,
+                p,
+            )
+            .on_press(OverlayState::toggle_all_fractured),
+        );
+    }
+    sub_row.child(spacer()).child(level_chips)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "title row takes header layout context without wrapper allocation"
+)]
 fn header_title_row(
-    item: &ParsedItem,
-    f: &ItemFilterToggles,
+    state: &OverlayState,
+    active: &ActiveCheck,
+    pure_currency: bool,
     primary_title: &str,
     title_color: rune::Color,
     show_base_inline: bool,
-    fractured_chip: Option<bool>,
+    _fractured_chip: Option<bool>,
     p: Paint,
 ) -> El {
-    let mut title_row = row().w_full().gap(6.0).center_y();
+    let item = &active.item;
+    let f = &active.item_filters;
+    let mut title_row = row().w_full().gap(5.0).center_y();
     if show_base_inline {
         title_row = title_row.child(
             compact_mod_toggle(
@@ -162,7 +229,7 @@ fn header_title_row(
         );
     }
     title_row = title_row.child(
-        text(clip_line(primary_title, 28))
+        text(clip_line(primary_title, 22))
             .font(p.strong())
             .color(title_color),
     );
@@ -177,49 +244,64 @@ fn header_title_row(
                 .tabular(true)
                 .build(p),
         );
-    }
-    if item.flags.corrupted {
-        let (corrupt_label, tone) = if f.match_corrupted {
-            ("✓ Corrupted", Tone::Danger)
-        } else {
-            ("Corrupted", Tone::Neutral)
-        };
+    } else if f.q20_normalized {
         title_row = title_row.child(
-            compact_filter_chip(
-                "toggle-corrupt",
-                corrupt_label,
-                "Toggle corrupted filter",
-                tone,
-                false,
-                p,
-            )
-            .on_press(OverlayState::toggle_corrupted),
+            StatusPill::new("Q20")
+                .key("pill-q20")
+                .tone(Tone::Muted)
+                .compact(true)
+                .build(p),
         );
     }
-    if let Some(active_frac) = fractured_chip {
-        let frac_label = if active_frac {
-            "✓ Fractured"
-        } else {
-            "Fractured"
-        };
+    title_row = title_row.child(spacer());
+
+    let lookup_name = item.name.as_deref().or(item.base_type.as_deref());
+    if state.show_wiki_link
+        && let Some(name) = lookup_name
+    {
+        let url = poe2wiki_url(name);
         title_row = title_row.child(
-            compact_filter_chip(
-                "toggle-fractured",
-                frac_label,
-                "Toggle fractured-only search (for crafting bases)",
-                Tone::Warning,
-                !active_frac,
-                p,
-            )
-            .on_press(OverlayState::toggle_all_fractured),
+            Button::new("Wiki")
+                .key("header-wiki")
+                .label("Open item on poe2wiki.net")
+                .tone(ButtonTone::GhostMuted)
+                .size(ButtonSize::Small)
+                .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &url))
+                .build(p),
+        );
+    }
+    if state.show_poe2db_link
+        && let Some(name) = lookup_name
+    {
+        let url = poe2db_url(name);
+        title_row = title_row.child(
+            Button::new("db")
+                .key("header-poe2db")
+                .label("Search item on poe2db.tw")
+                .tone(ButtonTone::GhostMuted)
+                .size(ButtonSize::Small)
+                .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &url))
+                .build(p),
+        );
+    }
+    if state.show_coe_link && !pure_currency && !active.raw_text.trim().is_empty() {
+        let url = craft_of_exile_poe2_url(&active.raw_text);
+        title_row = title_row.child(
+            Button::new("CoE")
+                .key("header-coe")
+                .label("Send item to Craft of Exile (PoE 2)")
+                .tone(ButtonTone::GhostMuted)
+                .size(ButtonSize::Small)
+                .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &url))
+                .build(p),
         );
     }
     title_row
-        .child(spacer())
         .child(
             Button::new("Settings")
                 .key("popup-settings")
-                .tone(ButtonTone::Ghost)
+                .label("Open Settings")
+                .tone(ButtonTone::GhostMuted)
                 .size(ButtonSize::Small)
                 .on_press(OverlayState::open_settings)
                 .build(p),
@@ -227,7 +309,7 @@ fn header_title_row(
         .child(close_button(p))
 }
 
-/// Renders the interactive `AR` / `EV` / `ES` / `Spirit` / `DPS` strip and rarity chips.
+/// Renders the interactive `AR`/`EV`/`ES`/`Block`/`DPS`/`Waystone`/`Sockets` strip and rarity chips.
 #[must_use]
 pub fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> Option<El> {
     let item = &active.item;
@@ -237,42 +319,55 @@ pub fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> Option<El> 
         .is_some_and(bargain_parser::ItemCategory::is_armour_or_shield)
         || item.armour.armour.is_some()
         || item.armour.evasion.is_some()
-        || item.armour.energy_shield.is_some();
+        || item.armour.energy_shield.is_some()
+        || item.armour.block_chance.is_some();
+    let is_weapon = item.weapon.total_dps().is_some()
+        || item.weapon.attacks_per_second.is_some()
+        || item.weapon.crit_chance.is_some()
+        || item.weapon.reload_time.is_some();
+    let is_waystone = item.waystone.tier.is_some();
+    let has_sockets = item.augment_sockets.is_some_and(|n| n > 0);
 
     let has_any = is_armour_like
-        || item.weapon.total_dps().is_some()
+        || is_weapon
+        || is_waystone
+        || has_sockets
         || item.armour.spirit.is_some()
-        || item.waystone.tier.is_some()
         || item.gem.level.is_some();
     let show_rarity = matches!(
         item.rarity,
         Some(Rarity::Normal | Rarity::Magic | Rarity::Rare)
     );
-    if !has_any && !show_rarity {
+    if !has_any && !show_rarity && active.waystone_dangers.is_empty() {
         return None;
     }
 
-    let left = if is_armour_like {
+    let mut left = if is_armour_like {
         defence_chips_row(item, f, p)
-    } else if let Some(dps) = item.weapon.total_dps() {
-        let (lbl, tone) = if f.match_dps {
-            (format!("+ DPS {dps:.0}"), Tone::Accent)
-        } else {
-            (format!("DPS {dps:.0}"), Tone::Neutral)
-        };
-        row().gap(4.0).center_y().child(
-            compact_filter_chip("def-dps", lbl, "Toggle minimum DPS filter", tone, false, p)
-                .on_press(OverlayState::toggle_dps),
-        )
+    } else if is_weapon {
+        weapon_chips_row(item, f, p)
+    } else if is_waystone {
+        waystone_chips_row(item, f, p)
     } else if has_any {
-        row().child(
+        row().gap(4.0).center_y().child(
             text(clip_line(&format_item_summary(item), 36))
                 .font(p.tabular(p.description()))
                 .color(p.muted()),
         )
     } else {
-        el()
+        row().gap(4.0).center_y()
     };
+
+    if has_sockets {
+        left = left.child(numeric_filter_chip(
+            "prop-sockets",
+            "Sock",
+            &f.rune_sockets,
+            NumericFilterKind::RuneSockets,
+            false,
+            p,
+        ));
+    }
 
     let mut bar = row().w_full().gap(6.0).px(2.0).center_y().child(left);
     if show_rarity {
@@ -280,7 +375,138 @@ pub fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> Option<El> 
             .child(spacer())
             .child(rarity_chips_row(f.rarity_filter, &active.mods, p));
     }
-    Some(bar)
+
+    if active.waystone_dangers.is_empty() {
+        return Some(bar);
+    }
+
+    let has_high = active
+        .waystone_dangers
+        .iter()
+        .any(|w| w.severity == WaystoneDanger::High);
+    let summary: String = active
+        .waystone_dangers
+        .iter()
+        .map(|w| w.short_tag)
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let callout = if has_high {
+        Callout::danger("waystone-danger", "Dangerous Waystone mods")
+    } else {
+        Callout::warning("waystone-danger", "Caution Waystone mods")
+    }
+    .description(summary)
+    .build(p);
+    Some(col().w_full().gap(6.0).child(bar).child(callout))
+}
+
+fn weapon_chips_row(item: &ParsedItem, f: &ItemFilterToggles, p: Paint) -> El {
+    let mut chips = row().gap(4.0).center_y();
+    if item.weapon.total_dps().is_some() {
+        chips = chips.child(numeric_filter_chip(
+            "wpn-dps",
+            "DPS",
+            &f.total_dps,
+            NumericFilterKind::TotalDps,
+            false,
+            p,
+        ));
+    }
+    if item.weapon.physical_dps().is_some() {
+        chips = chips.child(numeric_filter_chip(
+            "wpn-pdps",
+            "pDPS",
+            &f.phys_dps,
+            NumericFilterKind::PhysDps,
+            false,
+            p,
+        ));
+    }
+    if item.weapon.elemental_dps().is_some() {
+        chips = chips.child(numeric_filter_chip(
+            "wpn-edps",
+            "eDPS",
+            &f.ele_dps,
+            NumericFilterKind::EleDps,
+            false,
+            p,
+        ));
+    }
+    if item.weapon.attacks_per_second.is_some() {
+        chips = chips.child(numeric_filter_chip(
+            "wpn-aps",
+            "APS",
+            &f.aps,
+            NumericFilterKind::Aps,
+            false,
+            p,
+        ));
+    }
+    if item.weapon.crit_chance.is_some() {
+        chips = chips.child(numeric_filter_chip(
+            "wpn-crit",
+            "Crit",
+            &f.crit,
+            NumericFilterKind::Crit,
+            false,
+            p,
+        ));
+    }
+    if item.weapon.reload_time.is_some() {
+        chips = chips.child(numeric_filter_chip(
+            "wpn-reload",
+            "Reload",
+            &f.reload_time,
+            NumericFilterKind::ReloadTime,
+            false,
+            p,
+        ));
+    }
+    chips
+}
+
+fn waystone_chips_row(item: &ParsedItem, f: &ItemFilterToggles, p: Paint) -> El {
+    let mut chips = row().gap(4.0).center_y();
+    if item.waystone.tier.is_some() {
+        chips = chips.child(level_range_chip(
+            "map-tier",
+            "T",
+            &f.map_tier,
+            NumericFilterKind::MapTier,
+            p,
+        ));
+    }
+    if item.waystone.pack_size.is_some() {
+        chips = chips.child(numeric_filter_chip(
+            "map-pack",
+            "Pack%",
+            &f.map_packsize,
+            NumericFilterKind::MapPacksize,
+            false,
+            p,
+        ));
+    }
+    if item.waystone.item_rarity.is_some() {
+        chips = chips.child(numeric_filter_chip(
+            "map-iir",
+            "IIR%",
+            &f.map_iir,
+            NumericFilterKind::MapIir,
+            false,
+            p,
+        ));
+    }
+    if item.waystone.revives.is_some() {
+        chips = chips.child(numeric_filter_chip(
+            "map-revives",
+            "Rev",
+            &f.map_revives,
+            NumericFilterKind::MapRevives,
+            false,
+            p,
+        ));
+    }
+    chips
 }
 
 fn rarity_chips_row(current: RarityFilter, mods: &[ModFilterRow], p: Paint) -> El {
@@ -352,6 +578,16 @@ fn defence_chips_row(item: &ParsedItem, f: &ItemFilterToggles, p: Paint) -> El {
             true,
             p,
         ));
+    if item.armour.block_chance.is_some() {
+        chips = chips.child(numeric_filter_chip(
+            "def-block",
+            "Block%",
+            &f.block,
+            NumericFilterKind::Block,
+            false,
+            p,
+        ));
+    }
     if let Some(spirit) = item.armour.spirit {
         let (lbl, tone) = if f.match_spirit {
             (format!("+ Spirit {spirit}"), Tone::Accent)
@@ -380,7 +616,7 @@ fn level_range_chip(
     kind: NumericFilterKind,
     p: Paint,
 ) -> El {
-    let val = field.item_value.unwrap_or(0);
+    let val = format_amount(field.item_value.unwrap_or(0.0));
     if field.mode == ModFilterMode::Off {
         return compact_filter_chip(
             key,
@@ -474,7 +710,8 @@ fn numeric_filter_chip(
     zero_quiet: bool,
     p: Paint,
 ) -> El {
-    let val = field.item_value.unwrap_or(0);
+    let raw_val = field.item_value.unwrap_or(0.0);
+    let val = format_amount(raw_val);
     if field.mode == ModFilterMode::Off {
         return el()
             .on_secondary_press(move |s: &mut OverlayState, _, _| s.exclude_numeric_filter(kind))
@@ -484,7 +721,7 @@ fn numeric_filter_chip(
                     format!("{label} {val}"),
                     format!("Cycle {label} filter (+ min / off / − max); right-click to exclude"),
                     Tone::Neutral,
-                    zero_quiet && val == 0,
+                    zero_quiet && raw_val <= 0.0,
                     p,
                 )
                 .on_press(move |s: &mut OverlayState| s.cycle_numeric_filter(kind)),

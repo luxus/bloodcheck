@@ -22,7 +22,9 @@ pub fn default_preview_size(view: &str) -> Option<(f32, f32)> {
         "settings" | "settings-chat" | "settings-regex" | "settings-account" => {
             Some((860.0, 620.0))
         }
-        "popup" | "popup-fractured" | "popup-levels" | "popup-base" => Some((520.0, 680.0)),
+        "popup" | "popup-fractured" | "popup-levels" | "popup-base" | "popup-waystone" => {
+            Some((520.0, 680.0))
+        }
         "popup-currency" => Some((520.0, 285.0)),
         "popup-unique" => Some((520.0, 750.0)),
         "toast" => Some((TOAST_WIDTH, TOAST_HEIGHT)),
@@ -77,6 +79,7 @@ pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) 
         "popup-fractured" => render_fractured_preview(width, height, scale),
         "popup-levels" => render_levels_preview(width, height, scale),
         "popup-base" => render_base_preview(width, height, scale),
+        "popup-waystone" => render_waystone_preview(width, height, scale),
         "popup-currency" => {
             let active = sample_demo_currency("Conquerors of Wraeclast");
             render_overlay(
@@ -181,6 +184,50 @@ fn render_levels_preview(width: f32, height: f32, scale: f32) -> Result<Vec<u8>,
     for row in &mut active.mods {
         row.apply_tolerance(1.0);
     }
+    render_overlay(
+        PriceCheckPhase::Active(Box::new(active)),
+        width,
+        height,
+        scale,
+    )
+}
+
+fn render_waystone_preview(width: f32, height: f32, scale: f32) -> Result<Vec<u8>, String> {
+    const RAW_WAYSTONE: &str = r"Item Class: Waystones
+Rarity: Rare
+Grim Sanctuary
+Waystone (Tier 15)
+--------
+Waystone Tier: 15
+Revives Available: 2
+Monster Pack Size: +28% (augmented)
+Item Rarity: +44% (augmented)
+--------
+Item Level: 81
+--------
+Players have 30% reduced Recovery Rate of Life and Energy Shield
+Monsters have 30% increased Critical Hit Chance
+Area has patches of Burning Ground
+Monsters deal 24% extra Damage as Cold";
+    let item = bargain_parser::parse_item_default(RAW_WAYSTONE)
+        .map_err(|err| format!("waystone demo parse failed: {err}"))?;
+    let mut active = crate::state::ActiveCheck::new(
+        item,
+        RAW_WAYSTONE.to_owned(),
+        "Conquerors of Wraeclast".to_owned(),
+        28,
+        0.9,
+        "securable",
+        "exalted".to_owned(),
+        bargain_parser::PreselectMode::Smart,
+        None,
+    );
+    let browser_url = bargain_trade::trade2_browser_url_with_query(
+        &active.league,
+        None,
+        Some(&active.build_request()),
+    );
+    active.outcome = crate::state::SearchOutcome::ManualReady { browser_url };
     render_overlay(
         PriceCheckPhase::Active(Box::new(active)),
         width,

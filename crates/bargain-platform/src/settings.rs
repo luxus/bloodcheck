@@ -88,6 +88,10 @@ pub fn default_chat_commands() -> Vec<ChatCommand> {
 }
 
 /// User preferences persisted in `$XDG_CONFIG_HOME/bargain_poe2/settings.json`.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent orthogonal user preference toggles persisted in settings.json"
+)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AppSettings {
     #[serde(default = "default_league")]
@@ -98,6 +102,8 @@ pub struct AppSettings {
     pub hotkey_locked: Option<String>,
     #[serde(default = "default_hotkey_settings")]
     pub hotkey_settings: Option<String>,
+    #[serde(default = "default_hotkey_item_search")]
+    pub hotkey_item_search: Option<String>,
     #[serde(default = "default_hotkey_backend")]
     pub hotkey_backend: String,
     #[serde(default)]
@@ -122,6 +128,18 @@ pub struct AppSettings {
     pub primary_currency: String,
     #[serde(default = "default_preselect_mode")]
     pub preselect_mode: String,
+    #[serde(default)]
+    pub always_select_mods: String,
+    #[serde(default)]
+    pub always_ignore_mods: String,
+    #[serde(default = "default_true")]
+    pub show_wiki_link: bool,
+    #[serde(default = "default_true")]
+    pub show_poe2db_link: bool,
+    #[serde(default = "default_true")]
+    pub show_coe_link: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
     #[serde(default = "default_theme")]
     pub theme: String,
     #[serde(default = "default_true")]
@@ -139,6 +157,7 @@ impl Default for AppSettings {
             hotkey_hold: default_hotkey_hold(),
             hotkey_locked: default_hotkey_locked(),
             hotkey_settings: default_hotkey_settings(),
+            hotkey_item_search: default_hotkey_item_search(),
             hotkey_backend: default_hotkey_backend(),
             client_txt_path: None,
             restore_clipboard: default_true(),
@@ -151,6 +170,12 @@ impl Default for AppSettings {
             stat_fill_percent: default_stat_fill_percent(),
             primary_currency: default_primary_currency(),
             preselect_mode: default_preselect_mode(),
+            always_select_mods: String::new(),
+            always_ignore_mods: String::new(),
+            show_wiki_link: default_true(),
+            show_poe2db_link: default_true(),
+            show_coe_link: default_true(),
+            auto_check_updates: default_true(),
             theme: default_theme(),
             dark_mode: default_true(),
             chat_commands: default_chat_commands(),
@@ -173,6 +198,7 @@ impl AppSettings {
         self.hotkey_hold = sanitize_optional_hotkey(self.hotkey_hold);
         self.hotkey_locked = sanitize_optional_hotkey(self.hotkey_locked);
         self.hotkey_settings = sanitize_optional_hotkey(self.hotkey_settings);
+        self.hotkey_item_search = sanitize_optional_hotkey(self.hotkey_item_search);
         self.hotkey_backend = normalize_hotkey_backend(&self.hotkey_backend).to_owned();
 
         self.client_txt_path = self.client_txt_path.and_then(|raw| {
@@ -198,6 +224,8 @@ impl AppSettings {
         self.stat_fill_percent = self.stat_fill_percent.clamp(0, 50);
         self.primary_currency = normalize_primary_currency(&self.primary_currency).to_owned();
         self.preselect_mode = normalize_preselect_mode(&self.preselect_mode).to_owned();
+        self.always_select_mods = sanitize_csv_keywords(&self.always_select_mods);
+        self.always_ignore_mods = sanitize_csv_keywords(&self.always_ignore_mods);
         self.theme = normalize_theme(&self.theme);
         self.min_roll_tolerance = self.effective_min_tolerance();
         self.chat_commands = sanitize_chat_commands(self.chat_commands);
@@ -235,6 +263,14 @@ pub fn normalize_hotkey_backend(raw: &str) -> &'static str {
         "manual" => "manual",
         _ => "auto",
     }
+}
+
+fn sanitize_csv_keywords(raw: &str) -> String {
+    raw.replace(['\r', '\n', '\0'], "")
+        .trim()
+        .chars()
+        .take(512)
+        .collect()
 }
 
 fn sanitize_optional_hotkey(raw: Option<String>) -> Option<String> {
@@ -349,6 +385,14 @@ fn default_hotkey_locked() -> Option<String> {
 )]
 fn default_hotkey_settings() -> Option<String> {
     Some("ctrl+alt+s".to_owned())
+}
+
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "serde default fn for Option<String> must return Option<String>"
+)]
+fn default_hotkey_item_search() -> Option<String> {
+    Some("ctrl+space".to_owned())
 }
 
 fn default_hotkey_backend() -> String {
@@ -601,6 +645,7 @@ mod tests {
             hotkey_hold: Some("ctrl+d".into()),
             hotkey_locked: Some("ctrl+alt+d".into()),
             hotkey_settings: None,
+            hotkey_item_search: Some("ctrl+space".into()),
             hotkey_backend: "portal".into(),
             client_txt_path: Some("/home/player/poe2/logs/Client.txt".into()),
             restore_clipboard: false,
@@ -613,6 +658,12 @@ mod tests {
             stat_fill_percent: 15,
             primary_currency: "chaos".into(),
             preselect_mode: "all".into(),
+            always_select_mods: "spirit, movement speed".into(),
+            always_ignore_mods: "light radius".into(),
+            show_wiki_link: false,
+            show_poe2db_link: true,
+            show_coe_link: false,
+            auto_check_updates: false,
             theme: "catppuccin".into(),
             dark_mode: false,
             chat_commands: default_chat_commands(),
@@ -698,6 +749,7 @@ mod tests {
             hotkey_hold: Some(String::new()),
             hotkey_locked: Some("  CTRL+ALT+D  ".into()),
             hotkey_settings: None,
+            hotkey_item_search: Some("  CTRL+SPACE ".into()),
             hotkey_backend: "bogus".into(),
             client_txt_path: Some("  ".into()),
             restore_clipboard: true,
@@ -710,6 +762,12 @@ mod tests {
             stat_fill_percent: 99,
             primary_currency: "invalid".into(),
             preselect_mode: "invalid".into(),
+            always_select_mods: "  spirit\r\n, cast speed  ".into(),
+            always_ignore_mods: "  thorns\0 ".into(),
+            show_wiki_link: true,
+            show_poe2db_link: true,
+            show_coe_link: true,
+            auto_check_updates: true,
             theme: "  BAD THEME! ".into(),
             dark_mode: true,
             chat_commands: vec![
@@ -740,6 +798,7 @@ mod tests {
         assert_eq!(out.hotkey_hold, None);
         assert_eq!(out.hotkey_locked.as_deref(), Some("ctrl+alt+d"));
         assert_eq!(out.hotkey_settings, None);
+        assert_eq!(out.hotkey_item_search.as_deref(), Some("ctrl+space"));
         assert_eq!(out.hotkey_backend, "auto");
         assert_eq!(out.client_txt_path, None);
         assert!((out.min_roll_tolerance - 0.5).abs() < f64::EPSILON);
@@ -751,6 +810,8 @@ mod tests {
         assert_eq!(out.stat_fill_percent, 50);
         assert_eq!(out.primary_currency, "exalted");
         assert_eq!(out.preselect_mode, "smart");
+        assert_eq!(out.always_select_mods, "spirit, cast speed");
+        assert_eq!(out.always_ignore_mods, "thorns");
         assert_eq!(out.theme, "oc-2");
         assert_eq!(out.chat_commands.len(), 2);
         assert_eq!(out.chat_commands[0].id, "badid");

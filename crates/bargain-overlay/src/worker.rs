@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use bargain_parser::{ClientLogEvent, parse_client_log_line, parse_item_default};
+use bargain_parser::{
+    ClientLogEvent, PreselectOverrides, parse_client_log_line, parse_item_default,
+};
 use bargain_platform::{
     AppSettings, ChatCommand, ClientLogTailer, ClipboardBackend, EvdevHotkeyListener, HotkeyConfig,
     HotkeyEvent, HyprlandHotkeyManager, ModifierKey, OverlayRect, PlatformError, RegexHotkey,
@@ -13,7 +15,7 @@ use bargain_platform::{
 };
 use bargain_trade::{
     CredentialsStore, DEFAULT_ECONOMY_TTL_SECS, EconomySnapshot, TradeClient, TradeCredentials,
-    TradeError, TradeSearchRequest, parse_curl_credentials, trade2_browser_url_with_query,
+    TradeError, TradeSearchRequest, trade2_browser_url_with_query,
 };
 use rune::{AppHandle, OverlayHandle, OverlayPlacement, Tray};
 
@@ -556,10 +558,19 @@ fn dispatch_command(
         WorkerCommand::UpdatePreferences(patch) => {
             let prev_league = settings.league.clone();
             handle_update_preferences(*patch, settings, tray, app);
-            let (theme, dark) = (settings.theme.clone(), settings.dark_mode);
+            let (theme, dark, show_wiki, show_db, show_coe) = (
+                settings.theme.clone(),
+                settings.dark_mode,
+                settings.show_wiki_link,
+                settings.show_poe2db_link,
+                settings.show_coe_link,
+            );
             overlay.update(move |s, _| {
                 s.theme = theme;
                 s.dark = dark;
+                s.show_wiki_link = show_wiki;
+                s.show_poe2db_link = show_db;
+                s.show_coe_link = show_coe;
             });
             if !settings.league.eq_ignore_ascii_case(&prev_league) {
                 economy.load_cached_and_maybe_refresh(&settings.league, false, worker_tx, app);
@@ -639,18 +650,24 @@ fn dispatch_command(
                 hyprland_hotkeys,
                 app,
             );
-            let (has_sess, theme, dark) = (
+            let (has_sess, theme, dark, show_wiki, show_db, show_coe) = (
                 credentials
                     .poesessid
                     .as_deref()
                     .is_some_and(|s| !s.trim().is_empty()),
                 settings.theme.clone(),
                 settings.dark_mode,
+                settings.show_wiki_link,
+                settings.show_poe2db_link,
+                settings.show_coe_link,
             );
             overlay.update(move |s, _| {
                 s.has_poesessid = has_sess;
                 s.theme = theme;
                 s.dark = dark;
+                s.show_wiki_link = show_wiki;
+                s.show_poe2db_link = show_db;
+                s.show_coe_link = show_coe;
             });
             if !settings.league.eq_ignore_ascii_case(&prev_league) {
                 economy.load_cached_and_maybe_refresh(&settings.league, false, worker_tx, app);
@@ -662,7 +679,7 @@ fn dispatch_command(
         WorkerCommand::ImportCurlFromClipboard {
             retry_overlay_search,
         } => {
-            handle_import_curl(
+            crate::native_host::handle_import_curl(
                 retry_overlay_search,
                 settings,
                 credentials,
@@ -761,145 +778,6 @@ fn handle_toggle_overlay(
         overlay.show();
     } else {
         overlay.update(|state, _| state.dismiss());
-    }
-}
-
-fn handle_import_curl(
-    retry_overlay_search: bool,
-    settings: &AppSettings,
-    credentials: &mut TradeCredentials,
-    trade_client: &mut Option<TradeClient>,
-    runtime: &tokio::runtime::Runtime,
-    overlay: &OverlayHandle<OverlayState>,
-    app: &AppHandle<AppState>,
-) {
-    let raw = match WaylandClipboard::new().and_then(|mut clip| clip.read_text()) {
-        Ok(Some(text)) => text,
-        Ok(None) => {
-            report_import_error(
-                "Clipboard has no text (e.g. empty or image) — Copy as cURL from pathofexile.com first."
-                    .into(),
-                retry_overlay_search,
-                overlay,
-                app,
-            );
-            return;
-        }
-        Err(err) => {
-            report_import_error(
-                format!("Clipboard read failed: {err}"),
-                retry_overlay_search,
-                overlay,
-                app,
-            );
-            return;
-        }
-    };
-
-    let parsed = match parse_curl_credentials(&raw) {
-        Ok(creds) => creds,
-        Err(err) => {
-            report_import_error(err.to_string(), retry_overlay_search, overlay, app);
-            return;
-        }
-    };
-
-    let merged = TradeCredentials {
-        poesessid: parsed.poesessid.or_else(|| credentials.poesessid.clone()),
-        cf_clearance: parsed
-            .cf_clearance
-            .or_else(|| credentials.cf_clearance.clone()),
-        user_agent: parsed.user_agent,
-    };
-
-    if let Err(err) = CredentialsStore::save_default(&merged) {
-        report_import_error(
-            format!("Failed to save imported credentials: {err}"),
-            retry_overlay_search,
-            overlay,
-            app,
-        );
-        return;
-    }
-
-    let next_client = match TradeClient::new(merged.clone()) {
-        Ok(client) => client,
-        Err(err) => {
-            report_import_error(
-                format!("Saved, but trade client failed: {err}"),
-                retry_overlay_search,
-                overlay,
-                app,
-            );
-            return;
-        }
-    };
-
-    *credentials = merged.clone();
-    *trade_client = Some(next_client);
-    let has_sess = credentials
-        .poesessid
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty());
-    overlay.update(move |s, _| s.has_poesessid = has_sess);
-
-    let sess_state = if credentials.poesessid.is_some() {
-        "set"
-    } else {
-        "missing"
-    };
-    let cf_state = if credentials.cf_clearance.is_some() {
-        "set"
-    } else {
-        "missing"
-    };
-    let status_text = format!(
-        "Imported from cURL for \"{}\" (POESESSID={sess_state}, cf_clearance={cf_state}).",
-        settings.league
-    );
-
-    let curl_msg = status_text.clone();
-    app.update(move |state, _| {
-        state
-            .poesessid
-            .replace_str(merged.poesessid.as_deref().unwrap_or_default());
-        state
-            .cf_clearance
-            .replace_str(merged.cf_clearance.as_deref().unwrap_or_default());
-        state.user_agent = rune::TextEdit::new(merged.user_agent);
-        state.curl_status = Some((curl_msg, false));
-        state.status_message = Some((status_text, false));
-    });
-
-    handle_fetch_leagues(trade_client.as_ref(), runtime, app, false);
-    if retry_overlay_search {
-        overlay.update(|state, _| state.trigger_research());
-    }
-}
-
-fn report_import_error(
-    message: String,
-    update_overlay: bool,
-    overlay: &OverlayHandle<OverlayState>,
-    app: &AppHandle<AppState>,
-) {
-    eprintln!("bargain_poe2 import-curl: {message}");
-    let app_msg = message.clone();
-    let curl_msg = message.clone();
-    app.update(move |state, _| {
-        state.curl_status = Some((curl_msg, true));
-        state.status_message = Some((app_msg, true));
-    });
-    if update_overlay {
-        overlay.update(move |state, _| {
-            if let PriceCheckPhase::Active(active) = &mut state.phase {
-                let browser_url = active.outcome.browser_url().to_owned();
-                active.outcome = SearchOutcome::Failed {
-                    message,
-                    browser_url,
-                };
-            }
-        });
     }
 }
 
@@ -1105,7 +983,9 @@ fn handle_price_check(
         && item.modifiers.is_empty()
         && item.rarity != Some(bargain_parser::Rarity::Unique))
         || (item.rarity == Some(bargain_parser::Rarity::Currency) && item.modifiers.is_empty());
-    let active = ActiveCheck::new(
+    let overrides =
+        PreselectOverrides::from_csv(&settings.always_select_mods, &settings.always_ignore_mods);
+    let active = ActiveCheck::new_with_options(
         item,
         raw_text,
         settings.league.clone(),
@@ -1114,7 +994,9 @@ fn handle_price_check(
         &settings.listing_status,
         settings.primary_currency.clone(),
         bargain_parser::PreselectMode::from_str_lossy(&settings.preselect_mode),
+        &overrides,
         economy_entry,
+        economy.snapshot(),
     );
     let sized_rect = placement_rect_for_item(Some(active.mods.len()), has_economy, pure_economy);
     overlay.set_placement(Some(to_placement(sized_rect)));
@@ -1412,7 +1294,7 @@ fn handle_save_settings(
     });
 }
 
-fn handle_fetch_leagues(
+pub(crate) fn handle_fetch_leagues(
     trade_client: Option<&TradeClient>,
     runtime: &tokio::runtime::Runtime,
     app: &AppHandle<AppState>,

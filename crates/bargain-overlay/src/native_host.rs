@@ -226,6 +226,152 @@ pub fn run_install_chrome_host(extension_id: Option<&str>, binary: Option<&Path>
     ExitCode::SUCCESS
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "borrows worker-local settings, credentials, trade client, runtime, and handles directly"
+)]
+pub(crate) fn handle_import_curl(
+    retry_overlay_search: bool,
+    settings: &bargain_platform::AppSettings,
+    credentials: &mut TradeCredentials,
+    trade_client: &mut Option<TradeClient>,
+    runtime: &tokio::runtime::Runtime,
+    overlay: &OverlayHandle<OverlayState>,
+    app: &AppHandle<AppState>,
+) {
+    use bargain_platform::{ClipboardBackend, WaylandClipboard};
+    use bargain_trade::parse_curl_credentials;
+
+    let raw = match WaylandClipboard::new().and_then(|mut clip| clip.read_text()) {
+        Ok(Some(text)) => text,
+        Ok(None) => {
+            report_import_error(
+                "Clipboard has no text (e.g. empty or image) — Copy as cURL from pathofexile.com first."
+                    .into(),
+                retry_overlay_search,
+                overlay,
+                app,
+            );
+            return;
+        }
+        Err(err) => {
+            report_import_error(
+                format!("Clipboard read failed: {err}"),
+                retry_overlay_search,
+                overlay,
+                app,
+            );
+            return;
+        }
+    };
+
+    let parsed = match parse_curl_credentials(&raw) {
+        Ok(creds) => creds,
+        Err(err) => {
+            report_import_error(err.to_string(), retry_overlay_search, overlay, app);
+            return;
+        }
+    };
+
+    let merged = TradeCredentials {
+        poesessid: parsed.poesessid.or_else(|| credentials.poesessid.clone()),
+        cf_clearance: parsed
+            .cf_clearance
+            .or_else(|| credentials.cf_clearance.clone()),
+        user_agent: parsed.user_agent,
+    };
+
+    if let Err(err) = CredentialsStore::save_default(&merged) {
+        report_import_error(
+            format!("Failed to save imported credentials: {err}"),
+            retry_overlay_search,
+            overlay,
+            app,
+        );
+        return;
+    }
+
+    let next_client = match TradeClient::new(merged.clone()) {
+        Ok(client) => client,
+        Err(err) => {
+            report_import_error(
+                format!("Saved, but trade client failed: {err}"),
+                retry_overlay_search,
+                overlay,
+                app,
+            );
+            return;
+        }
+    };
+
+    *credentials = merged.clone();
+    *trade_client = Some(next_client);
+    let has_sess = credentials
+        .poesessid
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    overlay.update(move |s, _| s.has_poesessid = has_sess);
+
+    let sess_state = if credentials.poesessid.is_some() {
+        "set"
+    } else {
+        "missing"
+    };
+    let cf_state = if credentials.cf_clearance.is_some() {
+        "set"
+    } else {
+        "missing"
+    };
+    let status_text = format!(
+        "Imported from cURL for \"{}\" (POESESSID={sess_state}, cf_clearance={cf_state}).",
+        settings.league
+    );
+
+    let curl_msg = status_text.clone();
+    app.update(move |state, _| {
+        state
+            .poesessid
+            .replace_str(merged.poesessid.as_deref().unwrap_or_default());
+        state
+            .cf_clearance
+            .replace_str(merged.cf_clearance.as_deref().unwrap_or_default());
+        state.user_agent = rune::TextEdit::new(merged.user_agent);
+        state.curl_status = Some((curl_msg, false));
+        state.status_message = Some((status_text, false));
+    });
+
+    crate::worker::handle_fetch_leagues(trade_client.as_ref(), runtime, app, false);
+    if retry_overlay_search {
+        overlay.update(|state, _| state.trigger_research());
+    }
+}
+
+fn report_import_error(
+    message: String,
+    update_overlay: bool,
+    overlay: &OverlayHandle<OverlayState>,
+    app: &AppHandle<AppState>,
+) {
+    eprintln!("bargain_poe2 import-curl: {message}");
+    let app_msg = message.clone();
+    let curl_msg = message.clone();
+    app.update(move |state, _| {
+        state.curl_status = Some((curl_msg, true));
+        state.status_message = Some((app_msg, true));
+    });
+    if update_overlay {
+        overlay.update(move |state, _| {
+            if let crate::state::PriceCheckPhase::Active(active) = &mut state.phase {
+                let browser_url = active.outcome.browser_url().to_owned();
+                active.outcome = crate::state::SearchOutcome::Failed {
+                    message,
+                    browser_url,
+                };
+            }
+        });
+    }
+}
+
 /// Worker body: reloads persisted credentials from disk and updates trade client & UI state.
 pub fn handle_reload_credentials(
     credentials: &mut TradeCredentials,

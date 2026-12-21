@@ -12,6 +12,9 @@ pub const ALLOWED_BROWSER_HOSTS: &[&str] = &[
     "poe.ninja",
     "beta.craftofexile.com",
     "craftofexile.com",
+    "www.poe2wiki.net",
+    "poe2db.tw",
+    "github.com",
 ];
 
 /// Returns the PoE 2 rarity accent color decoded via `anomaly-rune-ui`.

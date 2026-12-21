@@ -528,6 +528,9 @@ fn integration_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
                 .control(preselect_segmented)
                 .build(p),
         )
+        .row(always_select_mods_row(state, p))
+        .row(always_ignore_mods_row(state, p))
+        .row(header_links_row(state, p))
         .row(
             SettingsRow::new("primary-currency", "Primary base currency")
                 .description("Preferred currency for price summary when enough listings match.")
@@ -552,6 +555,118 @@ fn integration_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
         )
         .row(theme_picker_row(state, p, layer))
         .row(dark_mode_row(state, p))
+        .build(p)
+}
+
+fn always_select_mods_row(state: &AppState, p: Paint) -> El {
+    SettingsRow::new("always-select-mods", "Always select mods")
+        .description("Comma-separated mod keywords to force on in Smart mode.")
+        .control(mod_override_input(
+            "settings-always-select",
+            "Always select mod keywords",
+            "spirit, movement speed",
+            &state.always_select_mods,
+            |s| &mut s.always_select_mods,
+            p,
+        ))
+        .build(p)
+}
+
+fn always_ignore_mods_row(state: &AppState, p: Paint) -> El {
+    SettingsRow::new("always-ignore-mods", "Always ignore mods")
+        .description("Comma-separated mod keywords to force off in Smart mode.")
+        .control(mod_override_input(
+            "settings-always-ignore",
+            "Always ignore mod keywords",
+            "light radius, thorns",
+            &state.always_ignore_mods,
+            |s| &mut s.always_ignore_mods,
+            p,
+        ))
+        .build(p)
+}
+
+fn mod_override_input(
+    key: &'static str,
+    label: &'static str,
+    placeholder: &'static str,
+    edit: &rune::TextEdit,
+    accessor: fn(&mut AppState) -> &mut rune::TextEdit,
+    p: Paint,
+) -> El {
+    surface::control_field(
+        el().w(220.0).px(8.0).py(5.0).child(
+            text_input(edit, p.description())
+                .key(key)
+                .label(label)
+                .single_line()
+                .placeholder(placeholder, p.faint())
+                .color(p.text())
+                .on_edit(accessor)
+                .on_submit(|s: &mut AppState, _| s.commit_mod_overrides()),
+        ),
+        p,
+        p.m.radii.md,
+        false,
+    )
+}
+
+fn header_links_row(state: &AppState, p: Paint) -> El {
+    let wiki_btn = Button::new(if state.show_wiki_link {
+        "✓ Wiki"
+    } else {
+        "Wiki"
+    })
+    .key("toggle-header-wiki")
+    .tone(if state.show_wiki_link {
+        ButtonTone::Primary
+    } else {
+        ButtonTone::Neutral
+    })
+    .size(ButtonSize::Small)
+    .on_press(|s: &mut AppState| s.apply_show_wiki_link(!s.show_wiki_link))
+    .build(p);
+
+    let db_btn = Button::new(if state.show_poe2db_link {
+        "✓ poe2db"
+    } else {
+        "poe2db"
+    })
+    .key("toggle-header-poe2db")
+    .tone(if state.show_poe2db_link {
+        ButtonTone::Primary
+    } else {
+        ButtonTone::Neutral
+    })
+    .size(ButtonSize::Small)
+    .on_press(|s: &mut AppState| s.apply_show_poe2db_link(!s.show_poe2db_link))
+    .build(p);
+
+    let coe_btn = Button::new(if state.show_coe_link {
+        "✓ CoE"
+    } else {
+        "CoE"
+    })
+    .key("toggle-header-coe")
+    .tone(if state.show_coe_link {
+        ButtonTone::Primary
+    } else {
+        ButtonTone::Neutral
+    })
+    .size(ButtonSize::Small)
+    .on_press(|s: &mut AppState| s.apply_show_coe_link(!s.show_coe_link))
+    .build(p);
+
+    SettingsRow::new("header-links", "Item header links")
+        .description("Show quick external link buttons in the popup header.")
+        .control(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(wiki_btn)
+                .child(db_btn)
+                .child(coe_btn),
+        )
         .build(p)
 }
 

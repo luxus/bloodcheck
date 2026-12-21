@@ -405,6 +405,9 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
         .poesessid
         .as_deref()
         .is_some_and(|s| !s.trim().is_empty());
+    overlay_state.show_wiki_link = settings.show_wiki_link;
+    overlay_state.show_poe2db_link = settings.show_poe2db_link;
+    overlay_state.show_coe_link = settings.show_coe_link;
     overlay_state.dark = settings.dark_mode;
     overlay_state.theme.clone_from(&settings.theme);
     let overlay = app.overlay(build_overlay_spec(), overlay_state);

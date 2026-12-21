@@ -3,13 +3,17 @@
 use std::sync::mpsc::Sender;
 
 use anomaly_rune_ui::{PickerOption, PickerState, ShortcutRecorderState, SidebarState};
-use bargain_parser::{ParsedItem, PreselectMode, build_preselect_plan};
+use bargain_parser::{
+    ParsedItem, PreselectMode, PreselectOverrides, WaystoneWarning, analyze_waystone_dangers,
+    build_preselect_plan_with_overrides,
+};
 use bargain_platform::{
     AppSettings, normalize_auto_search_mode, normalize_hotkey_backend, normalize_listing_status,
     normalize_preselect_mode, normalize_primary_currency, normalize_stat_fill_mode,
 };
 use bargain_trade::{
-    EconomyEntry, PriceCheckResult, TradeCredentials, trade2_browser_url_with_query,
+    EconomyEntry, EconomySnapshot, PriceCheckResult, TradeCredentials,
+    trade2_browser_url_with_query,
 };
 use rune::{
     AppHandle, OverlayHandle, SecretInput, SecretVisibility, Shortcut, ShortcutError, TextEdit,
@@ -101,6 +105,7 @@ pub struct ActiveCheck {
     pub league: String,
     pub primary_currency: String,
     pub economy: Option<EconomyEntry>,
+    pub waystone_dangers: Vec<WaystoneWarning>,
     pub copy_ms: u128,
     pub search_ms: Option<u128>,
     pub item_filters: ItemFilterToggles,
@@ -110,7 +115,7 @@ pub struct ActiveCheck {
 }
 
 impl ActiveCheck {
-    /// Initializes an active check with pre-populated mod filters and `Searching` status.
+    /// Initializes an active check with default preselect overrides and no economy snapshot.
     #[allow(
         clippy::too_many_arguments,
         reason = "constructs an ActiveCheck directly from parsed item, raw text, settings, and optional economy entry"
@@ -127,16 +132,57 @@ impl ActiveCheck {
         preselect_mode: PreselectMode,
         economy: Option<EconomyEntry>,
     ) -> Self {
+        Self::new_with_options(
+            item,
+            raw_text,
+            league,
+            copy_ms,
+            tolerance,
+            listing_status,
+            primary_currency,
+            preselect_mode,
+            &PreselectOverrides::default(),
+            economy,
+            None,
+        )
+    }
+
+    /// Initializes an active check with user keyword overrides and an optional economy snapshot.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "constructs an ActiveCheck directly from parsed item, overrides, and economy context"
+    )]
+    #[must_use]
+    pub fn new_with_options(
+        item: ParsedItem,
+        raw_text: String,
+        league: String,
+        copy_ms: u128,
+        tolerance: f64,
+        listing_status: &str,
+        primary_currency: String,
+        preselect_mode: PreselectMode,
+        overrides: &PreselectOverrides,
+        economy: Option<EconomyEntry>,
+        economy_snapshot: Option<&EconomySnapshot>,
+    ) -> Self {
         let mut item_filters = ItemFilterToggles::for_item(&item, tolerance, listing_status);
-        let plan = build_preselect_plan(&item, preselect_mode);
+        let plan = build_preselect_plan_with_overrides(&item, preselect_mode, overrides);
         item_filters.ilvl = NumericFilterField::new_level(item.item_level, plan.preselect_ilvl);
-        let mods = build_sorted_mod_rows(&item, &plan, item_filters.min_roll_tolerance);
+        let waystone_dangers = analyze_waystone_dangers(&item);
+        let mods = build_sorted_mod_rows(
+            &item,
+            &plan,
+            item_filters.min_roll_tolerance,
+            economy_snapshot,
+        );
         let mut active = Self {
             item,
             raw_text,
             league,
             primary_currency,
             economy,
+            waystone_dangers,
             copy_ms,
             search_ms: None,
             item_filters,
@@ -215,6 +261,12 @@ pub struct AppState {
     pub stat_fill_percent: TextEdit,
     pub primary_currency: String,
     pub preselect_mode: String,
+    pub always_select_mods: TextEdit,
+    pub always_ignore_mods: TextEdit,
+    pub show_wiki_link: bool,
+    pub show_poe2db_link: bool,
+    pub show_coe_link: bool,
+    pub auto_check_updates: bool,
     pub status_message: Option<(String, bool)>,
     pub curl_status: Option<(String, bool)>,
     pub saving: bool,
@@ -263,6 +315,12 @@ impl AppState {
             stat_fill_percent: TextEdit::new("10"),
             primary_currency: "exalted".to_owned(),
             preselect_mode: "smart".to_owned(),
+            always_select_mods: TextEdit::new(""),
+            always_ignore_mods: TextEdit::new(""),
+            show_wiki_link: true,
+            show_poe2db_link: true,
+            show_coe_link: true,
+            auto_check_updates: true,
             status_message: None,
             curl_status: None,
             saving: false,
@@ -323,6 +381,12 @@ impl AppState {
             stat_fill_percent: TextEdit::new(settings.stat_fill_percent.to_string()),
             primary_currency: settings.primary_currency.clone(),
             preselect_mode: settings.preselect_mode.clone(),
+            always_select_mods: TextEdit::new(settings.always_select_mods.clone()),
+            always_ignore_mods: TextEdit::new(settings.always_ignore_mods.clone()),
+            show_wiki_link: settings.show_wiki_link,
+            show_poe2db_link: settings.show_poe2db_link,
+            show_coe_link: settings.show_coe_link,
+            auto_check_updates: settings.auto_check_updates,
             status_message: None,
             curl_status: None,
             saving: false,
@@ -362,6 +426,7 @@ impl AppState {
             hotkey_hold: shortcut_spec_string(&self.hotkey_hold),
             hotkey_locked: shortcut_spec_string(&self.hotkey_locked),
             hotkey_settings: shortcut_spec_string(&self.hotkey_settings),
+            hotkey_item_search: Some("ctrl+space".to_owned()),
             hotkey_backend: self.hotkey_backend.clone(),
             client_txt_path: Some(self.client_txt_path.text.clone()),
             restore_clipboard: self.restore_clipboard,
@@ -374,6 +439,12 @@ impl AppState {
             stat_fill_percent,
             primary_currency: self.primary_currency.clone(),
             preselect_mode: self.preselect_mode.clone(),
+            always_select_mods: self.always_select_mods.text.clone(),
+            always_ignore_mods: self.always_ignore_mods.text.clone(),
+            show_wiki_link: self.show_wiki_link,
+            show_poe2db_link: self.show_poe2db_link,
+            show_coe_link: self.show_coe_link,
+            auto_check_updates: self.auto_check_updates,
             theme: self.theme.clone(),
             dark_mode: self.dark,
             chat_commands: self.chat_command_configs(),
@@ -597,6 +668,44 @@ impl AppState {
         });
     }
 
+    /// Commits the comma-separated always-select / always-ignore mod keyword lists immediately.
+    pub fn commit_mod_overrides(&mut self) {
+        let select_csv = self.always_select_mods.text.trim().to_owned();
+        let ignore_csv = self.always_ignore_mods.text.trim().to_owned();
+        self.dispatch_preferences(PreferencePatch {
+            always_select_mods: Some(select_csv),
+            always_ignore_mods: Some(ignore_csv),
+            ..PreferencePatch::default()
+        });
+    }
+
+    /// Toggles visibility of the `Wiki` link button in the popup header.
+    pub fn apply_show_wiki_link(&mut self, enabled: bool) {
+        self.show_wiki_link = enabled;
+        self.dispatch_preferences(PreferencePatch {
+            show_wiki_link: Some(enabled),
+            ..PreferencePatch::default()
+        });
+    }
+
+    /// Toggles visibility of the `poe2db` link button in the popup header.
+    pub fn apply_show_poe2db_link(&mut self, enabled: bool) {
+        self.show_poe2db_link = enabled;
+        self.dispatch_preferences(PreferencePatch {
+            show_poe2db_link: Some(enabled),
+            ..PreferencePatch::default()
+        });
+    }
+
+    /// Toggles visibility of the `CoE` link button in the popup header.
+    pub fn apply_show_coe_link(&mut self, enabled: bool) {
+        self.show_coe_link = enabled;
+        self.dispatch_preferences(PreferencePatch {
+            show_coe_link: Some(enabled),
+            ..PreferencePatch::default()
+        });
+    }
+
     pub(crate) fn dispatch_preferences(&mut self, patch: PreferencePatch) {
         let Some(tx) = &self.worker_tx else {
             self.status_message = Some(("Worker thread unavailable".into(), true));
@@ -774,6 +883,9 @@ pub struct OverlayState {
     pub hold_active: bool,
     pub hold_pinned: bool,
     pub has_poesessid: bool,
+    pub show_wiki_link: bool,
+    pub show_poe2db_link: bool,
+    pub show_coe_link: bool,
     pub dark: bool,
     pub theme: String,
     pub popup_height: f32,
@@ -794,6 +906,9 @@ impl OverlayState {
             hold_active: false,
             hold_pinned: false,
             has_poesessid: false,
+            show_wiki_link: true,
+            show_poe2db_link: true,
+            show_coe_link: true,
             dark: true,
             theme: String::new(),
             popup_height: crate::worker::OVERLAY_HEIGHT,
@@ -987,13 +1102,7 @@ impl OverlayState {
         active: &mut ActiveCheck,
         kind: NumericFilterKind,
     ) -> &mut NumericFilterField {
-        match kind {
-            NumericFilterKind::Ilvl => &mut active.item_filters.ilvl,
-            NumericFilterKind::ReqLevel => &mut active.item_filters.req_lvl,
-            NumericFilterKind::Armour => &mut active.item_filters.armour,
-            NumericFilterKind::Evasion => &mut active.item_filters.evasion,
-            NumericFilterKind::EnergyShield => &mut active.item_filters.energy_shield,
-        }
+        active.item_filters.field_mut(kind)
     }
 
     /// Cycles a numeric chip (`ilvl`, `Req Lvl`, `AR`, `EV`, `ES`) on left-click.
@@ -1045,22 +1154,6 @@ impl OverlayState {
         self.pin_overlay();
         if let PriceCheckPhase::Active(active) = &mut self.phase {
             active.item_filters.match_spirit = !active.item_filters.match_spirit;
-        }
-        self.reschedule_if_waiting();
-    }
-
-    pub fn toggle_dps(&mut self) {
-        self.pin_overlay();
-        if let PriceCheckPhase::Active(active) = &mut self.phase {
-            active.item_filters.match_dps = !active.item_filters.match_dps;
-        }
-        self.reschedule_if_waiting();
-    }
-
-    pub fn toggle_corrupted(&mut self) {
-        self.pin_overlay();
-        if let PriceCheckPhase::Active(active) = &mut self.phase {
-            active.item_filters.match_corrupted = !active.item_filters.match_corrupted;
         }
         self.reschedule_if_waiting();
     }

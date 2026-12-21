@@ -2,12 +2,16 @@
 
 use bargain_parser::{
     AffixSlot, ModifierOrigin, ParsedItem, ParsedModifier, PreselectPlan, PseudoModCandidate,
-    suggest_min_value_bounded,
+    WaystoneDanger, analyze_waystone_dangers, decode_anointment, suggest_min_value_bounded,
+    suggest_unique_min_value,
 };
 use bargain_platform::{AppSettings, normalize_listing_status};
+use bargain_trade::EconomySnapshot;
 use rune::TextEdit;
 
-pub use crate::query_builder::{ItemFilterSpec, ModFilterMode, ModFilterSpec, RarityFilter};
+pub use crate::query_builder::{
+    CorruptedFilter, ItemFilterSpec, ModFilterMode, ModFilterSpec, RarityFilter,
+};
 use crate::theme::format_amount;
 
 /// Interactive modifier filter row displayed inside the price-check popup.
@@ -20,8 +24,12 @@ pub struct ModFilterRow {
     pub alt_stat_ids: Vec<String>,
     pub origin: ModifierOrigin,
     pub affix_slot: Option<AffixSlot>,
+    pub tier: Option<u32>,
+    pub danger_tag: Option<(&'static str, WaystoneDanger)>,
+    pub anoint_summary: Option<String>,
     pub text: String,
     pub mode: ModFilterMode,
+    pub is_unique: bool,
     pub fixed_roll: bool,
     pub exact_pseudo: bool,
     pub has_value: bool,
@@ -52,12 +60,16 @@ impl ModFilterRow {
             alt_stat_ids: Vec::new(),
             origin: ModifierOrigin::Pseudo,
             affix_slot: pseudo.affix_slot,
+            tier: None,
+            danger_tag: None,
+            anoint_summary: None,
             text: pseudo.text.clone(),
             mode: if pseudo.preselected {
                 ModFilterMode::Include
             } else {
                 ModFilterMode::Off
             },
+            is_unique: false,
             fixed_roll: false,
             exact_pseudo: pseudo.exact_value,
             has_value: true,
@@ -78,6 +90,8 @@ impl ModFilterRow {
         has_advanced_mods: bool,
         tolerance: f64,
         initial_selected: bool,
+        danger_tag: Option<(&'static str, WaystoneDanger)>,
+        anoint_summary: Option<String>,
     ) -> Self {
         let fixed_roll = is_unique
             && ((has_advanced_mods && !modifier.has_variable_roll())
@@ -96,7 +110,14 @@ impl ModFilterRow {
             (ModFilterMode::Off, exact)
         } else {
             let suggested = first_val
-                .map(|v| format_amount(suggest_min_value_bounded(v.value, tolerance, v.min, v.max)))
+                .map(|v| {
+                    let min_val = if is_unique {
+                        suggest_unique_min_value(v.value, tolerance, v.min, v.max)
+                    } else {
+                        suggest_min_value_bounded(v.value, tolerance, v.min, v.max)
+                    };
+                    format_amount(min_val)
+                })
                 .unwrap_or_default();
             let initial = if initial_selected && modifier.stat_id.is_some() {
                 ModFilterMode::Include
@@ -110,8 +131,12 @@ impl ModFilterRow {
             alt_stat_ids: modifier.alt_stat_ids.clone(),
             origin: modifier.origin,
             affix_slot: modifier.affix_slot,
+            tier: modifier.tier,
+            danger_tag,
+            anoint_summary,
             text: modifier.text.clone(),
             mode,
+            is_unique,
             fixed_roll,
             exact_pseudo: false,
             has_value,
@@ -262,7 +287,11 @@ impl ModFilterRow {
         let Some(val) = self.base_value else {
             return;
         };
-        let suggested = suggest_min_value_bounded(val, tolerance, self.roll_min, self.roll_max);
+        let suggested = if self.is_unique {
+            suggest_unique_min_value(val, tolerance, self.roll_min, self.roll_max)
+        } else {
+            suggest_min_value_bounded(val, tolerance, self.roll_min, self.roll_max)
+        };
         self.min_edit = TextEdit::new(format_amount(suggested));
     }
 
@@ -365,17 +394,77 @@ impl crate::state::OverlayState {
             for row in &mut active.mods {
                 row.apply_tolerance(tol);
             }
-            active.item_filters.armour.apply_defence_tolerance(tol);
-            active.item_filters.evasion.apply_defence_tolerance(tol);
-            active
-                .item_filters
-                .energy_shield
-                .apply_defence_tolerance(tol);
+            for field in [
+                &mut active.item_filters.armour,
+                &mut active.item_filters.evasion,
+                &mut active.item_filters.energy_shield,
+                &mut active.item_filters.total_dps,
+                &mut active.item_filters.phys_dps,
+                &mut active.item_filters.ele_dps,
+                &mut active.item_filters.aps,
+                &mut active.item_filters.crit,
+                &mut active.item_filters.reload_time,
+                &mut active.item_filters.block,
+            ] {
+                field.apply_defence_tolerance(tol);
+            }
             true
         } else {
             false
         };
         if changed {
+            self.reschedule_if_waiting();
+        }
+    }
+
+    /// Cycles the tri-state `Corrupted` filter (`Any -> Yes -> No -> Any`).
+    pub fn cycle_corrupted_filter(&mut self) {
+        self.pin_overlay();
+        if let crate::state::PriceCheckPhase::Active(active) = &mut self.phase {
+            active.item_filters.corrupted_filter = match active.item_filters.corrupted_filter {
+                CorruptedFilter::Any => CorruptedFilter::Yes,
+                CorruptedFilter::Yes => CorruptedFilter::No,
+                CorruptedFilter::No => CorruptedFilter::Any,
+            };
+        }
+        self.reschedule_if_waiting();
+    }
+
+    /// Toggles collapsing multiple listings from the same seller and re-searches if results are shown.
+    pub fn toggle_collapse_sellers(&mut self) {
+        self.pin_overlay();
+        let should_research = if let crate::state::PriceCheckPhase::Active(active) = &mut self.phase
+        {
+            active.item_filters.collapse_sellers = !active.item_filters.collapse_sellers;
+            matches!(active.outcome, crate::state::SearchOutcome::Results(_))
+        } else {
+            false
+        };
+        if should_research {
+            self.trigger_research();
+        } else {
+            self.reschedule_if_waiting();
+        }
+    }
+
+    /// Cycles listing age filter (`Any -> 1day -> 3days -> 1week -> Any`) and re-searches if results are shown.
+    pub fn cycle_indexed_age(&mut self) {
+        self.pin_overlay();
+        let should_research = if let crate::state::PriceCheckPhase::Active(active) = &mut self.phase
+        {
+            active.item_filters.indexed_age = match active.item_filters.indexed_age.as_deref() {
+                None => Some("1day".to_owned()),
+                Some("1day") => Some("3days".to_owned()),
+                Some("3days") => Some("1week".to_owned()),
+                Some(_) => None,
+            };
+            matches!(active.outcome, crate::state::SearchOutcome::Results(_))
+        } else {
+            false
+        };
+        if should_research {
+            self.trigger_research();
+        } else {
             self.reschedule_if_waiting();
         }
     }
@@ -386,14 +475,7 @@ impl crate::state::OverlayState {
         kind: NumericFilterKind,
     ) -> Option<&mut TextEdit> {
         if let crate::state::PriceCheckPhase::Active(active) = &mut self.phase {
-            let field = match kind {
-                NumericFilterKind::Ilvl => &mut active.item_filters.ilvl,
-                NumericFilterKind::ReqLevel => &mut active.item_filters.req_lvl,
-                NumericFilterKind::Armour => &mut active.item_filters.armour,
-                NumericFilterKind::Evasion => &mut active.item_filters.evasion,
-                NumericFilterKind::EnergyShield => &mut active.item_filters.energy_shield,
-            };
-            return Some(&mut field.max_edit);
+            return Some(&mut active.item_filters.field_mut(kind).max_edit);
         }
         None
     }
@@ -402,14 +484,10 @@ impl crate::state::OverlayState {
     pub fn step_numeric_filter_bound(&mut self, kind: NumericFilterKind, is_min: bool, steps: i32) {
         self.pin_overlay();
         let changed = if let crate::state::PriceCheckPhase::Active(active) = &mut self.phase {
-            let field = match kind {
-                NumericFilterKind::Ilvl => &mut active.item_filters.ilvl,
-                NumericFilterKind::ReqLevel => &mut active.item_filters.req_lvl,
-                NumericFilterKind::Armour => &mut active.item_filters.armour,
-                NumericFilterKind::Evasion => &mut active.item_filters.evasion,
-                NumericFilterKind::EnergyShield => &mut active.item_filters.energy_shield,
-            };
-            field.step_bound(is_min, steps)
+            active
+                .item_filters
+                .field_mut(kind)
+                .step_bound(is_min, steps)
         } else {
             false
         };
@@ -419,6 +497,32 @@ impl crate::state::OverlayState {
     }
 }
 
+/// Formats an anointment modifier's distilled emotions and optional estimated cost from economy data.
+fn format_anoint_summary(mod_text: &str, snapshot: Option<&EconomySnapshot>) -> Option<String> {
+    let emotions = decode_anointment(mod_text)?;
+    let short_names: Vec<&str> = emotions
+        .iter()
+        .map(|name| name.strip_prefix("Distilled ").unwrap_or(name))
+        .collect();
+    let label = short_names.join(" + ");
+    if let Some(snap) = snapshot {
+        let mut total_ex = 0.0;
+        let mut all_found = true;
+        for full_name in emotions {
+            if let Some(entry) = snap.lookup(full_name, None) {
+                total_ex += entry.exalted_value;
+            } else {
+                all_found = false;
+                break;
+            }
+        }
+        if all_found && total_ex > 0.0 {
+            return Some(format!("{label} (~{} ex)", format_amount(total_ex)));
+        }
+    }
+    Some(label)
+}
+
 /// Builds and stably sorts modifier filter rows grouped by Pseudo, Enchant, Implicit, Rune,
 /// Prefixes (+ Empty Prefix), Suffixes (+ Empty Suffix), and remaining Explicit mods.
 #[must_use]
@@ -426,9 +530,11 @@ pub fn build_sorted_mod_rows(
     item: &ParsedItem,
     plan: &PreselectPlan,
     tolerance: f64,
+    economy_snapshot: Option<&EconomySnapshot>,
 ) -> Vec<ModFilterRow> {
     let is_unique = item.rarity == Some(bargain_parser::Rarity::Unique);
     let has_advanced_mods = item.has_advanced_mods;
+    let dangers = analyze_waystone_dangers(item);
     let mut rows: Vec<ModFilterRow> = plan
         .pseudo_mods
         .iter()
@@ -436,7 +542,20 @@ pub fn build_sorted_mod_rows(
         .collect();
     rows.extend(item.modifiers.iter().enumerate().map(|(idx, m)| {
         let selected = plan.selected_indices.get(idx).copied().unwrap_or(false);
-        ModFilterRow::from_parsed(m, is_unique, has_advanced_mods, tolerance, selected)
+        let danger_tag = dangers
+            .iter()
+            .find(|w| w.mod_index == idx)
+            .map(|w| (w.short_tag, w.severity));
+        let anoint_summary = format_anoint_summary(&m.text, economy_snapshot);
+        ModFilterRow::from_parsed(
+            m,
+            is_unique,
+            has_advanced_mods,
+            tolerance,
+            selected,
+            danger_tag,
+            anoint_summary,
+        )
     }));
     rows.sort_by_key(mod_sort_rank);
     rows
@@ -595,6 +714,12 @@ pub struct PreferencePatch {
     pub stat_fill_percent: Option<u32>,
     pub primary_currency: Option<String>,
     pub preselect_mode: Option<String>,
+    pub always_select_mods: Option<String>,
+    pub always_ignore_mods: Option<String>,
+    pub show_wiki_link: Option<bool>,
+    pub show_poe2db_link: Option<bool>,
+    pub show_coe_link: Option<bool>,
+    pub auto_check_updates: Option<bool>,
     pub theme: Option<String>,
     pub dark_mode: Option<bool>,
 }
@@ -634,6 +759,24 @@ pub fn apply_preference_patch(
     if let Some(next_preselect) = patch.preselect_mode {
         updated.preselect_mode = next_preselect;
     }
+    if let Some(v) = patch.always_select_mods {
+        updated.always_select_mods = v;
+    }
+    if let Some(v) = patch.always_ignore_mods {
+        updated.always_ignore_mods = v;
+    }
+    if let Some(v) = patch.show_wiki_link {
+        updated.show_wiki_link = v;
+    }
+    if let Some(v) = patch.show_poe2db_link {
+        updated.show_poe2db_link = v;
+    }
+    if let Some(v) = patch.show_coe_link {
+        updated.show_coe_link = v;
+    }
+    if let Some(v) = patch.auto_check_updates {
+        updated.auto_check_updates = v;
+    }
     if let Some(next_theme) = patch.theme {
         updated.theme = next_theme;
     }
@@ -643,7 +786,7 @@ pub fn apply_preference_patch(
     (updated.sanitized(), league_changed)
 }
 
-/// Numeric item-level / defence filter fields supporting editable `+` (`min`) and `−` (`max`).
+/// Numeric item-level / defence / weapon / waystone filter fields supporting editable `+`/`−`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NumericFilterKind {
     Ilvl,
@@ -651,37 +794,89 @@ pub enum NumericFilterKind {
     Armour,
     Evasion,
     EnergyShield,
+    TotalDps,
+    PhysDps,
+    EleDps,
+    Aps,
+    Crit,
+    ReloadTime,
+    Block,
+    RuneSockets,
+    MapTier,
+    MapPacksize,
+    MapIir,
+    MapRevives,
 }
 
 /// Interactive numeric chip (`Off`, `Include (+ min)`, `Exclude (− max)`) with inline editor.
 /// Level filters (`is_level == true`) toggle cleanly between `Off` and `min–max` range inputs.
+/// Inverted fields (`invert_include_max == true`, e.g. Reload Time) emit `max` on `Include`.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "orthogonal numeric chip behavior flags: level range, decimal step, inverted bound"
+)]
 pub struct NumericFilterField {
     pub is_level: bool,
+    pub is_decimal: bool,
+    pub invert_include_max: bool,
     pub mode: ModFilterMode,
-    pub item_value: Option<u32>,
-    pub include_default: u32,
-    pub exclude_default: u32,
+    pub item_value: Option<f64>,
+    pub include_default: f64,
+    pub exclude_default: f64,
     pub edit: TextEdit,
     pub max_edit: TextEdit,
 }
 
 impl NumericFilterField {
-    /// Creates an `AR`/`EV`/`ES` chip starting `Include` for non-zero values and `Off` for `0`.
+    /// Creates an `AR`/`EV`/`ES`/DPS chip starting `Include` for non-zero values and `Off` for `0`.
     #[must_use]
     pub fn new_defence(item_value: Option<u32>, tolerance: f64) -> Self {
-        let nonzero = item_value.filter(|&v| v > 0);
-        let include_default = defence_include_default(nonzero, tolerance);
-        let (mode, initial_text) = if nonzero.is_some() {
-            (ModFilterMode::Include, include_default.to_string())
+        Self::new_numeric(item_value.map(f64::from), tolerance, true, false, false)
+    }
+
+    /// Creates a generic numeric filter chip with optional auto-enable, decimal formatting, or inverted bound.
+    #[must_use]
+    pub fn new_numeric(
+        item_value: Option<f64>,
+        tolerance: f64,
+        start_enabled: bool,
+        is_decimal: bool,
+        invert_include_max: bool,
+    ) -> Self {
+        let nonzero = item_value.filter(|&v| v > 0.0 && v.is_finite());
+        let include_default = if invert_include_max {
+            nonzero.map_or(1.0, |v| {
+                let tol = if tolerance.is_finite() {
+                    tolerance.clamp(0.5, 1.0)
+                } else {
+                    0.9
+                };
+                let scaled = v * (2.0 - tol);
+                if is_decimal {
+                    (scaled * 100.0).round() / 100.0
+                } else {
+                    scaled.round()
+                }
+            })
+        } else {
+            numeric_include_default(nonzero, tolerance, is_decimal)
+        };
+        let exclude_default = nonzero.unwrap_or(0.0);
+        let (mode, initial_text) = if start_enabled && nonzero.is_some() {
+            (ModFilterMode::Include, format_amount(include_default))
+        } else if let Some(val) = nonzero {
+            (ModFilterMode::Off, format_amount(val))
         } else {
             (ModFilterMode::Off, "0".to_owned())
         };
         Self {
             is_level: false,
+            is_decimal,
+            invert_include_max,
             mode,
             item_value,
             include_default,
-            exclude_default: 0,
+            exclude_default,
             edit: TextEdit::new(initial_text),
             max_edit: TextEdit::new(""),
         }
@@ -690,7 +885,7 @@ impl NumericFilterField {
     /// Creates an `ilvl` / `Req Lvl` chip starting with `min = item_value` and empty `max`.
     #[must_use]
     pub fn new_level(item_value: Option<u32>, start_enabled: bool) -> Self {
-        let val = item_value.unwrap_or(0);
+        let val = f64::from(item_value.unwrap_or(0));
         let mode = if start_enabled && item_value.is_some() {
             ModFilterMode::Include
         } else {
@@ -698,27 +893,45 @@ impl NumericFilterField {
         };
         Self {
             is_level: true,
+            is_decimal: false,
+            invert_include_max: false,
             mode,
-            item_value,
+            item_value: item_value.map(f64::from),
             include_default: val,
             exclude_default: val,
-            edit: TextEdit::new(val.to_string()),
+            edit: TextEdit::new(format_amount(val)),
             max_edit: TextEdit::new(""),
         }
     }
 
-    /// Updates a defence field's default minimum bound for a new tolerance multiplier.
+    /// Updates a numeric field's default bound for a new tolerance multiplier.
     pub fn apply_defence_tolerance(&mut self, tolerance: f64) {
         if self.is_level {
             return;
         }
-        let nonzero = self.item_value.filter(|&v| v > 0);
+        let nonzero = self.item_value.filter(|&v| v > 0.0 && v.is_finite());
         if nonzero.is_none() {
             return;
         }
-        self.include_default = defence_include_default(nonzero, tolerance);
+        if self.invert_include_max {
+            let tol = if tolerance.is_finite() {
+                tolerance.clamp(0.5, 1.0)
+            } else {
+                0.9
+            };
+            self.include_default = nonzero.map_or(1.0, |v| {
+                let scaled = v * (2.0 - tol);
+                if self.is_decimal {
+                    (scaled * 100.0).round() / 100.0
+                } else {
+                    scaled.round()
+                }
+            });
+        } else {
+            self.include_default = numeric_include_default(nonzero, tolerance, self.is_decimal);
+        }
         if self.mode == ModFilterMode::Include {
-            self.edit = TextEdit::new(self.include_default.to_string());
+            self.edit = TextEdit::new(format_amount(self.include_default));
         }
     }
 
@@ -727,7 +940,7 @@ impl NumericFilterField {
         if self.is_level {
             self.mode = if self.mode == ModFilterMode::Off {
                 if self.edit.text.trim().is_empty() && self.max_edit.text.trim().is_empty() {
-                    self.edit = TextEdit::new(self.include_default.to_string());
+                    self.edit = TextEdit::new(format_amount(self.include_default));
                 }
                 ModFilterMode::Include
             } else {
@@ -735,14 +948,14 @@ impl NumericFilterField {
             };
             return;
         }
-        let has_nonzero = !zero_prefers_exclude || self.item_value.is_some_and(|v| v > 0);
+        let has_nonzero = !zero_prefers_exclude || self.item_value.is_some_and(|v| v > 0.0);
         self.mode = cycle_defence_mode(self.mode, has_nonzero);
         match self.mode {
             ModFilterMode::Include => {
-                self.edit = TextEdit::new(self.include_default.to_string());
+                self.edit = TextEdit::new(format_amount(self.include_default));
             }
             ModFilterMode::Exclude => {
-                self.edit = TextEdit::new(self.exclude_default.to_string());
+                self.edit = TextEdit::new(format_amount(self.exclude_default));
             }
             ModFilterMode::Off => {}
         }
@@ -756,24 +969,24 @@ impl NumericFilterField {
         }
         self.mode = toggle_defence_exclude(self.mode);
         if self.mode == ModFilterMode::Exclude {
-            self.edit = TextEdit::new(self.exclude_default.to_string());
+            self.edit = TextEdit::new(format_amount(self.exclude_default));
         }
     }
 
-    /// Adjusts the primary numeric bound by `steps` integer increments (wheel or arrow keys).
+    /// Adjusts the primary numeric bound by `steps` increments (wheel or arrow keys).
     pub fn step(&mut self, steps: i32) -> bool {
         self.step_bound(true, steps)
     }
 
-    /// Adjusts either the `min` (`is_min == true`) or `max` bound by `steps` integer increments.
+    /// Adjusts either the `min` (`is_min == true`) or `max` bound by `steps` increments.
     pub fn step_bound(&mut self, is_min: bool, steps: i32) -> bool {
         if steps == 0 {
             return false;
         }
         let fallback = if self.mode == ModFilterMode::Exclude {
-            f64::from(self.exclude_default)
+            self.exclude_default
         } else {
-            f64::from(self.include_default)
+            self.include_default
         };
         let seed = if is_min {
             parse_optional_f64(&self.edit.text).unwrap_or(fallback)
@@ -782,7 +995,13 @@ impl NumericFilterField {
                 .or_else(|| parse_optional_f64(&self.edit.text))
                 .unwrap_or(fallback)
         };
-        let next = (seed + f64::from(steps)).round().max(0.0);
+        let step_size = if self.is_decimal { 0.1 } else { 1.0 };
+        let raw = (seed + f64::from(steps) * step_size).max(0.0);
+        let next = if self.is_decimal {
+            (raw * 100.0).round() / 100.0
+        } else {
+            raw.round()
+        };
         let formatted = format_amount(next);
         if is_min {
             self.edit = TextEdit::new(formatted);
@@ -809,34 +1028,39 @@ impl NumericFilterField {
             }
             return Some(bargain_trade::FilterRange { min, max });
         }
-        match self.mode {
-            ModFilterMode::Off => None,
-            ModFilterMode::Include => {
-                parse_optional_f64(&self.edit.text).map(|v| bargain_trade::FilterRange {
-                    min: Some(v),
+        let val = parse_optional_f64(&self.edit.text)?;
+        match (self.mode, self.invert_include_max) {
+            (ModFilterMode::Off, _) => None,
+            (ModFilterMode::Include, false) | (ModFilterMode::Exclude, true) => {
+                Some(bargain_trade::FilterRange {
+                    min: Some(val),
                     max: None,
                 })
             }
-            ModFilterMode::Exclude => {
-                parse_optional_f64(&self.edit.text).map(|v| bargain_trade::FilterRange {
+            (ModFilterMode::Exclude, false) | (ModFilterMode::Include, true) => {
+                Some(bargain_trade::FilterRange {
                     min: None,
-                    max: Some(v),
+                    max: Some(val),
                 })
             }
         }
     }
 }
 
-fn defence_include_default(nonzero: Option<u32>, tolerance: f64) -> u32 {
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "armour/evasion/ES stats are non-negative integers fitting well within u32"
-    )]
-    nonzero.map_or(1, |v| {
-        bargain_parser::suggest_min_value(f64::from(v), tolerance)
-            .max(0.0)
-            .round() as u32
+fn numeric_include_default(nonzero: Option<f64>, tolerance: f64, is_decimal: bool) -> f64 {
+    nonzero.map_or(1.0, |v| {
+        if is_decimal {
+            let tol = if tolerance.is_finite() {
+                tolerance.clamp(0.5, 1.0)
+            } else {
+                0.9
+            };
+            ((v * tol).max(0.0) * 100.0).round() / 100.0
+        } else {
+            bargain_parser::suggest_min_value(v, tolerance)
+                .max(0.0)
+                .round()
+        }
     })
 }
 
@@ -873,14 +1097,28 @@ pub struct ItemFilterToggles {
     pub listing_status: String,
     pub rarity_filter: RarityFilter,
     pub match_base_type: bool,
+    pub q20_normalized: bool,
     pub ilvl: NumericFilterField,
     pub req_lvl: NumericFilterField,
     pub armour: NumericFilterField,
     pub evasion: NumericFilterField,
     pub energy_shield: NumericFilterField,
+    pub total_dps: NumericFilterField,
+    pub phys_dps: NumericFilterField,
+    pub ele_dps: NumericFilterField,
+    pub aps: NumericFilterField,
+    pub crit: NumericFilterField,
+    pub reload_time: NumericFilterField,
+    pub block: NumericFilterField,
+    pub rune_sockets: NumericFilterField,
+    pub map_tier: NumericFilterField,
+    pub map_packsize: NumericFilterField,
+    pub map_iir: NumericFilterField,
+    pub map_revives: NumericFilterField,
     pub match_spirit: bool,
-    pub match_dps: bool,
-    pub match_corrupted: bool,
+    pub corrupted_filter: CorruptedFilter,
+    pub collapse_sellers: bool,
+    pub indexed_age: Option<String>,
     pub exact_values: bool,
     pub range_tolerance: f64,
     pub min_roll_tolerance: f64,
@@ -897,6 +1135,26 @@ impl ItemFilterToggles {
         };
         let exact_values = tol >= 1.0 - 1e-6;
         let range_tolerance = if exact_values { 0.9 } else { tol };
+        let modifiable = item.is_modifiable();
+        let q = item.quality;
+        let ar_q20 = item.armour.armour_q20(q, modifiable);
+        let evasion_q20 = item.armour.evasion_q20(q, modifiable);
+        let shield_q20 = item.armour.energy_shield_q20(q, modifiable);
+        let pdps_q20 = item.weapon.physical_dps_q20(q, modifiable);
+        let total_dps_q20 = item.weapon.total_dps_q20(q, modifiable);
+        let has_scalable =
+            ar_q20.is_some() || evasion_q20.is_some() || shield_q20.is_some() || pdps_q20.is_some();
+        let q20_normalized = modifiable && q.unwrap_or(0) < 20 && has_scalable;
+
+        let mut map_tier = NumericFilterField::new_level(item.waystone.tier, true);
+        if let Some(tier) = item.waystone.tier {
+            map_tier.max_edit = TextEdit::new(tier.to_string());
+        }
+
+        let opt_num = |val, dec, inv| NumericFilterField::new_numeric(val, tol, false, dec, inv);
+        let opt_u32 = |val: Option<u32>, t| {
+            NumericFilterField::new_numeric(val.map(f64::from), t, false, false, false)
+        };
         Self {
             listing_status: normalize_listing_status(listing_status).to_owned(),
             rarity_filter: RarityFilter::default_for_rarity(item.rarity),
@@ -909,17 +1167,58 @@ impl ItemFilterToggles {
                         | bargain_parser::Rarity::Gem
                 )
             ),
+            q20_normalized,
             ilvl: NumericFilterField::new_level(item.item_level, true),
             req_lvl: NumericFilterField::new_level(item.requirements.level, false),
-            armour: NumericFilterField::new_defence(item.armour.armour, tol),
-            evasion: NumericFilterField::new_defence(item.armour.evasion, tol),
-            energy_shield: NumericFilterField::new_defence(item.armour.energy_shield, tol),
+            armour: NumericFilterField::new_defence(ar_q20, tol),
+            evasion: NumericFilterField::new_defence(evasion_q20, tol),
+            energy_shield: NumericFilterField::new_defence(shield_q20, tol),
+            total_dps: NumericFilterField::new_numeric(total_dps_q20, tol, true, false, false),
+            phys_dps: opt_num(pdps_q20, false, false),
+            ele_dps: opt_num(item.weapon.elemental_dps(), false, false),
+            aps: opt_num(item.weapon.attacks_per_second, true, false),
+            crit: opt_num(item.weapon.crit_chance, true, false),
+            reload_time: opt_num(item.weapon.reload_time, true, true),
+            block: opt_num(item.armour.block_chance, true, false),
+            rune_sockets: opt_u32(item.augment_sockets, 1.0),
+            map_tier,
+            map_packsize: opt_u32(item.waystone.pack_size, tol),
+            map_iir: opt_u32(item.waystone.item_rarity, tol),
+            map_revives: opt_u32(item.waystone.revives, 1.0),
             match_spirit: item.armour.spirit.is_some(),
-            match_dps: item.weapon.total_dps().is_some(),
-            match_corrupted: item.flags.corrupted,
+            corrupted_filter: if item.flags.corrupted {
+                CorruptedFilter::Yes
+            } else {
+                CorruptedFilter::Any
+            },
+            collapse_sellers: true,
+            indexed_age: None,
             exact_values,
             range_tolerance,
             min_roll_tolerance: tol,
+        }
+    }
+
+    /// Returns a mutable reference to the numeric chip field matching `kind`.
+    pub fn field_mut(&mut self, kind: NumericFilterKind) -> &mut NumericFilterField {
+        match kind {
+            NumericFilterKind::Ilvl => &mut self.ilvl,
+            NumericFilterKind::ReqLevel => &mut self.req_lvl,
+            NumericFilterKind::Armour => &mut self.armour,
+            NumericFilterKind::Evasion => &mut self.evasion,
+            NumericFilterKind::EnergyShield => &mut self.energy_shield,
+            NumericFilterKind::TotalDps => &mut self.total_dps,
+            NumericFilterKind::PhysDps => &mut self.phys_dps,
+            NumericFilterKind::EleDps => &mut self.ele_dps,
+            NumericFilterKind::Aps => &mut self.aps,
+            NumericFilterKind::Crit => &mut self.crit,
+            NumericFilterKind::ReloadTime => &mut self.reload_time,
+            NumericFilterKind::Block => &mut self.block,
+            NumericFilterKind::RuneSockets => &mut self.rune_sockets,
+            NumericFilterKind::MapTier => &mut self.map_tier,
+            NumericFilterKind::MapPacksize => &mut self.map_packsize,
+            NumericFilterKind::MapIir => &mut self.map_iir,
+            NumericFilterKind::MapRevives => &mut self.map_revives,
         }
     }
 
@@ -949,8 +1248,21 @@ impl ItemFilterToggles {
             evasion_filter: self.evasion.to_range(),
             energy_shield_filter: self.energy_shield.to_range(),
             match_spirit: self.match_spirit,
-            match_dps: self.match_dps,
-            match_corrupted: self.match_corrupted,
+            dps_filter: self.total_dps.to_range(),
+            pdps_filter: self.phys_dps.to_range(),
+            edps_filter: self.ele_dps.to_range(),
+            aps_filter: self.aps.to_range(),
+            crit_filter: self.crit.to_range(),
+            reload_filter: self.reload_time.to_range(),
+            block_filter: self.block.to_range(),
+            rune_sockets_filter: self.rune_sockets.to_range(),
+            waystone_tier: self.map_tier.to_range(),
+            waystone_packsize: self.map_packsize.to_range(),
+            waystone_iir: self.map_iir.to_range(),
+            waystone_revives: self.map_revives.to_range(),
+            corrupted_filter: self.corrupted_filter,
+            collapse_sellers: self.collapse_sellers,
+            indexed_age: self.indexed_age.clone(),
             min_roll_tolerance: self.min_roll_tolerance,
         }
     }

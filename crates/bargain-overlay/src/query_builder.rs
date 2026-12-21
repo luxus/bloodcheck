@@ -1,13 +1,36 @@
 //! Pure translation from `bargain_parser::ParsedItem` to `bargain_trade::TradeSearchRequest`.
 
-use bargain_parser::{ParsedItem, Rarity, suggest_min_value};
+use bargain_parser::{
+    IMPLICIT_CANNOT_LOAD_AMMO_ID, ItemCategory, ParsedItem, Rarity, suggest_min_value,
+};
 use bargain_trade::{
     EquipmentFilters, FilterOption, FilterRange, FilterSection, MapFilters, MiscFilters,
-    ReqFilters, TradeFilters, TradeQuery, TradeSearchRequest, TradeStatFilter, TradeStatGroup,
-    TradeStatusFilter, TypeFilters,
+    ReqFilters, TradeFilters, TradeQuery, TradeQueryFilters, TradeSearchRequest, TradeStatFilter,
+    TradeStatGroup, TradeStatusFilter, TypeFilters,
 };
 
 const DEFAULT_MIN_TOLERANCE: f64 = 0.9;
+
+/// Tri-state `trade2` corrupted filter (`misc_filters.filters.corrupted`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CorruptedFilter {
+    #[default]
+    Any,
+    No,
+    Yes,
+}
+
+impl CorruptedFilter {
+    /// Maps the filter to its GGG `trade2` option identifier (`None` = any).
+    #[must_use]
+    pub const fn trade_option(self) -> Option<&'static str> {
+        match self {
+            Self::Any => None,
+            Self::No => Some("false"),
+            Self::Yes => Some("true"),
+        }
+    }
+}
 
 /// `trade2` item rarity filter option (`type_filters.filters.rarity`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,8 +86,21 @@ pub struct ItemFilterSpec {
     pub evasion_filter: Option<FilterRange>,
     pub energy_shield_filter: Option<FilterRange>,
     pub match_spirit: bool,
-    pub match_dps: bool,
-    pub match_corrupted: bool,
+    pub dps_filter: Option<FilterRange>,
+    pub pdps_filter: Option<FilterRange>,
+    pub edps_filter: Option<FilterRange>,
+    pub aps_filter: Option<FilterRange>,
+    pub crit_filter: Option<FilterRange>,
+    pub reload_filter: Option<FilterRange>,
+    pub block_filter: Option<FilterRange>,
+    pub rune_sockets_filter: Option<FilterRange>,
+    pub waystone_tier: Option<FilterRange>,
+    pub waystone_packsize: Option<FilterRange>,
+    pub waystone_iir: Option<FilterRange>,
+    pub waystone_revives: Option<FilterRange>,
+    pub corrupted_filter: CorruptedFilter,
+    pub collapse_sellers: bool,
+    pub indexed_age: Option<String>,
     pub min_roll_tolerance: f64,
 }
 
@@ -80,8 +116,21 @@ impl Default for ItemFilterSpec {
             evasion_filter: None,
             energy_shield_filter: None,
             match_spirit: true,
-            match_dps: true,
-            match_corrupted: true,
+            dps_filter: None,
+            pdps_filter: None,
+            edps_filter: None,
+            aps_filter: None,
+            crit_filter: None,
+            reload_filter: None,
+            block_filter: None,
+            rune_sockets_filter: None,
+            waystone_tier: None,
+            waystone_packsize: None,
+            waystone_iir: None,
+            waystone_revives: None,
+            corrupted_filter: CorruptedFilter::Any,
+            collapse_sellers: true,
+            indexed_age: None,
             min_roll_tolerance: DEFAULT_MIN_TOLERANCE,
         }
     }
@@ -110,6 +159,7 @@ pub struct ModFilterSpec {
 #[must_use]
 pub fn build_search_request(item: &ParsedItem) -> TradeSearchRequest {
     let tol = DEFAULT_MIN_TOLERANCE;
+    let modifiable = item.is_modifiable();
     let min_range = |v: Option<u32>| {
         v.filter(|&x| x > 0).map(|x| FilterRange {
             min: Some(suggest_min_value(f64::from(x), tol)),
@@ -126,9 +176,26 @@ pub fn build_search_request(item: &ParsedItem) -> TradeSearchRequest {
             min: Some(f64::from(lvl)),
             max: None,
         }),
-        armour_filter: min_range(item.armour.armour),
-        evasion_filter: min_range(item.armour.evasion),
-        energy_shield_filter: min_range(item.armour.energy_shield),
+        armour_filter: min_range(item.armour.armour_q20(item.quality, modifiable)),
+        evasion_filter: min_range(item.armour.evasion_q20(item.quality, modifiable)),
+        energy_shield_filter: min_range(item.armour.energy_shield_q20(item.quality, modifiable)),
+        dps_filter: item
+            .weapon
+            .total_dps_q20(item.quality, modifiable)
+            .map(|dps| FilterRange {
+                min: Some(suggest_min_value(dps, tol)),
+                max: None,
+            }),
+        waystone_tier: item.waystone.tier.map(|tier| FilterRange {
+            min: Some(f64::from(tier)),
+            max: Some(f64::from(tier)),
+        }),
+        corrupted_filter: if item.flags.corrupted {
+            CorruptedFilter::Yes
+        } else {
+            CorruptedFilter::Any
+        },
+        collapse_sellers: true,
         ..ItemFilterSpec::default()
     };
 
@@ -191,7 +258,7 @@ pub fn build_search_request_with_filters(
         filters: TypeFilters {
             category: item
                 .category
-                .and_then(bargain_parser::ItemCategory::trade_category_id)
+                .and_then(ItemCategory::trade_category_id)
                 .map(|id| FilterOption {
                     option: id.to_owned(),
                 }),
@@ -214,20 +281,10 @@ pub fn build_search_request_with_filters(
     });
 
     let equipment_filters = build_equipment_filters(item, item_filters);
-
-    let map_filters = item.waystone.tier.map(|tier| FilterSection {
-        filters: MapFilters {
-            map_tier: Some(FilterRange {
-                min: Some(f64::from(tier)),
-                max: Some(f64::from(tier)),
-            }),
-            ..MapFilters::default()
-        },
-    });
-
-    let misc_filters = build_misc_filters(item, item_filters.match_corrupted);
-
-    let stats = build_stat_groups(mod_filters);
+    let map_filters = build_map_filters(item_filters);
+    let misc_filters = build_misc_filters(item, item_filters.corrupted_filter);
+    let trade_filters = build_trade_query_filters(item_filters);
+    let stats = build_stat_groups(item, mod_filters);
 
     TradeSearchRequest::by_price_asc(TradeQuery {
         status: TradeStatusFilter {
@@ -242,12 +299,12 @@ pub fn build_search_request_with_filters(
             req_filters,
             map_filters,
             misc_filters,
-            trade_filters: None,
+            trade_filters,
         },
     })
 }
 
-fn build_stat_groups(mod_filters: &[ModFilterSpec]) -> Vec<TradeStatGroup> {
+fn build_stat_groups(item: &ParsedItem, mod_filters: &[ModFilterSpec]) -> Vec<TradeStatGroup> {
     let make_filter = |id: &str, m: &ModFilterSpec, disabled: bool| {
         let value = if m.min.is_some() || m.max.is_some() {
             Some(FilterRange {
@@ -267,10 +324,18 @@ fn build_stat_groups(mod_filters: &[ModFilterSpec]) -> Vec<TradeStatGroup> {
     let mut and_filters = Vec::new();
     let mut count_groups = Vec::new();
     let mut not_filters = Vec::new();
+    let mut has_cannot_load_ammo = false;
 
     for m in mod_filters {
         if m.stat_id.is_empty() {
             continue;
+        }
+        if m.stat_id == IMPLICIT_CANNOT_LOAD_AMMO_ID
+            || m.alt_stat_ids
+                .iter()
+                .any(|alt| alt == IMPLICIT_CANNOT_LOAD_AMMO_ID)
+        {
+            has_cannot_load_ammo = true;
         }
         let mut all_ids = vec![m.stat_id.as_str()];
         for alt in &m.alt_stat_ids {
@@ -306,6 +371,20 @@ fn build_stat_groups(mod_filters: &[ModFilterSpec]) -> Vec<TradeStatGroup> {
         }
     }
 
+    if item.category == Some(ItemCategory::Crossbow)
+        && !item
+            .base_type
+            .as_deref()
+            .is_some_and(|b| b.eq_ignore_ascii_case("Trarthan Cannon"))
+        && !has_cannot_load_ammo
+    {
+        not_filters.push(TradeStatFilter {
+            id: IMPLICIT_CANNOT_LOAD_AMMO_ID.to_owned(),
+            value: None,
+            disabled: false,
+        });
+    }
+
     let mut stats = Vec::new();
     if !and_filters.is_empty() {
         stats.push(TradeStatGroup {
@@ -329,27 +408,9 @@ fn build_stat_groups(mod_filters: &[ModFilterSpec]) -> Vec<TradeStatGroup> {
 
 fn build_equipment_filters(
     item: &ParsedItem,
-    item_filters: &ItemFilterSpec,
+    f: &ItemFilterSpec,
 ) -> Option<FilterSection<EquipmentFilters>> {
-    let tolerance = item_filters.min_roll_tolerance;
-    let tol = if tolerance.is_finite() {
-        tolerance.clamp(0.5, 1.0)
-    } else {
-        DEFAULT_MIN_TOLERANCE
-    };
-
-    let dps = if item_filters.match_dps {
-        item.weapon.total_dps().map(|v| FilterRange {
-            min: Some(suggest_min_value(v, tol)),
-            max: None,
-        })
-    } else {
-        None
-    };
-    let ar = item_filters.armour_filter;
-    let ev = item_filters.evasion_filter;
-    let es = item_filters.energy_shield_filter;
-    let spirit = if item_filters.match_spirit {
+    let spirit = if f.match_spirit {
         item.armour.spirit.map(|v| FilterRange {
             min: Some(f64::from(v)),
             max: None,
@@ -358,36 +419,78 @@ fn build_equipment_filters(
         None
     };
 
-    if dps.is_none() && ev.is_none() && ar.is_none() && es.is_none() && spirit.is_none() {
+    let any_set = f.dps_filter.is_some()
+        || f.pdps_filter.is_some()
+        || f.edps_filter.is_some()
+        || f.aps_filter.is_some()
+        || f.crit_filter.is_some()
+        || f.reload_filter.is_some()
+        || f.armour_filter.is_some()
+        || f.evasion_filter.is_some()
+        || f.energy_shield_filter.is_some()
+        || f.block_filter.is_some()
+        || spirit.is_some()
+        || f.rune_sockets_filter.is_some();
+
+    if !any_set {
         return None;
     }
 
     Some(FilterSection {
         filters: EquipmentFilters {
-            dps,
-            ar,
-            ev,
-            es,
+            dps: f.dps_filter,
+            pdps: f.pdps_filter,
+            edps: f.edps_filter,
+            aps: f.aps_filter,
+            crit: f.crit_filter,
+            reload_time: f.reload_filter,
+            ar: f.armour_filter,
+            ev: f.evasion_filter,
+            es: f.energy_shield_filter,
+            block: f.block_filter,
             spirit,
-            ..EquipmentFilters::default()
+            rune_sockets: f.rune_sockets_filter,
+        },
+    })
+}
+
+fn build_map_filters(f: &ItemFilterSpec) -> Option<FilterSection<MapFilters>> {
+    if f.waystone_tier.is_none()
+        && f.waystone_packsize.is_none()
+        && f.waystone_iir.is_none()
+        && f.waystone_revives.is_none()
+    {
+        return None;
+    }
+    Some(FilterSection {
+        filters: MapFilters {
+            map_tier: f.waystone_tier,
+            map_packsize: f.waystone_packsize,
+            map_iir: f.waystone_iir,
+            map_revives: f.waystone_revives,
+            ..MapFilters::default()
         },
     })
 }
 
 fn build_misc_filters(
     item: &ParsedItem,
-    match_corrupted: bool,
+    corrupted_filter: CorruptedFilter,
 ) -> Option<FilterSection<MiscFilters>> {
-    let corrupted = if match_corrupted && item.flags.corrupted {
-        Some(FilterOption {
-            option: "true".to_owned(),
-        })
-    } else {
-        None
-    };
+    let corrupted = corrupted_filter.trade_option().map(|opt| FilterOption {
+        option: opt.to_owned(),
+    });
+    let is_non_unique_gear = matches!(
+        item.rarity,
+        Some(Rarity::Normal | Rarity::Magic | Rarity::Rare)
+    );
     let mirrored = if item.flags.mirrored {
         Some(FilterOption {
             option: "true".to_owned(),
+        })
+    } else if is_non_unique_gear {
+        Some(FilterOption {
+            option: "false".to_owned(),
         })
     } else {
         None
@@ -395,6 +498,10 @@ fn build_misc_filters(
     let sanctified = if item.flags.sanctified {
         Some(FilterOption {
             option: "true".to_owned(),
+        })
+    } else if is_non_unique_gear {
+        Some(FilterOption {
+            option: "false".to_owned(),
         })
     } else {
         None
@@ -416,5 +523,25 @@ fn build_misc_filters(
             gem_level,
             ..MiscFilters::default()
         },
+    })
+}
+
+fn build_trade_query_filters(f: &ItemFilterSpec) -> Option<FilterSection<TradeQueryFilters>> {
+    let collapse = f.collapse_sellers.then(|| FilterOption {
+        option: "true".to_owned(),
+    });
+    let indexed = f
+        .indexed_age
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| FilterOption {
+            option: s.to_owned(),
+        });
+    if collapse.is_none() && indexed.is_none() {
+        return None;
+    }
+    Some(FilterSection {
+        filters: TradeQueryFilters { collapse, indexed },
     })
 }
