@@ -9,6 +9,44 @@ use bargain_trade::{
 
 const DEFAULT_MIN_TOLERANCE: f64 = 0.9;
 
+/// `trade2` item rarity filter option (`type_filters.filters.rarity`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RarityFilter {
+    #[default]
+    Any,
+    NonUnique,
+    Normal,
+    Magic,
+    Rare,
+    Unique,
+}
+
+impl RarityFilter {
+    /// Picks the conservative default rarity filter for a parsed item.
+    #[must_use]
+    pub const fn default_for_rarity(rarity: Option<Rarity>) -> Self {
+        match rarity {
+            Some(Rarity::Unique) => Self::Unique,
+            Some(Rarity::Normal) => Self::Normal,
+            Some(Rarity::Magic | Rarity::Rare) => Self::NonUnique,
+            _ => Self::Any,
+        }
+    }
+
+    /// Maps the filter to its GGG `trade2` option identifier (`None` = any rarity).
+    #[must_use]
+    pub const fn trade_option(self) -> Option<&'static str> {
+        match self {
+            Self::Any => None,
+            Self::NonUnique => Some("nonunique"),
+            Self::Normal => Some("normal"),
+            Self::Magic => Some("magic"),
+            Self::Rare => Some("rare"),
+            Self::Unique => Some("unique"),
+        }
+    }
+}
+
 /// Item-level filter toggles controlled from the overlay UI.
 #[allow(
     clippy::struct_excessive_bools,
@@ -17,6 +55,7 @@ const DEFAULT_MIN_TOLERANCE: f64 = 0.9;
 #[derive(Clone, Debug, PartialEq)]
 pub struct ItemFilterSpec {
     pub listing_status: String,
+    pub rarity_filter: RarityFilter,
     pub match_base_type: bool,
     pub ilvl_filter: Option<FilterRange>,
     pub req_lvl_filter: Option<FilterRange>,
@@ -33,6 +72,7 @@ impl Default for ItemFilterSpec {
     fn default() -> Self {
         Self {
             listing_status: "securable".to_owned(),
+            rarity_filter: RarityFilter::Any,
             match_base_type: true,
             ilvl_filter: None,
             req_lvl_filter: None,
@@ -76,6 +116,7 @@ pub fn build_search_request(item: &ParsedItem) -> TradeSearchRequest {
         })
     };
     let item_filters = ItemFilterSpec {
+        rarity_filter: RarityFilter::default_for_rarity(item.rarity),
         match_base_type: matches!(
             item.rarity,
             Some(Rarity::Unique | Rarity::Normal | Rarity::Currency | Rarity::Gem)
@@ -143,15 +184,12 @@ pub fn build_search_request_with_filters(
                 .map(|id| FilterOption {
                     option: id.to_owned(),
                 }),
-            rarity: item.rarity.and_then(|r| match r {
-                Rarity::Unique => Some(FilterOption {
-                    option: "unique".to_owned(),
+            rarity: item_filters
+                .rarity_filter
+                .trade_option()
+                .map(|opt| FilterOption {
+                    option: opt.to_owned(),
                 }),
-                Rarity::Rare | Rarity::Magic | Rarity::Normal => Some(FilterOption {
-                    option: "nonunique".to_owned(),
-                }),
-                _ => None,
-            }),
             ilvl: item_filters.ilvl_filter,
             quality: None,
         },

@@ -7,7 +7,7 @@ use bargain_parser::{
 use bargain_platform::{AppSettings, normalize_listing_status};
 use rune::TextEdit;
 
-pub use crate::query_builder::{ItemFilterSpec, ModFilterMode, ModFilterSpec};
+pub use crate::query_builder::{ItemFilterSpec, ModFilterMode, ModFilterSpec, RarityFilter};
 use crate::theme::format_amount;
 
 /// Interactive modifier filter row displayed inside the price-check popup.
@@ -279,6 +279,19 @@ impl ModFilterRow {
 }
 
 impl crate::state::OverlayState {
+    /// Toggles a specific non-unique rarity filter (`Normal` / `Magic` / `Rare`), falling back to `NonUnique`.
+    pub fn toggle_rarity_filter(&mut self, target: RarityFilter) {
+        self.pin_overlay();
+        if let crate::state::PriceCheckPhase::Active(active) = &mut self.phase {
+            active.item_filters.rarity_filter = if active.item_filters.rarity_filter == target {
+                RarityFilter::NonUnique
+            } else {
+                target
+            };
+        }
+        self.reschedule_if_waiting();
+    }
+
     /// Toggles exact-origin search (`fractured.*`/`desecrated.*`/`crafted.*` vs `explicit.*`).
     pub fn toggle_mod_origin(&mut self, index: usize) {
         self.pin_overlay();
@@ -843,6 +856,7 @@ const fn toggle_defence_exclude(current: ModFilterMode) -> ModFilterMode {
 )]
 pub struct ItemFilterToggles {
     pub listing_status: String,
+    pub rarity_filter: RarityFilter,
     pub match_base_type: bool,
     pub ilvl: NumericFilterField,
     pub req_lvl: NumericFilterField,
@@ -870,6 +884,7 @@ impl ItemFilterToggles {
         let range_tolerance = if exact_values { 0.9 } else { tol };
         Self {
             listing_status: normalize_listing_status(listing_status).to_owned(),
+            rarity_filter: RarityFilter::default_for_rarity(item.rarity),
             match_base_type: matches!(
                 item.rarity,
                 Some(
@@ -911,6 +926,7 @@ impl ItemFilterToggles {
     pub fn to_spec(&self) -> ItemFilterSpec {
         ItemFilterSpec {
             listing_status: self.listing_status.clone(),
+            rarity_filter: self.rarity_filter,
             match_base_type: self.match_base_type,
             ilvl_filter: self.ilvl.to_range(),
             req_lvl_filter: self.req_lvl.to_range(),

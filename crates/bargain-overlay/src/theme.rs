@@ -4,7 +4,7 @@ use anomaly_rune_ui::color::srgb;
 use anomaly_rune_ui::{Paint, PillColors, Tone, surface};
 use bargain_parser::{AffixSlot, ModifierOrigin, Rarity};
 use bargain_trade::{format_relative_age, now_unix_secs, validate_url};
-use rune::{Color, El, Tx, row, text};
+use rune::{Color, El, Tx, el, row, text};
 
 pub const ALLOWED_BROWSER_HOSTS: &[&str] = &[
     "www.pathofexile.com",
@@ -158,6 +158,38 @@ pub fn compact_filter_chip(
         .label(a11y_label)
         .hit()
         .child(text(label.into()).font(p.tabular(p.meta())).color(ink))
+}
+
+/// Renders a compact color-coded rarity filter chip (`Normal` / `Magic` / `Rare`).
+#[must_use]
+pub fn rarity_filter_chip(
+    key: impl Into<String>,
+    label: &'static str,
+    a11y_label: &'static str,
+    rarity: Rarity,
+    active: bool,
+    p: Paint,
+) -> El {
+    let r_color = rarity_color(p, Some(rarity));
+    let tone = if active { Tone::Neutral } else { Tone::Muted };
+    let colors = PillColors::of(p, tone);
+    let (top, bottom) = colors.rim;
+    let ink = if active { r_color } else { p.faint() };
+    row()
+        .key(key.into())
+        .h(21.0)
+        .px(6.0)
+        .gap(4.0)
+        .center_y()
+        .radius(p.m.radii.sm)
+        .continuous_corners()
+        .fill(colors.fill)
+        .border_gradient(surface::RIM, top, bottom)
+        .role("button")
+        .label(a11y_label)
+        .hit()
+        .child(el().size(6.0, 6.0).radius(3.0).fill(r_color))
+        .child(text(label).font(p.meta()).color(ink))
 }
 
 /// Opens an external browser URL only when it passes the HTTPS host allowlist.

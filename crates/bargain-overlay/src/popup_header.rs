@@ -3,14 +3,17 @@
 use anomaly_rune_ui::{
     Button, ButtonSize, ButtonTone, Paint, StatusPill, SurfaceLevel, Tone, surface,
 };
-use bargain_parser::ParsedItem;
+use bargain_parser::{ParsedItem, Rarity};
 use rune::{El, col, edit_access_opt, el, row, spacer, text, text_input};
 
+use crate::filter_state::RarityFilter;
 use crate::state::{
     ActiveCheck, ItemFilterToggles, ModFilterMode, ModFilterRow, NumericFilterField,
     NumericFilterKind, OverlayState,
 };
-use crate::theme::{clip_line, compact_filter_chip, compact_mod_toggle, rarity_color};
+use crate::theme::{
+    clip_line, compact_filter_chip, compact_mod_toggle, rarity_color, rarity_filter_chip,
+};
 
 /// Returns `true` when the active item is pure stackable currency with no modifiers.
 #[must_use]
@@ -224,7 +227,7 @@ fn header_title_row(
         .child(close_button(p))
 }
 
-/// Renders the interactive `AR` / `EV` / `ES` / `Spirit` / `DPS` strip when the item has any.
+/// Renders the interactive `AR` / `EV` / `ES` / `Spirit` / `DPS` strip and rarity chips.
 #[must_use]
 pub fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> Option<El> {
     let item = &active.item;
@@ -241,7 +244,11 @@ pub fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> Option<El> 
         || item.armour.spirit.is_some()
         || item.waystone.tier.is_some()
         || item.gem.level.is_some();
-    if !has_any {
+    let show_rarity = matches!(
+        item.rarity,
+        Some(Rarity::Normal | Rarity::Magic | Rarity::Rare)
+    );
+    if !has_any && !show_rarity {
         return None;
     }
 
@@ -257,15 +264,56 @@ pub fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> Option<El> 
             compact_filter_chip("def-dps", lbl, "Toggle minimum DPS filter", tone, false, p)
                 .on_press(OverlayState::toggle_dps),
         )
-    } else {
+    } else if has_any {
         row().child(
             text(clip_line(&format_item_summary(item), 36))
                 .font(p.tabular(p.description()))
                 .color(p.muted()),
         )
+    } else {
+        el()
     };
 
-    Some(row().w_full().gap(6.0).px(2.0).center_y().child(left))
+    let mut bar = row().w_full().gap(6.0).px(2.0).center_y().child(left);
+    if show_rarity {
+        bar = bar
+            .child(spacer())
+            .child(rarity_chips_row(f.rarity_filter, p));
+    }
+    Some(bar)
+}
+
+fn rarity_chips_row(current: RarityFilter, p: Paint) -> El {
+    let mut chips = row().gap(4.0).center_y();
+    for (key, label, tooltip, rarity, filter) in [
+        (
+            "rarity-normal",
+            "Normal",
+            "Filter Normal (white) items; click again for Any Non-Unique",
+            Rarity::Normal,
+            RarityFilter::Normal,
+        ),
+        (
+            "rarity-magic",
+            "Magic",
+            "Filter Magic (blue) items; click again for Any Non-Unique",
+            Rarity::Magic,
+            RarityFilter::Magic,
+        ),
+        (
+            "rarity-rare",
+            "Rare",
+            "Filter Rare (yellow) items; click again for Any Non-Unique",
+            Rarity::Rare,
+            RarityFilter::Rare,
+        ),
+    ] {
+        chips = chips.child(
+            rarity_filter_chip(key, label, tooltip, rarity, current == filter, p)
+                .on_press(move |s: &mut OverlayState| s.toggle_rarity_filter(filter)),
+        );
+    }
+    chips
 }
 
 fn defence_chips_row(item: &ParsedItem, f: &ItemFilterToggles, p: Paint) -> El {
