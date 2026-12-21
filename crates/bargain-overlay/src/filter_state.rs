@@ -11,6 +11,10 @@ pub use crate::query_builder::{ItemFilterSpec, ModFilterMode, ModFilterSpec};
 use crate::theme::format_amount;
 
 /// Interactive modifier filter row displayed inside the price-check popup.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent orthogonal modifier display and search flags"
+)]
 pub struct ModFilterRow {
     pub stat_id: Option<String>,
     pub origin: ModifierOrigin,
@@ -18,6 +22,7 @@ pub struct ModFilterRow {
     pub text: String,
     pub mode: ModFilterMode,
     pub fixed_roll: bool,
+    pub exact_pseudo: bool,
     pub has_value: bool,
     pub match_fractured: bool,
     pub base_value: Option<f64>,
@@ -52,6 +57,7 @@ impl ModFilterRow {
                 ModFilterMode::Off
             },
             fixed_roll: false,
+            exact_pseudo: pseudo.exact_value,
             has_value: true,
             match_fractured: false,
             base_value: Some(pseudo.value),
@@ -104,6 +110,7 @@ impl ModFilterRow {
             text: modifier.text.clone(),
             mode,
             fixed_roll,
+            exact_pseudo: false,
             has_value,
             match_fractured: false,
             base_value,
@@ -226,6 +233,18 @@ impl ModFilterRow {
         true
     }
 
+    /// Recomputes `min_edit` for a new tolerance multiplier (`1.0` for exact values).
+    pub fn apply_tolerance(&mut self, tolerance: f64) {
+        if !self.has_value || self.fixed_roll || self.exact_pseudo {
+            return;
+        }
+        let Some(val) = self.base_value else {
+            return;
+        };
+        let suggested = suggest_min_value_bounded(val, tolerance, self.roll_min, self.roll_max);
+        self.min_edit = TextEdit::new(format_amount(suggested));
+    }
+
     pub(crate) fn to_spec(&self) -> Option<ModFilterSpec> {
         let id = self.effective_stat_id()?;
         let (min, max) = if self.has_value {
@@ -281,6 +300,74 @@ impl crate::state::OverlayState {
                 }
             }
             updated
+        } else {
+            false
+        };
+        if changed {
+            self.reschedule_if_waiting();
+        }
+    }
+
+    /// Toggles popup modifier and defence bounds between exact values and the configured `±%` range.
+    pub fn toggle_exact_values(&mut self) {
+        self.pin_overlay();
+        let changed = if let crate::state::PriceCheckPhase::Active(active) = &mut self.phase {
+            let next_exact = !active.item_filters.exact_values;
+            active.item_filters.exact_values = next_exact;
+            let tol = if next_exact {
+                1.0
+            } else {
+                active.item_filters.range_tolerance
+            };
+            active.item_filters.min_roll_tolerance = tol;
+            for row in &mut active.mods {
+                row.apply_tolerance(tol);
+            }
+            active.item_filters.armour.apply_defence_tolerance(tol);
+            active.item_filters.evasion.apply_defence_tolerance(tol);
+            active
+                .item_filters
+                .energy_shield
+                .apply_defence_tolerance(tol);
+            true
+        } else {
+            false
+        };
+        if changed {
+            self.reschedule_if_waiting();
+        }
+    }
+
+    /// Returns a mutable reference to a numeric chip's maximum bound editor (used by `ilvl`/`Req`).
+    pub fn numeric_filter_max_edit_mut(
+        &mut self,
+        kind: NumericFilterKind,
+    ) -> Option<&mut TextEdit> {
+        if let crate::state::PriceCheckPhase::Active(active) = &mut self.phase {
+            let field = match kind {
+                NumericFilterKind::Ilvl => &mut active.item_filters.ilvl,
+                NumericFilterKind::ReqLevel => &mut active.item_filters.req_lvl,
+                NumericFilterKind::Armour => &mut active.item_filters.armour,
+                NumericFilterKind::Evasion => &mut active.item_filters.evasion,
+                NumericFilterKind::EnergyShield => &mut active.item_filters.energy_shield,
+            };
+            return Some(&mut field.max_edit);
+        }
+        None
+    }
+
+    /// Steps either the `min` or `max` bound of a numeric chip via scroll wheel or arrow keys.
+    pub fn step_numeric_filter_bound(&mut self, kind: NumericFilterKind, is_min: bool, steps: i32) {
+        self.pin_overlay();
+        let changed = if let crate::state::PriceCheckPhase::Active(active) = &mut self.phase {
+            let field = match kind {
+                NumericFilterKind::Ilvl => &mut active.item_filters.ilvl,
+                NumericFilterKind::ReqLevel => &mut active.item_filters.req_lvl,
+                NumericFilterKind::Armour => &mut active.item_filters.armour,
+                NumericFilterKind::Evasion => &mut active.item_filters.evasion,
+                NumericFilterKind::EnergyShield => &mut active.item_filters.energy_shield,
+            };
+            field.step_bound(is_min, steps)
         } else {
             false
         };
@@ -525,12 +612,15 @@ pub enum NumericFilterKind {
 }
 
 /// Interactive numeric chip (`Off`, `Include (+ min)`, `Exclude (− max)`) with inline editor.
+/// Level filters (`is_level == true`) toggle cleanly between `Off` and `min–max` range inputs.
 pub struct NumericFilterField {
+    pub is_level: bool,
     pub mode: ModFilterMode,
     pub item_value: Option<u32>,
     pub include_default: u32,
     pub exclude_default: u32,
     pub edit: TextEdit,
+    pub max_edit: TextEdit,
 }
 
 impl NumericFilterField {
@@ -538,31 +628,24 @@ impl NumericFilterField {
     #[must_use]
     pub fn new_defence(item_value: Option<u32>, tolerance: f64) -> Self {
         let nonzero = item_value.filter(|&v| v > 0);
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "armour/evasion/ES stats are non-negative integers fitting well within u32"
-        )]
-        let include_default = nonzero.map_or(1, |v| {
-            bargain_parser::suggest_min_value(f64::from(v), tolerance)
-                .max(0.0)
-                .round() as u32
-        });
+        let include_default = defence_include_default(nonzero, tolerance);
         let (mode, initial_text) = if nonzero.is_some() {
             (ModFilterMode::Include, include_default.to_string())
         } else {
             (ModFilterMode::Off, "0".to_owned())
         };
         Self {
+            is_level: false,
             mode,
             item_value,
             include_default,
             exclude_default: 0,
             edit: TextEdit::new(initial_text),
+            max_edit: TextEdit::new(""),
         }
     }
 
-    /// Creates an `ilvl` / `Req Lvl` chip with exact item level as default for both `+` and `−`.
+    /// Creates an `ilvl` / `Req Lvl` chip starting with `min = item_value` and empty `max`.
     #[must_use]
     pub fn new_level(item_value: Option<u32>, start_enabled: bool) -> Self {
         let val = item_value.unwrap_or(0);
@@ -572,16 +655,44 @@ impl NumericFilterField {
             ModFilterMode::Off
         };
         Self {
+            is_level: true,
             mode,
             item_value,
             include_default: val,
             exclude_default: val,
             edit: TextEdit::new(val.to_string()),
+            max_edit: TextEdit::new(""),
         }
     }
 
-    /// Cycles mode on left-click, seeding the editor when entering `+` or `−`.
+    /// Updates a defence field's default minimum bound for a new tolerance multiplier.
+    pub fn apply_defence_tolerance(&mut self, tolerance: f64) {
+        if self.is_level {
+            return;
+        }
+        let nonzero = self.item_value.filter(|&v| v > 0);
+        if nonzero.is_none() {
+            return;
+        }
+        self.include_default = defence_include_default(nonzero, tolerance);
+        if self.mode == ModFilterMode::Include {
+            self.edit = TextEdit::new(self.include_default.to_string());
+        }
+    }
+
+    /// Cycles mode on left-click (`Off ↔ Include` for level ranges, 3-state for defences).
     pub fn cycle(&mut self, zero_prefers_exclude: bool) {
+        if self.is_level {
+            self.mode = if self.mode == ModFilterMode::Off {
+                if self.edit.text.trim().is_empty() && self.max_edit.text.trim().is_empty() {
+                    self.edit = TextEdit::new(self.include_default.to_string());
+                }
+                ModFilterMode::Include
+            } else {
+                ModFilterMode::Off
+            };
+            return;
+        }
         let has_nonzero = !zero_prefers_exclude || self.item_value.is_some_and(|v| v > 0);
         self.mode = cycle_defence_mode(self.mode, has_nonzero);
         match self.mode {
@@ -595,16 +706,25 @@ impl NumericFilterField {
         }
     }
 
-    /// Directly toggles `Exclude (−)` / `Off` on right-click.
+    /// Directly toggles `Exclude (−)` / `Off` on right-click (no-op for range-based level chips).
     pub fn toggle_exclude(&mut self) {
+        if self.is_level {
+            self.mode = ModFilterMode::Off;
+            return;
+        }
         self.mode = toggle_defence_exclude(self.mode);
         if self.mode == ModFilterMode::Exclude {
             self.edit = TextEdit::new(self.exclude_default.to_string());
         }
     }
 
-    /// Adjusts the numeric bound by `steps` integer increments (wheel or arrow keys).
+    /// Adjusts the primary numeric bound by `steps` integer increments (wheel or arrow keys).
     pub fn step(&mut self, steps: i32) -> bool {
+        self.step_bound(true, steps)
+    }
+
+    /// Adjusts either the `min` (`is_min == true`) or `max` bound by `steps` integer increments.
+    pub fn step_bound(&mut self, is_min: bool, steps: i32) -> bool {
         if steps == 0 {
             return false;
         }
@@ -613,9 +733,20 @@ impl NumericFilterField {
         } else {
             f64::from(self.include_default)
         };
-        let seed = parse_optional_f64(&self.edit.text).unwrap_or(fallback);
+        let seed = if is_min {
+            parse_optional_f64(&self.edit.text).unwrap_or(fallback)
+        } else {
+            parse_optional_f64(&self.max_edit.text)
+                .or_else(|| parse_optional_f64(&self.edit.text))
+                .unwrap_or(fallback)
+        };
         let next = (seed + f64::from(steps)).round().max(0.0);
-        self.edit = TextEdit::new(format_amount(next));
+        let formatted = format_amount(next);
+        if is_min {
+            self.edit = TextEdit::new(formatted);
+        } else {
+            self.max_edit = TextEdit::new(formatted);
+        }
         if self.mode == ModFilterMode::Off {
             self.mode = ModFilterMode::Include;
         }
@@ -625,6 +756,17 @@ impl NumericFilterField {
     /// Converts the active chip state into a `trade2` [`bargain_trade::FilterRange`].
     #[must_use]
     pub fn to_range(&self) -> Option<bargain_trade::FilterRange> {
+        if self.mode == ModFilterMode::Off {
+            return None;
+        }
+        if self.is_level {
+            let min = parse_optional_f64(&self.edit.text);
+            let max = parse_optional_f64(&self.max_edit.text);
+            if min.is_none() && max.is_none() {
+                return None;
+            }
+            return Some(bargain_trade::FilterRange { min, max });
+        }
         match self.mode {
             ModFilterMode::Off => None,
             ModFilterMode::Include => {
@@ -641,6 +783,19 @@ impl NumericFilterField {
             }
         }
     }
+}
+
+fn defence_include_default(nonzero: Option<u32>, tolerance: f64) -> u32 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "armour/evasion/ES stats are non-negative integers fitting well within u32"
+    )]
+    nonzero.map_or(1, |v| {
+        bargain_parser::suggest_min_value(f64::from(v), tolerance)
+            .max(0.0)
+            .round() as u32
+    })
 }
 
 const fn cycle_defence_mode(current: ModFilterMode, has_nonzero: bool) -> ModFilterMode {
@@ -683,6 +838,8 @@ pub struct ItemFilterToggles {
     pub match_spirit: bool,
     pub match_dps: bool,
     pub match_corrupted: bool,
+    pub exact_values: bool,
+    pub range_tolerance: f64,
     pub min_roll_tolerance: f64,
 }
 
@@ -695,6 +852,8 @@ impl ItemFilterToggles {
         } else {
             0.9
         };
+        let exact_values = tol >= 1.0 - 1e-6;
+        let range_tolerance = if exact_values { 0.9 } else { tol };
         Self {
             listing_status: normalize_listing_status(listing_status).to_owned(),
             match_base_type: matches!(
@@ -714,8 +873,24 @@ impl ItemFilterToggles {
             match_spirit: item.armour.spirit.is_some(),
             match_dps: item.weapon.total_dps().is_some(),
             match_corrupted: item.flags.corrupted,
+            exact_values,
+            range_tolerance,
             min_roll_tolerance: tol,
         }
+    }
+
+    /// Returns the relative tolerance percentage shown on the `±X%` / `Exact` toggle chip.
+    #[must_use]
+    pub fn range_percent(&self) -> u32 {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "range_tolerance is clamped to 0.5..=1.0 so percentage lies in 0..=50"
+        )]
+        let pct = ((1.0 - self.range_tolerance) * 100.0)
+            .round()
+            .clamp(0.0, 50.0) as u32;
+        pct
     }
 
     #[must_use]

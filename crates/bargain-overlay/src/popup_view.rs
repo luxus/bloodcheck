@@ -541,15 +541,49 @@ fn modifiers_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
                 .build(p),
         );
 
+    let mod_header = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(p.section_label(&section_title))
+        .child(spacer())
+        .child(exact_values_toggle(active, p));
+
     let panel = col()
         .w_full()
         .gap(6.0)
         .padding(10.0)
-        .child(p.section_label(&section_title))
+        .child(mod_header)
         .child(scroll_list)
         .child(actions);
 
     crate::themes::themed_surface(panel, p, SurfaceLevel::Card, p.m.radii.lg)
+}
+
+fn exact_values_toggle(active: &ActiveCheck, p: Paint) -> El {
+    let pct = active.item_filters.range_percent();
+    let (fill_label, fill_tone, fill_tooltip) = if active.item_filters.exact_values {
+        (
+            "Exact".to_owned(),
+            Tone::Accent,
+            format!("Using exact values; click to switch to ±{pct}%"),
+        )
+    } else {
+        (
+            format!("±{pct}%"),
+            Tone::Neutral,
+            format!("Using ±{pct}% range; click to switch to exact values"),
+        )
+    };
+    compact_filter_chip(
+        "toggle-exact-values",
+        fill_label,
+        fill_tooltip,
+        fill_tone,
+        false,
+        p,
+    )
+    .on_press(OverlayState::toggle_exact_values)
 }
 
 fn bound_input(idx: usize, is_min: bool, edit: &rune::TextEdit, mod_text: &str, p: Paint) -> El {

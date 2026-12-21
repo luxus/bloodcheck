@@ -22,7 +22,7 @@ pub fn default_preview_size(view: &str) -> Option<(f32, f32)> {
         "settings" | "settings-chat" | "settings-regex" | "settings-account" => {
             Some((860.0, 620.0))
         }
-        "popup" | "popup-fractured" => Some((520.0, 680.0)),
+        "popup" | "popup-fractured" | "popup-levels" => Some((520.0, 680.0)),
         "popup-currency" => Some((520.0, 285.0)),
         "popup-unique" => Some((520.0, 750.0)),
         "toast" => Some((TOAST_WIDTH, TOAST_HEIGHT)),
@@ -75,6 +75,7 @@ pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) 
             )
         }
         "popup-fractured" => render_fractured_preview(width, height, scale),
+        "popup-levels" => render_levels_preview(width, height, scale),
         "popup-currency" => {
             let active = sample_demo_currency("Conquerors of Wraeclast");
             render_overlay(
@@ -161,6 +162,24 @@ Fractured Item";
         bargain_parser::PreselectMode::Smart,
         None,
     );
+    render_overlay(
+        PriceCheckPhase::Active(Box::new(active)),
+        width,
+        height,
+        scale,
+    )
+}
+
+fn render_levels_preview(width: f32, height: f32, scale: f32) -> Result<Vec<u8>, String> {
+    let mut active = sample_demo_active("Conquerors of Wraeclast", "securable");
+    active.item_filters.ilvl.mode = crate::state::ModFilterMode::Include;
+    active.item_filters.ilvl.max_edit = rune::TextEdit::new("82");
+    active.item_filters.req_lvl.mode = crate::state::ModFilterMode::Include;
+    active.item_filters.exact_values = true;
+    active.item_filters.min_roll_tolerance = 1.0;
+    for row in &mut active.mods {
+        row.apply_tolerance(1.0);
+    }
     render_overlay(
         PriceCheckPhase::Active(Box::new(active)),
         width,

@@ -88,22 +88,20 @@ pub fn header_bar(active: &ActiveCheck, p: Paint) -> El {
 
     let mut level_chips = row().gap(4.0).center_y();
     if item.item_level.is_some() {
-        level_chips = level_chips.child(numeric_filter_chip(
+        level_chips = level_chips.child(level_range_chip(
             "lvl-ilvl",
             "ilvl",
             &f.ilvl,
             NumericFilterKind::Ilvl,
-            false,
             p,
         ));
     }
     if item.requirements.level.is_some() {
-        level_chips = level_chips.child(numeric_filter_chip(
+        level_chips = level_chips.child(level_range_chip(
             "lvl-req",
             "Req",
             &f.req_lvl,
             NumericFilterKind::ReqLevel,
-            false,
             p,
         ));
     }
@@ -317,6 +315,99 @@ fn defence_chips_row(item: &ParsedItem, f: &ItemFilterToggles, p: Paint) -> El {
         );
     }
     chips
+}
+
+fn level_range_chip(
+    key: &'static str,
+    label: &'static str,
+    field: &NumericFilterField,
+    kind: NumericFilterKind,
+    p: Paint,
+) -> El {
+    let val = field.item_value.unwrap_or(0);
+    if field.mode == ModFilterMode::Off {
+        return compact_filter_chip(
+            key,
+            format!("{label} {val}"),
+            format!("Enable {label} min–max range filter"),
+            Tone::Neutral,
+            false,
+            p,
+        )
+        .on_press(move |s: &mut OverlayState| s.cycle_numeric_filter(kind));
+    }
+
+    let mode_btn = compact_filter_chip(
+        key,
+        label,
+        format!("Disable {label} range filter"),
+        Tone::Accent,
+        false,
+        p,
+    )
+    .on_press(move |s: &mut OverlayState| s.cycle_numeric_filter(kind));
+
+    let min_box = level_bound_input(key, label, kind, true, &field.edit, p);
+    let max_box = level_bound_input(key, label, kind, false, &field.max_edit, p);
+
+    row()
+        .gap(3.0)
+        .center_y()
+        .child(mode_btn)
+        .child(min_box)
+        .child(text("–").font(p.meta()).color(p.faint()))
+        .child(max_box)
+}
+
+fn level_bound_input(
+    key: &'static str,
+    label: &'static str,
+    kind: NumericFilterKind,
+    is_min: bool,
+    edit: &rune::TextEdit,
+    p: Paint,
+) -> El {
+    let (suffix, placeholder, access_label) = if is_min {
+        ("min", "min", format!("Minimum {label}"))
+    } else {
+        ("max", "max", format!("Maximum {label}"))
+    };
+    surface::control_field(
+        el().w(34.0).px(4.0).py(2.0).child(
+            text_input(edit, p.tabular(p.meta()))
+                .key(format!("{key}-{suffix}"))
+                .label(access_label)
+                .single_line()
+                .placeholder(placeholder, p.faint())
+                .color(p.text())
+                .on_edit_opt(edit_access_opt(move |s: &mut OverlayState| {
+                    if is_min {
+                        s.numeric_filter_edit_mut(kind)
+                    } else {
+                        s.numeric_filter_max_edit_mut(kind)
+                    }
+                }))
+                .on_step(move |s: &mut OverlayState, delta, _| {
+                    s.step_numeric_filter_bound(kind, is_min, delta);
+                })
+                .on_submit(|s: &mut OverlayState, _| s.trigger_research()),
+        ),
+        p,
+        p.m.radii.sm,
+        false,
+    )
+    .hit()
+    .on_press(OverlayState::request_keys)
+    .on_wheel(move |s: &mut OverlayState, e: rune::WheelEvent, _| {
+        let raw = e.ticks.unwrap_or_else(|| e.unrouted_dy.unwrap_or(e.dy));
+        if raw.abs() < 0.01 {
+            return false;
+        }
+        let dir = if raw > 0.0 { 1 } else { -1 };
+        let mult = if e.mods.shift { 5 } else { 1 };
+        s.step_numeric_filter_bound(kind, is_min, dir * mult);
+        true
+    })
 }
 
 fn numeric_filter_chip(
