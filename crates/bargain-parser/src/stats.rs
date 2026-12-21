@@ -8,6 +8,7 @@ use serde::Deserialize;
 use crate::model::{ItemCategory, ModValue, ModifierOrigin, ParseError};
 
 const EMBEDDED_STATS_JSON: &str = include_str!("../data/trade2_stats.json");
+const EMBEDDED_STAT_ALIASES_JSON: &str = include_str!("../data/stat_aliases.json");
 
 const SUFFIX_MARKERS: &[&str] = &[
     " (unscalable)",
@@ -99,10 +100,23 @@ enum StatQualifier {
     Other,
 }
 
+#[derive(Deserialize)]
+struct RawStatAlias {
+    m: String,
+    s: Vec<String>,
+    #[serde(default)]
+    v: Option<f64>,
+    #[serde(default)]
+    n: bool,
+}
+
 #[derive(Clone, Debug)]
 struct IndexedStatEntry {
     entry: StatEntry,
     qualifier: StatQualifier,
+    fixed_value: Option<f64>,
+    negate: bool,
+    is_alias: bool,
 }
 
 /// Lookup index mapping normalised `#`-placeholder templates to `trade2` stat IDs.
@@ -151,7 +165,9 @@ impl StatDatabase {
 
         let mut by_template: HashMap<String, Vec<IndexedStatEntry>> = HashMap::new();
         let mut by_singular: HashMap<String, Vec<IndexedStatEntry>> = HashMap::new();
+        let mut by_suffix: HashMap<String, Vec<IndexedStatEntry>> = HashMap::new();
         for group in raw.result {
+            let group_is_pseudo = group.id == "pseudo";
             for entry in group.entries {
                 let kind = if group.id.is_empty() {
                     entry.r#type
@@ -166,6 +182,7 @@ impl StatDatabase {
                     let base_singular = singularize_template(&base_key);
                     (base_key, base_singular)
                 });
+                let suffix = entry.id.split_once('.').map(|(_, rest)| rest.to_owned());
                 let stat_entry = StatEntry {
                     id: entry.id,
                     text: entry.text,
@@ -174,7 +191,13 @@ impl StatDatabase {
                 let indexed = IndexedStatEntry {
                     entry: stat_entry,
                     qualifier,
+                    fixed_value: None,
+                    negate: false,
+                    is_alias: false,
                 };
+                if !group_is_pseudo && let Some(suf) = suffix {
+                    by_suffix.entry(suf).or_default().push(indexed.clone());
+                }
                 by_template.entry(key).or_default().push(indexed.clone());
                 by_singular
                     .entry(singular_key)
@@ -190,6 +213,8 @@ impl StatDatabase {
                 }
             }
         }
+
+        index_stat_aliases(&mut by_template, &mut by_singular, &by_suffix);
 
         Ok(Self {
             by_template,
@@ -276,6 +301,28 @@ impl StatDatabase {
             }
         }
 
+        if captured.is_empty() {
+            let chance_tpl = format!("#% chance to {template}");
+            if let Some(mut m) = self.lookup_template_passes(
+                &chance_tpl,
+                &[],
+                PLACEHOLDER_MAP_0,
+                preferred_kind,
+                category,
+                unscalable,
+            ) {
+                if m.values.is_empty() {
+                    m.values.push(ModValue {
+                        value: 100.0,
+                        min: Some(100.0),
+                        max: Some(100.0),
+                        is_decimal: false,
+                    });
+                }
+                return Some(m);
+            }
+        }
+
         None
     }
 
@@ -324,6 +371,42 @@ impl StatDatabase {
     }
 }
 
+fn index_stat_aliases(
+    by_template: &mut HashMap<String, Vec<IndexedStatEntry>>,
+    by_singular: &mut HashMap<String, Vec<IndexedStatEntry>>,
+    by_suffix: &HashMap<String, Vec<IndexedStatEntry>>,
+) {
+    let Ok(aliases) = serde_json::from_str::<Vec<RawStatAlias>>(EMBEDDED_STAT_ALIASES_JSON) else {
+        return;
+    };
+    for alias in aliases {
+        let alias_key = normalize_template(&alias.m);
+        if alias_key.is_empty() {
+            continue;
+        }
+        let alias_singular = singularize_template(&alias_key);
+        for suffix in &alias.s {
+            let Some(targets) = by_suffix.get(suffix) else {
+                continue;
+            };
+            for target in targets {
+                let mut cloned = target.clone();
+                cloned.fixed_value = alias.v;
+                cloned.negate = alias.n;
+                cloned.is_alias = true;
+                by_template
+                    .entry(alias_key.clone())
+                    .or_default()
+                    .push(cloned.clone());
+                by_singular
+                    .entry(alias_singular.clone())
+                    .or_default()
+                    .push(cloned);
+            }
+        }
+    }
+}
+
 fn pick_stat_match(
     index: &HashMap<String, Vec<IndexedStatEntry>>,
     key: &str,
@@ -340,15 +423,34 @@ fn pick_stat_match(
         } else {
             u8::from(e.entry.kind == "explicit")
         };
+        let direct_rank = u8::from(!e.is_alias);
         let qual_rank = qualifier_rank(e.qualifier, category, key);
-        (kind_rank, qual_rank)
+        (kind_rank, direct_rank, qual_rank)
     })?;
-    let values = captured
+    let mut values: Vec<ModValue> = captured
         .iter()
         .enumerate()
         .filter(|(idx, _)| !keep_literal.contains(idx))
         .map(|(_, c)| c.mod_value)
         .collect();
+    if chosen.negate {
+        for v in &mut values {
+            v.value = -v.value;
+            let (old_min, old_max) = (v.min, v.max);
+            v.min = old_max.map(|x| -x);
+            v.max = old_min.map(|x| -x);
+        }
+    }
+    if values.is_empty()
+        && let Some(fixed) = chosen.fixed_value
+    {
+        values.push(ModValue {
+            value: fixed,
+            min: Some(fixed),
+            max: Some(fixed),
+            is_decimal: (fixed - fixed.round()).abs() > 1e-6,
+        });
+    }
     Some(StatMatch {
         id: chosen.entry.id.clone(),
         text: chosen.entry.text.clone(),
@@ -833,5 +935,35 @@ mod tests {
         assert!((m.values[0].value - -10.0).abs() < f64::EPSILON);
         assert_eq!(m.values[0].min, Some(-12.0));
         assert_eq!(m.values[0].max, Some(-8.0));
+    }
+
+    #[test]
+    fn matches_generic_100_percent_chance_fallback_and_negated_aliases() {
+        let synthetic_json = r##"{
+            "result": [{
+                "id": "implicit",
+                "entries": [{
+                    "id": "implicit.stat_999999999",
+                    "text": "#% chance to Confuse Frogs on Hit",
+                    "type": "implicit"
+                }]
+            }]
+        }"##;
+        let db = StatDatabase::from_trade2_json(synthetic_json).unwrap();
+        let m = db
+            .match_mod_text("Confuse Frogs on Hit", ModifierOrigin::Implicit)
+            .unwrap();
+        assert_eq!(m.id, "implicit.stat_999999999");
+        assert_eq!(m.values.len(), 1);
+        assert!((m.values[0].value - 100.0).abs() < f64::EPSILON);
+        assert_eq!(m.values[0].min, Some(100.0));
+        assert_eq!(m.values[0].max, Some(100.0));
+
+        let embedded = StatDatabase::embedded();
+        let fewer = embedded
+            .match_mod_text("You can apply one fewer Curse", ModifierOrigin::Implicit)
+            .unwrap();
+        assert_eq!(fewer.id, "implicit.stat_30642521");
+        assert!((fewer.values[0].value - -1.0).abs() < f64::EPSILON);
     }
 }

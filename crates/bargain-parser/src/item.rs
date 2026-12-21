@@ -1045,4 +1045,87 @@ Item Level: 80
         assert_eq!(unique_item.empty_prefix_count(), None);
         assert_eq!(unique_item.empty_suffix_count(), None);
     }
+
+    #[test]
+    fn parses_victory_hunger_and_blood_beam_fixed_value_implicits() {
+        let sword_raw = r#"Item Class: Two Hand Swords
+Rarity: Rare
+Victory Hunger
+Dread Longsword
+--------
+Physical Damage: 54-112
+Critical Hit Chance: 5.00%
+Attacks per Second: 1.42 (augmented)
+--------
+Requires: Level 61, 75 (unmet) Str, 53 (unmet) Dex
+--------
+Sockets: S 
+--------
+Item Level: 75
+--------
+{ Implicit Modifier }
+Intimidate enemies in your Presence on kill
+--------
+{ Prefix Modifier "Reliable" (Tier: 8) — Attack }
++34(33-60) to Accuracy Rating
+{ Suffix Modifier "of the Parched" (Tier: 4) — Mana, Physical, Attack }
+Leeches 5.46(5-5.9)% of Physical Damage as Mana
+{ Suffix Modifier "of the Gladiator" (Tier: 2) }
+Causes 65(61-70)% increased Stun Buildup
+{ Suffix Modifier "of Acclaim" (Tier: 4) — Attack, Speed }
+18(17-19)% increased Attack Speed"#;
+
+        let sword = parse_item_default(sword_raw).unwrap();
+        assert!(sword.unparsed.is_empty(), "unparsed: {:?}", sword.unparsed);
+        assert_eq!(sword.modifiers.len(), 5);
+        assert_eq!(
+            sword.modifiers[0].stat_id.as_deref(),
+            Some("implicit.stat_3645995347")
+        );
+        assert!((sword.modifiers[0].values[0].value - 100.0).abs() < f64::EPSILON);
+        assert_eq!(sword.modifiers[0].values[0].min, Some(100.0));
+        assert_eq!(sword.modifiers[0].values[0].max, Some(100.0));
+        for m in &sword.modifiers[1..] {
+            assert!(m.stat_id.is_some(), "missing stat_id for {:?}", m.text);
+        }
+
+        let staff_raw = r#"Item Class: Quarterstaves
+Rarity: Rare
+Blood Beam
+Aeonic Quarterstaff
+--------
+Physical Damage: 49-82
+Critical Hit Chance: 10.00%
+Attacks per Second: 1.43 (augmented)
+--------
+Requires: Level 61, 84 (unmet) Dex, 34 Int
+--------
+Item Level: 75
+--------
+{ Implicit Modifier — Caster, Curse }
+You can apply an additional Curse
+--------
+{ Prefix Modifier "Unleashed" (Tier: 3) — Damage, Elemental, Fire, Cold, Lightning }
+91(86-99)% increased Elemental Damage with Attacks
+{ Suffix Modifier "of Ire" (Tier: 6) — Damage, Attack, Critical }
++11(10-11)% to Critical Damage Bonus
+{ Suffix Modifier "of Valour" (Tier: 3) — Life }
+Gain 52(41-53) Life per enemy killed
+{ Suffix Modifier "of Ease" (Tier: 7) — Attack, Speed }
+10(8-10)% increased Attack Speed"#;
+
+        let staff = parse_item_default(staff_raw).unwrap();
+        assert!(staff.unparsed.is_empty(), "unparsed: {:?}", staff.unparsed);
+        assert_eq!(staff.modifiers.len(), 5);
+        assert_eq!(
+            staff.modifiers[0].stat_id.as_deref(),
+            Some("implicit.stat_30642521")
+        );
+        assert!((staff.modifiers[0].values[0].value - 1.0).abs() < f64::EPSILON);
+        assert_eq!(staff.modifiers[0].values[0].min, Some(1.0));
+        assert_eq!(staff.modifiers[0].values[0].max, Some(1.0));
+        for m in &staff.modifiers[1..] {
+            assert!(m.stat_id.is_some(), "missing stat_id for {:?}", m.text);
+        }
+    }
 }
