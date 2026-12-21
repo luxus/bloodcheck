@@ -30,8 +30,9 @@ use std::thread;
 use std::time::Duration;
 
 use bargain_platform::{
-    AppSettings, HotkeyConfig, HyprlandClient, HyprlandHotkeyManager, SettingsStore, TriggerServer,
-    check_evdev_keyboards_readable, discover_poe2_client_txt,
+    AppSettings, HotkeyConfig, HyprlandClient, HyprlandHotkeyManager, SettingsStore,
+    TriggerCommand, TriggerServer, check_evdev_keyboards_readable, discover_poe2_client_txt,
+    send_trigger,
 };
 use bargain_trade::{CredentialsStore, TradeCredentials};
 use rune::{
@@ -52,6 +53,16 @@ use crate::worker::{
     OVERLAY_HEIGHT, OVERLAY_WIDTH, TriggerMode, TriggerSource, WorkerCommand, WorkerContext,
     run_client_log_watcher, run_evdev_hotkey_watcher, run_price_check_worker, run_trigger_server,
 };
+
+const APP_INSTANCE_ID: &str = "io.bargain_poe2.app";
+
+fn on_app_reopen(state: &mut AppState, _has_visible_windows: bool, _tx: &mut Tx) -> bool {
+    if let Some(app) = &state.app {
+        app.open();
+        return true;
+    }
+    false
+}
 
 fn on_portal_hold_shortcut(state: &mut AppState, event: GlobalShortcutEvent, _: &mut Tx) {
     let Some(tx) = &state.worker_tx else {
@@ -159,6 +170,7 @@ fn spawn_background_services(
     log_path_rx: mpsc::Receiver<Option<PathBuf>>,
     initial_log_path: Option<PathBuf>,
     evdev_start: Option<(HotkeyConfig, mpsc::Receiver<HotkeyConfig>)>,
+    trigger_server: Option<TriggerServer>,
     worker_ctx: WorkerContext,
     overlay_handle: &rune::OverlayHandle<OverlayState>,
     app_handle: &rune::AppHandle<AppState>,
@@ -180,18 +192,13 @@ fn spawn_background_services(
         run_client_log_watcher(initial_log_path, &log_path_rx, &log_worker_tx);
     });
 
-    match TriggerServer::bind() {
-        Ok(server) => {
-            let ipc_tx = worker_tx.clone();
-            let ipc_overlay = overlay_handle.clone();
-            let ipc_app = app_handle.clone();
-            thread::spawn(move || {
-                run_trigger_server(&server, &ipc_tx, &ipc_overlay, &ipc_app);
-            });
-        }
-        Err(err) => {
-            eprintln!("bargain_poe2 trigger socket unavailable: {err}");
-        }
+    if let Some(server) = trigger_server {
+        let ipc_tx = worker_tx.clone();
+        let ipc_overlay = overlay_handle.clone();
+        let ipc_app = app_handle.clone();
+        thread::spawn(move || {
+            run_trigger_server(&server, &ipc_tx, &ipc_overlay, &ipc_app);
+        });
     }
 
     if let Some(secs) = auto_exit_secs {
@@ -317,7 +324,37 @@ fn register_portal_shortcuts(mut app: App<AppState>, settings: &AppSettings) -> 
     app
 }
 
+enum InstanceAcquire {
+    Primary(Option<TriggerServer>),
+    AlreadyRunning,
+}
+
+fn acquire_daemon_instance() -> InstanceAcquire {
+    rune::url_schemes(std::iter::empty::<&str>());
+    if !rune::single_instance(APP_INSTANCE_ID) {
+        eprintln!("bargain_poe2 is already running; focusing existing instance.");
+        return InstanceAcquire::AlreadyRunning;
+    }
+    match TriggerServer::bind() {
+        Ok(server) => InstanceAcquire::Primary(Some(server)),
+        Err(err) if err.to_string().contains("already listening") => {
+            let _ = send_trigger(&TriggerCommand::Settings);
+            rune::release_instance();
+            eprintln!("bargain_poe2 is already running; opened settings in existing instance.");
+            InstanceAcquire::AlreadyRunning
+        }
+        Err(err) => {
+            eprintln!("bargain_poe2 trigger socket unavailable: {err}");
+            InstanceAcquire::Primary(None)
+        }
+    }
+}
+
 fn run_daemon(opts: DaemonOptions) -> ExitCode {
+    let InstanceAcquire::Primary(trigger_server) = acquire_daemon_instance() else {
+        return ExitCode::SUCCESS;
+    };
+
     let (settings, credentials, detected_client_txt) = load_startup_config();
     let (worker_tx, worker_rx) = mpsc::channel::<WorkerCommand>();
     let (log_path_tx, log_path_rx) = mpsc::channel::<Option<PathBuf>>();
@@ -346,6 +383,7 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
             init_label,
         )
     })
+    .on_reopen(on_app_reopen)
     .keep_running();
 
     if !opts.open_settings {
@@ -403,13 +441,16 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
         log_path_rx,
         initial_log_path,
         hotkey_setup.evdev_start,
+        trigger_server,
         worker_ctx,
         &overlay_for_ipc,
         &app_handle,
         opts.auto_exit_secs,
     );
 
-    match app.try_run() {
+    let result = app.try_run();
+    rune::release_instance();
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("bargain_poe2 failed: {err}");

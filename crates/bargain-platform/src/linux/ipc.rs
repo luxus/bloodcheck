@@ -111,7 +111,9 @@ impl TriggerServer {
         let path = path.into();
         if path.exists() {
             match UnixStream::connect(&path) {
-                Ok(_) => {
+                Ok(mut stream) => {
+                    let _ = stream.set_write_timeout(Some(SOCKET_TIMEOUT));
+                    let _ = stream.write_all(b"ping\n");
                     return Err(PlatformError::IpcSocket(format!(
                         "daemon already listening at {}",
                         path.display()
@@ -312,5 +314,19 @@ mod tests {
             TriggerCommand::parse(&format!("chat:{}", "a".repeat(49))),
             None
         );
+    }
+
+    #[test]
+    fn bind_at_refuses_live_server_and_probes_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("trigger.sock");
+        let server = TriggerServer::bind_at(&sock).unwrap();
+
+        let handle = thread::spawn(move || server.accept_command());
+        let Err(err) = TriggerServer::bind_at(&sock) else {
+            panic!("expected bind_at to refuse a live server");
+        };
+        assert!(err.to_string().contains("already listening"));
+        assert_eq!(handle.join().unwrap().unwrap(), TriggerCommand::Ping);
     }
 }
