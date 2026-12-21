@@ -417,15 +417,22 @@ fn pick_stat_match(
     unscalable: bool,
 ) -> Option<StatMatch> {
     let entries = index.get(key)?;
-    let chosen = entries.iter().max_by_key(|e| {
+    let (_, chosen) = entries.iter().enumerate().max_by_key(|(idx, e)| {
         let kind_rank = if e.entry.kind == preferred_kind {
             2u8
         } else {
             u8::from(e.entry.kind == "explicit")
         };
         let direct_rank = u8::from(!e.is_alias);
+        let ctx_rank = stat_id_context_rank(&e.entry.id, preferred_kind, category);
         let qual_rank = qualifier_rank(e.qualifier, category, key);
-        (kind_rank, direct_rank, qual_rank)
+        (
+            kind_rank,
+            direct_rank,
+            ctx_rank,
+            qual_rank,
+            std::cmp::Reverse(*idx),
+        )
     })?;
     let mut values: Vec<ModValue> = captured
         .iter()
@@ -458,6 +465,56 @@ fn pick_stat_match(
         values,
         unscalable,
     })
+}
+
+fn stat_id_context_rank(stat_id: &str, preferred_kind: &str, category: Option<ItemCategory>) -> u8 {
+    let prefer = |cond: bool| if cond { 2 } else { 0 };
+    let suffix = stat_id.split_once('.').map_or(stat_id, |(_, rest)| rest);
+    let is_weapon = category.is_some_and(ItemCategory::is_weapon);
+    let is_shield = matches!(
+        category,
+        Some(
+            ItemCategory::TowerShield
+                | ItemCategory::Targe
+                | ItemCategory::CrestShield
+                | ItemCategory::Buckler
+        )
+    );
+    let is_body_armour_rune =
+        preferred_kind == "rune" && category == Some(ItemCategory::BodyArmour);
+
+    if suffix.starts_with("stat_3831171903|") {
+        return prefer(category == Some(ItemCategory::Jewel));
+    }
+
+    match suffix {
+        // `# to Spirit` — rune-on-body-armour vs equipment.
+        "stat_2704225257" => prefer(is_body_armour_rune),
+        "stat_3981240776" => prefer(!is_body_armour_rune),
+        // `#% increased Spirit` — Sceptre local vs global.
+        "stat_3984865854" => prefer(category == Some(ItemCategory::Sceptre)),
+        "stat_1416406066" => prefer(category != Some(ItemCategory::Sceptre)),
+        // Weapon local vs global (`all Attributes`, `Critical Hit Chance`, `Dazes on Hit`).
+        "stat_2897413282" | "stat_2375316951" | "stat_2933846633" => prefer(is_weapon),
+        "stat_1379411836" | "stat_587431675" | "stat_3146310524" => prefer(!is_weapon),
+        // Focus / Staff / Wand specific `#% more Spell (Fire) Damage`.
+        "stat_3217704906" => prefer(category == Some(ItemCategory::Focus)),
+        "stat_2886964002" | "stat_2819922232" => prefer(category == Some(ItemCategory::Staff)),
+        "stat_586295982" | "stat_1727490735" => prefer(category == Some(ItemCategory::Wand)),
+        // `Has # Charm Slot` — Belt local additional vs total.
+        "stat_2582079000" => {
+            if category == Some(ItemCategory::Belt) {
+                2
+            } else {
+                1
+            }
+        }
+        "stat_1416292992" => u8::from(category != Some(ItemCategory::Belt)),
+        // `Recover #% of maximum Mana on Kill` — Shield vs global.
+        "stat_1030153674" => prefer(is_shield),
+        "stat_1604736568" => prefer(!is_shield),
+        _ => 1,
+    }
 }
 
 fn extract_stat_qualifier(text: &str) -> (&str, StatQualifier) {
@@ -965,5 +1022,90 @@ mod tests {
             .unwrap();
         assert_eq!(fewer.id, "implicit.stat_30642521");
         assert!((fewer.values[0].value - -1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn disambiguates_duplicate_text_poe2_stat_ids_by_context() {
+        let db = StatDatabase::embedded();
+        let cases = [
+            (
+                "+53(51-53) to Spirit",
+                ModifierOrigin::Explicit,
+                ItemCategory::BodyArmour,
+                "explicit.stat_3981240776",
+            ),
+            (
+                "+20 to Spirit",
+                ModifierOrigin::Rune,
+                ItemCategory::BodyArmour,
+                "rune.stat_2704225257",
+            ),
+            (
+                "+42 to Spirit",
+                ModifierOrigin::Explicit,
+                ItemCategory::Amulet,
+                "explicit.stat_3981240776",
+            ),
+            (
+                "30% increased Critical Hit Chance",
+                ModifierOrigin::Explicit,
+                ItemCategory::Bow,
+                "explicit.stat_2375316951",
+            ),
+            (
+                "30% increased Critical Hit Chance",
+                ModifierOrigin::Explicit,
+                ItemCategory::Ring,
+                "explicit.stat_587431675",
+            ),
+            (
+                "+15 to all Attributes",
+                ModifierOrigin::Explicit,
+                ItemCategory::Ring,
+                "explicit.stat_1379411836",
+            ),
+            (
+                "+15 to all Attributes",
+                ModifierOrigin::Explicit,
+                ItemCategory::Bow,
+                "explicit.stat_2897413282",
+            ),
+            (
+                "40% increased Spirit",
+                ModifierOrigin::Explicit,
+                ItemCategory::Sceptre,
+                "explicit.stat_3984865854",
+            ),
+            (
+                "40% increased Spirit",
+                ModifierOrigin::Explicit,
+                ItemCategory::Amulet,
+                "explicit.stat_1416406066",
+            ),
+            (
+                "35% more Spell Damage",
+                ModifierOrigin::Explicit,
+                ItemCategory::Focus,
+                "explicit.stat_3217704906",
+            ),
+            (
+                "35% more Spell Damage",
+                ModifierOrigin::Explicit,
+                ItemCategory::Staff,
+                "explicit.stat_2886964002",
+            ),
+            (
+                "35% more Spell Damage",
+                ModifierOrigin::Explicit,
+                ItemCategory::Wand,
+                "explicit.stat_586295982",
+            ),
+        ];
+        for (text, origin, cat, expected) in cases {
+            let m = db
+                .match_mod_text_with_context(text, origin, Some(cat))
+                .unwrap();
+            assert_eq!(m.id, expected, "{text} on {cat:?} ({origin:?})");
+        }
     }
 }

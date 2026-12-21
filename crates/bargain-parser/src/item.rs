@@ -1128,4 +1128,81 @@ Gain 52(41-53) Life per enemy killed
             assert!(m.stat_id.is_some(), "missing stat_id for {:?}", m.text);
         }
     }
+
+    #[test]
+    fn parses_demon_shelter_with_equipment_spirit_stat_id() {
+        let raw = r#"Item Class: Body Armours
+Rarity: Rare
+Demon Shelter
+Havoc Raiment
+--------
+Energy Shield: 207 (augmented)
+--------
+Requires: Level 61, 113 Int
+--------
+Item Level: 73
+--------
+{ Implicit Modifier }
+Offering Skills have 27(20-30)% increased Buff effect
+--------
+{ Prefix Modifier "Archon's" (Tier: 2) — Energy Shield }
++22(21-25) to maximum Energy Shield
+35(33-38)% increased Energy Shield
+{ Prefix Modifier "Duchess'" (Tier: 3) }
++53(51-53) to Spirit
+{ Suffix Modifier "of the Kiln" (Tier: 5) — Elemental, Fire, Resistance }
++23(21-25)% to Fire Resistance
+{ Suffix Modifier "of the Augur" (Tier: 5) — Attribute }
++20(17-20) to Intelligence"#;
+
+        let item = parse_item_default(raw).unwrap();
+        assert!(item.unparsed.is_empty(), "unparsed: {:?}", item.unparsed);
+        assert_eq!(item.modifiers.len(), 6);
+        let spirit = item
+            .modifiers
+            .iter()
+            .find(|m| m.text.contains("to Spirit"))
+            .unwrap();
+        assert_eq!(spirit.stat_id.as_deref(), Some("explicit.stat_3981240776"));
+        for m in &item.modifiers {
+            assert!(m.stat_id.is_some(), "missing stat_id for {:?}", m.text);
+        }
+    }
+
+    #[test]
+    fn parses_eagle_spell_with_staff_more_spell_damage_stat_id() {
+        let raw = r#"Item Class: Staves
+Rarity: Rare
+Eagle Spell
+Voltaic Staff
+--------
+Requires: Level 59
+--------
+Sockets: S S 
+--------
+Item Level: 75
+--------
+Grants Skill: Level 16 Lightning Bolt
+--------
+{ Prefix Modifier "Destructive" (Tier: 4) — Damage, Elemental, Cold }
+Gain 37(37-42)% of Damage as Extra Cold Damage
+{ Prefix Modifier "Opalescent" (Tier: 5) — Mana }
++172(159-178) to maximum Mana
+{ Prefix Modifier "Apprentice's" (Tier: 8) }
+35(32-37)% more Spell Damage
+{ Suffix Modifier "of the Virtuoso" (Tier: 1) — Attribute }
++31(31-33) to Intelligence"#;
+
+        let item = parse_item_default(raw).unwrap();
+        assert!(item.unparsed.is_empty(), "unparsed: {:?}", item.unparsed);
+        let spell = item
+            .modifiers
+            .iter()
+            .find(|m| m.text.contains("more Spell Damage"))
+            .unwrap();
+        assert_eq!(spell.stat_id.as_deref(), Some("explicit.stat_2886964002"));
+        for m in &item.modifiers {
+            assert!(m.stat_id.is_some(), "missing stat_id for {:?}", m.text);
+        }
+    }
 }
