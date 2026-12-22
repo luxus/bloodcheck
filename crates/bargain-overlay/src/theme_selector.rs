@@ -188,6 +188,7 @@ pub fn theme_selector_trigger(state: &AppState, p: Paint) -> El {
         .key(TRIGGER_KEY)
         .role("button")
         .label("Color theme (Enter to filter, Up/Down to cycle)")
+        .help("Click or press Enter to filter themes; ↑/↓ to cycle inline")
         .focusable(true)
         .hit()
         .on_press(AppState::open_theme_selector)

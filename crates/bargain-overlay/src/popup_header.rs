@@ -25,12 +25,35 @@ pub fn is_pure_currency(active: &ActiveCheck) -> bool {
     active.item.rarity == Some(bargain_parser::Rarity::Currency) && active.mods.is_empty()
 }
 
+const fn numeric_filter_full_name(kind: NumericFilterKind) -> &'static str {
+    match kind {
+        NumericFilterKind::Ilvl => "Item Level (ilvl)",
+        NumericFilterKind::ReqLevel => "Required Level",
+        NumericFilterKind::Armour => "Armour (Q20)",
+        NumericFilterKind::Evasion => "Evasion Rating (Q20)",
+        NumericFilterKind::EnergyShield => "Energy Shield (Q20)",
+        NumericFilterKind::TotalDps => "Total DPS (Q20)",
+        NumericFilterKind::PhysDps => "Physical DPS (Q20)",
+        NumericFilterKind::EleDps => "Elemental DPS",
+        NumericFilterKind::Aps => "Attacks per Second (APS)",
+        NumericFilterKind::Crit => "Critical Hit Chance (%)",
+        NumericFilterKind::ReloadTime => "Reload Time (s, lower is better)",
+        NumericFilterKind::Block => "Block Chance (%)",
+        NumericFilterKind::RuneSockets => "Augment / Rune Sockets",
+        NumericFilterKind::MapTier => "Waystone Tier",
+        NumericFilterKind::MapPacksize => "Waystone Monster Pack Size (%)",
+        NumericFilterKind::MapIir => "Waystone Item Rarity (%)",
+        NumericFilterKind::MapRevives => "Waystone Revives Available",
+    }
+}
+
 /// Renders the compact close (`×`) button shared by popup headers.
 #[must_use]
 pub fn close_button(p: Paint) -> El {
     Button::new("×")
         .key("popup-close")
         .label("Close overlay")
+        .help("Close overlay (Esc)")
         .tone(ButtonTone::GhostMuted)
         .size(ButtonSize::Small)
         .on_press(OverlayState::dismiss)
@@ -157,7 +180,7 @@ fn header_sub_row(
             compact_mod_toggle(
                 "toggle-base",
                 if f.match_base_type { "✓" } else { " " },
-                "Match exact base type",
+                "Match exact base type on trade2 (off = any base in item class)",
                 if f.match_base_type {
                     Tone::Accent
                 } else {
@@ -237,7 +260,7 @@ fn header_title_row(
             compact_mod_toggle(
                 "toggle-base",
                 if f.match_base_type { "✓" } else { " " },
-                "Match exact base type",
+                "Match exact base type on trade2 (off = any base in item class)",
                 if f.match_base_type {
                     Tone::Accent
                 } else {
@@ -263,7 +286,8 @@ fn header_title_row(
                 .tone(Tone::Success)
                 .compact(true)
                 .tabular(true)
-                .build(p),
+                .build(p)
+                .help(format!("Item Quality: +{quality}%")),
         );
     } else if f.q20_normalized {
         title_row = title_row.child(
@@ -271,57 +295,57 @@ fn header_title_row(
                 .key("pill-q20")
                 .tone(Tone::Muted)
                 .compact(true)
-                .build(p),
+                .build(p)
+                .help("Stats normalized to 20% quality for comparison"),
         );
     }
     title_row = title_row.child(spacer());
 
     let lookup_name = item.name.as_deref().or(item.base_type.as_deref());
+    let link_btn = |key: &'static str, lbl: &'static str, tip: &'static str, url: String| {
+        Button::new(lbl)
+            .key(key)
+            .label(tip)
+            .help(tip)
+            .tone(ButtonTone::GhostMuted)
+            .size(ButtonSize::Small)
+            .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &url))
+            .build(p)
+    };
     if state.show_wiki_link
         && let Some(name) = lookup_name
     {
-        let url = poe2wiki_url(name);
-        title_row = title_row.child(
-            Button::new("Wiki")
-                .key("header-wiki")
-                .label("Open item on poe2wiki.net")
-                .tone(ButtonTone::GhostMuted)
-                .size(ButtonSize::Small)
-                .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &url))
-                .build(p),
-        );
+        title_row = title_row.child(link_btn(
+            "header-wiki",
+            "Wiki",
+            "Open item on poe2wiki.net",
+            poe2wiki_url(name),
+        ));
     }
     if state.show_poe2db_link
         && let Some(name) = lookup_name
     {
-        let url = poe2db_url(name);
-        title_row = title_row.child(
-            Button::new("db")
-                .key("header-poe2db")
-                .label("Search item on poe2db.tw")
-                .tone(ButtonTone::GhostMuted)
-                .size(ButtonSize::Small)
-                .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &url))
-                .build(p),
-        );
+        title_row = title_row.child(link_btn(
+            "header-poe2db",
+            "db",
+            "Search item on poe2db.tw",
+            poe2db_url(name),
+        ));
     }
     if state.show_coe_link && !pure_currency && !active.raw_text.trim().is_empty() {
-        let url = craft_of_exile_poe2_url(&active.raw_text);
-        title_row = title_row.child(
-            Button::new("CoE")
-                .key("header-coe")
-                .label("Send item to Craft of Exile (PoE 2)")
-                .tone(ButtonTone::GhostMuted)
-                .size(ButtonSize::Small)
-                .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &url))
-                .build(p),
-        );
+        title_row = title_row.child(link_btn(
+            "header-coe",
+            "CoE",
+            "Open item in Craft of Exile (PoE 2)",
+            craft_of_exile_poe2_url(&active.raw_text),
+        ));
     }
     title_row
         .child(
             Button::new("Settings")
                 .key("popup-settings")
                 .label("Open Settings")
+                .help("Open Settings")
                 .tone(ButtonTone::GhostMuted)
                 .size(ButtonSize::Small)
                 .on_press(OverlayState::open_settings)
@@ -662,6 +686,7 @@ fn defence_range_chip(
     kind: NumericFilterKind,
     p: Paint,
 ) -> El {
+    let full = numeric_filter_full_name(kind);
     let raw_val = field.item_value.unwrap_or(0.0);
     let val = format_amount(raw_val);
     if field.mode == ModFilterMode::Off {
@@ -671,7 +696,7 @@ fn defence_range_chip(
                 compact_filter_chip(
                     key,
                     format!("{label} {val}"),
-                    format!("Click to enable {label} min–max range; right-click for max 0"),
+                    format!("{full} — click to enable min–max range; right-click for max 0"),
                     Tone::Neutral,
                     raw_val <= 0.0,
                     p,
@@ -691,7 +716,7 @@ fn defence_range_chip(
             compact_filter_chip(
                 key,
                 btn_text,
-                format!("Click to disable {label} range; right-click for max 0"),
+                format!("{full} — click to disable range; right-click for max 0"),
                 tone,
                 false,
                 p,
@@ -699,8 +724,8 @@ fn defence_range_chip(
             .on_press(move |s: &mut OverlayState| s.cycle_numeric_filter(kind)),
         );
 
-    let min_box = level_bound_input(key, label, kind, true, &field.edit, p);
-    let max_box = level_bound_input(key, label, kind, false, &field.max_edit, p);
+    let min_box = level_bound_input(key, kind, true, &field.edit, p);
+    let max_box = level_bound_input(key, kind, false, &field.max_edit, p);
 
     row()
         .gap(3.0)
@@ -718,12 +743,13 @@ fn level_range_chip(
     kind: NumericFilterKind,
     p: Paint,
 ) -> El {
+    let full = numeric_filter_full_name(kind);
     let val = format_amount(field.item_value.unwrap_or(0.0));
     if field.mode == ModFilterMode::Off {
         return compact_filter_chip(
             key,
             format!("{label} {val}"),
-            format!("Enable {label} min–max range filter"),
+            format!("{full} — click to enable min–max range filter"),
             Tone::Neutral,
             false,
             p,
@@ -734,15 +760,15 @@ fn level_range_chip(
     let mode_btn = compact_filter_chip(
         key,
         label,
-        format!("Disable {label} range filter"),
+        format!("{full} — click to disable range filter"),
         Tone::Accent,
         false,
         p,
     )
     .on_press(move |s: &mut OverlayState| s.cycle_numeric_filter(kind));
 
-    let min_box = level_bound_input(key, label, kind, true, &field.edit, p);
-    let max_box = level_bound_input(key, label, kind, false, &field.max_edit, p);
+    let min_box = level_bound_input(key, kind, true, &field.edit, p);
+    let max_box = level_bound_input(key, kind, false, &field.max_edit, p);
 
     row()
         .gap(3.0)
@@ -755,17 +781,18 @@ fn level_range_chip(
 
 fn level_bound_input(
     key: &'static str,
-    label: &'static str,
     kind: NumericFilterKind,
     is_min: bool,
     edit: &rune::TextEdit,
     p: Paint,
 ) -> El {
+    let full = numeric_filter_full_name(kind);
     let (suffix, placeholder, access_label) = if is_min {
-        ("min", "min", format!("Minimum {label}"))
+        ("min", "min", format!("Minimum {full}"))
     } else {
-        ("max", "max", format!("Maximum {label}"))
+        ("max", "max", format!("Maximum {full}"))
     };
+    let tip = format!("{access_label} (scroll wheel or ↑/↓ to adjust; Shift = ±5)");
     surface::control_field(
         el().w(34.0).px(4.0).py(2.0).child(
             text_input(edit, p.tabular(p.meta()))
@@ -790,6 +817,7 @@ fn level_bound_input(
         p.m.radii.sm,
         false,
     )
+    .help(tip)
     .hit()
     .on_press(OverlayState::request_keys)
     .on_wheel(move |s: &mut OverlayState, e: rune::WheelEvent, _| {
@@ -812,6 +840,12 @@ fn numeric_filter_chip(
     zero_quiet: bool,
     p: Paint,
 ) -> El {
+    let full = numeric_filter_full_name(kind);
+    let cycle_tip = if field.invert_include_max {
+        format!("{full} — cycle filter (+ max / off / − min); right-click to exclude")
+    } else {
+        format!("{full} — cycle filter (+ min / off / − max); right-click to exclude")
+    };
     let raw_val = field.item_value.unwrap_or(0.0);
     let val = format_amount(raw_val);
     if field.mode == ModFilterMode::Off {
@@ -821,7 +855,7 @@ fn numeric_filter_chip(
                 compact_filter_chip(
                     key,
                     format!("{label} {val}"),
-                    format!("Cycle {label} filter (+ min / off / − max); right-click to exclude"),
+                    cycle_tip,
                     Tone::Neutral,
                     zero_quiet && raw_val <= 0.0,
                     p,
@@ -839,22 +873,15 @@ fn numeric_filter_chip(
     let mode_btn = el()
         .on_secondary_press(move |s: &mut OverlayState, _, _| s.exclude_numeric_filter(kind))
         .child(
-            compact_filter_chip(
-                key,
-                btn_text,
-                format!("Cycle {label} filter (+ min / off / − max); right-click to exclude"),
-                tone,
-                false,
-                p,
-            )
-            .on_press(move |s: &mut OverlayState| s.cycle_numeric_filter(kind)),
+            compact_filter_chip(key, btn_text, cycle_tip, tone, false, p)
+                .on_press(move |s: &mut OverlayState| s.cycle_numeric_filter(kind)),
         );
 
     let input_box = surface::control_field(
         el().w(38.0).px(4.0).py(2.0).child(
             text_input(&field.edit, p.tabular(p.meta()))
                 .key(format!("{key}-input"))
-                .label(format!("Value for {label} filter"))
+                .label(format!("Value for {full} filter"))
                 .single_line()
                 .color(p.text())
                 .on_edit_opt(edit_access_opt(move |s: &mut OverlayState| {
@@ -869,6 +896,9 @@ fn numeric_filter_chip(
         p.m.radii.sm,
         false,
     )
+    .help(format!(
+        "{full} filter value (scroll wheel or ↑/↓ to adjust; Shift = ±5)"
+    ))
     .hit()
     .on_press(OverlayState::request_keys)
     .on_wheel(move |s: &mut OverlayState, e: rune::WheelEvent, _| {

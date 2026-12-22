@@ -204,7 +204,10 @@ pub fn item_search_view(state: &OverlayState, search: &ItemSearchState, p: Paint
                 .font(p.tabular(p.meta()))
                 .color(p.faint()),
         )
-        .child(surface::mini_caps(p, "search-esc-hint", &["Esc"], 18.0));
+        .child(
+            surface::mini_caps(p, "search-esc-hint", &["Esc"], 18.0)
+                .help("Press Esc to close Item Search"),
+        );
 
     let card = col()
         .w_full()
@@ -234,6 +237,7 @@ fn search_header(p: Paint) -> El {
             Button::new("Settings")
                 .key("search-settings")
                 .label("Open Settings")
+                .help("Open Settings")
                 .tone(ButtonTone::GhostMuted)
                 .size(ButtonSize::Small)
                 .on_press(OverlayState::open_settings)
@@ -380,6 +384,7 @@ fn search_results_card(state: &OverlayState, search: &ItemSearchState, p: Paint)
             .child(
                 Button::new("Refresh economy")
                     .key("search-refresh-econ")
+                    .help("Fetch latest prices from poe.ninja and poe2scout")
                     .tone(ButtonTone::Primary)
                     .size(ButtonSize::Small)
                     .on_press(|s: &mut OverlayState| {
@@ -494,6 +499,7 @@ fn search_row_actions(idx: usize, entry: &EconomyEntry, league: &str, p: Paint) 
         actions = actions.child(
             Button::new("Trade")
                 .key(format!("search-trade-{idx}"))
+                .help("Search this unique on pathofexile.com/trade2")
                 .tone(ButtonTone::Neutral)
                 .size(ButtonSize::Small)
                 .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &trade_url))
@@ -504,6 +510,7 @@ fn search_row_actions(idx: usize, entry: &EconomyEntry, league: &str, p: Paint) 
         .child(
             Button::new("Wiki")
                 .key(format!("search-wiki-{idx}"))
+                .help("Open item on poe2wiki.net")
                 .tone(ButtonTone::GhostMuted)
                 .size(ButtonSize::Small)
                 .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &wiki_url))
@@ -512,6 +519,7 @@ fn search_row_actions(idx: usize, entry: &EconomyEntry, league: &str, p: Paint) 
         .child(
             Button::new("db")
                 .key(format!("search-db-{idx}"))
+                .help("Search item on poe2db.tw")
                 .tone(ButtonTone::GhostMuted)
                 .size(ButtonSize::Small)
                 .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &db_url))

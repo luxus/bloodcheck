@@ -299,3 +299,77 @@ fn next_u64(state: &mut u64) -> u64 {
     *state = x;
     x
 }
+
+#[test]
+fn parses_superior_and_exceptional_normal_bases_and_split_ele_damage() {
+    let hexed_blade = "\
+Item Class: Daggers
+Rarity: Normal
+Superior Hexed Blade
+--------
+Quality: +5% (augmented)
+Physical Damage: 21-44 (augmented)
+Cold Damage: 6-14 (cold)
+Critical Hit Chance: 17.50%
+Attacks per Second: 1.80
+--------
+Requires: Level 67, 78 (unmet) Dex, 57 Int
+--------
+Item Level: 75
+";
+    let item = parse_item_default(hexed_blade).unwrap();
+    assert_eq!(item.category, Some(ItemCategory::Dagger));
+    assert_eq!(item.rarity, Some(Rarity::Normal));
+    assert!(item.name.is_none());
+    assert_eq!(item.base_type.as_deref(), Some("Hexed Blade"));
+    assert_eq!(item.quality, Some(5));
+    assert_eq!(item.weapon.physical_damage, Some((21.0, 44.0)));
+    assert_eq!(item.weapon.elemental_damage, vec![(6.0, 14.0)]);
+    assert!((item.weapon.elemental_dps().unwrap() - 18.0).abs() < 1e-6);
+    assert!((item.weapon.total_dps().unwrap() - 76.5).abs() < 1e-6);
+    assert_eq!(item.requirements.level, Some(67));
+    assert_eq!(item.requirements.dexterity, Some(78));
+    assert_eq!(item.requirements.intelligence, Some(57));
+    assert_eq!(item.item_level, Some(75));
+    assert!(item.unparsed.is_empty(), "unparsed: {:?}", item.unparsed);
+
+    let exceptional_multi = "\
+Item Class: Daggers
+Rarity: Normal
+Superior Exceptional Hexed Blade
+--------
+Quality: +24% (augmented)
+Physical Damage: 20-40
+Fire Damage: 5-15 (fire)
+Lightning Damage: 1-9 (lightning)
+Attacks per Second: 1.00
+--------
+Item Level: 82
+";
+    let exc = parse_item_default(exceptional_multi).unwrap();
+    assert_eq!(exc.base_type.as_deref(), Some("Hexed Blade"));
+    assert_eq!(exc.weapon.elemental_damage, vec![(5.0, 15.0), (1.0, 9.0)]);
+    assert!((exc.weapon.elemental_dps().unwrap() - 15.0).abs() < 1e-6);
+
+    let currency = "\
+Item Class: Stackable Currency
+Rarity: Currency
+Superior Orb
+--------
+Stack Size: 1/10
+";
+    assert_eq!(
+        parse_item_default(currency).unwrap().base_type.as_deref(),
+        Some("Superior Orb")
+    );
+
+    let quest = "\
+Item Class: Quest Items
+Rarity: Quest
+Exceptional Relic
+";
+    assert_eq!(
+        parse_item_default(quest).unwrap().base_type.as_deref(),
+        Some("Exceptional Relic")
+    );
+}

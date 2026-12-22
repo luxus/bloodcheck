@@ -58,6 +58,35 @@ pub const fn origin_badge(
     }
 }
 
+/// Returns a hover tooltip describing a modifier origin badge.
+#[must_use]
+pub const fn origin_badge_help(
+    origin: ModifierOrigin,
+    affix_slot: Option<AffixSlot>,
+) -> &'static str {
+    match (origin, affix_slot) {
+        (ModifierOrigin::Pseudo, Some(AffixSlot::Prefix)) => "Pseudo — Open prefix affix slot(s)",
+        (ModifierOrigin::Pseudo, Some(AffixSlot::Suffix)) => "Pseudo — Open suffix affix slot(s)",
+        (ModifierOrigin::Pseudo, None) => "Pseudo — Combined aggregate modifier",
+        (ModifierOrigin::Prefix, _) => "Prefix modifier",
+        (ModifierOrigin::Suffix, _) => "Suffix modifier",
+        (ModifierOrigin::Fractured, Some(AffixSlot::Prefix)) => "Fractured prefix (locked on item)",
+        (ModifierOrigin::Fractured, Some(AffixSlot::Suffix)) => "Fractured suffix (locked on item)",
+        (ModifierOrigin::Fractured, None) => "Fractured modifier (locked on item)",
+        (ModifierOrigin::Desecrated, Some(AffixSlot::Prefix)) => "Desecrated prefix modifier",
+        (ModifierOrigin::Desecrated, Some(AffixSlot::Suffix)) => "Desecrated suffix modifier",
+        (ModifierOrigin::Desecrated, None) => "Desecrated modifier",
+        (ModifierOrigin::Crafted, Some(AffixSlot::Prefix)) => "Crafted prefix modifier",
+        (ModifierOrigin::Crafted, Some(AffixSlot::Suffix)) => "Crafted suffix modifier",
+        (ModifierOrigin::Crafted, None) => "Crafted modifier",
+        (ModifierOrigin::Implicit, _) => "Implicit modifier (inherent to base type)",
+        (ModifierOrigin::Rune, _) => "Socketed rune / soul core modifier",
+        (ModifierOrigin::Enchant, _) => "Enchantment modifier",
+        (ModifierOrigin::Corrupted, _) => "Corrupted implicit / enhancement modifier",
+        (ModifierOrigin::Explicit | ModifierOrigin::Mutated, _) => "Explicit modifier",
+    }
+}
+
 /// Abbreviates common GGG currency IDs for compact display in listing rows.
 #[must_use]
 pub fn short_currency(currency: &str) -> &str {
@@ -120,6 +149,7 @@ pub fn compact_mod_toggle(
     let colors = PillColors::of(p, tone);
     let (top, bottom) = colors.rim;
     let ink = if disabled { p.faint() } else { colors.ink };
+    let tip = a11y_label.into();
     let chip = row()
         .key(key.into())
         .size(20.0, 20.0)
@@ -129,7 +159,8 @@ pub fn compact_mod_toggle(
         .fill(colors.fill)
         .border_gradient(surface::RIM, top, bottom)
         .role("button")
-        .label(a11y_label)
+        .label(tip.clone())
+        .help(tip)
         .child(text(glyph).font(p.strong()).color(ink));
     if disabled { chip } else { chip.hit() }
 }
@@ -148,6 +179,7 @@ pub fn compact_filter_chip(
     let colors = PillColors::of(p, effective_tone);
     let (top, bottom) = colors.rim;
     let ink = if quiet_off { p.faint() } else { colors.ink };
+    let tip = a11y_label.into();
     row()
         .key(key.into())
         .h(21.0)
@@ -158,7 +190,8 @@ pub fn compact_filter_chip(
         .fill(colors.fill)
         .border_gradient(surface::RIM, top, bottom)
         .role("button")
-        .label(a11y_label)
+        .label(tip.clone())
+        .help(tip)
         .hit()
         .child(text(label.into()).font(p.tabular(p.meta())).color(ink))
 }
@@ -190,6 +223,7 @@ pub fn rarity_filter_chip(
         .border_gradient(surface::RIM, top, bottom)
         .role("button")
         .label(a11y_label)
+        .help(a11y_label)
         .hit()
         .child(el().size(6.0, 6.0).radius(3.0).fill(r_color))
         .child(text(label).font(p.meta()).color(ink))

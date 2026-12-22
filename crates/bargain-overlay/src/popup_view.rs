@@ -171,6 +171,7 @@ fn status_popup(
         actions = actions.child(
             Button::new("Settings")
                 .key("status-settings")
+                .help("Open Settings")
                 .tone(ButtonTone::Neutral)
                 .size(ButtonSize::Small)
                 .on_press(OverlayState::open_settings)
@@ -180,6 +181,7 @@ fn status_popup(
     actions = actions.child(
         Button::new("Close")
             .key("status-close")
+            .help("Dismiss popup (Esc)")
             .tone(ButtonTone::Ghost)
             .size(ButtonSize::Small)
             .on_press(OverlayState::dismiss)
@@ -447,6 +449,7 @@ fn whisper_strip(whisper: &WhisperNotice, p: Paint) -> El {
         actions = actions.child(
             Button::new(label)
                 .key(format!("whisper-tpl-{idx}"))
+                .help(format!("Copy to clipboard: {text_to_copy}"))
                 .tone(ButtonTone::Neutral)
                 .size(ButtonSize::Small)
                 .on_press(move |s: &mut OverlayState| s.copy_text(text_to_copy.clone()))
@@ -470,7 +473,8 @@ fn whisper_strip(whisper: &WhisperNotice, p: Paint) -> El {
                         .key("whisper-badge")
                         .tone(Tone::Accent)
                         .compact(true)
-                        .build(p),
+                        .build(p)
+                        .help("Incoming trade whisper from Client.txt"),
                 )
                 .child(
                     text(clip_line(&whisper.sender, 22))
@@ -482,6 +486,7 @@ fn whisper_strip(whisper: &WhisperNotice, p: Paint) -> El {
                     Button::new("×")
                         .key("whisper-dismiss")
                         .label("Dismiss whisper")
+                        .help("Dismiss whisper notification")
                         .tone(ButtonTone::GhostMuted)
                         .size(ButtonSize::Small)
                         .on_press(OverlayState::dismiss_whisper)
@@ -558,6 +563,7 @@ fn modifiers_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         .child(
             Button::new("Search")
                 .key("mod-search")
+                .help("Run trade2 search with selected filters")
                 .tone(ButtonTone::Primary)
                 .size(ButtonSize::Small)
                 .on_press(OverlayState::trigger_research)
@@ -567,6 +573,7 @@ fn modifiers_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
             Button::new("Browser")
                 .key("mod-browser")
                 .label("Open search in Browser")
+                .help("Open this search on pathofexile.com/trade2")
                 .tone(ButtonTone::Neutral)
                 .size(ButtonSize::Small)
                 .on_press_tx(OverlayState::open_in_browser)
@@ -633,6 +640,7 @@ fn bound_input(idx: usize, is_min: bool, edit: &rune::TextEdit, mod_text: &str, 
         )
     };
 
+    let tip = format!("{label} (scroll wheel or ↑/↓; Shift = ±5)");
     let field = surface::control_field(
         el().w(44.0).px(5.0).py(2.0).child(
             text_input(edit, p.tabular(p.meta()))
@@ -660,6 +668,7 @@ fn bound_input(idx: usize, is_min: bool, edit: &rune::TextEdit, mod_text: &str, 
 
     field
         .key(format!("mod-bound-{idx}-{is_min}"))
+        .help(tip)
         .hit()
         .on_press(OverlayState::request_keys)
         .on_wheel(move |s: &mut OverlayState, e: rune::WheelEvent, _| {
@@ -687,13 +696,18 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
         ("?", Tone::Muted, p.faint())
     };
 
-    let mut chip = compact_mod_toggle(
-        format!("mod-check-{idx}"),
-        check_label,
+    let check_tip = if can_toggle {
         format!(
             "Cycle filter (+ include / − exclude / off) for {}",
             mod_row.text
-        ),
+        )
+    } else {
+        "Unrecognized modifier — cannot filter on trade2".to_owned()
+    };
+    let mut chip = compact_mod_toggle(
+        format!("mod-check-{idx}"),
+        check_label,
+        check_tip,
         check_tone,
         !can_toggle,
         p,
@@ -740,17 +754,18 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
     }
     r = r.child(el().grow(1.0).min_w(0.0).child(text_col));
     if !mod_row.has_value {
-        let (pill_label, pill_tone) = match mod_row.mode {
-            ModFilterMode::Exclude => ("NOT", Tone::Danger),
-            ModFilterMode::Include => ("Has", Tone::Accent),
-            ModFilterMode::Off => ("Fixed", Tone::Muted),
+        let (pill_label, pill_tone, pill_tip) = match mod_row.mode {
+            ModFilterMode::Exclude => ("NOT", Tone::Danger, "Excluded from matching items"),
+            ModFilterMode::Include => ("Has", Tone::Accent, "Required on matching items"),
+            ModFilterMode::Off => ("Fixed", Tone::Muted, "Fixed modifier (not filtered)"),
         };
         r = r.child(
             StatusPill::new(pill_label)
                 .key(format!("mod-bool-{idx}"))
                 .tone(pill_tone)
                 .compact(true)
-                .build(p),
+                .build(p)
+                .help(pill_tip),
         );
     } else if mod_row.fixed_roll && mod_row.mode == ModFilterMode::Off {
         r = r.child(
@@ -758,7 +773,8 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
                 .key(format!("mod-fixed-{idx}"))
                 .tone(Tone::Muted)
                 .compact(true)
-                .build(p),
+                .build(p)
+                .help("Fixed unique roll (excluded from default search)"),
         );
     } else {
         r = r
@@ -798,6 +814,10 @@ fn mod_badge_pill(
             .tone(badge_tone)
             .compact(true)
             .build(p)
+            .help(crate::theme::origin_badge_help(
+                mod_row.origin,
+                mod_row.affix_slot,
+            ))
     }
 }
 
@@ -814,7 +834,8 @@ fn mod_tier_pill(idx: usize, tier: Option<u32>, p: Paint) -> Option<El> {
             .tone(tone)
             .compact(true)
             .tabular(true)
-            .build(p),
+            .build(p)
+            .help(format!("Modifier Tier {t} (T1 is highest)")),
     )
 }
 
@@ -824,16 +845,17 @@ fn mod_danger_pill(
     p: Paint,
 ) -> Option<El> {
     let (label, severity) = danger_tag?;
-    let tone = match severity {
-        bargain_parser::WaystoneDanger::High => Tone::Danger,
-        bargain_parser::WaystoneDanger::Medium => Tone::Warning,
+    let (tone, sev) = match severity {
+        bargain_parser::WaystoneDanger::High => (Tone::Danger, "High"),
+        bargain_parser::WaystoneDanger::Medium => (Tone::Warning, "Medium"),
     };
     Some(
         StatusPill::new(label)
             .key(format!("mod-danger-{idx}"))
             .tone(tone)
             .compact(true)
-            .build(p),
+            .build(p)
+            .help(format!("{sev} danger Waystone modifier: {label}")),
     )
 }
 
@@ -958,6 +980,7 @@ fn waiting_panel(delay_ms: u64, p: Paint) -> El {
             row().w_full().gap(8.0).center_y().child(
                 Button::new("Search now")
                     .key("waiting-search-now")
+                    .help("Run trade2 search immediately")
                     .tone(ButtonTone::Primary)
                     .size(ButtonSize::Small)
                     .on_press(OverlayState::trigger_research)
@@ -973,6 +996,7 @@ fn currency_exchange_panel(ninja_url: Option<&str>, p: Paint) -> El {
         actions = actions.child(
             Button::new("Open on poe.ninja")
                 .key("currency-open-ninja")
+                .help("View price history on poe.ninja")
                 .tone(ButtonTone::Neutral)
                 .size(ButtonSize::Small)
                 .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &owned))
@@ -982,6 +1006,7 @@ fn currency_exchange_panel(ninja_url: Option<&str>, p: Paint) -> El {
     actions = actions.child(
         Button::new("Search trade2")
             .key("currency-search-trade2")
+            .help("Search live listings on pathofexile.com/trade2")
             .tone(ButtonTone::Ghost)
             .size(ButtonSize::Small)
             .on_press(OverlayState::trigger_research)
@@ -1159,6 +1184,7 @@ fn travel_status_banner(
                             .child(
                                 Button::new("Paste cURL")
                                     .key("hideout-auth-curl")
+                                    .help("Import POESESSID / cookies from clipboard cURL")
                                     .tone(ButtonTone::Primary)
                                     .size(ButtonSize::Small)
                                     .on_press(OverlayState::import_curl_from_clipboard)
@@ -1167,6 +1193,7 @@ fn travel_status_banner(
                             .child(
                                 Button::new("Settings")
                                     .key("hideout-auth-settings")
+                                    .help("Open Settings → Account")
                                     .tone(ButtonTone::Neutral)
                                     .size(ButtonSize::Small)
                                     .on_press(OverlayState::open_settings)
@@ -1175,6 +1202,7 @@ fn travel_status_banner(
                             .child(
                                 Button::new("Browser")
                                     .key("hideout-auth-browser")
+                                    .help("Open search on pathofexile.com/trade2")
                                     .tone(ButtonTone::Neutral)
                                     .size(ButtonSize::Small)
                                     .on_press_tx(move |_: &mut OverlayState, tx| {
@@ -1222,7 +1250,11 @@ fn distribution_strip(
                 .tone(Tone::Muted)
                 .compact(true)
                 .tabular(true)
-                .build(p),
+                .build(p)
+                .help(format!(
+                    "{} priced listings in primary currency out of {total} total matches",
+                    dist.count
+                )),
         );
     let inner = col()
         .w_full()
@@ -1236,6 +1268,7 @@ fn distribution_strip(
                 .child(stat_chip(
                     state,
                     "min",
+                    "Lowest fetched price",
                     &format_amount(dist.min),
                     &dist.currency,
                     p,
@@ -1243,6 +1276,7 @@ fn distribution_strip(
                 .child(stat_chip(
                     state,
                     "p25",
+                    "25th percentile price",
                     &format_amount(dist.p25),
                     &dist.currency,
                     p,
@@ -1250,6 +1284,7 @@ fn distribution_strip(
                 .child(stat_chip(
                     state,
                     "p75",
+                    "75th percentile price",
                     &format_amount(dist.p75),
                     &dist.currency,
                     p,
@@ -1257,6 +1292,7 @@ fn distribution_strip(
                 .child(stat_chip(
                     state,
                     "max",
+                    "Highest fetched price",
                     &format_amount(dist.max),
                     &dist.currency,
                     p,
@@ -1266,11 +1302,18 @@ fn distribution_strip(
     crate::themes::themed_surface(inner, p, SurfaceLevel::Panel, p.m.radii.md)
 }
 
-fn stat_chip(state: &OverlayState, label: &str, value: &str, cur_id: &str, p: Paint) -> El {
+fn stat_chip(
+    state: &OverlayState,
+    label: &str,
+    tip: &'static str,
+    value: &str,
+    cur_id: &str,
+    p: Paint,
+) -> El {
     row()
         .gap(3.0)
         .center_y()
-        .child(text(label).font(p.meta()).color(p.faint()))
+        .child(text(label).font(p.meta()).color(p.faint()).help(tip))
         .child(currency_amount_el(
             state,
             cur_id,
@@ -1309,7 +1352,11 @@ fn listing_row(
                 .tone(Tone::Success)
                 .compact(true)
                 .tabular(true)
-                .build(p),
+                .build(p)
+                .help(format!(
+                    "{} listings at this price from the same seller",
+                    listing.listed_times
+                )),
         );
     }
 
@@ -1355,6 +1402,10 @@ fn listing_row(
                 Button::new(btn_label)
                     .key(format!("travel-{idx}"))
                     .label(format!("Travel to {} hideout", listing.account_name))
+                    .help(format!(
+                        "Travel to {}'s hideout via trade2 whisper",
+                        listing.account_name
+                    ))
                     .tone(btn_tone)
                     .size(ButtonSize::Small)
                     .disabled(is_pending)
@@ -1390,6 +1441,7 @@ fn banner_panel(callout: El, browser_cta: Option<&'static str>, mode: BannerMode
         actions = actions.child(
             Button::new("Paste cURL")
                 .key("banner-import-curl")
+                .help("Import POESESSID / cookies from clipboard cURL")
                 .tone(ButtonTone::Primary)
                 .size(ButtonSize::Small)
                 .on_press(OverlayState::import_curl_from_clipboard)
@@ -1400,6 +1452,7 @@ fn banner_panel(callout: El, browser_cta: Option<&'static str>, mode: BannerMode
         actions = actions.child(
             Button::new(label)
                 .key("banner-browser")
+                .help("Open this search on pathofexile.com/trade2")
                 .tone(if show_import {
                     ButtonTone::Neutral
                 } else {
@@ -1415,6 +1468,7 @@ fn banner_panel(callout: El, browser_cta: Option<&'static str>, mode: BannerMode
             actions = actions.child(
                 Button::new("Settings")
                     .key("banner-settings")
+                    .help("Open Settings")
                     .tone(ButtonTone::Ghost)
                     .size(ButtonSize::Small)
                     .on_press(OverlayState::open_settings)
@@ -1425,6 +1479,7 @@ fn banner_panel(callout: El, browser_cta: Option<&'static str>, mode: BannerMode
             actions = actions.child(
                 Button::new("Retry")
                     .key("banner-retry")
+                    .help("Retry this trade2 search")
                     .tone(ButtonTone::Neutral)
                     .size(ButtonSize::Small)
                     .on_press(OverlayState::trigger_research)

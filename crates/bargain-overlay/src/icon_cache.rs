@@ -205,6 +205,7 @@ pub fn currency_amount_el(
         ))
         .font(font)
         .color(color)
+        .help(full_name.to_owned())
     }
 }
 
@@ -238,11 +239,16 @@ pub fn currency_amount_aligned_el(
             .child(num_box)
             .child(img)
     } else {
-        rune::row().gap(4.0).center_y().child(num_box).child(
-            rune::text(crate::theme::short_currency(currency_id).to_owned())
-                .font(font)
-                .color(color),
-        )
+        rune::row()
+            .gap(4.0)
+            .center_y()
+            .help(full_name.to_owned())
+            .child(num_box)
+            .child(
+                rune::text(crate::theme::short_currency(currency_id).to_owned())
+                    .font(font)
+                    .color(color),
+            )
     }
 }
 

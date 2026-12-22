@@ -145,16 +145,37 @@ fn parse_header(lines: &[&str], item: &mut ParsedItem) -> Result<(), ParseError>
 
     match name_lines.as_slice() {
         [single] => {
-            item.base_type = Some((*single).to_owned());
+            item.base_type = Some(strip_base_type_prefixes(single, item.rarity));
         }
         [name, base, ..] => {
             item.name = Some((*name).to_owned());
-            item.base_type = Some((*base).to_owned());
+            item.base_type = Some(strip_base_type_prefixes(base, item.rarity));
         }
         [] => {}
     }
 
     Ok(())
+}
+
+fn strip_base_type_prefixes(raw: &str, rarity: Option<Rarity>) -> String {
+    let mut s = raw.trim();
+    if matches!(
+        rarity,
+        Some(Rarity::Currency | Rarity::DivinationCard | Rarity::Quest)
+    ) {
+        return s.to_owned();
+    }
+    loop {
+        let next = s
+            .strip_prefix("Superior ")
+            .or_else(|| s.strip_prefix("Exceptional "))
+            .map(str::trim);
+        match next {
+            Some(rest) if !rest.is_empty() => s = rest,
+            _ => break,
+        }
+    }
+    s.to_owned()
 }
 
 fn parse_flag_section(lines: &[&str], item: &mut ParsedItem) -> bool {
@@ -318,7 +339,17 @@ fn parse_combat_property(line: &str, item: &mut ParsedItem) -> bool {
     } else if let Some(rest) = line.strip_prefix("Physical Damage:") {
         item.weapon.physical_damage = parse_damage_range(rest);
     } else if let Some(rest) = line.strip_prefix("Elemental Damage:") {
-        item.weapon.elemental_damage = rest.split(',').filter_map(parse_damage_range).collect();
+        item.weapon
+            .elemental_damage
+            .extend(rest.split(',').filter_map(parse_damage_range));
+    } else if let Some(rest) = line
+        .strip_prefix("Fire Damage:")
+        .or_else(|| line.strip_prefix("Cold Damage:"))
+        .or_else(|| line.strip_prefix("Lightning Damage:"))
+    {
+        if let Some(range) = parse_damage_range(rest) {
+            item.weapon.elemental_damage.push(range);
+        }
     } else if let Some(rest) = line.strip_prefix("Chaos Damage:") {
         item.weapon.chaos_damage = parse_damage_range(rest);
     } else if let Some(rest) = line.strip_prefix("Critical Hit Chance:") {
@@ -381,7 +412,7 @@ fn is_modifier_section(lines: &[&str]) -> bool {
 }
 
 fn is_flavor_text_section(lines: &[&str], item: &ParsedItem) -> bool {
-    if item.rarity == Some(Rarity::Unique)
+    item.rarity == Some(Rarity::Unique)
         && item
             .modifiers
             .iter()
@@ -393,10 +424,6 @@ fn is_flavor_text_section(lines: &[&str], item: &ParsedItem) -> bool {
                 && !l.starts_with("Adds ")
                 && !l.starts_with("Grants ")
         })
-    {
-        return true;
-    }
-    false
 }
 
 fn parse_modifier_section(lines: &[&str], stats: &StatDatabase, item: &mut ParsedItem) {
@@ -594,7 +621,7 @@ fn push_parsed_modifier(
         None => extract_mod_template(&text),
     };
     let stat_id = matched.map(|m| m.id.clone());
-    let alt_stat_ids = matched.map(|m| m.alt_ids.clone()).unwrap_or_default();
+    let alt_stat_ids = matched.map_or_default(|m| m.alt_ids.clone());
     let stat_text = matched.map(|m| m.text.clone());
 
     if stat_id.is_none() {

@@ -143,10 +143,9 @@ fn settings_nav_items(state: &AppState, style: ShellStyle, p: Paint) -> [El; 7] 
     ]
 }
 
-fn updates_section(state: &AppState, p: Paint) -> El {
+fn update_status_summary(status: &crate::updater_worker::UpdateStatus) -> (String, bool) {
     use crate::updater_worker::UpdateStatus;
-
-    let (status_desc, checking_or_busy) = match &state.update_status {
+    match status {
         UpdateStatus::Idle => (
             format!("Current version: v{}", env!("CARGO_PKG_VERSION")),
             false,
@@ -175,7 +174,13 @@ fn updates_section(state: &AppState, p: Paint) -> El {
             format!("Update check failed: {}", clip_line(err, 72)),
             false,
         ),
-    };
+    }
+}
+
+fn updates_section(state: &AppState, p: Paint) -> El {
+    use crate::updater_worker::UpdateStatus;
+
+    let (status_desc, checking_or_busy) = update_status_summary(&state.update_status);
 
     let mut actions = row().gap(6.0).center_y();
     match &state.update_status {
@@ -188,6 +193,7 @@ fn updates_section(state: &AppState, p: Paint) -> El {
                 actions = actions.child(
                     Button::new("Download & Update")
                         .key("update-apply")
+                        .help("Download, verify SHA-256, and install the update")
                         .tone(ButtonTone::Primary)
                         .size(ButtonSize::Small)
                         .on_press(AppState::apply_available_update)
@@ -198,6 +204,7 @@ fn updates_section(state: &AppState, p: Paint) -> El {
             actions = actions.child(
                 Button::new("Release notes")
                     .key("update-notes")
+                    .help("Open release notes on GitHub")
                     .tone(ButtonTone::Neutral)
                     .size(ButtonSize::Small)
                     .on_press_tx(move |_: &mut AppState, tx| crate::theme::safe_open_url(tx, &url))
@@ -208,6 +215,7 @@ fn updates_section(state: &AppState, p: Paint) -> El {
             actions = actions.child(
                 Button::new("Restart now")
                     .key("update-restart")
+                    .help("Restart bargain_poe2 to apply the downloaded update")
                     .tone(ButtonTone::Primary)
                     .size(ButtonSize::Small)
                     .on_press(AppState::restart_after_update)
@@ -224,6 +232,7 @@ fn updates_section(state: &AppState, p: Paint) -> El {
             "Check now"
         })
         .key("update-check-now")
+        .help("Check GitHub Releases for a newer version")
         .tone(ButtonTone::Neutral)
         .size(ButtonSize::Small)
         .disabled(checking_or_busy)
@@ -257,6 +266,7 @@ fn league_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
     };
     let load_btn = Button::new(load_label)
         .key("load-leagues")
+        .help("Fetch active PoE 2 leagues from trade2")
         .tone(ButtonTone::Neutral)
         .size(ButtonSize::Small)
         .disabled(state.leagues_loading)
@@ -315,6 +325,7 @@ fn league_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
         "Force Reload"
     })
     .key("economy-force-reload")
+    .help("Force refresh cached prices from poe.ninja and poe2scout")
     .tone(ButtonTone::Neutral)
     .size(ButtonSize::Small)
     .disabled(state.economy_loading)
@@ -361,6 +372,11 @@ fn secret_control(
     );
     let toggle = Button::new(if secret.is_revealed() { "Hide" } else { "Show" })
         .key(format!("{key}-toggle"))
+        .help(if secret.is_revealed() {
+            "Mask secret value"
+        } else {
+            "Reveal secret value"
+        })
         .tone(ButtonTone::Ghost)
         .size(ButtonSize::Small)
         .on_press(on_toggle)
@@ -386,6 +402,7 @@ fn credentials_section(state: &AppState, p: Paint) -> El {
 
     let paste_curl_btn = Button::new("Paste cURL")
         .key("paste-curl-btn")
+        .help("Import POESESSID / cf_clearance cookies from clipboard cURL")
         .tone(ButtonTone::Primary)
         .size(ButtonSize::Small)
         .on_press(AppState::import_curl_from_clipboard)
@@ -477,6 +494,7 @@ fn shortcuts_section(state: &AppState, p: Paint) -> El {
             .control(
                 Button::new("Copy")
                     .key("copy-hyprland-bind")
+                    .help("Copy Hyprland bind snippet to clipboard")
                     .tone(ButtonTone::Ghost)
                     .size(ButtonSize::Small)
                     .on_press(|s: &mut AppState| {
@@ -768,6 +786,7 @@ fn header_links_row(state: &AppState, p: Paint) -> El {
         "Wiki"
     })
     .key("toggle-header-wiki")
+    .help("Show or hide poe2wiki.net link button in the popup header")
     .tone(if state.show_wiki_link {
         ButtonTone::Primary
     } else {
@@ -783,6 +802,7 @@ fn header_links_row(state: &AppState, p: Paint) -> El {
         "poe2db"
     })
     .key("toggle-header-poe2db")
+    .help("Show or hide poe2db.tw link button in the popup header")
     .tone(if state.show_poe2db_link {
         ButtonTone::Primary
     } else {
@@ -798,6 +818,7 @@ fn header_links_row(state: &AppState, p: Paint) -> El {
         "CoE"
     })
     .key("toggle-header-coe")
+    .help("Show or hide Craft of Exile link button in the popup header")
     .tone(if state.show_coe_link {
         ButtonTone::Primary
     } else {
@@ -863,6 +884,7 @@ fn client_txt_control(state: &AppState, p: Paint) -> El {
         ctrl = ctrl.child(
             Button::new("Detect")
                 .key("use-detected-client-txt")
+                .help("Fill in the auto-detected Path of Exile 2 Client.txt path")
                 .tone(ButtonTone::Ghost)
                 .size(ButtonSize::Small)
                 .on_press(AppState::use_detected_client_txt)
@@ -937,6 +959,7 @@ fn activity_section(state: &AppState, p: Paint) -> El {
                 actions = actions.child(
                     Button::new(label)
                         .key(format!("settings-whisper-{w_idx}-tpl-{t_idx}"))
+                        .help(format!("Copy to clipboard: {text_to_copy}"))
                         .tone(ButtonTone::Neutral)
                         .size(ButtonSize::Small)
                         .on_press(move |s: &mut AppState| {
@@ -976,6 +999,7 @@ fn footer_section(state: &AppState, p: Paint) -> El {
 
     let save_btn = Button::new(if state.saving { "Saving…" } else { "Save" })
         .key("settings-save")
+        .help("Save settings to disk")
         .tone(ButtonTone::Primary)
         .disabled(state.saving)
         .on_press(AppState::submit_save)
@@ -983,12 +1007,14 @@ fn footer_section(state: &AppState, p: Paint) -> El {
 
     let close_btn = Button::new("Close")
         .key("settings-close")
+        .help("Hide Settings window (keeps background tray running)")
         .tone(ButtonTone::Neutral)
         .on_press(|s: &mut AppState| s.hide_window())
         .build(p);
 
     let quit_btn = Button::new("Quit Daemon")
         .key("settings-quit")
+        .help("Stop bargain_poe2 completely")
         .tone(ButtonTone::Danger)
         .on_press(|s: &mut AppState| s.quit_daemon())
         .build(p);
@@ -1004,6 +1030,7 @@ fn footer_section(state: &AppState, p: Paint) -> El {
         actions = actions.child(
             Button::new("Setup Guide")
                 .key("settings-show-guide")
+                .help("Re-open the quick setup guide")
                 .tone(ButtonTone::Neutral)
                 .on_press(|s: &mut AppState| {
                     s.set_setup_dismissed(false);

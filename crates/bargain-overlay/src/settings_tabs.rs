@@ -47,12 +47,14 @@ pub fn chat_commands_tab(state: &AppState, p: Paint) -> El {
 
     let add_btn = Button::new("Add command")
         .key("chat-add-btn")
+        .help("Add a new in-game chat command hotkey")
         .tone(ButtonTone::Primary)
         .size(ButtonSize::Small)
         .on_press(AppState::add_chat_command)
         .build(p);
     let reset_btn = Button::new("Reset defaults")
         .key("chat-reset-btn")
+        .help("Restore default /hideout (F5) and /leave (F4) commands")
         .tone(ButtonTone::Ghost)
         .size(ButtonSize::Small)
         .on_press(AppState::reset_chat_commands)
@@ -166,6 +168,7 @@ fn chat_command_card(idx: usize, entry: &crate::macros::ChatCommandRow, p: Paint
 
     let remove_btn = Button::new("Remove")
         .key(format!("chat-remove-{}", entry.id))
+        .help("Delete this chat command")
         .tone(ButtonTone::Danger)
         .size(ButtonSize::Small)
         .on_press(move |s: &mut AppState| s.remove_chat_command(&id_for_remove))
@@ -198,6 +201,7 @@ fn chat_command_card(idx: usize, entry: &crate::macros::ChatCommandRow, p: Paint
 pub fn regex_hotkeys_tab(state: &AppState, p: Paint) -> El {
     let add_btn = Button::new("Add regex")
         .key("regex-add-btn")
+        .help("Add a new saved regex string")
         .tone(ButtonTone::Primary)
         .size(ButtonSize::Small)
         .on_press(AppState::add_regex_hotkey)
@@ -390,6 +394,7 @@ fn regex_card_footer(
 
     let copy_btn = Button::new("Copy")
         .key(format!("rx-copy-{id}"))
+        .help("Copy this regex string to clipboard")
         .tone(ButtonTone::Neutral)
         .size(ButtonSize::Small)
         .on_press(move |s: &mut AppState| s.copy_regex_hotkey(&id_for_copy))
@@ -397,6 +402,7 @@ fn regex_card_footer(
 
     let remove_btn = Button::new("Remove")
         .key(format!("rx-remove-{id}"))
+        .help("Delete this saved regex")
         .tone(ButtonTone::Danger)
         .size(ButtonSize::Small)
         .on_press(move |s: &mut AppState| s.remove_regex_hotkey(&id_for_remove))

@@ -112,6 +112,7 @@ fn modal_header(p: Paint) -> El {
     let close_btn = Button::new("×")
         .key("onboarding-close-x")
         .label("Close setup guide")
+        .help("Close setup guide")
         .tone(ButtonTone::Neutral)
         .size(ButtonSize::Small)
         .on_press(|s: &mut AppState| s.set_setup_dismissed(true))
@@ -150,6 +151,7 @@ fn session_extension_buttons(state: &AppState, p: Paint) -> El {
         .child(
             Button::new("Download Extension (.zip)")
                 .key("onboarding-download-ext")
+                .help("Download the Chrome Sync extension zip from GitHub Releases")
                 .tone(ButtonTone::Neutral)
                 .size(ButtonSize::Small)
                 .on_press_tx(|_: &mut AppState, tx| {
@@ -160,6 +162,7 @@ fn session_extension_buttons(state: &AppState, p: Paint) -> El {
         .child(
             Button::new("Extension Guide")
                 .key("onboarding-ext-guide")
+                .help("Open Chrome Sync extension setup guide on GitHub")
                 .tone(ButtonTone::Ghost)
                 .size(ButtonSize::Small)
                 .on_press_tx(|_: &mut AppState, tx| {
@@ -171,6 +174,7 @@ fn session_extension_buttons(state: &AppState, p: Paint) -> El {
         actions = actions.child(
             Button::new("Open Folder")
                 .key("onboarding-open-ext-folder")
+                .help("Open local Chrome Sync extension folder")
                 .tone(ButtonTone::Neutral)
                 .size(ButtonSize::Small)
                 .on_press(AppState::open_chrome_extension_folder)
@@ -181,14 +185,22 @@ fn session_extension_buttons(state: &AppState, p: Paint) -> El {
 }
 
 fn step_session_card(state: &AppState, p: Paint) -> El {
-    let pill = if state.has_poesessid {
-        StatusPill::new("Connected").tone(Tone::Success)
+    let (pill, pill_tip) = if state.has_poesessid {
+        (
+            StatusPill::new("Connected").tone(Tone::Success),
+            "POESESSID cookie is configured",
+        )
     } else {
-        StatusPill::new("Required").tone(Tone::Warning)
-    }
-    .key("onboarding-session-pill")
-    .compact(true)
-    .build(p);
+        (
+            StatusPill::new("Required").tone(Tone::Warning),
+            "POESESSID cookie required for live trade2 queries and Hideout travel",
+        )
+    };
+    let pill = pill
+        .key("onboarding-session-pill")
+        .compact(true)
+        .build(p)
+        .help(pill_tip);
 
     let title_row = row()
         .w_full()
@@ -212,6 +224,7 @@ fn step_session_card(state: &AppState, p: Paint) -> El {
         .child(
             Button::new("Paste cURL")
                 .key("onboarding-paste-curl")
+                .help("Import POESESSID / cookies from a clipboard cURL command")
                 .tone(if state.has_poesessid {
                     ButtonTone::Neutral
                 } else {
@@ -224,6 +237,7 @@ fn step_session_card(state: &AppState, p: Paint) -> El {
         .child(
             Button::new("Open pathofexile.com/trade2")
                 .key("onboarding-open-trade")
+                .help("Open the official PoE 2 trade site in your browser")
                 .tone(ButtonTone::Neutral)
                 .size(ButtonSize::Small)
                 .on_press_tx(|_: &mut AppState, tx| crate::theme::safe_open_url(tx, TRADE2_URL))
@@ -232,6 +246,7 @@ fn step_session_card(state: &AppState, p: Paint) -> El {
         .child(
             Button::new("Account Settings…")
                 .key("onboarding-open-account")
+                .help("Jump to Settings → Account")
                 .tone(ButtonTone::Ghost)
                 .size(ButtonSize::Small)
                 .on_press(|s: &mut AppState| {
@@ -270,7 +285,8 @@ fn step_league_card(state: &AppState, p: Paint) -> El {
             Tone::Success
         })
         .compact(true)
-        .build(p);
+        .build(p)
+        .help("Currently selected PoE 2 league");
 
     let load_btn = Button::new(if state.leagues_loading {
         "Loading…"
@@ -278,6 +294,7 @@ fn step_league_card(state: &AppState, p: Paint) -> El {
         "Load Leagues"
     })
     .key("onboarding-load-leagues")
+    .help("Fetch active PoE 2 leagues from trade2")
     .tone(if is_standard {
         ButtonTone::Primary
     } else {
@@ -357,7 +374,7 @@ fn step_shortcuts_card(state: &AppState, p: Paint) -> El {
             "Open Settings",
         ));
 
-    let mut card = col()
+    let card = col()
         .key("onboarding-step-shortcuts")
         .w_full()
         .px(14.0)
@@ -373,19 +390,18 @@ fn step_shortcuts_card(state: &AppState, p: Paint) -> El {
         )
         .child(chips);
     #[cfg(windows)]
-    {
-        card = card.child(
-            text("Tip: If PoE 2 runs as Administrator, run bargain_poe2 as Administrator too.")
-                .font(p.meta())
-                .color(p.tone(Tone::Warning)),
-        );
-    }
+    let card = card.child(
+        text("Tip: If PoE 2 runs as Administrator, run bargain_poe2 as Administrator too.")
+            .font(p.meta())
+            .color(p.tone(Tone::Warning)),
+    );
     crate::themes::themed_surface(card, p, SurfaceLevel::Card, p.m.radii.lg)
 }
 
 fn modal_footer(state: &AppState, p: Paint) -> El {
     let done_btn = Button::new("Got it, close guide")
         .key("onboarding-got-it")
+        .help("Dismiss setup guide (re-open anytime from Settings)")
         .tone(if state.has_poesessid {
             ButtonTone::Primary
         } else {
@@ -419,6 +435,7 @@ pub fn chrome_sync_section(state: &AppState, p: Paint) -> El {
         .child(
             Button::new("Download (.zip)")
                 .key("chrome-download-zip")
+                .help("Download the Chrome Sync extension zip from GitHub Releases")
                 .tone(ButtonTone::Primary)
                 .size(ButtonSize::Small)
                 .on_press_tx(|_: &mut AppState, tx| {
@@ -429,6 +446,7 @@ pub fn chrome_sync_section(state: &AppState, p: Paint) -> El {
         .child(
             Button::new("Guide")
                 .key("chrome-open-guide")
+                .help("Open Chrome Sync extension setup guide on GitHub")
                 .tone(ButtonTone::Neutral)
                 .size(ButtonSize::Small)
                 .on_press_tx(|_: &mut AppState, tx| {
@@ -440,6 +458,7 @@ pub fn chrome_sync_section(state: &AppState, p: Paint) -> El {
         ext_controls = ext_controls.child(
             Button::new("Open Folder")
                 .key("chrome-open-folder")
+                .help("Open local Chrome Sync extension folder")
                 .tone(ButtonTone::Neutral)
                 .size(ButtonSize::Small)
                 .on_press(AppState::open_chrome_extension_folder)
@@ -453,6 +472,7 @@ pub fn chrome_sync_section(state: &AppState, p: Paint) -> El {
         .child(
             Button::new("Register Chrome Host")
                 .key("register-chrome-host")
+                .help("Register the local Native Messaging host manifest for Chrome/Chromium")
                 .tone(ButtonTone::Neutral)
                 .size(ButtonSize::Small)
                 .on_press(AppState::install_chrome_host)
@@ -461,6 +481,7 @@ pub fn chrome_sync_section(state: &AppState, p: Paint) -> El {
         .child(
             Button::new("Open Trade Site")
                 .key("chrome-open-trade")
+                .help("Open pathofexile.com/trade2 in your browser")
                 .tone(ButtonTone::Ghost)
                 .size(ButtonSize::Small)
                 .on_press_tx(|_: &mut AppState, tx| crate::theme::safe_open_url(tx, TRADE2_URL))
