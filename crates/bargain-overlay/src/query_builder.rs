@@ -172,10 +172,21 @@ pub fn build_search_request(item: &ParsedItem) -> TradeSearchRequest {
             item.rarity,
             Some(Rarity::Unique | Rarity::Normal | Rarity::Currency | Rarity::Gem)
         ),
-        ilvl_filter: item.item_level.map(|lvl| FilterRange {
-            min: Some(f64::from(lvl)),
-            max: None,
-        }),
+        ilvl_filter: match item.rarity {
+            Some(Rarity::Normal) => item.item_level.map(|lvl| FilterRange {
+                min: Some(f64::from(lvl)),
+                max: None,
+            }),
+            Some(Rarity::Magic) => {
+                item.item_level
+                    .filter(|&lvl| lvl >= 78)
+                    .map(|lvl| FilterRange {
+                        min: Some(f64::from(lvl)),
+                        max: None,
+                    })
+            }
+            _ => None,
+        },
         armour_filter: min_range(item.armour.armour_q20(item.quality, modifiable)),
         evasion_filter: min_range(item.armour.evasion_q20(item.quality, modifiable)),
         energy_shield_filter: min_range(item.armour.energy_shield_q20(item.quality, modifiable)),

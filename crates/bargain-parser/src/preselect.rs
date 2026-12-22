@@ -242,7 +242,11 @@ fn build_smart_plan(
         selected_indices[idx] = true;
     }
 
-    let preselect_ilvl = item.item_level.is_some_and(|lvl| lvl >= 78);
+    let preselect_ilvl = match item.rarity {
+        Some(Rarity::Normal) => item.item_level.is_some(),
+        Some(Rarity::Magic) => item.item_level.is_some_and(|lvl| lvl >= 78),
+        _ => false,
+    };
 
     PreselectPlan {
         selected_indices,
@@ -492,7 +496,7 @@ mod tests {
         };
 
         let plan = build_preselect_plan(&item, PreselectMode::Smart);
-        assert!(plan.preselect_ilvl);
+        assert!(!plan.preselect_ilvl);
         assert_eq!(plan.pseudo_mods.len(), 2);
         let ele = plan
             .pseudo_mods
@@ -900,5 +904,24 @@ Item Level: 79
         let plan = build_preselect_plan_with_overrides(&item, PreselectMode::Smart, &overrides);
         // skill 18 < 19 -> off; skill 19 >= 19 -> on; light radius forced on; spirit forced off.
         assert_eq!(plan.selected_indices, vec![false, true, true, false]);
+    }
+
+    #[test]
+    fn smart_preselect_ilvl_only_for_crafting_bases() {
+        let check = |rarity: Rarity, ilvl: u32| {
+            let item = ParsedItem {
+                category: Some(ItemCategory::Amulet),
+                rarity: Some(rarity),
+                item_level: Some(ilvl),
+                ..ParsedItem::default()
+            };
+            build_preselect_plan(&item, PreselectMode::Smart).preselect_ilvl
+        };
+        assert!(check(Rarity::Normal, 82));
+        assert!(check(Rarity::Normal, 65));
+        assert!(check(Rarity::Magic, 82));
+        assert!(!check(Rarity::Magic, 65));
+        assert!(!check(Rarity::Rare, 82));
+        assert!(!check(Rarity::Unique, 82));
     }
 }
