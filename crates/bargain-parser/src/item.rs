@@ -265,8 +265,16 @@ fn parse_property_section(lines: &[&str], item: &mut ParsedItem) -> bool {
 }
 
 fn parse_core_property(line: &str, is_gem: bool, item: &mut ParsedItem) -> bool {
-    if let Some(rest) = line.strip_prefix("Quality:") {
+    if let Some(rest) = line.strip_prefix("Quality:").or_else(|| {
+        line.strip_prefix("Quality (")
+            .and_then(|after| after.split_once("):").map(|(_, val)| val))
+    }) {
         item.quality = parse_first_u32(rest);
+        return true;
+    }
+    if item.category == Some(ItemCategory::Jewel)
+        && (line.starts_with("Limited to:") || line.starts_with("Radius:"))
+    {
         return true;
     }
     if let Some(rest) = line.strip_prefix("Stack Size:") {
@@ -611,7 +619,8 @@ fn push_parsed_modifier(
 }
 
 fn is_non_mod_help_line(line: &str, item: &ParsedItem) -> bool {
-    if matches!(item.rarity, Some(Rarity::Currency | Rarity::Gem))
+    if (matches!(item.rarity, Some(Rarity::Currency | Rarity::Gem))
+        || item.category == Some(ItemCategory::Jewel))
         && (line.starts_with("Right click")
             || line.starts_with("Shift click")
             || line.starts_with("Place into"))
@@ -1300,5 +1309,67 @@ Used automatically when condition is met. Can only hold charges while in belt. R
             "unexpected magic charm modifiers: {:?}",
             magic.modifiers
         );
+    }
+
+    #[test]
+    fn parses_catalyst_quality_amulet_and_jewel_properties_without_unknown_mods() {
+        let amulet_raw = r"Item Class: Amulets
+Rarity: Rare
+Pandemonium Charm
+Crimson Amulet
+--------
+Quality (Attack Modifiers): +40% (augmented)
+--------
+Requires: Level 60
+--------
+Item Level: 82
+--------
+{ Implicit Modifier }
+4(2-4) Life Regeneration per second
+--------
+{ Prefix Modifier (Fractured) — Spirit }
++43(43-46) to Spirit
+{ Suffix Modifier — Gem }
++3 to Level of all Melee Skills
+--------
+Fractured Item";
+
+        let amulet = parse_item_default(amulet_raw).unwrap();
+        assert_eq!(amulet.category, Some(ItemCategory::Amulet));
+        assert_eq!(amulet.quality, Some(40));
+        assert!(amulet.flags.fractured);
+        assert_eq!(
+            amulet.modifiers.len(),
+            3,
+            "unexpected amulet modifiers: {:?}",
+            amulet.modifiers
+        );
+        for m in &amulet.modifiers {
+            assert!(m.stat_id.is_some(), "missing stat_id for {:?}", m.text);
+        }
+
+        let jewel_raw = r"Item Class: Jewels
+Rarity: Rare
+Viper Eye
+Emerald
+--------
+Limited to: 1
+Radius: Medium
+--------
+Item Level: 78
+--------
++10% to Cold Resistance
+--------
+Place into an allocated Jewel Socket on the Passive Skill Tree. Right click to remove from the Socket.";
+
+        let jewel = parse_item_default(jewel_raw).unwrap();
+        assert_eq!(jewel.category, Some(ItemCategory::Jewel));
+        assert_eq!(
+            jewel.modifiers.len(),
+            1,
+            "unexpected jewel modifiers: {:?}",
+            jewel.modifiers
+        );
+        assert!(jewel.modifiers[0].stat_id.is_some());
     }
 }
