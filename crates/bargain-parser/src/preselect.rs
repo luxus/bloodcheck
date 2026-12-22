@@ -192,6 +192,8 @@ fn build_smart_plan(
                     && !m.unscalable
                     && m.has_variable_roll()
                     && m.origin != ModifierOrigin::Rune
+                    && !(m.origin == ModifierOrigin::Implicit
+                        && item.category.is_some_and(ItemCategory::is_jewellery))
             })
             .collect();
         return PreselectPlan {
@@ -258,6 +260,10 @@ fn build_smart_plan(
 fn score_modifier(m: &ParsedModifier, category: Option<ItemCategory>, has_weapon_dps: bool) -> i32 {
     if m.origin == ModifierOrigin::Rune {
         return -3;
+    }
+
+    if m.origin == ModifierOrigin::Implicit && category.is_some_and(ItemCategory::is_jewellery) {
+        return -2;
     }
 
     let lower = m.text.to_ascii_lowercase();
@@ -923,5 +929,111 @@ Item Level: 79
         assert!(!check(Rarity::Magic, 65));
         assert!(!check(Rarity::Rare, 82));
         assert!(!check(Rarity::Unique, 82));
+    }
+
+    #[test]
+    fn smart_preselect_skips_jewellery_implicits_for_rare_and_unique() {
+        let amulet = ParsedItem {
+            category: Some(ItemCategory::Amulet),
+            rarity: Some(Rarity::Rare),
+            modifiers: vec![
+                mod_with(
+                    ModifierOrigin::Implicit,
+                    "+15 to Spirit",
+                    "implicit.spirit",
+                    15.0,
+                    true,
+                ),
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "+3 to Level of all Melee Skills",
+                    "explicit.melee",
+                    3.0,
+                    true,
+                ),
+            ],
+            ..ParsedItem::default()
+        };
+        assert_eq!(
+            build_preselect_plan(&amulet, PreselectMode::Smart).selected_indices,
+            vec![false, true]
+        );
+
+        let ring = ParsedItem {
+            category: Some(ItemCategory::Ring),
+            rarity: Some(Rarity::Rare),
+            modifiers: vec![
+                mod_with(
+                    ModifierOrigin::Implicit,
+                    "15% increased Rarity of Items found",
+                    "implicit.rarity",
+                    15.0,
+                    true,
+                ),
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "20% increased Cast Speed",
+                    "explicit.cast",
+                    20.0,
+                    true,
+                ),
+            ],
+            ..ParsedItem::default()
+        };
+        assert_eq!(
+            build_preselect_plan(&ring, PreselectMode::Smart).selected_indices,
+            vec![false, true]
+        );
+
+        let mut imp = mod_with(
+            ModifierOrigin::Implicit,
+            "21% increased Flask Charges gained",
+            "implicit.flask",
+            21.0,
+            true,
+        );
+        imp.values[0].min = Some(20.0);
+        imp.values[0].max = Some(30.0);
+        let mut exp = mod_with(
+            ModifierOrigin::Explicit,
+            "+58 to maximum Mana",
+            "explicit.mana",
+            58.0,
+            true,
+        );
+        exp.values[0].min = Some(40.0);
+        exp.values[0].max = Some(60.0);
+        let unique_belt = ParsedItem {
+            category: Some(ItemCategory::Belt),
+            rarity: Some(Rarity::Unique),
+            has_advanced_mods: true,
+            modifiers: vec![imp, exp],
+            ..ParsedItem::default()
+        };
+        assert_eq!(
+            build_preselect_plan(&unique_belt, PreselectMode::Smart).selected_indices,
+            vec![false, true]
+        );
+        assert_eq!(
+            build_preselect_plan(&unique_belt, PreselectMode::All).selected_indices,
+            vec![true, true]
+        );
+
+        let body = ParsedItem {
+            category: Some(ItemCategory::BodyArmour),
+            rarity: Some(Rarity::Rare),
+            modifiers: vec![mod_with(
+                ModifierOrigin::Implicit,
+                "+25 to Spirit",
+                "implicit.spirit",
+                25.0,
+                true,
+            )],
+            ..ParsedItem::default()
+        };
+        assert_eq!(
+            build_preselect_plan(&body, PreselectMode::Smart).selected_indices,
+            vec![true]
+        );
     }
 }
