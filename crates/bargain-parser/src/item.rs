@@ -255,6 +255,7 @@ fn parse_property_section(lines: &[&str], item: &mut ParsedItem) -> bool {
         if parse_core_property(line, is_gem, item)
             || parse_combat_property(line, item)
             || parse_waystone_property(line, item)
+            || parse_flask_or_charm_property(line, item)
         {
             parsed_any = true;
         }
@@ -345,6 +346,19 @@ fn parse_waystone_property(line: &str, item: &mut ParsedItem) -> bool {
         return false;
     }
     true
+}
+
+fn parse_flask_or_charm_property(line: &str, item: &ParsedItem) -> bool {
+    if !matches!(
+        item.category,
+        Some(ItemCategory::Charm | ItemCategory::Flask)
+    ) {
+        return false;
+    }
+    line.starts_with("Lasts ")
+        || line.starts_with("Recovers ")
+        || (line.starts_with("Consumes ") && line.contains("Charges"))
+        || (line.starts_with("Currently has ") && line.contains("Charges"))
 }
 
 fn is_modifier_section(lines: &[&str]) -> bool {
@@ -597,10 +611,20 @@ fn push_parsed_modifier(
 }
 
 fn is_non_mod_help_line(line: &str, item: &ParsedItem) -> bool {
-    matches!(item.rarity, Some(Rarity::Currency | Rarity::Gem))
+    if matches!(item.rarity, Some(Rarity::Currency | Rarity::Gem))
         && (line.starts_with("Right click")
             || line.starts_with("Shift click")
             || line.starts_with("Place into"))
+    {
+        return true;
+    }
+    matches!(
+        item.category,
+        Some(ItemCategory::Charm | ItemCategory::Flask)
+    ) && (line.starts_with("Used automatically when")
+        || line.starts_with("Right click to drink")
+        || line.contains("Can only hold charges while in belt")
+        || line.contains("Refill at Wells"))
 }
 
 fn detect_inline_origin(line: &str) -> Option<ModifierOrigin> {
@@ -1206,5 +1230,75 @@ Gain 37(37-42)% of Damage as Extra Cold Damage
         for m in &item.modifiers {
             assert!(m.stat_id.is_some(), "missing stat_id for {:?}", m.text);
         }
+    }
+
+    #[test]
+    fn parses_nascent_hope_unique_charm_without_property_or_usage_noise() {
+        let raw = r#"Item Class: Charms
+Rarity: Unique
+Nascent Hope
+Thawing Charm
+--------
+Lasts 3 Seconds
+Consumes 40 of 40 Charges on use
+Currently has 40 Charges
+Grants Immunity to Freeze
+--------
+Requires: Level 12
+--------
+Item Level: 79
+--------
+{ Implicit Modifier }
+Used when you become Frozen
+--------
+{ Unique Modifier }
+25(20-25)% Chance to gain a charge when you kill an enemy
+{ Unique Modifier — Charm }
+Energy Shield Recharge starts on use — Unscalable Value
+--------
+"Even in the face of the Winter of the World,
+life found a way. The Spirit always provides."
+--------
+Used automatically when condition is met. Can only hold charges while in belt. Refill at Wells or by killing monsters."#;
+
+        let item = parse_item_default(raw).unwrap();
+        assert_eq!(item.category, Some(ItemCategory::Charm));
+        assert_eq!(item.name.as_deref(), Some("Nascent Hope"));
+        assert_eq!(item.base_type.as_deref(), Some("Thawing Charm"));
+        assert_eq!(item.item_level, Some(79));
+        assert_eq!(item.requirements.level, Some(12));
+        assert!(item.unparsed.is_empty(), "unparsed: {:?}", item.unparsed);
+        assert_eq!(
+            item.modifiers.len(),
+            3,
+            "unexpected modifiers: {:?}",
+            item.modifiers
+        );
+        for m in &item.modifiers {
+            assert!(m.stat_id.is_some(), "missing stat_id for {:?}", m.text);
+        }
+
+        let magic_charm = r"Item Class: Charms
+Rarity: Magic
+Thawing Charm of the Bear
+--------
+Lasts 3 Seconds
+Consumes 40 of 40 Charges on use
+Currently has 40 Charges
+Grants Immunity to Freeze
+--------
+Item Level: 40
+--------
+Used when you become Frozen (implicit)
+--------
+Used automatically when condition is met. Can only hold charges while in belt. Refill at Wells or by killing monsters.";
+        let magic = parse_item_default(magic_charm).unwrap();
+        assert_eq!(magic.category, Some(ItemCategory::Charm));
+        assert_eq!(
+            magic.modifiers.len(),
+            1,
+            "unexpected magic charm modifiers: {:?}",
+            magic.modifiers
+        );
     }
 }

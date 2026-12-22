@@ -45,6 +45,12 @@ pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) 
             state.active_tab = SettingsTab::General;
             render_view(state, settings_view, width, height, scale)
         }
+        "settings-themes" => {
+            let mut state = preview_settings_state();
+            state.active_tab = SettingsTab::General;
+            state.theme_selector.open(&state.theme);
+            render_view(state, settings_view, width, height, scale)
+        }
         "settings-shortcuts" => {
             let mut state = preview_settings_state();
             state.active_tab = SettingsTab::Shortcuts;

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use anomaly_rune_ui::color::{mix_srgb, srgb};
-use anomaly_rune_ui::{DensityProfile, Paint, PickerOption, SurfaceLevel, caption, kit, surface};
+use anomaly_rune_ui::{DensityProfile, Paint, SurfaceLevel, caption, kit, surface};
 use bargain_platform::normalize_theme;
 use rune::{Color, El, col, el, row};
 use rune_kit::{CheckboxColors, Kit, StateColors};
@@ -23,13 +23,22 @@ struct CacheKey {
     srgb: bool,
 }
 
-/// Returns dropdown options for all 47 `OpenCode` color themes.
+/// Returns 3 preview swatch colors (`[bg_base, text_accent, bg_accent]`) for a theme and polarity.
 #[must_use]
-pub fn theme_picker_options() -> Vec<PickerOption> {
-    OPENCODE_THEMES
-        .iter()
-        .map(|entry| PickerOption::new(entry.id, entry.name))
-        .collect()
+pub fn theme_swatch_colors(id: &str, dark: bool) -> [Color; 3] {
+    let norm = normalize_theme(id);
+    if let Some(entry) = OPENCODE_THEMES.iter().find(|item| item.id == norm)
+        && let Some((dark_pal, light_pal)) = entry.palettes
+    {
+        let pal = if dark { dark_pal } else { light_pal };
+        return [
+            srgb(pal.bg_base),
+            srgb(pal.text_accent),
+            srgb(pal.bg_accent),
+        ];
+    }
+    let k = kit(dark, DensityProfile::Utility);
+    [k.c.bg_base, k.c.text_accent, k.c.bg_accent]
 }
 
 /// Returns the display name for `id`, falling back to `"OpenCode"`.

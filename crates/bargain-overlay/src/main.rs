@@ -21,6 +21,7 @@ mod settings_tabs;
 mod settings_view;
 mod state;
 mod theme;
+mod theme_selector;
 mod themes;
 mod themes_data;
 mod tray;
