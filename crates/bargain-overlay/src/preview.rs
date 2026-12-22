@@ -19,7 +19,11 @@ use crate::state::{
 #[must_use]
 pub fn default_preview_size(view: &str) -> Option<(f32, f32)> {
     match view {
-        "settings" | "settings-shortcuts" | "settings-chat" | "settings-regex"
+        "settings"
+        | "settings-onboarding"
+        | "settings-shortcuts"
+        | "settings-chat"
+        | "settings-regex"
         | "settings-account" => Some((860.0, 620.0)),
         "popup" | "popup-fractured" | "popup-levels" | "popup-base" | "popup-waystone" => {
             Some((520.0, 680.0))
@@ -37,87 +41,109 @@ pub fn default_preview_size(view: &str) -> Option<(f32, f32)> {
     }
 }
 
-/// Renders a single Rune view offscreen via `cpu_boot` and writes a PNG file to `out`.
-pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) -> ExitCode {
-    let png = match view {
+fn render_settings_preview(
+    view: &str,
+    width: f32,
+    height: f32,
+    scale: f32,
+) -> Option<Result<Vec<u8>, String>> {
+    let mut state = preview_settings_state();
+    match view {
         "settings" => {
-            let mut state = preview_settings_state();
             state.active_tab = SettingsTab::General;
-            render_view(state, settings_view, width, height, scale)
+            state.setup_dismissed = true;
+            state.has_poesessid = true;
+        }
+        "settings-onboarding" => {
+            state.active_tab = SettingsTab::General;
+            state.setup_dismissed = false;
+            state.has_poesessid = false;
+            state.league = rune::TextEdit::new("Standard");
+            state.chrome_extension_dir = Some(std::path::PathBuf::from("extensions/chrome-sync"));
         }
         "settings-themes" => {
-            let mut state = preview_settings_state();
             state.active_tab = SettingsTab::General;
             state.theme_selector.open(&state.theme);
-            render_view(state, settings_view, width, height, scale)
         }
         "settings-shortcuts" => {
-            let mut state = preview_settings_state();
             state.active_tab = SettingsTab::Shortcuts;
-            render_view(state, settings_view, width, height, scale)
         }
         "settings-chat" => {
-            let mut state = preview_settings_state();
             state.active_tab = SettingsTab::ChatCommands;
-            render_view(state, settings_view, width, height, scale)
         }
-        "settings-regex" => render_regex_preview(width, height, scale),
+        "settings-regex" => return Some(render_regex_preview(width, height, scale)),
         "settings-account" => {
-            let mut state = preview_settings_state();
             state.active_tab = SettingsTab::Account;
-            render_view(state, settings_view, width, height, scale)
+            state.setup_dismissed = true;
+            state.chrome_extension_dir = Some(std::path::PathBuf::from("extensions/chrome-sync"));
+            state.chrome_host_status = Some((
+                r"Auto-registered (5 browser target(s)) → C:\Tools\bargain_poe2.exe".to_owned(),
+                false,
+            ));
         }
-        v if v.starts_with("settings-theme:") => render_theme_preview(
-            v.trim_start_matches("settings-theme:"),
-            true,
-            width,
-            height,
-            scale,
-        ),
-        v if v.starts_with("popup-theme:") => render_theme_preview(
-            v.trim_start_matches("popup-theme:"),
-            false,
-            width,
-            height,
-            scale,
-        ),
-        "popup" => {
-            let active = sample_demo_active("Conquerors of Wraeclast", "securable");
-            render_overlay(
-                PriceCheckPhase::Active(Box::new(active)),
+        _ => return None,
+    }
+    Some(render_view(state, settings_view, width, height, scale))
+}
+
+/// Renders a single Rune view offscreen via `cpu_boot` and writes a PNG file to `out`.
+pub fn run_preview(view: &str, out: &Path, width: f32, height: f32, scale: f32) -> ExitCode {
+    let png = if let Some(rendered) = render_settings_preview(view, width, height, scale) {
+        rendered
+    } else {
+        match view {
+            v if v.starts_with("settings-theme:") => render_theme_preview(
+                v.trim_start_matches("settings-theme:"),
+                true,
                 width,
                 height,
                 scale,
-            )
-        }
-        "popup-fractured" => render_fractured_preview(width, height, scale),
-        "popup-levels" => render_levels_preview(width, height, scale),
-        "popup-base" => render_base_preview(width, height, scale),
-        "popup-waystone" => render_waystone_preview(width, height, scale),
-        "popup-item-search" => render_item_search_preview(width, height, scale),
-        "popup-currency" => {
-            let active = sample_demo_currency("Conquerors of Wraeclast");
-            render_overlay(
-                PriceCheckPhase::Active(Box::new(active)),
+            ),
+            v if v.starts_with("popup-theme:") => render_theme_preview(
+                v.trim_start_matches("popup-theme:"),
+                false,
                 width,
                 height,
                 scale,
-            )
-        }
-        "popup-unique" => render_unique_icons_preview(width, height, scale),
-        "toast" => render_overlay(
-            PriceCheckPhase::NoItem {
-                detail: "No item under cursor".to_owned(),
-            },
-            width,
-            height,
-            scale,
-        ),
-        other => {
-            eprintln!(
-                "unknown preview view `{other}` (expected: settings | settings-chat | settings-regex | settings-account | popup | popup-currency | popup-unique | toast)"
-            );
-            return ExitCode::FAILURE;
+            ),
+            "popup" => {
+                let active = sample_demo_active("Conquerors of Wraeclast", "securable");
+                render_overlay(
+                    PriceCheckPhase::Active(Box::new(active)),
+                    width,
+                    height,
+                    scale,
+                )
+            }
+            "popup-fractured" => render_fractured_preview(width, height, scale),
+            "popup-levels" => render_levels_preview(width, height, scale),
+            "popup-base" => render_base_preview(width, height, scale),
+            "popup-waystone" => render_waystone_preview(width, height, scale),
+            "popup-item-search" => render_item_search_preview(width, height, scale),
+            "popup-currency" => {
+                let active = sample_demo_currency("Conquerors of Wraeclast");
+                render_overlay(
+                    PriceCheckPhase::Active(Box::new(active)),
+                    width,
+                    height,
+                    scale,
+                )
+            }
+            "popup-unique" => render_unique_icons_preview(width, height, scale),
+            "toast" => render_overlay(
+                PriceCheckPhase::NoItem {
+                    detail: "No item under cursor".to_owned(),
+                },
+                width,
+                height,
+                scale,
+            ),
+            other => {
+                eprintln!(
+                    "unknown preview view `{other}` (expected: settings | settings-onboarding | settings-chat | settings-regex | settings-account | popup | popup-currency | popup-unique | toast)"
+                );
+                return ExitCode::FAILURE;
+            }
         }
     };
 
@@ -290,6 +316,70 @@ fn sample_item_search_entries() -> Vec<bargain_trade::EconomyEntry> {
             ),
         },
     ]
+    .into_iter()
+    .chain(sample_extra_search_entries())
+    .collect()
+}
+
+fn sample_extra_search_entries() -> Vec<bargain_trade::EconomyEntry> {
+    use bargain_trade::{EconomyEntry, EconomySource};
+
+    vec![
+        EconomyEntry {
+            name: "Greater Essence of Electricity".into(),
+            base_type: None,
+            category: "Essences".into(),
+            source: EconomySource::PoeNinja,
+            chaos_value: 3.5,
+            exalted_value: 42.0,
+            divine_value: 0.23,
+            sparkline: vec![38.0, 40.0, 41.0, 42.0],
+            sparkline_days: Some(7),
+            change_pct: Some(10.5),
+            volume: Some(1_200.0),
+            volume_currency: Some("exalted".into()),
+            details_url: None,
+            icon_url: Some(
+                "https://assets.poe.ninja/poe2/items/essences/greater-electricity.webp".into(),
+            ),
+        },
+        EconomyEntry {
+            name: "Exalted Orb".into(),
+            base_type: None,
+            category: "Currency".into(),
+            source: EconomySource::PoeNinja,
+            chaos_value: 0.13,
+            exalted_value: 1.0,
+            divine_value: 0.0056,
+            sparkline: vec![1.0, 1.0, 1.0, 1.0],
+            sparkline_days: Some(7),
+            change_pct: Some(0.0),
+            volume: Some(900_000.0),
+            volume_currency: Some("exalted".into()),
+            details_url: None,
+            icon_url: Some(
+                "https://assets.poe.ninja/poe2/items/stackablecurrency/exalted.webp".into(),
+            ),
+        },
+        EconomyEntry {
+            name: "Chaos Orb".into(),
+            base_type: None,
+            category: "Currency".into(),
+            source: EconomySource::PoeNinja,
+            chaos_value: 1.0,
+            exalted_value: 7.5,
+            divine_value: 0.042,
+            sparkline: vec![7.0, 7.2, 7.4, 7.5],
+            sparkline_days: Some(7),
+            change_pct: Some(7.1),
+            volume: Some(400_000.0),
+            volume_currency: Some("exalted".into()),
+            details_url: None,
+            icon_url: Some(
+                "https://assets.poe.ninja/poe2/items/stackablecurrency/chaos.webp".into(),
+            ),
+        },
+    ]
 }
 
 fn render_item_search_preview(width: f32, height: f32, scale: f32) -> Result<Vec<u8>, String> {
@@ -325,6 +415,18 @@ fn render_item_search_preview(width: f32, height: f32, scale: f32) -> Result<Vec
         (
             "https://assets.poe.ninja/poe2/items/stackablecurrency/fracturing.webp",
             [195, 155, 85],
+        ),
+        (
+            "https://assets.poe.ninja/poe2/items/essences/greater-electricity.webp",
+            [105, 185, 240],
+        ),
+        (
+            "https://assets.poe.ninja/poe2/items/stackablecurrency/exalted.webp",
+            [235, 180, 70],
+        ),
+        (
+            "https://assets.poe.ninja/poe2/items/stackablecurrency/chaos.webp",
+            [210, 145, 95],
         ),
     ] {
         state

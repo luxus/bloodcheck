@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use anomaly_rune_ui::{
-    Button, ButtonSize, ButtonTone, Callout, Paint, StatusPill, SurfaceLevel, Tone, surface,
+    Button, ButtonSize, ButtonTone, Callout, Paint, SurfaceLevel, Tone, surface,
 };
 use bargain_platform::AppSettings;
 use bargain_trade::{
@@ -11,20 +11,20 @@ use bargain_trade::{
     TradeStatusFilter, poe2db_url, poe2wiki_url, trade2_browser_url_with_query,
 };
 use rune::{
-    El, OverlayHandle, OverlayPlacement, ScrollSpec, TextEdit, canvas, col, el, row, spacer, text,
-    text_input,
+    El, Key, KeyEvent, OverlayHandle, OverlayPlacement, ScrollSpec, TextEdit, canvas, col, el, row,
+    spacer, text,
 };
-use rune_kit::ScrollBarStyle;
+use rune_kit::{ScrollBarStyle, TextInput};
 
 use crate::economy_worker::placement_rect_with_size;
 use crate::popup_header::close_button;
-use crate::popup_view::{build_sparkline_shape, format_economy_price};
+use crate::popup_view::{build_sparkline_shape, economy_price_parts};
 use crate::state::{OverlayState, PriceCheckPhase};
 use crate::theme::{clip_line, compact_filter_chip, safe_open_url};
 use crate::worker::WorkerCommand;
 
-pub const ITEM_SEARCH_WIDTH: f32 = 520.0;
-pub const ITEM_SEARCH_HEIGHT: f32 = 520.0;
+pub const ITEM_SEARCH_WIDTH: f32 = 700.0;
+pub const ITEM_SEARCH_HEIGHT: f32 = 580.0;
 const MAX_RESULTS: usize = 40;
 
 const CATEGORIES: &[(&str, Option<&str>)] = &[
@@ -94,13 +94,17 @@ pub fn search_economy_entries<'a>(
     ranked.into_iter().take(limit).map(|(_, _, e)| e).collect()
 }
 
+fn is_unique_entry(entry: &EconomyEntry) -> bool {
+    entry.source == EconomySource::Poe2Scout
+        || entry.category.to_ascii_lowercase().starts_with("unique")
+}
+
 fn matches_category(entry: &EconomyEntry, filter: Option<&str>) -> bool {
     let Some(target) = filter else {
         return true;
     };
     if target.eq_ignore_ascii_case("Uniques") {
-        return entry.source == EconomySource::Poe2Scout
-            || entry.category.to_ascii_lowercase().starts_with("unique");
+        return is_unique_entry(entry);
     }
     entry.category.eq_ignore_ascii_case(target)
 }
@@ -128,7 +132,7 @@ fn match_score(entry: &EconomyEntry, needle: &str) -> Option<u8> {
     None
 }
 
-/// Opens the `520×520` Item Search overlay, optionally syncing the latest cached snapshot.
+/// Opens the `700×580` Item Search overlay, optionally syncing the latest cached snapshot.
 pub fn handle_open_item_search(
     settings: &AppSettings,
     snapshot: Option<Arc<EconomySnapshot>>,
@@ -149,7 +153,7 @@ pub fn handle_open_item_search(
     let league = settings.league.clone();
     let currency = settings.primary_currency.clone();
     let overlay_for_icons = overlay.clone();
-    overlay.update(move |state, _| {
+    overlay.update(move |state, tx| {
         state.request_seq = seq;
         state.hold_active = false;
         state.hold_pinned = false;
@@ -159,7 +163,8 @@ pub fn handle_open_item_search(
         }
         if let Some(snap) = &state.economy_snapshot {
             let initial = search_economy_entries(snap, "", None, MAX_RESULTS);
-            let urls = crate::icon_cache::entry_icon_urls(initial);
+            let mut urls = crate::icon_cache::common_currency_icon_urls(snap);
+            urls.extend(crate::icon_cache::entry_icon_urls(initial));
             let missing = state.icons.claim_missing(urls);
             if !missing.is_empty() {
                 crate::icon_cache::spawn_icon_fetch(missing, overlay_for_icons);
@@ -167,15 +172,17 @@ pub fn handle_open_item_search(
         }
         state.phase = PriceCheckPhase::ItemSearch(Box::new(ItemSearchState::new(league, currency)));
         state.enable_outside(ITEM_SEARCH_WIDTH, ITEM_SEARCH_HEIGHT);
-        state.request_keys();
+        state.keys_active = true;
+        tx.focus("item-search-input", true);
     });
     overlay.show();
+    overlay.request_keys();
 }
 
 /// Renders the quick Item Search popup view over cached economy entries.
 #[must_use]
 pub fn item_search_view(state: &OverlayState, search: &ItemSearchState, p: Paint) -> El {
-    let header = search_header(search, p);
+    let header = search_header(p);
     let search_bar = search_input_bar(search, p);
     let cat_row = category_chips_row(search.category_filter.as_deref(), p);
     let results = search_results_card(state, search, p);
@@ -192,6 +199,11 @@ pub fn item_search_view(state: &OverlayState, search: &ItemSearchState, p: Paint
             .color(p.faint()),
         )
         .child(spacer())
+        .child(
+            text(clip_line(&search.league, 32))
+                .font(p.tabular(p.meta()))
+                .color(p.faint()),
+        )
         .child(surface::mini_caps(p, "search-esc-hint", &["Esc"], 18.0));
 
     let card = col()
@@ -200,6 +212,7 @@ pub fn item_search_view(state: &OverlayState, search: &ItemSearchState, p: Paint
         .min_h(0.0)
         .padding(12.0)
         .gap(8.0)
+        .preserve_focus_on_press(true)
         .hit()
         .child(header)
         .child(search_bar)
@@ -210,19 +223,12 @@ pub fn item_search_view(state: &OverlayState, search: &ItemSearchState, p: Paint
     crate::themes::themed_surface(card, p, SurfaceLevel::Overlay, p.m.radii.xl)
 }
 
-fn search_header(search: &ItemSearchState, p: Paint) -> El {
+fn search_header(p: Paint) -> El {
     let inner = row()
         .w_full()
         .gap(6.0)
         .center_y()
         .child(text("Item Search").font(p.strong()).color(p.text()))
-        .child(
-            StatusPill::new(clip_line(&search.league, 22))
-                .key("search-league")
-                .tone(Tone::Muted)
-                .compact(true)
-                .build(p),
-        )
         .child(spacer())
         .child(
             Button::new("Settings")
@@ -244,22 +250,32 @@ fn search_header(search: &ItemSearchState, p: Paint) -> El {
 }
 
 fn search_input_bar(search: &ItemSearchState, p: Paint) -> El {
+    let input = TextInput::new(&search.query)
+        .plain()
+        .autofocus()
+        .leading_icon(p.k.glyph.search)
+        .clear_button()
+        .placeholder("Search currencies, uniques, fragments, runes…")
+        .width(None)
+        .on_edit_opt(OverlayState::item_search_query_mut)
+        .on_key_preview(|s: &mut OverlayState, ev: &KeyEvent, _| {
+            if matches!(ev.key, Key::Escape) {
+                s.dismiss();
+                return true;
+            }
+            false
+        })
+        .build(p.k)
+        .key("item-search-input")
+        .label("Search PoE 2 items")
+        .w_full();
+
     surface::control_field(
-        el().w_full().px(10.0).py(7.0).child(
-            text_input(&search.query, p.row_title())
-                .key("item-search-input")
-                .label("Search PoE 2 items")
-                .single_line()
-                .placeholder("Search currencies, uniques, fragments, runes…", p.faint())
-                .color(p.text())
-                .on_edit_opt(rune::edit_access_opt(OverlayState::item_search_query_mut)),
-        ),
+        el().w_full().px(4.0).py(2.0).child(input),
         p,
         p.m.radii.md,
         false,
     )
-    .hit()
-    .on_press(OverlayState::request_keys)
 }
 
 fn category_chips_row(active: Option<&str>, p: Paint) -> El {
@@ -303,13 +319,22 @@ fn search_results_card(state: &OverlayState, search: &ItemSearchState, p: Paint)
                 .description("Try a shorter query or switch category to All.")
                 .build(p)
         } else {
-            let missing: Vec<String> = matches
+            let mut missing: Vec<String> = crate::icon_cache::common_currency_icon_urls(snapshot)
+                .into_iter()
+                .filter(|url| state.icons.is_unrequested(url))
+                .collect();
+            for url in matches
                 .iter()
                 .filter_map(|entry| entry.icon_url.as_deref())
                 .filter(|url| state.icons.is_unrequested(url))
-                .take(24)
-                .map(str::to_owned)
-                .collect();
+            {
+                if missing.len() >= 24 {
+                    break;
+                }
+                if !missing.iter().any(|existing| existing == url) {
+                    missing.push(url.to_owned());
+                }
+            }
             if !missing.is_empty() {
                 let _ = state.worker_tx.send(WorkerCommand::FetchIcons(missing));
             }
@@ -320,6 +345,7 @@ fn search_results_card(state: &OverlayState, search: &ItemSearchState, p: Paint)
                     .as_deref()
                     .and_then(|u| state.icons.pixels(u));
                 list = list.child(search_result_row(
+                    state,
                     idx,
                     entry,
                     icon_pixels,
@@ -376,6 +402,7 @@ fn search_results_card(state: &OverlayState, search: &ItemSearchState, p: Paint)
 }
 
 fn search_result_row(
+    state: &OverlayState,
     idx: usize,
     entry: &EconomyEntry,
     icon_pixels: Option<&rune::Pixels>,
@@ -383,7 +410,16 @@ fn search_result_row(
     primary_currency: &str,
     p: Paint,
 ) -> El {
-    let (price_text, _) = format_economy_price(entry, primary_currency);
+    let ((currency_id, amount_str), _) = economy_price_parts(entry, primary_currency);
+    let price_el = crate::icon_cache::currency_amount_aligned_el(
+        state,
+        currency_id,
+        &amount_str,
+        52.0,
+        18.0,
+        p.tabular(p.strong()),
+        p.text(),
+    );
     let trend_positive = entry.change_pct.unwrap_or(0.0) >= 0.0;
     let trend_color = p.tone(if trend_positive {
         Tone::Success
@@ -392,7 +428,7 @@ fn search_result_row(
     });
 
     let mut name_col = col().gap(1.0).child(
-        text(clip_line(&entry.name, 18))
+        text(clip_line(&entry.name, 38))
             .font(p.strong())
             .color(p.text()),
     );
@@ -400,11 +436,7 @@ fn search_result_row(
         .base_type
         .as_deref()
         .unwrap_or(entry.category.as_str());
-    name_col = name_col.child(text(clip_line(sub, 20)).font(p.meta()).color(p.faint()));
-
-    let trade_url = build_entry_trade_url(entry, league);
-    let wiki_url = poe2wiki_url(&entry.name);
-    let db_url = poe2db_url(&entry.name);
+    name_col = name_col.child(text(clip_line(sub, 36)).font(p.meta()).color(p.faint()));
 
     let mut line = row()
         .key(format!("search-row-{idx}"))
@@ -419,32 +451,56 @@ fn search_result_row(
     }
     line = line
         .child(el().grow(1.0).min_w(0.0).child(name_col))
-        .child(text(price_text).font(p.tabular(p.strong())).color(p.text()));
+        .child(price_el);
 
-    if entry.sparkline.len() >= 2 {
+    let spark_slot = if entry.sparkline.len() >= 2 {
         let shape = build_sparkline_shape(&entry.sparkline, 46.0, 18.0, trend_color);
-        line = line.child(el().size(46.0, 18.0).child(canvas(shape)));
-    }
-    if let Some(pct) = entry.change_pct {
+        el().size(46.0, 18.0).min_w(46.0).child(canvas(shape))
+    } else {
+        el().size(46.0, 18.0).min_w(46.0)
+    };
+    let pct_slot = if let Some(pct) = entry.change_pct {
         let sign = if pct >= 0.0 { "+" } else { "" };
-        line = line.child(
-            el().w(44.0).child(
-                text(format!("{sign}{pct:.0}%"))
-                    .font(p.tabular(p.meta()))
-                    .color(trend_color),
-            ),
-        );
-    }
-
+        el().w(44.0).min_w(44.0).child(
+            text(format!("{sign}{pct:.0}%"))
+                .font(p.tabular(p.meta()))
+                .color(trend_color),
+        )
+    } else {
+        el().w(44.0).min_w(44.0)
+    };
     line = line
-        .child(
+        .child(spark_slot)
+        .child(pct_slot)
+        .child(search_row_actions(idx, entry, league, p));
+
+    if !idx.is_multiple_of(2) {
+        line = line.fill(p.k.c.layer_01);
+    }
+    line
+}
+
+fn search_row_actions(idx: usize, entry: &EconomyEntry, league: &str, p: Paint) -> El {
+    let wiki_url = poe2wiki_url(&entry.name);
+    let db_url = poe2db_url(&entry.name);
+    let mut actions = row()
+        .w(144.0)
+        .min_w(144.0)
+        .gap(4.0)
+        .justify_end()
+        .center_y();
+    if is_unique_entry(entry) {
+        let trade_url = build_entry_trade_url(entry, league);
+        actions = actions.child(
             Button::new("Trade")
                 .key(format!("search-trade-{idx}"))
                 .tone(ButtonTone::Neutral)
                 .size(ButtonSize::Small)
                 .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &trade_url))
                 .build(p),
-        )
+        );
+    }
+    actions
         .child(
             Button::new("Wiki")
                 .key(format!("search-wiki-{idx}"))
@@ -460,17 +516,11 @@ fn search_result_row(
                 .size(ButtonSize::Small)
                 .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &db_url))
                 .build(p),
-        );
-
-    if !idx.is_multiple_of(2) {
-        line = line.fill(p.k.c.layer_01);
-    }
-    line
+        )
 }
 
 fn build_entry_trade_url(entry: &EconomyEntry, league: &str) -> String {
-    let is_unique = entry.source == EconomySource::Poe2Scout
-        || entry.category.to_ascii_lowercase().starts_with("unique");
+    let is_unique = is_unique_entry(entry);
     let query = TradeQuery {
         status: TradeStatusFilter {
             option: "securable".to_owned(),

@@ -36,6 +36,7 @@ class CheckGuardsTest(unittest.TestCase):
         _write(
             root,
             "crates/bargain-overlay/src/main.rs",
+            '#! [cfg_attr(not(debug_assertions), windows_subsystem = "windows")]\n'
             "fn main() {\n    std::thread::spawn(move || {\n        std::thread::sleep(std::time::Duration::from_secs(1));\n    });\n}\n",
         )
 
@@ -123,6 +124,15 @@ class CheckGuardsTest(unittest.TestCase):
                 _write(root, f"crates/bargain-trade/src/m{idx}.rs", "")
             self.assertEqual(len(check_guards.check_file_sizes(root)), 1)
             self.assertEqual(len(check_guards.check_folder_shapes(root)), 1)
+
+    def test_windows_gui_subsystem_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_clean_repo(root)
+            _write(root, "crates/bargain-overlay/src/main.rs", "fn main() {}\n")
+            errors = check_guards.check_windows_gui_subsystem(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("windows_subsystem", errors[0])
 
 
 if __name__ == "__main__":

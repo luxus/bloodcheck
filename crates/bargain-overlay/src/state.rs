@@ -244,6 +244,10 @@ pub struct AppState {
     pub app: Option<AppHandle<Self>>,
     pub dark: bool,
     pub theme: String,
+    pub has_poesessid: bool,
+    pub setup_dismissed: bool,
+    pub chrome_host_status: Option<(String, bool)>,
+    pub chrome_extension_dir: Option<std::path::PathBuf>,
     pub theme_selector: crate::theme_selector::ThemeSelectorState,
     pub league_picker: PickerState,
     pub league: TextEdit,
@@ -300,6 +304,10 @@ impl AppState {
             app: None,
             dark: true,
             theme: crate::themes::DEFAULT_THEME_ID.to_owned(),
+            has_poesessid: false,
+            setup_dismissed: false,
+            chrome_host_status: None,
+            chrome_extension_dir: None,
             theme_selector: crate::theme_selector::ThemeSelectorState::default(),
             league_picker: PickerState::default(),
             league: TextEdit::new("Standard"),
@@ -368,6 +376,13 @@ impl AppState {
             app: None,
             dark: settings.dark_mode,
             theme: settings.theme.clone(),
+            has_poesessid: credentials
+                .poesessid
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            setup_dismissed: settings.setup_dismissed,
+            chrome_host_status: None,
+            chrome_extension_dir: None,
             theme_selector: crate::theme_selector::ThemeSelectorState::default(),
             league_picker: PickerState::default(),
             league: TextEdit::new(settings.league.clone()),
@@ -460,6 +475,7 @@ impl AppState {
             auto_check_updates: self.auto_check_updates,
             theme: self.theme.clone(),
             dark_mode: self.dark,
+            setup_dismissed: self.setup_dismissed,
             chat_commands: self.chat_command_configs(),
             regex_hotkeys: self.regex_hotkey_configs(),
         }
@@ -933,6 +949,41 @@ impl AppState {
             hotkey_backend,
         })
         .map_err(|_| ShortcutError::Backend("worker thread stopped".into()))
+    }
+
+    /// Shows or hides the first-run Quick Start Guide and persists the choice.
+    pub fn set_setup_dismissed(&mut self, dismissed: bool) {
+        self.setup_dismissed = dismissed;
+        self.dispatch_preferences(PreferencePatch {
+            setup_dismissed: Some(dismissed),
+            ..PreferencePatch::default()
+        });
+    }
+
+    /// Registers the Chrome Native Messaging host manifest via the background worker.
+    pub fn install_chrome_host(&mut self) {
+        let Some(tx) = &self.worker_tx else {
+            self.chrome_host_status = Some(("Worker thread unavailable".into(), true));
+            return;
+        };
+        if tx.send(WorkerCommand::InstallChromeHost).is_err() {
+            self.chrome_host_status = Some(("Worker thread stopped".into(), true));
+        }
+    }
+
+    /// Opens the discovered local `extensions/chrome-sync` folder in the OS file manager.
+    pub fn open_chrome_extension_folder(&mut self) {
+        let Some(dir) = self.chrome_extension_dir.clone() else {
+            self.status_message = Some(("Extension folder not found on disk.".into(), true));
+            return;
+        };
+        let Some(tx) = &self.worker_tx else {
+            self.status_message = Some(("Worker thread unavailable".into(), true));
+            return;
+        };
+        if tx.send(WorkerCommand::OpenFolder(dir)).is_err() {
+            self.status_message = Some(("Worker thread stopped".into(), true));
+        }
     }
 
     /// Copies text to the clipboard via the worker thread and updates the status callout.

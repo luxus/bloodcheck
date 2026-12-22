@@ -59,7 +59,11 @@ pub fn settings_view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         SettingsTab::Account => page(
             p,
             "account-page",
-            [credentials_section(state, p), footer_section(state, p)],
+            [
+                credentials_section(state, p),
+                crate::onboarding_view::chrome_sync_section(state, p),
+                footer_section(state, p),
+            ],
         ),
     };
 
@@ -97,6 +101,7 @@ pub fn settings_view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         .build(p);
 
     crate::theme_selector::mount_theme_selector_modal(state, p, &mut layer);
+    crate::onboarding_view::mount_onboarding_modal(state, p, &mut layer);
 
     el().key("settings-root")
         .w_full()
@@ -835,13 +840,17 @@ fn theme_picker_row(state: &AppState, p: Paint) -> El {
 }
 
 fn client_txt_control(state: &AppState, p: Paint) -> El {
+    #[cfg(windows)]
+    let placeholder = r"C:\Program Files (x86)\...\Client.txt";
+    #[cfg(not(windows))]
+    let placeholder = "/home/player/.../Client.txt";
     let client_input = surface::control_field(
         el().w(200.0).px(8.0).py(5.0).child(
             text_input(&state.client_txt_path, p.description())
                 .key("settings-client-txt")
                 .label("Client.txt path")
                 .single_line()
-                .placeholder("/home/player/.../Client.txt", p.faint())
+                .placeholder(placeholder, p.faint())
                 .color(p.text())
                 .on_edit(|s: &mut AppState| &mut s.client_txt_path),
         ),
@@ -984,15 +993,24 @@ fn footer_section(state: &AppState, p: Paint) -> El {
         .on_press(|s: &mut AppState| s.quit_daemon())
         .build(p);
 
-    wrap.child(
-        row()
-            .key("settings-actions")
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(save_btn)
-            .child(close_btn)
-            .child(spacer())
-            .child(quit_btn),
-    )
+    let mut actions = row()
+        .key("settings-actions")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(save_btn)
+        .child(close_btn);
+    if state.setup_dismissed {
+        actions = actions.child(
+            Button::new("Setup Guide")
+                .key("settings-show-guide")
+                .tone(ButtonTone::Neutral)
+                .on_press(|s: &mut AppState| {
+                    s.set_setup_dismissed(false);
+                    s.set_active_tab(SettingsTab::General);
+                })
+                .build(p),
+        );
+    }
+    wrap.child(actions.child(spacer()).child(quit_btn))
 }

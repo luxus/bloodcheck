@@ -345,11 +345,16 @@ const fn modifier_index(modifier: ModifierKey) -> usize {
     }
 }
 
+const fn key_bit(key: HotkeyKey) -> u128 {
+    1u128 << (key as u8)
+}
+
 /// Pure, testable state machine matching raw key press/release events against [`HotkeyConfig`].
 #[derive(Clone, Debug)]
 pub struct HotkeyMatcher {
     config: HotkeyConfig,
     held_mods: [bool; 8],
+    held_keys: u128,
     hold_active: bool,
     hold_key: Option<HotkeyKey>,
 }
@@ -361,6 +366,7 @@ impl HotkeyMatcher {
         Self {
             config,
             held_mods: [false; 8],
+            held_keys: 0,
             hold_active: false,
             hold_key: None,
         }
@@ -376,6 +382,18 @@ impl HotkeyMatcher {
         } else {
             None
         }
+    }
+
+    /// Clears an active hold session without emitting a release event.
+    pub fn cancel_hold(&mut self) {
+        self.hold_active = false;
+        self.hold_key = None;
+    }
+
+    /// Returns whether `key` is currently tracked as held down.
+    #[must_use]
+    pub const fn is_key_held(&self, key: HotkeyKey) -> bool {
+        (self.held_keys & key_bit(key)) != 0
     }
 
     /// Returns the currently held physical modifier keys in deterministic order.
@@ -411,7 +429,9 @@ impl HotkeyMatcher {
                 None
             }
             HotkeyInput::Key(key) => {
+                let bit = key_bit(key);
                 if !pressed {
+                    self.held_keys &= !bit;
                     if self.hold_active && self.hold_key == Some(key) {
                         self.hold_active = false;
                         self.hold_key = None;
@@ -419,6 +439,12 @@ impl HotkeyMatcher {
                     }
                     return None;
                 }
+
+                // Ignore OS key-repeat events while the key is already down.
+                if (self.held_keys & bit) != 0 {
+                    return None;
+                }
+                self.held_keys |= bit;
 
                 if let Some(binding) = self.config.price_check_hold
                     && key == binding.key
@@ -477,5 +503,100 @@ impl HotkeyMatcher {
             && alt == binding.alt
             && shift == binding.shift
             && super_key == binding.super_key
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignores_repeated_presses_for_hold_locked_and_macros() {
+        let mut matcher = HotkeyMatcher::new(HotkeyConfig::from_settings(&AppSettings::default()));
+
+        assert_eq!(
+            matcher.handle_input(HotkeyInput::Modifier(ModifierKey::LeftCtrl), true),
+            None
+        );
+        assert_eq!(
+            matcher.handle_input(HotkeyInput::Key(HotkeyKey::D), true),
+            Some(HotkeyEvent::PriceCheckHoldPressed {
+                held_modifiers: vec![ModifierKey::LeftCtrl],
+            })
+        );
+        assert!(matcher.is_key_held(HotkeyKey::D));
+        for _ in 0..5 {
+            assert_eq!(
+                matcher.handle_input(HotkeyInput::Key(HotkeyKey::D), true),
+                None
+            );
+        }
+        assert_eq!(
+            matcher.handle_input(HotkeyInput::Key(HotkeyKey::D), false),
+            Some(HotkeyEvent::PriceCheckHoldReleased)
+        );
+        assert!(!matcher.is_key_held(HotkeyKey::D));
+
+        // Locked chord ignores repeats until released and re-pressed.
+        assert_eq!(
+            matcher.handle_input(HotkeyInput::Modifier(ModifierKey::LeftAlt), true),
+            None
+        );
+        assert_eq!(
+            matcher.handle_input(HotkeyInput::Key(HotkeyKey::D), true),
+            Some(HotkeyEvent::PriceCheckLocked {
+                held_modifiers: vec![ModifierKey::LeftCtrl, ModifierKey::LeftAlt],
+            })
+        );
+        assert_eq!(
+            matcher.handle_input(HotkeyInput::Key(HotkeyKey::D), true),
+            None
+        );
+        assert_eq!(
+            matcher.handle_input(HotkeyInput::Key(HotkeyKey::D), false),
+            None
+        );
+        assert_eq!(
+            matcher.handle_input(HotkeyInput::Modifier(ModifierKey::LeftAlt), false),
+            None
+        );
+        assert_eq!(
+            matcher.handle_input(HotkeyInput::Modifier(ModifierKey::LeftCtrl), false),
+            None
+        );
+
+        // Chat macro ignores repeats until released.
+        assert_eq!(
+            matcher.handle_input(HotkeyInput::Key(HotkeyKey::F5), true),
+            Some(HotkeyEvent::ChatCommand("hideout".into()))
+        );
+        assert_eq!(
+            matcher.handle_input(HotkeyInput::Key(HotkeyKey::F5), true),
+            None
+        );
+        assert_eq!(
+            matcher.handle_input(HotkeyInput::Key(HotkeyKey::F5), false),
+            None
+        );
+        assert_eq!(
+            matcher.handle_input(HotkeyInput::Key(HotkeyKey::F5), true),
+            Some(HotkeyEvent::ChatCommand("hideout".into()))
+        );
+    }
+
+    #[test]
+    fn cancel_hold_suppresses_subsequent_release() {
+        let mut matcher = HotkeyMatcher::new(HotkeyConfig::from_settings(&AppSettings::default()));
+        matcher.handle_input(HotkeyInput::Modifier(ModifierKey::LeftCtrl), true);
+        assert!(matches!(
+            matcher.handle_input(HotkeyInput::Key(HotkeyKey::D), true),
+            Some(HotkeyEvent::PriceCheckHoldPressed { .. })
+        ));
+        matcher.cancel_hold();
+        assert!(!matcher.is_hold_active());
+        assert_eq!(
+            matcher.handle_input(HotkeyInput::Key(HotkeyKey::D), false),
+            None
+        );
     }
 }

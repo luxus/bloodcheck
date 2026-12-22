@@ -24,6 +24,7 @@ pub struct DaemonOptions {
     pub auto_exit_secs: Option<u64>,
     pub enable_portal: bool,
     pub allow_unfocused: bool,
+    pub console: bool,
 }
 
 /// Top-level CLI mode selected before launching the Rune event loop.
@@ -80,6 +81,7 @@ where
             auto_exit_secs: None,
             enable_portal: true,
             allow_unfocused: false,
+            console: false,
         }));
     };
 
@@ -118,6 +120,13 @@ where
         "import-curl" => parse_import_curl_cli_flags(iter),
         "native-host" => Ok(CliMode::NativeHost),
         arg if arg.starts_with("chrome-extension://") => Ok(CliMode::NativeHost),
+        arg if arg.starts_with("--parent-window=") => {
+            if iter.any(|a| a.starts_with("chrome-extension://")) {
+                Ok(CliMode::NativeHost)
+            } else {
+                Err(format!("unknown argument `{arg}`"))
+            }
+        }
         "install-chrome-host" => parse_install_chrome_host_flags(iter),
         #[cfg(debug_assertions)]
         "preview" => parse_preview_cli_flags(iter),
@@ -307,6 +316,7 @@ where
         auto_exit_secs: None,
         enable_portal: true,
         allow_unfocused: false,
+        console: false,
     };
 
     while let Some(arg) = iter.next() {
@@ -317,6 +327,7 @@ where
             "--no-tray" => opts.enable_tray = false,
             "--no-portal" => opts.enable_portal = false,
             "--allow-unfocused" => opts.allow_unfocused = true,
+            "--console" => opts.console = true,
             "--auto-exit-secs" => {
                 let raw = iter
                     .next()
@@ -337,7 +348,7 @@ where
 /// Prints short CLI usage help to stderr.
 pub fn print_help() {
     eprintln!(
-        "usage:\n  bargain_poe2 [--show-on-start] [--demo-item] [--open-settings] [--no-tray] [--auto-exit-secs N] [--no-portal] [--allow-unfocused]\n  bargain_poe2 trigger <price-check|item-search|toggle|settings|ping|quit> [--delay-ms N]\n  bargain_poe2 import-curl [--clipboard | --file PATH]\n  bargain_poe2 install-chrome-host [--extension-id ID] [--binary PATH]\n  bargain_poe2 native-host\n  bargain_poe2 parse [--file PATH]\n  bargain_poe2 search --league <NAME> [--file PATH]\n  bargain_poe2 preview --view <settings|popup|popup-currency|popup-unique|toast> --out <PATH> [--size WxH] [--scale S]  (debug builds)\n  bargain_poe2 probe"
+        "usage:\n  bargain_poe2 [--show-on-start] [--demo-item] [--open-settings] [--no-tray] [--auto-exit-secs N] [--no-portal] [--allow-unfocused] [--console]\n  bargain_poe2 trigger <price-check|item-search|toggle|settings|ping|quit> [--delay-ms N]\n  bargain_poe2 import-curl [--clipboard | --file PATH]\n  bargain_poe2 install-chrome-host [--extension-id ID] [--binary PATH]\n  bargain_poe2 native-host\n  bargain_poe2 parse [--file PATH]\n  bargain_poe2 search --league <NAME> [--file PATH]\n  bargain_poe2 preview --view <settings|settings-onboarding|popup|popup-currency|popup-unique|toast> --out <PATH> [--size WxH] [--scale S]  (debug builds)\n  bargain_poe2 probe"
     );
 }
 

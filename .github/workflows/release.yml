@@ -108,18 +108,26 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $exeName = "bargain_poe2-$tag-windows-x86_64.exe"
           $zipName = "bargain_poe2-$tag-windows-x86_64.zip"
+          $extZipName = "bargain_poe2-chrome-sync.zip"
           Copy-Item "target/release/bargain_poe2.exe" "dist/$exeName"
           $stage = "dist/stage/bargain_poe2-$tag-windows-x86_64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/release/bargain_poe2.exe" "$stage/bargain_poe2.exe"
           if (Test-Path "README.md") { Copy-Item "README.md" "$stage/README.md" }
           if (Test-Path "LICENSE") { Copy-Item "LICENSE" "$stage/LICENSE" }
+          $hashFiles = @($exeName, $zipName)
           if (Test-Path "extensions/chrome-sync") {
             Copy-Item -Recurse "extensions/chrome-sync" "$stage/extensions/chrome-sync"
+            $extStage = "dist/ext-stage/chrome-sync"
+            New-Item -ItemType Directory -Force -Path "dist/ext-stage" | Out-Null
+            Copy-Item -Recurse "extensions/chrome-sync" $extStage
+            Compress-Archive -Path $extStage -DestinationPath "dist/$extZipName" -Force
+            Remove-Item -Recurse -Force "dist/ext-stage"
+            $hashFiles += $extZipName
           }
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/$zipName" -Force
           Remove-Item -Recurse -Force "dist/stage"
-          foreach ($file in @($exeName, $zipName)) {
+          foreach ($file in $hashFiles) {
             $hash = (Get-FileHash -Algorithm SHA256 "dist/$file").Hash.ToLowerInvariant()
             Set-Content -Encoding ascii -Path "dist/$file.sha256" -Value "$hash  $file"
           }

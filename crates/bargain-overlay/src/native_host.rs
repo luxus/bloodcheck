@@ -140,136 +140,253 @@ fn resolve_config_root() -> Result<PathBuf, String> {
     Ok(PathBuf::from(home).join(".config"))
 }
 
-/// Worker body: installs Chrome/Chromium/Brave (and Edge on Windows) Native Messaging host manifests.
-#[must_use]
-pub fn run_install_chrome_host(extension_id: Option<&str>, binary: Option<&Path>) -> ExitCode {
+/// Result of installing/updating the Chrome Native Messaging host manifest.
+pub struct ChromeHostInstallResult {
+    pub manifest_path: PathBuf,
+    pub exe_path: PathBuf,
+    pub targets: Vec<String>,
+}
+
+fn normalize_exe_path(path: &Path) -> PathBuf {
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    {
+        bargain_platform::normalize_windows_path(&canonical)
+    }
+    #[cfg(not(windows))]
+    {
+        canonical
+    }
+}
+
+/// Worker body: merges existing allowed origins with `expected_origin` from an existing manifest.
+fn collect_allowed_origins(manifest_path: &Path, expected_origin: &str) -> Vec<String> {
+    let mut origins = vec![expected_origin.to_owned()];
+    let Ok(bytes) = std::fs::read(manifest_path) else {
+        return origins;
+    };
+    let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
+        return origins;
+    };
+    if let Some(arr) = parsed.get("allowed_origins").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(origin) = item.as_str()
+                && origin.starts_with("chrome-extension://")
+                && origin.ends_with('/')
+                && !origins.iter().any(|existing| existing == origin)
+            {
+                origins.push(origin.to_owned());
+            }
+        }
+    }
+    origins
+}
+
+/// Worker body: writes a Chrome Native Messaging manifest JSON file to disk.
+fn write_manifest_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    std::fs::write(path, bytes).map_err(|err| format!("write {}: {err}", path.display()))
+}
+
+/// Worker body: installs Chrome/Chromium/Brave (and Edge/Vivaldi on Windows) Native Messaging host manifests.
+///
+/// # Errors
+/// Returns a descriptive error string when validation, manifest I/O, or registry writes fail.
+pub fn install_chrome_host(
+    extension_id: Option<&str>,
+    binary: Option<&Path>,
+    only_existing_browsers: bool,
+) -> Result<ChromeHostInstallResult, String> {
     let ext_id = extension_id.unwrap_or(DEFAULT_CHROME_EXTENSION_ID);
     if !is_valid_extension_id(ext_id) {
-        eprintln!(
-            "install-chrome-host failed: invalid extension ID `{ext_id}` (expected 32 chars in a..=p)"
-        );
-        return ExitCode::FAILURE;
+        return Err(format!(
+            "invalid extension ID `{ext_id}` (expected 32 chars in a..=p)"
+        ));
     }
 
-    let exe_path = match binary {
+    let raw_exe = match binary {
         Some(path) => path.to_path_buf(),
-        None => match std::env::current_exe() {
-            Ok(path) => path,
-            Err(err) => {
-                eprintln!("install-chrome-host failed: resolve current_exe: {err}");
-                return ExitCode::FAILURE;
-            }
-        },
+        None => std::env::current_exe().map_err(|err| format!("resolve current_exe: {err}"))?,
     };
-    let canonical = exe_path.canonicalize().unwrap_or(exe_path);
-    let Some(exe_str) = canonical.to_str() else {
-        eprintln!("install-chrome-host failed: binary path is not valid UTF-8");
-        return ExitCode::FAILURE;
+    let exe_path = normalize_exe_path(&raw_exe);
+    let Some(exe_str) = exe_path.to_str() else {
+        return Err("binary path is not valid UTF-8".to_owned());
     };
-
-    let manifest = json!({
-        "name": NATIVE_HOST_NAME,
-        "description": "Bargain PoE 2 local session cookie sync",
-        "path": exe_str,
-        "type": "stdio",
-        "allowed_origins": [format!("chrome-extension://{ext_id}/")],
-    });
-    let manifest_bytes = match serde_json::to_vec_pretty(&manifest) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            eprintln!("install-chrome-host failed: serialize manifest: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let expected_origin = format!("chrome-extension://{ext_id}/");
 
     #[cfg(windows)]
     {
-        if let Err(err) = install_windows_chrome_host(&manifest_bytes) {
-            eprintln!("install-chrome-host failed: {err}");
-            return ExitCode::FAILURE;
-        }
+        let _ = only_existing_browsers;
+        let appdata = std::env::var_os("APPDATA").ok_or_else(|| "APPDATA is unset".to_owned())?;
+        let host_dir = PathBuf::from(appdata).join("bargain_poe2");
+        let manifest_path = host_dir.join(format!("{NATIVE_HOST_NAME}.json"));
+        let allowed_origins = collect_allowed_origins(&manifest_path, &expected_origin);
+        let manifest = json!({
+            "name": NATIVE_HOST_NAME,
+            "description": "Bargain PoE 2 local session cookie sync",
+            "path": exe_str,
+            "type": "stdio",
+            "allowed_origins": allowed_origins,
+        });
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest)
+            .map_err(|err| format!("serialize manifest: {err}"))?;
+        std::fs::create_dir_all(&host_dir)
+            .map_err(|err| format!("create {}: {err}", host_dir.display()))?;
+        write_manifest_file(&manifest_path, &manifest_bytes)?;
+        let targets =
+            bargain_platform::register_native_messaging_host(NATIVE_HOST_NAME, &manifest_path)
+                .map_err(|err| err.to_string())?;
+        Ok(ChromeHostInstallResult {
+            manifest_path,
+            exe_path,
+            targets,
+        })
     }
 
     #[cfg(not(windows))]
     {
-        let config_root = match resolve_config_root() {
-            Ok(dir) => dir,
-            Err(err) => {
-                eprintln!("install-chrome-host failed: {err}");
-                return ExitCode::FAILURE;
-            }
-        };
-
-        let mut targets = vec![
-            config_root
-                .join("google-chrome")
-                .join("NativeMessagingHosts"),
-        ];
+        let config_root = resolve_config_root()?;
+        let mut dirs = Vec::new();
+        let chrome_dir = config_root.join("google-chrome");
+        if !only_existing_browsers || chrome_dir.is_dir() {
+            dirs.push(chrome_dir.join("NativeMessagingHosts"));
+        }
         for browser_dir in ["chromium", "BraveSoftware/Brave-Browser"] {
             let base = config_root.join(browser_dir);
             if base.is_dir() {
-                targets.push(base.join("NativeMessagingHosts"));
+                dirs.push(base.join("NativeMessagingHosts"));
             }
         }
-
         let file_name = format!("{NATIVE_HOST_NAME}.json");
-        for dir in targets {
-            if let Err(err) = std::fs::create_dir_all(&dir) {
-                eprintln!(
-                    "install-chrome-host failed: create {}: {err}",
-                    dir.display()
-                );
-                return ExitCode::FAILURE;
-            }
+        let mut targets = Vec::with_capacity(dirs.len());
+        let mut last_manifest = PathBuf::new();
+        for dir in dirs {
+            std::fs::create_dir_all(&dir)
+                .map_err(|err| format!("create {}: {err}", dir.display()))?;
             let target = dir.join(&file_name);
-            if let Err(err) = std::fs::write(&target, &manifest_bytes) {
-                eprintln!(
-                    "install-chrome-host failed: write {}: {err}",
-                    target.display()
-                );
-                return ExitCode::FAILURE;
-            }
-            println!("installed {}", target.display());
+            let allowed_origins = collect_allowed_origins(&target, &expected_origin);
+            let manifest = json!({
+                "name": NATIVE_HOST_NAME,
+                "description": "Bargain PoE 2 local session cookie sync",
+                "path": exe_str,
+                "type": "stdio",
+                "allowed_origins": allowed_origins,
+            });
+            let manifest_bytes = serde_json::to_vec_pretty(&manifest)
+                .map_err(|err| format!("serialize manifest: {err}"))?;
+            write_manifest_file(&target, &manifest_bytes)?;
+            targets.push(target.display().to_string());
+            last_manifest = target;
         }
+        Ok(ChromeHostInstallResult {
+            manifest_path: last_manifest,
+            exe_path,
+            targets,
+        })
     }
-
-    println!("extension_id: {ext_id}");
-    println!("load unpacked in chrome://extensions -> Developer mode -> extensions/chrome-sync");
-    ExitCode::SUCCESS
 }
 
-/// Worker body: writes the Windows Native Messaging manifest and registers HKCU browser keys.
-#[cfg(windows)]
-fn install_windows_chrome_host(manifest_bytes: &[u8]) -> Result<(), String> {
-    let appdata = std::env::var_os("APPDATA").ok_or_else(|| "APPDATA is unset".to_owned())?;
-    let host_dir = PathBuf::from(appdata).join("bargain_poe2");
-    std::fs::create_dir_all(&host_dir)
-        .map_err(|err| format!("create {}: {err}", host_dir.display()))?;
-    let manifest_path = host_dir.join(format!("{NATIVE_HOST_NAME}.json"));
-    std::fs::write(&manifest_path, manifest_bytes)
-        .map_err(|err| format!("write {}: {err}", manifest_path.display()))?;
-    let manifest_str = manifest_path
-        .to_str()
-        .ok_or_else(|| "manifest path is not valid UTF-8".to_owned())?;
-
-    for key in [
-        format!(r"HKCU\Software\Google\Chrome\NativeMessagingHosts\{NATIVE_HOST_NAME}"),
-        format!(r"HKCU\Software\Microsoft\Edge\NativeMessagingHosts\{NATIVE_HOST_NAME}"),
-        format!(
-            r"HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\{NATIVE_HOST_NAME}"
-        ),
-    ] {
-        let status = std::process::Command::new("reg")
-            .args(["add", &key, "/ve", "/t", "REG_SZ", "/d", manifest_str, "/f"])
-            .status()
-            .map_err(|err| format!("run reg.exe for {key}: {err}"))?;
-        if !status.success() {
-            return Err(format!("reg.exe exited with {status} for {key}"));
-        }
-        println!("registered {key}");
+/// Worker body: discovers a local `extensions/chrome-sync` folder next to the executable or cwd.
+#[must_use]
+pub fn discover_chrome_extension_dir() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        let normalized_dir = normalize_exe_path(exe_dir);
+        candidates.push(normalized_dir.join("extensions").join("chrome-sync"));
+        candidates.push(normalized_dir.join("chrome-sync"));
     }
-    println!("installed {}", manifest_path.display());
-    Ok(())
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("extensions").join("chrome-sync"));
+    }
+    candidates
+        .into_iter()
+        .find(|dir| dir.join("manifest.json").is_file())
+}
+
+/// Worker body: spawns the platform file manager for `path`.
+fn spawn_folder_opener(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let mut cmd = std::process::Command::new("explorer");
+    #[cfg(not(windows))]
+    let mut cmd = std::process::Command::new("xdg-open");
+    cmd.arg(path).spawn().map(|_| ())
+}
+
+/// Worker body: opens an existing local folder in the OS file manager outside the UI event loop.
+pub(crate) fn handle_open_folder(path: &Path, app: &AppHandle<AppState>) {
+    if !path.is_dir() {
+        app.update(|state, _| {
+            state.status_message = Some(("Extension folder not found on disk.".into(), true));
+        });
+        return;
+    }
+    if let Err(err) = spawn_folder_opener(path) {
+        let msg = format!("Failed to open folder: {err}");
+        app.update(move |state, _| {
+            state.status_message = Some((msg, true));
+        });
+    }
+}
+
+/// Worker body: idempotently registers the Chrome Native Messaging host on daemon startup.
+///
+/// # Errors
+/// Returns an error string if manifest generation or registration fails.
+pub fn ensure_chrome_host_registered() -> Result<ChromeHostInstallResult, String> {
+    install_chrome_host(None, None, true)
+}
+
+/// Worker body: installs Chrome/Chromium/Brave (and Edge/Vivaldi on Windows) Native Messaging host manifests.
+#[must_use]
+pub fn run_install_chrome_host(extension_id: Option<&str>, binary: Option<&Path>) -> ExitCode {
+    let ext_id = extension_id.unwrap_or(DEFAULT_CHROME_EXTENSION_ID);
+    match install_chrome_host(extension_id, binary, false) {
+        Ok(result) => {
+            for target in &result.targets {
+                println!("registered {target}");
+            }
+            if !result.manifest_path.as_os_str().is_empty() {
+                println!("installed {}", result.manifest_path.display());
+            }
+            println!("binary: {}", result.exe_path.display());
+            println!("extension_id: {ext_id}");
+            println!(
+                "load unpacked in chrome://extensions -> Developer mode -> extensions/chrome-sync"
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("install-chrome-host failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Worker body: handles the Settings UI button to register the Chrome Native Messaging host.
+pub(crate) fn handle_install_chrome_host(app: &AppHandle<AppState>) {
+    match install_chrome_host(None, None, false) {
+        Ok(result) => {
+            let status = format!(
+                "Registered ({} browser target(s)) → {}",
+                result.targets.len(),
+                result.exe_path.display()
+            );
+            let notice = "Chrome Native Messaging host registered.".to_owned();
+            app.update(move |state, _| {
+                state.chrome_host_status = Some((status, false));
+                state.status_message = Some((notice, false));
+            });
+        }
+        Err(err) => {
+            let msg = format!("Registration failed: {err}");
+            let notice = msg.clone();
+            app.update(move |state, _| {
+                state.chrome_host_status = Some((msg, true));
+                state.status_message = Some((notice, true));
+            });
+        }
+    }
 }
 
 #[allow(
@@ -375,6 +492,7 @@ pub(crate) fn handle_import_curl(
 
     let curl_msg = status_text.clone();
     app.update(move |state, _| {
+        state.has_poesessid = has_sess;
         state
             .poesessid
             .replace_str(merged.poesessid.as_deref().unwrap_or_default());
@@ -422,6 +540,7 @@ fn report_import_error(
 pub fn handle_reload_credentials(
     credentials: &mut TradeCredentials,
     trade_client: &mut Option<TradeClient>,
+    runtime: &tokio::runtime::Runtime,
     overlay: &OverlayHandle<OverlayState>,
     app: &AppHandle<AppState>,
 ) {
@@ -459,6 +578,7 @@ pub fn handle_reload_credentials(
     *trade_client = Some(next_client);
     overlay.update(move |state, _| state.has_poesessid = has_sess);
     app.update(move |state, _| {
+        state.has_poesessid = has_sess;
         state
             .poesessid
             .replace_str(loaded.poesessid.as_deref().unwrap_or_default());
@@ -468,4 +588,5 @@ pub fn handle_reload_credentials(
         state.user_agent = rune::TextEdit::new(loaded.user_agent);
         state.curl_status = Some((status, false));
     });
+    crate::worker::handle_fetch_leagues(trade_client.as_ref(), runtime, app, false);
 }

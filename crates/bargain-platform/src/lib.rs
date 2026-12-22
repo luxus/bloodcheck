@@ -72,6 +72,8 @@ pub use steam::{
 };
 pub use traits::{FocusContext, FocusProvider, HotkeyBackend, InputInjector};
 #[cfg(windows)]
+pub use windows::console::{attach_parent_console, ensure_debug_console};
+#[cfg(windows)]
 pub use windows::focus::{
     WindowsForeground, cursor_pos, is_poe2_process_name, monitors, query_foreground_window,
 };
@@ -83,3 +85,8 @@ pub use windows::hotkeys::{
 pub use windows::input::WindowsInputInjector;
 #[cfg(windows)]
 pub use windows::ipc::{PIPE_NAME, TriggerServer, send_trigger};
+#[cfg(windows)]
+pub use windows::registry::{
+    BROWSER_NATIVE_HOST_KEYS, native_messaging_host_registered_path, normalize_windows_path,
+    register_native_messaging_host,
+};

@@ -11,6 +11,7 @@ enforcers.
 | Single `anomalyco/rune` revision pin across all manifests | `check_rune_rev_pin` in `scripts/check_guards.py` |
 | No blocking I/O, network, process spawn, or `sleep` on the UI event loop | `check_event_loop_guards` in `scripts/check_guards.py` (move into `/// Worker body` or `std::thread::spawn`) |
 | Zero automated UI tests (`#[test]`, `#[cfg(test)]`, `tests/`) in `bargain-overlay` | `check_no_ui_tests` in `scripts/check_guards.py` (UI is verified live on Hyprland) |
+| Windows release binaries use GUI subsystem (`windows_subsystem = "windows"`) | `check_windows_gui_subsystem` in `scripts/check_guards.py` (opt into console with `--console`; CLI subcommands attach parent console) |
 | File size (`<= 1500` lines) and folder shape (`<= 40` `.rs` files/dir) | `check_file_sizes` and `check_folder_shapes` in `scripts/check_guards.py` |
 | No private hostnames, CGNAT IPs, or personal `/home/<user>` paths | `check_private_strings` in `scripts/check_guards.py` |
 | No WebView/Electron/unwanted TLS or codec crates in `bargain-overlay` | `scripts/check_dep_budget.py` (`cargo tree --locked -p bargain-overlay --edges normal`, fail-closed) |

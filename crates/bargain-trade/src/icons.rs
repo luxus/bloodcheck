@@ -52,11 +52,11 @@ pub fn icon_extension(url: &str) -> &'static str {
     }
 }
 
-/// Disk-backed cache for downloaded PoE 2 item and currency icons (`$XDG_CACHE_HOME/bargain_poe2/icons`).
+/// Disk-backed cache for downloaded PoE 2 item and currency icons.
 pub struct IconCacheStore;
 
 impl IconCacheStore {
-    /// Resolves `$XDG_CACHE_HOME/bargain_poe2/icons` (falling back to `$HOME/.cache/bargain_poe2/icons`).
+    /// Resolves `<cache_dir>/icons` (`%LOCALAPPDATA%\bargain_poe2\cache\icons` on Windows).
     #[must_use]
     pub fn cache_dir() -> Option<PathBuf> {
         let base = crate::economy::EconomyCacheStore::cache_dir()?;
@@ -94,13 +94,13 @@ impl IconCacheStore {
         fs::read(path).ok()
     }
 
-    /// Atomically writes icon bytes to `$XDG_CACHE_HOME/bargain_poe2/icons/`.
+    /// Atomically writes icon bytes to the platform icon cache directory.
     ///
     /// # Errors
     /// Returns [`TradeError::CacheIo`] on directory creation, write, or rename errors.
     pub fn save_cached(url: &str, bytes: &[u8]) -> Result<PathBuf, TradeError> {
         let dir = Self::cache_dir()
-            .ok_or_else(|| TradeError::CacheIo("XDG_CACHE_HOME and HOME are unset".into()))?;
+            .ok_or_else(|| TradeError::CacheIo(crate::economy::cache_dir_missing_error().into()))?;
         Self::save_in_dir(&dir, url, bytes)
     }
 

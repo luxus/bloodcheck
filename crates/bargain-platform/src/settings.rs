@@ -144,6 +144,8 @@ pub struct AppSettings {
     pub theme: String,
     #[serde(default = "default_true")]
     pub dark_mode: bool,
+    #[serde(default)]
+    pub setup_dismissed: bool,
     #[serde(default = "default_chat_commands")]
     pub chat_commands: Vec<ChatCommand>,
     #[serde(default)]
@@ -178,6 +180,7 @@ impl Default for AppSettings {
             auto_check_updates: default_true(),
             theme: default_theme(),
             dark_mode: default_true(),
+            setup_dismissed: false,
             chat_commands: default_chat_commands(),
             regex_hotkeys: Vec::new(),
         }
@@ -666,6 +669,7 @@ mod tests {
             auto_check_updates: false,
             theme: "catppuccin".into(),
             dark_mode: false,
+            setup_dismissed: true,
             chat_commands: default_chat_commands(),
             regex_hotkeys: vec![RegexHotkey {
                 id: "maps_good".into(),
@@ -770,6 +774,7 @@ mod tests {
             auto_check_updates: true,
             theme: "  BAD THEME! ".into(),
             dark_mode: true,
+            setup_dismissed: false,
             chat_commands: vec![
                 ChatCommand {
                     id: "bad id!".into(),

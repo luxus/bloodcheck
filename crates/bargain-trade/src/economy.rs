@@ -186,21 +186,64 @@ fn ninja_league_slug(league: &str) -> String {
     league_cache_slug(league).replace('_', "-")
 }
 
+/// Resolves the platform cache directory from candidate environment variables.
+fn resolve_cache_dir(
+    local_appdata: Option<&std::ffi::OsStr>,
+    appdata: Option<&std::ffi::OsStr>,
+    userprofile: Option<&std::ffi::OsStr>,
+    xdg_cache: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+    is_windows: bool,
+) -> Option<PathBuf> {
+    if is_windows {
+        if let Some(local) = local_appdata.filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(local).join("bargain_poe2").join("cache"));
+        }
+        if let Some(roaming) = appdata.filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(roaming).join("bargain_poe2").join("cache"));
+        }
+        return userprofile
+            .filter(|v| !v.is_empty())
+            .map(|p| PathBuf::from(p).join(".cache").join("bargain_poe2"));
+    }
+    if let Some(xdg) = xdg_cache.filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(xdg).join("bargain_poe2"));
+    }
+    home.filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join(".cache").join("bargain_poe2"))
+}
+
+pub(crate) const fn cache_dir_missing_error() -> &'static str {
+    #[cfg(windows)]
+    {
+        "LOCALAPPDATA, APPDATA, and USERPROFILE are unset"
+    }
+    #[cfg(not(windows))]
+    {
+        "XDG_CACHE_HOME and HOME are unset"
+    }
+}
+
 /// Disk-backed cache for per-league [`EconomySnapshot`] JSON files.
 pub struct EconomyCacheStore;
 
 impl EconomyCacheStore {
-    /// Resolves `$XDG_CACHE_HOME/bargain_poe2` (falling back to `$HOME/.cache/bargain_poe2`).
+    /// Resolves `%LOCALAPPDATA%\bargain_poe2\cache` on Windows or `$XDG_CACHE_HOME/bargain_poe2` on Unix.
     #[must_use]
     pub fn cache_dir() -> Option<PathBuf> {
-        if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME")
-            && !xdg.is_empty()
-        {
-            return Some(PathBuf::from(xdg).join("bargain_poe2"));
-        }
-        std::env::var_os("HOME")
-            .filter(|h| !h.is_empty())
-            .map(|h| PathBuf::from(h).join(".cache").join("bargain_poe2"))
+        let local_appdata = std::env::var_os("LOCALAPPDATA");
+        let appdata = std::env::var_os("APPDATA");
+        let userprofile = std::env::var_os("USERPROFILE");
+        let xdg_cache = std::env::var_os("XDG_CACHE_HOME");
+        let home = std::env::var_os("HOME");
+        resolve_cache_dir(
+            local_appdata.as_deref(),
+            appdata.as_deref(),
+            userprofile.as_deref(),
+            xdg_cache.as_deref(),
+            home.as_deref(),
+            cfg!(windows),
+        )
     }
 
     /// Returns the cache file path for `league`.
@@ -244,7 +287,7 @@ impl EconomyCacheStore {
     /// Returns [`TradeError::Io`] if the cache directory cannot be determined or written.
     pub fn save(snapshot: &EconomySnapshot) -> Result<PathBuf, TradeError> {
         let path = Self::path_for_league(&snapshot.league)
-            .ok_or_else(|| TradeError::CacheIo("XDG_CACHE_HOME and HOME are unset".into()))?;
+            .ok_or_else(|| TradeError::CacheIo(cache_dir_missing_error().into()))?;
         Self::save_to_path(&path, snapshot)?;
         Ok(path)
     }
@@ -332,7 +375,7 @@ impl StatsCacheStore {
     /// Returns [`TradeError::CacheIo`] if the cache directory cannot be determined or written.
     pub fn save(json: &str) -> Result<PathBuf, TradeError> {
         let path = Self::default_path()
-            .ok_or_else(|| TradeError::CacheIo("XDG_CACHE_HOME and HOME are unset".into()))?;
+            .ok_or_else(|| TradeError::CacheIo(cache_dir_missing_error().into()))?;
         Self::save_to_path(&path, json)?;
         Ok(path)
     }
@@ -1048,5 +1091,86 @@ mod tests {
             96_400,
             DEFAULT_ECONOMY_TTL_SECS
         ));
+    }
+
+    #[test]
+    fn resolves_cache_dir_precedence_on_windows_and_unix() {
+        use std::ffi::OsStr;
+
+        assert_eq!(
+            resolve_cache_dir(
+                Some(OsStr::new("C:\\Local")),
+                Some(OsStr::new("C:\\Roaming")),
+                Some(OsStr::new("C:\\Users\\player")),
+                None,
+                None,
+                true,
+            ),
+            Some(
+                PathBuf::from("C:\\Local")
+                    .join("bargain_poe2")
+                    .join("cache")
+            )
+        );
+        assert_eq!(
+            resolve_cache_dir(
+                Some(OsStr::new("")),
+                Some(OsStr::new("C:\\Roaming")),
+                Some(OsStr::new("C:\\Users\\player")),
+                None,
+                None,
+                true,
+            ),
+            Some(
+                PathBuf::from("C:\\Roaming")
+                    .join("bargain_poe2")
+                    .join("cache")
+            )
+        );
+        assert_eq!(
+            resolve_cache_dir(
+                None,
+                Some(OsStr::new("")),
+                Some(OsStr::new("C:\\Users\\player")),
+                None,
+                None,
+                true,
+            ),
+            Some(
+                PathBuf::from("C:\\Users\\player")
+                    .join(".cache")
+                    .join("bargain_poe2")
+            )
+        );
+        assert_eq!(resolve_cache_dir(None, None, None, None, None, true), None);
+
+        assert_eq!(
+            resolve_cache_dir(
+                None,
+                None,
+                None,
+                Some(OsStr::new("/tmp/xdg-cache")),
+                Some(OsStr::new("/home/player")),
+                false,
+            ),
+            Some(PathBuf::from("/tmp/xdg-cache").join("bargain_poe2"))
+        );
+        assert_eq!(
+            resolve_cache_dir(
+                None,
+                None,
+                None,
+                Some(OsStr::new("")),
+                Some(OsStr::new("/home/player")),
+                false,
+            ),
+            Some(
+                PathBuf::from("/home/player")
+                    .join(".cache")
+                    .join("bargain_poe2")
+            )
+        );
+        assert_eq!(resolve_cache_dir(None, None, None, None, None, false), None);
+        assert!(EconomyCacheStore::cache_dir().is_some());
     }
 }

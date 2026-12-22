@@ -27,8 +27,73 @@ use crate::hotkey_types::{HotkeyConfig, HotkeyEvent, HotkeyInput, HotkeyKey, Hot
 use crate::input_types::ModifierKey;
 use crate::windows::focus::query_foreground_window;
 
-struct HookState {
+/// Pure decision tracker for `WH_KEYBOARD_LL` preventing auto-repeat flicker and stuck modifiers.
+struct WindowsHookTracker {
     matcher: HotkeyMatcher,
+    consumed_keys: u128,
+}
+
+impl WindowsHookTracker {
+    const fn new(config: HotkeyConfig) -> Self {
+        Self {
+            matcher: HotkeyMatcher::new(config),
+            consumed_keys: 0,
+        }
+    }
+
+    fn set_config(&mut self, config: HotkeyConfig) -> Option<HotkeyEvent> {
+        self.matcher.set_config(config)
+    }
+
+    /// Processes a single key event and returns `(event_to_emit, should_consume)`.
+    fn process_input(
+        &mut self,
+        input: HotkeyInput,
+        pressed: bool,
+        is_poe2_focused: impl FnOnce() -> bool,
+        allow_unfocused: bool,
+    ) -> (Option<HotkeyEvent>, bool) {
+        match input {
+            HotkeyInput::Modifier(_) => {
+                let ev = self.matcher.handle_input(input, pressed);
+                // Never consume modifier edges so Ctrl/Alt/Shift/Win cannot get stuck.
+                (ev, false)
+            }
+            HotkeyInput::Key(key) => {
+                let bit = 1u128 << (key as u8);
+                if pressed {
+                    // Suppress OS key-repeat events for an already-consumed hotkey key.
+                    if (self.consumed_keys & bit) != 0 {
+                        return (None, true);
+                    }
+                    let Some(event) = self.matcher.handle_input(input, true) else {
+                        return (None, false);
+                    };
+                    let should_fire = matches!(event, HotkeyEvent::OpenSettings)
+                        || allow_unfocused
+                        || is_poe2_focused();
+                    if should_fire {
+                        self.consumed_keys |= bit;
+                        (Some(event), true)
+                    } else {
+                        if matches!(event, HotkeyEvent::PriceCheckHoldPressed { .. }) {
+                            self.matcher.cancel_hold();
+                        }
+                        (None, false)
+                    }
+                } else {
+                    let was_consumed = (self.consumed_keys & bit) != 0;
+                    self.consumed_keys &= !bit;
+                    let ev = self.matcher.handle_input(input, false);
+                    (ev, was_consumed)
+                }
+            }
+        }
+    }
+}
+
+struct HookState {
+    tracker: WindowsHookTracker,
     pending_reload: Arc<Mutex<Option<HotkeyConfig>>>,
     event_tx: mpsc::Sender<HotkeyEvent>,
     allow_unfocused: bool,
@@ -84,7 +149,7 @@ pub fn spawn_windows_hotkey_listener(
             let thread_id = unsafe { GetCurrentThreadId() };
             HOOK_STATE.with(|slot| {
                 *slot.borrow_mut() = Some(HookState {
-                    matcher: HotkeyMatcher::new(initial_config),
+                    tracker: WindowsHookTracker::new(initial_config),
                     pending_reload: reload_for_thread,
                     event_tx,
                     allow_unfocused,
@@ -161,31 +226,21 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                 };
                 if let Ok(mut guard) = state.pending_reload.try_lock()
                     && let Some(next_cfg) = guard.take()
-                    && let Some(release_ev) = state.matcher.set_config(next_cfg)
+                    && let Some(release_ev) = state.tracker.set_config(next_cfg)
                 {
                     let _ = state.event_tx.send(release_ev);
                 }
 
-                let was_hold_active = state.matcher.is_hold_active();
-                let Some(event) = state.matcher.handle_input(input, pressed) else {
-                    return false;
-                };
-
-                // Always deliver hold releases regardless of which window currently has focus.
-                if matches!(event, HotkeyEvent::PriceCheckHoldReleased) {
-                    let _ = state.event_tx.send(event);
-                    return was_hold_active;
+                let (event, consume) = state.tracker.process_input(
+                    input,
+                    pressed,
+                    || query_foreground_window().is_poe2,
+                    state.allow_unfocused,
+                );
+                if let Some(ev) = event {
+                    let _ = state.event_tx.send(ev);
                 }
-
-                let should_fire = match &event {
-                    HotkeyEvent::OpenSettings => true,
-                    _ => state.allow_unfocused || query_foreground_window().is_poe2,
-                };
-                if should_fire {
-                    let _ = state.event_tx.send(event);
-                    return true;
-                }
-                false
+                consume
             });
             if consume {
                 return 1;
@@ -309,4 +364,110 @@ pub fn vk_to_hotkey_input(vk: u16) -> Option<HotkeyInput> {
         _ => return None,
     };
     Some(HotkeyInput::Key(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::AppSettings;
+
+    #[test]
+    fn hold_suppresses_auto_repeats_and_consumes_until_keyup() {
+        let mut tracker =
+            WindowsHookTracker::new(HotkeyConfig::from_settings(&AppSettings::default()));
+
+        let (ev, consume) = tracker.process_input(
+            HotkeyInput::Modifier(ModifierKey::LeftCtrl),
+            true,
+            || true,
+            false,
+        );
+        assert_eq!(ev, None);
+        assert!(!consume);
+
+        let (ev, consume) =
+            tracker.process_input(HotkeyInput::Key(HotkeyKey::D), true, || true, false);
+        assert_eq!(
+            ev,
+            Some(HotkeyEvent::PriceCheckHoldPressed {
+                held_modifiers: vec![ModifierKey::LeftCtrl],
+            })
+        );
+        assert!(consume);
+
+        for _ in 0..5 {
+            let (ev, consume) =
+                tracker.process_input(HotkeyInput::Key(HotkeyKey::D), true, || true, false);
+            assert_eq!(ev, None);
+            assert!(consume);
+        }
+
+        let (ev, consume) =
+            tracker.process_input(HotkeyInput::Key(HotkeyKey::D), false, || true, false);
+        assert_eq!(ev, Some(HotkeyEvent::PriceCheckHoldReleased));
+        assert!(consume);
+    }
+
+    #[test]
+    fn releasing_ctrl_before_d_never_sticks_ctrl_and_suppresses_d_repeats() {
+        let mut tracker =
+            WindowsHookTracker::new(HotkeyConfig::from_settings(&AppSettings::default()));
+
+        tracker.process_input(
+            HotkeyInput::Modifier(ModifierKey::LeftCtrl),
+            true,
+            || true,
+            false,
+        );
+        let (ev, consume) =
+            tracker.process_input(HotkeyInput::Key(HotkeyKey::D), true, || true, false);
+        assert!(matches!(
+            ev,
+            Some(HotkeyEvent::PriceCheckHoldPressed { .. })
+        ));
+        assert!(consume);
+
+        let (ev, consume) = tracker.process_input(
+            HotkeyInput::Modifier(ModifierKey::LeftCtrl),
+            false,
+            || false,
+            false,
+        );
+        assert_eq!(ev, Some(HotkeyEvent::PriceCheckHoldReleased));
+        assert!(!consume);
+
+        // Repeats of D while D is still physically down are still consumed and silent.
+        let (ev, consume) =
+            tracker.process_input(HotkeyInput::Key(HotkeyKey::D), true, || true, false);
+        assert_eq!(ev, None);
+        assert!(consume);
+
+        // Releasing D consumes the matching key-up without emitting a duplicate release.
+        let (ev, consume) =
+            tracker.process_input(HotkeyInput::Key(HotkeyKey::D), false, || true, false);
+        assert_eq!(ev, None);
+        assert!(consume);
+    }
+
+    #[test]
+    fn unfocused_hold_chord_is_not_consumed_or_stuck() {
+        let mut tracker =
+            WindowsHookTracker::new(HotkeyConfig::from_settings(&AppSettings::default()));
+
+        tracker.process_input(
+            HotkeyInput::Modifier(ModifierKey::LeftCtrl),
+            true,
+            || false,
+            false,
+        );
+        let (ev, consume) =
+            tracker.process_input(HotkeyInput::Key(HotkeyKey::D), true, || false, false);
+        assert_eq!(ev, None);
+        assert!(!consume);
+
+        let (ev, consume) =
+            tracker.process_input(HotkeyInput::Key(HotkeyKey::D), false, || false, false);
+        assert_eq!(ev, None);
+        assert!(!consume);
+    }
 }

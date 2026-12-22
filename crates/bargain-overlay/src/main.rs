@@ -1,5 +1,6 @@
 //! Native `bargain_poe2` Path of Exile 2 price-check overlay daemon.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]
 
 mod cli;
@@ -11,6 +12,7 @@ mod item_search;
 mod macro_worker;
 mod macros;
 mod native_host;
+mod onboarding_view;
 mod platform_bridge;
 mod popup_footer;
 mod popup_header;
@@ -125,13 +127,13 @@ fn on_overlay_key(state: &mut OverlayState, event: &KeyEvent, _: &mut Tx) -> boo
 }
 
 /// Worker body: loads persisted settings, credentials, and auto-discovered `Client.txt` before launch.
-fn load_startup_config() -> (AppSettings, TradeCredentials, Option<String>) {
-    let settings = match SettingsStore::load_default() {
-        Ok(Some(s)) => s,
-        Ok(None) => AppSettings::default(),
+fn load_startup_config() -> (AppSettings, TradeCredentials, Option<String>, bool) {
+    let (settings, is_first_run) = match SettingsStore::load_default() {
+        Ok(Some(s)) => (s, false),
+        Ok(None) => (AppSettings::default(), true),
         Err(err) => {
             eprintln!("bargain_poe2 settings load warning: {err}");
-            AppSettings::default()
+            (AppSettings::default(), false)
         }
     };
     let credentials = match CredentialsStore::load_default() {
@@ -146,7 +148,7 @@ fn load_startup_config() -> (AppSettings, TradeCredentials, Option<String>) {
         .into_iter()
         .find(|p| p.exists())
         .map(|p| p.display().to_string());
-    (settings, credentials, detected_client_txt)
+    (settings, credentials, detected_client_txt, is_first_run)
 }
 
 fn build_overlay_spec() -> OverlaySpec<OverlayState> {
@@ -230,6 +232,31 @@ fn spawn_background_services(
             exit_app.quit();
         });
     }
+
+    let host_app = app_handle.clone();
+    thread::spawn(move || {
+        let ext_dir = native_host::discover_chrome_extension_dir();
+        let status = match native_host::ensure_chrome_host_registered() {
+            Ok(result) if !result.targets.is_empty() => (
+                format!(
+                    "Auto-registered ({} browser target(s)) → {}",
+                    result.targets.len(),
+                    result.exe_path.display()
+                ),
+                false,
+            ),
+            Ok(_) => (
+                "No Chrome/Chromium/Brave config folder found yet (click Register Chrome Host after installing)."
+                    .to_owned(),
+                false,
+            ),
+            Err(err) => (format!("Auto-registration failed: {err}"), true),
+        };
+        host_app.update(move |state, _| {
+            state.chrome_host_status = Some(status);
+            state.chrome_extension_dir = ext_dir;
+        });
+    });
 }
 
 fn register_portal_shortcuts(mut app: App<AppState>, settings: &AppSettings) -> App<AppState> {
@@ -305,29 +332,51 @@ fn attach_overlay_handles(overlay: &rune::OverlayHandle<OverlayState>) {
     });
 }
 
-fn run_daemon(opts: DaemonOptions) -> ExitCode {
-    let InstanceAcquire::Primary(trigger_server) = acquire_daemon_instance() else {
-        return ExitCode::SUCCESS;
-    };
+fn should_open_settings_on_start(
+    opts: DaemonOptions,
+    settings: &AppSettings,
+    has_poesessid: bool,
+    is_first_run: bool,
+) -> bool {
+    opts.open_settings
+        || ((is_first_run || (!has_poesessid && !settings.setup_dismissed))
+            && !opts.demo_item
+            && !opts.show_on_start
+            && opts.auto_exit_secs.is_none())
+}
 
-    let (settings, credentials, detected_client_txt) = load_startup_config();
-    let (worker_tx, worker_rx) = mpsc::channel::<WorkerCommand>();
-    let (log_path_tx, log_path_rx) = mpsc::channel::<Option<PathBuf>>();
+fn build_overlay_state(
+    app_handle: rune::AppHandle<AppState>,
+    worker_tx: mpsc::Sender<WorkerCommand>,
+    settings: &AppSettings,
+    has_poesessid: bool,
+) -> OverlayState {
+    let mut overlay_state = OverlayState::new(Some(app_handle), worker_tx);
+    overlay_state.has_poesessid = has_poesessid;
+    overlay_state.show_wiki_link = settings.show_wiki_link;
+    overlay_state.show_poe2db_link = settings.show_poe2db_link;
+    overlay_state.show_coe_link = settings.show_coe_link;
+    overlay_state.dark = settings.dark_mode;
+    overlay_state.theme.clone_from(&settings.theme);
+    overlay_state
+}
 
-    let initial_log_path = settings.client_txt_path.as_deref().map(PathBuf::from);
-
-    let hotkey_setup = setup_hotkey_backend(
-        &settings,
-        opts.enable_portal,
-        opts.allow_unfocused,
-        &worker_tx,
-    );
+#[allow(
+    clippy::too_many_arguments,
+    reason = "helper constructs the Rune Settings App cleanly outside run_daemon"
+)]
+fn build_settings_app(
+    worker_tx: &mpsc::Sender<WorkerCommand>,
+    settings: &AppSettings,
+    credentials: &TradeCredentials,
+    detected_client_txt: Option<String>,
+    active_label: String,
+    open_on_start: bool,
+    use_portal: bool,
+) -> App<AppState> {
     let init_tx = worker_tx.clone();
     let init_settings = settings.clone();
     let init_creds = credentials.clone();
-    let init_detected = detected_client_txt;
-    let init_label = hotkey_setup.active_label;
-
     let mut app = App::new(AppSpec::new(
         "bargain_poe2 — Settings",
         (860.0, 620.0),
@@ -339,19 +388,52 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
             init_tx,
             &init_settings,
             &init_creds,
-            init_detected,
-            init_label,
+            detected_client_txt,
+            active_label,
         )
     })
     .on_reopen(on_app_reopen)
     .keep_running();
-
-    if !opts.open_settings {
+    if !open_on_start {
         app = app.windowless();
     }
-    if hotkey_setup.use_portal {
-        app = register_portal_shortcuts(app, &settings);
+    if use_portal {
+        app = register_portal_shortcuts(app, settings);
     }
+    app
+}
+
+fn run_daemon(opts: DaemonOptions) -> ExitCode {
+    let InstanceAcquire::Primary(trigger_server) = acquire_daemon_instance() else {
+        return ExitCode::SUCCESS;
+    };
+
+    let (settings, credentials, detected_client_txt, is_first_run) = load_startup_config();
+    let (worker_tx, worker_rx) = mpsc::channel::<WorkerCommand>();
+    let (log_path_tx, log_path_rx) = mpsc::channel::<Option<PathBuf>>();
+
+    let initial_log_path = settings.client_txt_path.as_deref().map(PathBuf::from);
+    let has_poesessid = credentials
+        .poesessid
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let open_on_start = should_open_settings_on_start(opts, &settings, has_poesessid, is_first_run);
+
+    let hotkey_setup = setup_hotkey_backend(
+        &settings,
+        opts.enable_portal,
+        opts.allow_unfocused,
+        &worker_tx,
+    );
+    let mut app = build_settings_app(
+        &worker_tx,
+        &settings,
+        &credentials,
+        detected_client_txt,
+        hotkey_setup.active_label,
+        open_on_start,
+        hotkey_setup.use_portal,
+    );
 
     let app_handle = app.handle();
     let app_for_state = app_handle.clone();
@@ -359,16 +441,12 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
         state.app = Some(app_for_state);
     });
 
-    let mut overlay_state = OverlayState::new(Some(app_handle.clone()), worker_tx.clone());
-    overlay_state.has_poesessid = credentials
-        .poesessid
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty());
-    overlay_state.show_wiki_link = settings.show_wiki_link;
-    overlay_state.show_poe2db_link = settings.show_poe2db_link;
-    overlay_state.show_coe_link = settings.show_coe_link;
-    overlay_state.dark = settings.dark_mode;
-    overlay_state.theme.clone_from(&settings.theme);
+    let overlay_state = build_overlay_state(
+        app_handle.clone(),
+        worker_tx.clone(),
+        &settings,
+        has_poesessid,
+    );
     let overlay = app.overlay(build_overlay_spec(), overlay_state);
     attach_overlay_handles(&overlay);
 
@@ -380,6 +458,9 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
 
     if opts.demo_item || opts.show_on_start {
         let _ = worker_tx.send(WorkerCommand::ShowDemo);
+    }
+    if open_on_start || has_poesessid {
+        let _ = worker_tx.send(WorkerCommand::FetchLeagues { open_picker: false });
     }
 
     let overlay_for_ipc = overlay.clone();
@@ -420,7 +501,21 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    match parse_args(std::env::args().skip(1)) {
+    let parsed = parse_args(std::env::args().skip(1));
+    #[cfg(windows)]
+    match &parsed {
+        Ok(CliMode::NativeHost) => {}
+        Ok(CliMode::Daemon(opts)) => {
+            if opts.console {
+                bargain_platform::ensure_debug_console();
+            }
+        }
+        _ => {
+            let _ = bargain_platform::attach_parent_console();
+        }
+    }
+
+    match parsed {
         Ok(CliMode::Daemon(opts)) => run_daemon(opts),
         Ok(CliMode::Trigger { cmd, delay_ms }) => run_trigger(&cmd, delay_ms),
         Ok(CliMode::Parse { file }) => run_parse(file.as_ref()),

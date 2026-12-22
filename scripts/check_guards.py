@@ -250,12 +250,26 @@ def check_folder_shapes(root: Path) -> list[str]:
     return errors
 
 
+def check_windows_gui_subsystem(root: Path) -> list[str]:
+    main_rs = root / "crates" / "bargain-overlay" / "src" / "main.rs"
+    if not main_rs.is_file():
+        return []
+    text = main_rs.read_text(encoding="utf-8")
+    if 'windows_subsystem = "windows"' not in text:
+        return [
+            "crates/bargain-overlay/src/main.rs: must set `windows_subsystem = \"windows\"` "
+            "for release builds so Windows does not spawn a console window (issue #10)"
+        ]
+    return []
+
+
 def run_all_checks(root: Path) -> list[str]:
     errors: list[str] = []
     errors.extend(check_rune_rev_pin(root))
     errors.extend(check_crate_boundaries(root))
     errors.extend(check_no_ui_tests(root))
     errors.extend(check_event_loop_guards(root))
+    errors.extend(check_windows_gui_subsystem(root))
     errors.extend(check_private_strings(root))
     errors.extend(check_file_sizes(root))
     errors.extend(check_folder_shapes(root))

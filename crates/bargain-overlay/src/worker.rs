@@ -110,6 +110,8 @@ pub enum WorkerCommand {
         retry_overlay_search: bool,
     },
     ReloadCredentials,
+    InstallChromeHost,
+    OpenFolder(PathBuf),
     ChatCommand {
         id: String,
         held_modifiers: Vec<ModifierKey>,
@@ -786,7 +788,19 @@ fn dispatch_command(
             );
         }
         WorkerCommand::ReloadCredentials => {
-            crate::native_host::handle_reload_credentials(credentials, trade_client, overlay, app);
+            crate::native_host::handle_reload_credentials(
+                credentials,
+                trade_client,
+                runtime,
+                overlay,
+                app,
+            );
+        }
+        WorkerCommand::InstallChromeHost => {
+            crate::native_host::handle_install_chrome_host(app);
+        }
+        WorkerCommand::OpenFolder(path) => {
+            crate::native_host::handle_open_folder(&path, app);
         }
         WorkerCommand::ChatCommand { id, held_modifiers } => {
             crate::macro_worker::handle_chat_command(
@@ -1386,8 +1400,13 @@ fn handle_save_settings(
     }
 
     let league = settings.league.clone();
+    let has_sess = credentials
+        .poesessid
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
     app.update(move |state, _| {
         state.saving = false;
+        state.has_poesessid = has_sess;
         state.status_message = Some((format!("Saved settings for league \"{league}\"."), false));
     });
 }
@@ -1423,7 +1442,9 @@ pub(crate) fn handle_fetch_leagues(
             let msg = format!("Failed to load leagues: {err}");
             app.update(move |state, _| {
                 state.leagues_loading = false;
-                state.status_message = Some((msg, true));
+                if open_picker {
+                    state.status_message = Some((msg, true));
+                }
             });
         }
     }

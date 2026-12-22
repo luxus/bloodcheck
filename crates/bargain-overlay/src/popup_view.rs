@@ -341,7 +341,7 @@ fn economy_card(
     crate::themes::themed_surface(inner, p, SurfaceLevel::Card, p.m.radii.lg)
 }
 
-fn economy_price_parts(
+pub(crate) fn economy_price_parts(
     entry: &EconomyEntry,
     primary_currency: &str,
 ) -> ((&'static str, String), Vec<(&'static str, String)>) {
@@ -375,52 +375,6 @@ fn economy_price_parts(
             Vec::new()
         };
         (("exalted", format_amount(entry.exalted_value)), eq)
-    }
-}
-
-pub(crate) fn format_economy_price(
-    entry: &EconomyEntry,
-    primary_currency: &str,
-) -> (String, String) {
-    if entry.divine_value >= 0.8 {
-        let secondary = if entry.chaos_value > 0.0 && entry.exalted_value > 0.0 {
-            format!(
-                "≈ {} c · {} ex",
-                format_compact_count(entry.chaos_value),
-                format_compact_count(entry.exalted_value)
-            )
-        } else {
-            String::new()
-        };
-        (
-            format!("{} div", format_amount(entry.divine_value)),
-            secondary,
-        )
-    } else if primary_currency == "chaos" && entry.chaos_value > 0.0 {
-        let secondary = if entry.exalted_value > 0.0 {
-            format!(
-                "≈ {} ex · {} div",
-                format_amount(entry.exalted_value),
-                format_small_div(entry.divine_value)
-            )
-        } else {
-            String::new()
-        };
-        (format!("{} c", format_amount(entry.chaos_value)), secondary)
-    } else {
-        let secondary = if entry.chaos_value > 0.0 {
-            format!(
-                "≈ {} c · {} div",
-                format_amount(entry.chaos_value),
-                format_small_div(entry.divine_value)
-            )
-        } else {
-            String::new()
-        };
-        (
-            format!("{} ex", format_amount(entry.exalted_value)),
-            secondary,
-        )
     }
 }
 

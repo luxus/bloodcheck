@@ -740,6 +740,7 @@ pub struct PreferencePatch {
     pub auto_check_updates: Option<bool>,
     pub theme: Option<String>,
     pub dark_mode: Option<bool>,
+    pub setup_dismissed: Option<bool>,
 }
 
 /// Applies a [`PreferencePatch`] to `settings`, returning `(sanitized_settings, league_changed)`.
@@ -800,6 +801,9 @@ pub fn apply_preference_patch(
     }
     if let Some(next_dark) = patch.dark_mode {
         updated.dark_mode = next_dark;
+    }
+    if let Some(dismissed) = patch.setup_dismissed {
+        updated.setup_dismissed = dismissed;
     }
     (updated.sanitized(), league_changed)
 }
