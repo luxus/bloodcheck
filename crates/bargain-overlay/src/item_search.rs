@@ -156,12 +156,10 @@ pub fn handle_open_item_search(
     settings: &AppSettings,
     snapshot: Option<Arc<EconomySnapshot>>,
     overlay: &OverlayHandle<OverlayState>,
-    next_seq: &mut u64,
     auto_dismiss: &mut Option<(std::time::Instant, u64)>,
 ) {
     *auto_dismiss = None;
-    *next_seq = next_seq.wrapping_add(1);
-    let seq = *next_seq;
+    let seq = crate::state::next_request_seq();
     let rect = placement_rect_with_size(ITEM_SEARCH_WIDTH, ITEM_SEARCH_HEIGHT);
     overlay.set_placement(Some(OverlayPlacement::Rect {
         x: rect.x,

@@ -6,6 +6,7 @@ priv const RUNE_REPO_MARKER: str = "anomalyco/rune"
 priv const ALLOWED_HOME_USERS: [str; 5] = ["player", "user", "runner", "builder", "example"]
 pub const LIBRARY_CRATES: [str; 3] = ["bargain-parser", "bargain-trade", "bargain-platform"]
 pub const ALL_CRATES: [str; 4] = ["bargain-parser", "bargain-trade", "bargain-platform", "bargain-overlay"]
+priv const BLOOD_PACKAGES: [str; 4] = ["bargain_tool", "bargain_core", "bargain_chrome_sync", "promo_video"]
 
 priv const BLOCKING_NEEDLES: [str; 8] = [
     "File::open(",
@@ -495,7 +496,7 @@ pub fn private_strings_in_text(rel: str, raw: str, strip_cfg_test: bool) -> Vec<
 }
 
 priv fn is_scannable_script(name: str) -> bool {
-    if name == "check_guards.py" || name.starts_with("test_") { return false }
+    if name.starts_with("test_") { return false }
     if name.ends_with(".py") || name.ends_with(".sh") || name.ends_with(".ps1") || name.ends_with(".mjs") || name.ends_with(".js") || name.ends_with(".ts") || name.ends_with(".json") {
         return true
     }
@@ -525,6 +526,21 @@ pub fn check_private_strings(root: str) -> Vec<str> needs { std.sys.Fs } {
             let parts = rel.split("/")
             let name = parts[parts.len() - 1]
             if !is_scannable_script(name) { continue }
+            let text = read_text_opt(path) ?? continue
+            let found = private_strings_in_text(rel, text, false)
+            for err in move found { errors.push(move err) }
+        }
+    }
+    for i in 0..BLOOD_PACKAGES.len() {
+        let pkg_dir = join_path(root, "blood/${BLOOD_PACKAGES[i]}")
+        if !is_dir(pkg_dir) { continue }
+        let files: Vec<str> = []
+        collect_files_rec(pkg_dir, ".blood", mut files)
+        collect_files_rec(pkg_dir, ".c", mut files)
+        files.sort()
+        for path in files {
+            let rel = std.path.relative(root, path)
+            if rel.ends_with("_tests.blood") { continue }
             let text = read_text_opt(path) ?? continue
             let found = private_strings_in_text(rel, text, false)
             for err in move found { errors.push(move err) }

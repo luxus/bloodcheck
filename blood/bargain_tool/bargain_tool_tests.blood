@@ -99,6 +99,18 @@ test "private strings detect personal path tailnet and cgnat" {
     }
 }
 
+test "private strings scan blood sources and skip tests and target" {
+    provide { std.sys.MemFs } {
+        make_clean_repo()?
+        write_mem("blood/bargain_core/foo.blood", "let p = \"/home/alice/key\"\n")?
+        write_mem("blood/bargain_chrome_sync/foo.c", "const char *h = \"box.internal.ts.net\";\n")?
+        write_mem("blood/bargain_core/foo_tests.blood", "let p = \"/home/alice/test\"\n")?
+        write_mem("blood/target/gen.blood", "let p = \"/home/alice/gen\"\n")?
+        let errors = check_private_strings(".")
+        assert errors.len() == 2
+    }
+}
+
 test "file size and folder shape limits" {
     provide { std.sys.MemFs } {
         make_clean_repo()?

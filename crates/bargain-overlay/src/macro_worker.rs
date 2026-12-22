@@ -82,7 +82,6 @@ pub fn handle_regex_hotkey(
     settings: &AppSettings,
     injector: &mut Option<PlatformInjector>,
     overlay: &OverlayHandle<OverlayState>,
-    next_seq: &mut u64,
     auto_dismiss: &mut Option<(Instant, u64)>,
     allow_unfocused: bool,
     poe2_log_focused: Option<bool>,
@@ -122,7 +121,7 @@ pub fn handle_regex_hotkey(
     } else {
         entry.label.trim()
     };
-    show_macro_toast(overlay, next_seq, auto_dismiss, format!("Copied: {label}"));
+    show_macro_toast(overlay, auto_dismiss, format!("Copied: {label}"));
 }
 
 /// Worker body: persists updated Chat Commands & Regex Hotkeys and reloads global binds.
@@ -196,12 +195,10 @@ fn ensure_injector(injector: &mut Option<PlatformInjector>) -> bool {
 
 fn show_macro_toast(
     overlay: &OverlayHandle<OverlayState>,
-    next_seq: &mut u64,
     auto_dismiss: &mut Option<(Instant, u64)>,
     detail: String,
 ) {
-    *next_seq = next_seq.saturating_add(1);
-    let seq = *next_seq;
+    let seq = crate::state::next_request_seq();
     let rect = placement_rect_with_size(TOAST_WIDTH, TOAST_HEIGHT);
     overlay.set_placement(Some(rune::OverlayPlacement::Rect {
         x: rect.x,
@@ -213,6 +210,7 @@ fn show_macro_toast(
         state.request_seq = seq;
         state.hold_active = false;
         state.hold_pinned = false;
+        state.release_keys();
         state.set_popup_rect(rect);
         state.phase = PriceCheckPhase::NoItem { detail };
         state.disable_outside();

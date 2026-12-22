@@ -177,6 +177,12 @@ fn build_empty_affix_pseudos(item: &ParsedItem) -> Vec<PseudoModCandidate> {
     out
 }
 
+fn matches_any_keyword(lower: &str, keywords: &[String]) -> bool {
+    keywords
+        .iter()
+        .any(|kw| !kw.is_empty() && lower.contains(kw.as_str()))
+}
+
 fn build_smart_plan(
     item: &ParsedItem,
     is_unique: bool,
@@ -188,8 +194,17 @@ fn build_smart_plan(
             .modifiers
             .iter()
             .map(|m| {
-                m.stat_id.is_some()
-                    && !m.unscalable
+                if m.stat_id.is_none() {
+                    return false;
+                }
+                let lower = m.text.to_ascii_lowercase();
+                if matches_any_keyword(&lower, &overrides.always_ignore) {
+                    return false;
+                }
+                if matches_any_keyword(&lower, &overrides.always_include) {
+                    return true;
+                }
+                !m.unscalable
                     && m.has_variable_roll()
                     && m.origin != ModifierOrigin::Rune
                     && !(m.origin == ModifierOrigin::Implicit
@@ -212,11 +227,10 @@ fn build_smart_plan(
                 continue;
             }
             let lower = m.text.to_ascii_lowercase();
-            if overrides
-                .always_include
-                .iter()
-                .any(|kw| !kw.is_empty() && lower.contains(kw.as_str()))
-            {
+            if matches_any_keyword(&lower, &overrides.always_ignore) {
+                continue;
+            }
+            if matches_any_keyword(&lower, &overrides.always_include) {
                 selected_indices[idx] = true;
             }
         }
@@ -240,18 +254,10 @@ fn build_smart_plan(
                 return None;
             }
             let lower = m.text.to_ascii_lowercase();
-            if overrides
-                .always_ignore
-                .iter()
-                .any(|kw| !kw.is_empty() && lower.contains(kw.as_str()))
-            {
+            if matches_any_keyword(&lower, &overrides.always_ignore) {
                 return None;
             }
-            if overrides
-                .always_include
-                .iter()
-                .any(|kw| !kw.is_empty() && lower.contains(kw.as_str()))
-            {
+            if matches_any_keyword(&lower, &overrides.always_include) {
                 selected_indices[idx] = true;
                 return None;
             }
@@ -1299,5 +1305,56 @@ Item Level: 79
             15.0
         ));
         assert!(!is_negative_better_mod("+100 to maximum Life", 100.0));
+    }
+
+    #[test]
+    fn waystone_and_unique_honor_ignore_precedence_and_include_overrides() {
+        let waystone = ParsedItem {
+            category: Some(ItemCategory::Waystone),
+            rarity: Some(Rarity::Rare),
+            modifiers: vec![mod_with(
+                ModifierOrigin::Explicit,
+                "30% increased Rarity of Items found",
+                "explicit.rarity",
+                30.0,
+                true,
+            )],
+            ..ParsedItem::default()
+        };
+        let overlap = PreselectOverrides::from_csv("rarity", "rarity");
+        assert_eq!(
+            build_preselect_plan_with_overrides(&waystone, PreselectMode::Smart, &overlap)
+                .selected_indices,
+            vec![false]
+        );
+
+        let unique = ParsedItem {
+            category: Some(ItemCategory::Belt),
+            rarity: Some(Rarity::Unique),
+            has_advanced_mods: true,
+            modifiers: vec![
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "+100 to maximum Life",
+                    "explicit.life",
+                    100.0,
+                    true,
+                ),
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "+20 to Spirit",
+                    "explicit.spirit",
+                    20.0,
+                    false,
+                ),
+            ],
+            ..ParsedItem::default()
+        };
+        let uq_overrides = PreselectOverrides::from_csv("spirit", "life");
+        assert_eq!(
+            build_preselect_plan_with_overrides(&unique, PreselectMode::Smart, &uq_overrides)
+                .selected_indices,
+            vec![false, true]
+        );
     }
 }

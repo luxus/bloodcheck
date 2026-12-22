@@ -80,7 +80,7 @@ pub enum WorkerCommand {
         hotkey_backend: String,
     },
     UpdatePreferences(Box<PreferencePatch>),
-    CancelPendingSearch,
+    CancelPendingSearch(u64),
     ReschedulePendingSearch(u64),
     SearchItem {
         seq: u64,
@@ -383,8 +383,6 @@ pub fn run_price_check_worker(rx: &Receiver<WorkerCommand>, ctx: WorkerContext) 
     let mut economy = EconomyManager::new();
     economy.load_on_startup(&settings.league, &worker_tx, &app, &overlay);
     crate::updater_worker::init_updater_on_startup(settings.auto_check_updates, &app);
-    let mut visible = false;
-    let mut next_seq: u64 = 1;
     let mut poe2_log_focused: Option<bool> = None;
     let mut last_whisper_sender: Option<String> = None;
     let mut pending_search: Option<(Instant, u64)> = None;
@@ -442,8 +440,6 @@ pub fn run_price_check_worker(rx: &Receiver<WorkerCommand>, ctx: WorkerContext) 
             &log_path_tx,
             &mut hotkeys,
             allow_unfocused,
-            &mut visible,
-            &mut next_seq,
             &mut poe2_log_focused,
             &mut last_whisper_sender,
             &mut pending_search,
@@ -498,8 +494,6 @@ fn dispatch_command(
     log_path_tx: &Sender<Option<PathBuf>>,
     hotkeys: &mut PlatformHotkeys,
     allow_unfocused: bool,
-    visible: &mut bool,
-    next_seq: &mut u64,
     poe2_log_focused: &mut Option<bool>,
     last_whisper_sender: &mut Option<String>,
     pending_search: &mut Option<(Instant, u64)>,
@@ -508,8 +502,10 @@ fn dispatch_command(
 ) {
     match cmd {
         WorkerCommand::Quit => {}
-        WorkerCommand::CancelPendingSearch => {
-            *pending_search = None;
+        WorkerCommand::CancelPendingSearch(seq) => {
+            if pending_search.is_some_and(|(_, active_seq)| active_seq == seq) {
+                *pending_search = None;
+            }
         }
         WorkerCommand::ReschedulePendingSearch(seq) => {
             if pending_search.is_some_and(|(_, active_seq)| active_seq == seq) {
@@ -541,15 +537,15 @@ fn dispatch_command(
         }
         WorkerCommand::ShowDemo => {
             *auto_dismiss = None;
-            *visible = true;
             let demo = sample_demo_active(&settings.league, &settings.listing_status);
             let rect = placement_rect_for_item(Some(demo.mods.len()), false, false, true);
             overlay.set_placement(Some(to_placement(rect)));
-            let seq = *next_seq;
+            let seq = crate::state::next_request_seq();
             overlay.update(move |state, _| {
                 state.request_seq = seq;
                 state.hold_active = false;
                 state.hold_pinned = false;
+                state.release_keys();
                 state.set_popup_rect(rect);
                 state.phase = PriceCheckPhase::Active(Box::new(demo));
                 state.enable_outside(rect.width, rect.height);
@@ -558,16 +554,14 @@ fn dispatch_command(
         }
         WorkerCommand::ToggleOverlay => {
             *auto_dismiss = None;
-            handle_toggle_overlay(visible, settings, overlay);
+            handle_toggle_overlay(settings, overlay);
         }
         WorkerCommand::OpenItemSearch => {
             *pending_search = None;
-            *visible = true;
             crate::item_search::handle_open_item_search(
                 settings,
                 economy.snapshot_arc(),
                 overlay,
-                next_seq,
                 auto_dismiss,
             );
         }
@@ -589,11 +583,9 @@ fn dispatch_command(
             });
         }
         WorkerCommand::PriceCheckHoldRelease => {
-            *pending_search = None;
             overlay.update(|state, _| {
                 let _ = state.release_hold();
             });
-            *visible = false;
         }
         WorkerCommand::UpdateHotkeys {
             hotkey_hold,
@@ -651,12 +643,12 @@ fn dispatch_command(
         } => {
             *pending_search = None;
             *auto_dismiss = None;
-            *next_seq = next_seq.wrapping_add(1);
-            let shown = handle_price_check(
+            let seq = crate::state::next_request_seq();
+            handle_price_check(
                 source,
                 mode,
                 &held_modifiers,
-                *next_seq,
+                seq,
                 injector,
                 settings,
                 trade_client.as_ref(),
@@ -668,9 +660,6 @@ fn dispatch_command(
                 pending_search,
                 auto_dismiss,
             );
-            if shown {
-                *visible = true;
-            }
         }
         WorkerCommand::SearchItem {
             seq,
@@ -679,7 +668,6 @@ fn dispatch_command(
         } => {
             *pending_search = None;
             *auto_dismiss = None;
-            *next_seq = (*next_seq).max(seq);
             let mon_h = crate::economy_worker::current_monitor_logical_height();
             overlay.update(move |state, _| {
                 if let PriceCheckPhase::Active(active) = &state.phase {
@@ -804,7 +792,6 @@ fn dispatch_command(
                 settings,
                 injector,
                 overlay,
-                next_seq,
                 auto_dismiss,
                 allow_unfocused,
                 *poe2_log_focused,
@@ -834,27 +821,26 @@ fn dispatch_command(
     }
 }
 
-fn handle_toggle_overlay(
-    visible: &mut bool,
-    settings: &AppSettings,
-    overlay: &OverlayHandle<OverlayState>,
-) {
-    *visible = !*visible;
-    if *visible {
-        let demo = sample_demo_active(&settings.league, &settings.listing_status);
-        let rect = placement_rect_for_item(Some(demo.mods.len()), false, false, true);
-        overlay.set_placement(Some(to_placement(rect)));
-        overlay.update(move |state, _| {
-            if matches!(state.phase, PriceCheckPhase::Hidden) {
-                state.set_popup_rect(rect);
-                state.phase = PriceCheckPhase::Active(Box::new(demo));
-                state.enable_outside(rect.width, rect.height);
+fn handle_toggle_overlay(settings: &AppSettings, overlay: &OverlayHandle<OverlayState>) {
+    let demo = sample_demo_active(&settings.league, &settings.listing_status);
+    let rect = placement_rect_for_item(Some(demo.mods.len()), false, false, true);
+    overlay.update(move |state, _| {
+        if matches!(state.phase, PriceCheckPhase::Hidden) {
+            state.request_seq = crate::state::next_request_seq();
+            state.hold_active = false;
+            state.hold_pinned = false;
+            state.release_keys();
+            state.set_popup_rect(rect);
+            state.phase = PriceCheckPhase::Active(Box::new(demo));
+            state.enable_outside(rect.width, rect.height);
+            if let Some(handle) = &state.overlay {
+                handle.set_placement(Some(to_placement(rect)));
+                handle.show();
             }
-        });
-        overlay.show();
-    } else {
-        overlay.update(|state, _| state.dismiss());
-    }
+        } else {
+            state.dismiss();
+        }
+    });
 }
 
 fn handle_copy_text(text: &str) {
@@ -967,7 +953,7 @@ fn handle_price_check(
     poe2_log_focused: Option<bool>,
     pending_search: &mut Option<(Instant, u64)>,
     auto_dismiss: &mut Option<(Instant, u64)>,
-) -> bool {
+) {
     let started = Instant::now();
     let (target_label, clipboard_target, rect, poe2_focused, active_class) =
         resolve_context(poe2_log_focused);
@@ -978,7 +964,7 @@ fn handle_price_check(
             source,
             TriggerSource::Evdev | TriggerSource::HyprlandBind | TriggerSource::WindowsHook
         ) {
-            return false;
+            return;
         }
         let latency_ms = started.elapsed().as_millis();
         eprintln!(
@@ -989,11 +975,12 @@ fn handle_price_check(
             state.request_seq = seq;
             state.hold_active = false;
             state.hold_pinned = false;
+            state.release_keys();
             state.phase = PriceCheckPhase::GameNotFocused { active_class };
             state.enable_outside(rect.width, rect.height);
         });
         overlay.show();
-        return true;
+        return;
     }
 
     let is_hold = matches!(mode, TriggerMode::Hold) && !from_clipboard_directly;
@@ -1001,6 +988,7 @@ fn handle_price_check(
         state.request_seq = seq;
         state.hold_active = is_hold;
         state.hold_pinned = false;
+        state.release_keys();
         state.phase = PriceCheckPhase::Hidden;
         state.disable_outside();
         if let Some(handle) = &state.overlay {
@@ -1035,7 +1023,7 @@ fn handle_price_check(
                 from_clipboard_directly,
                 auto_dismiss,
             );
-            return true;
+            return;
         }
     };
 
@@ -1052,7 +1040,7 @@ fn handle_price_check(
                     detail: format!("Parse error: {err}"),
                 },
             );
-            return true;
+            return;
         }
     };
 
@@ -1096,7 +1084,6 @@ fn handle_price_check(
         overlay,
         pending_search,
     );
-    true
 }
 
 #[allow(
@@ -1203,13 +1190,18 @@ fn show_phase_for_seq_with_rect(
             } else {
                 state.disable_outside();
             }
-            if request_keys && let Some(handle) = &state.overlay {
-                handle.request_keys();
-                state.keys_active = true;
+            if let Some(handle) = &state.overlay {
+                handle.show();
+                if request_keys {
+                    handle.request_keys();
+                    state.keys_active = true;
+                } else if state.keys_active {
+                    handle.release_keys();
+                    state.keys_active = false;
+                }
             }
         }
     });
-    overlay.show();
 }
 
 #[allow(

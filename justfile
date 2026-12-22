@@ -4,12 +4,14 @@ set positional-arguments := true
 # Run all local CI checks
 ci: scripts fmt clippy test
 
-# Run Python unit tests, dependency budget, and repository guards
-scripts:
-    python3 -m unittest discover -s scripts -p 'test_*.py'
-    python3 scripts/check_dep_budget.py
-    python3 scripts/check_guards.py
-    if command -v blood >/dev/null 2>&1; then just blood-guards; fi
+# Run Blood workspace checks, tests (including pkg/verify proofs), dependency budget, and repo guards
+scripts: blood-check blood-test blood-guards
+
+# Sync stat aliases using Blood bargain-tool
+sync-stats *args:
+    mkdir -p blood/target
+    cd blood && blood build bargain_tool.main -o target/bargain-tool
+    ./blood/target/bargain-tool sync-stats {{args}}
 
 # Type-check and lint the Blood workspace
 blood-check:

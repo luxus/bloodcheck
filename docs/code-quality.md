@@ -7,14 +7,15 @@ enforcers.
 |---|---|
 | No panics in production code (`unwrap`/`expect` denied) | `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]` in every crate root (tests allowed via `#![cfg_attr(test, allow(...))]` outside `bargain-overlay`) |
 | Workspace safety lints (`unsafe_op_in_unsafe_fn`, `unused_must_use`, `dbg_macro`, `undocumented_unsafe_blocks`) | Root `Cargo.toml` `[workspace.lints]` + `cargo clippy --locked --workspace --all-targets -- -D warnings` |
-| Strict dependency direction (`parser`, `trade`, `platform` have no `bargain-*` or `rune*` deps) | `check_crate_boundaries` in `scripts/check_guards.py` |
-| Single `anomalyco/rune` revision pin across all manifests | `check_rune_rev_pin` in `scripts/check_guards.py` |
-| No blocking I/O, network, process spawn, or `sleep` on the UI event loop | `check_event_loop_guards` in `scripts/check_guards.py` (move into `/// Worker body` or `std::thread::spawn`) |
-| Zero automated UI tests (`#[test]`, `#[cfg(test)]`, `tests/`) in `bargain-overlay` | `check_no_ui_tests` in `scripts/check_guards.py` (UI is verified live on Hyprland) |
-| Windows release binaries use GUI subsystem (`windows_subsystem = "windows"`) | `check_windows_gui_subsystem` in `scripts/check_guards.py` (opt into console with `--console`; CLI subcommands attach parent console) |
-| File size (`<= 1500` lines) and folder shape (`<= 40` `.rs` files/dir) | `check_file_sizes` and `check_folder_shapes` in `scripts/check_guards.py` |
-| No private hostnames, CGNAT IPs, or personal `/home/<user>` paths | `check_private_strings` in `scripts/check_guards.py` |
-| No WebView/Electron/unwanted TLS or codec crates in `bargain-overlay` | `scripts/check_dep_budget.py` (`cargo tree --locked -p bargain-overlay --edges normal`, fail-closed) |
+| Strict dependency direction (`parser`, `trade`, `platform` have no `bargain-*` or `rune*` deps) | `check_crate_boundaries` in `blood/bargain_tool/guards.blood` |
+| Single `anomalyco/rune` revision pin across all manifests | `check_rune_rev_pin` in `blood/bargain_tool/guards.blood` |
+| No blocking I/O, network, process spawn, or `sleep` on the UI event loop | `check_event_loop_guards` in `blood/bargain_tool/guards.blood` (move into `/// Worker body` or `std::thread::spawn`) |
+| Zero automated UI tests (`#[test]`, `#[cfg(test)]`, `tests/`) in `bargain-overlay` | `check_no_ui_tests` in `blood/bargain_tool/guards.blood` (UI is verified live on Hyprland) |
+| Windows release binaries use GUI subsystem (`windows_subsystem = "windows"`) | `check_windows_gui_subsystem` in `blood/bargain_tool/guards.blood` (opt into console with `--console`; CLI subcommands attach parent console) |
+| File size (`<= 1500` lines) and folder shape (`<= 40` `.rs` files/dir) | `check_file_sizes` and `check_folder_shapes` in `blood/bargain_tool/guards.blood` |
+| No private hostnames, CGNAT IPs, or personal `/home/<user>` paths (in `crates/`, `blood/`, and any `scripts/`) | `check_private_strings` in `blood/bargain_tool/guards.blood` |
+| No WebView/Electron/unwanted TLS or codec crates in `bargain-overlay` | `blood/bargain_tool/dep_budget.blood` (`cargo tree --locked -p bargain-overlay --edges normal`, fail-closed) |
+| Overlay lifecycle, rate-limiter, and Smart Preselect v2 invariants | `blood/bargain_core/*_verify_tests.blood` (`pkg/verify` BFS models, mutation gates, and shrinking property tests) |
 | Reproducible builds | Committed `Cargo.lock`, `--locked` in `justfile`, `.cargo/config.toml`, and CI |
 
 ## Honest Error Variants

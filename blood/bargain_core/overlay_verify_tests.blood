@@ -1,0 +1,625 @@
+namespace bargain_core
+
+// Finite-state model of OverlayState + worker async concurrency in crates/bargain-overlay.
+// Phases: 0=Hidden, 1=Active, 2=NoItem, 3=ItemSearch, 4=GameNotFocused.
+// Outcomes: 0=None, 1=Waiting, 2=ManualReady, 3=Searching, 4=Results.
+// Bug modes:
+//   0 = Fixed (matches backported Rust code)
+//   1 = BUG_DISMISS_NO_BUMP_SHOW (dismiss keeps request_seq; show() called unconditionally)
+//   2 = BUG_SPLIT_SEQ_COUNTER (worker next_seq collides with UI request_seq + 1)
+//   3 = BUG_HOLD_RELEASE_KILLS_PENDING (PriceCheckHoldRelease clears pending_search when pinned)
+//   4 = BUG_TRIGGER_LEAKS_KEYS (handle_price_check hides overlay without releasing keys_active)
+
+priv const PH_HIDDEN: u8 = 0
+priv const PH_ACTIVE: u8 = 1
+priv const PH_NO_ITEM: u8 = 2
+priv const PH_ITEM_SEARCH: u8 = 3
+priv const PH_NOT_FOCUSED: u8 = 4
+
+priv const OUT_NONE: u8 = 0
+priv const OUT_WAITING: u8 = 1
+priv const OUT_MANUAL: u8 = 2
+priv const OUT_SEARCHING: u8 = 3
+priv const OUT_RESULTS: u8 = 4
+
+@derive(Copy, Eq, Hash)
+priv struct OverlayMState {
+    phase: u8
+    outcome: u8
+    seq: u8
+    hold_active: bool
+    hold_pinned: bool
+    keys_active: bool
+    shown: bool
+    pending_search_seq: u8
+    auto_dismiss_seq: u8
+    inflight_copy_seq: u8
+    inflight_copy_is_hold: bool
+    stale_copy_seq: u8
+    inflight_search_seq: u8
+    stale_search_seq: u8
+    worker_next_seq: u8
+    dismissed_copy_seq: u8
+    pinned_waiting_seq: u8
+    stale_search_applied: bool
+}
+
+@derive(Copy, Eq)
+priv enum OverlayAct {
+    TriggerHold
+    TriggerLocked
+    CopyOkImmediate
+    CopyOkDelay
+    CopyNoItem
+    CopyStale
+    ReleaseHold
+    Pin
+    Dismiss
+    OpenItemSearch
+    Research
+    SearchDone
+    FirePendingSearch
+    FireAutoDismiss
+}
+
+@derive(Copy)
+priv struct OverlayModel {
+    bug_mode: u8 = 0
+}
+
+priv fn init_overlay_state() -> OverlayMState {
+    OverlayMState {
+        phase: PH_HIDDEN
+        outcome: OUT_NONE
+        seq: 0
+        hold_active: false
+        hold_pinned: false
+        keys_active: false
+        shown: false
+        pending_search_seq: 0
+        auto_dismiss_seq: 0
+        inflight_copy_seq: 0
+        inflight_copy_is_hold: false
+        stale_copy_seq: 0
+        inflight_search_seq: 0
+        stale_search_seq: 0
+        worker_next_seq: 1
+        dismissed_copy_seq: 0
+        pinned_waiting_seq: 0
+        stale_search_applied: false
+    }
+}
+
+priv fn apply_dismiss(s: OverlayMState, bug_mode: u8) -> OverlayMState {
+    let old_seq = s.seq
+    let next_seq = if bug_mode == 1 { old_seq } else { s.worker_next_seq }
+    let next_worker = if bug_mode == 1 { s.worker_next_seq } else { s.worker_next_seq + 1 }
+    let next_pending = if s.pending_search_seq == old_seq { 0 } else { s.pending_search_seq }
+    let next_dismissed = if s.inflight_copy_seq != 0 && s.inflight_copy_seq == old_seq {
+        s.inflight_copy_seq
+    } else {
+        s.dismissed_copy_seq
+    }
+    OverlayMState {
+        phase: PH_HIDDEN
+        outcome: OUT_NONE
+        seq: next_seq
+        hold_active: false
+        hold_pinned: false
+        keys_active: false
+        shown: false
+        pending_search_seq: next_pending
+        auto_dismiss_seq: s.auto_dismiss_seq
+        inflight_copy_seq: s.inflight_copy_seq
+        inflight_copy_is_hold: s.inflight_copy_is_hold
+        stale_copy_seq: s.stale_copy_seq
+        inflight_search_seq: s.inflight_search_seq
+        stale_search_seq: s.stale_search_seq
+        worker_next_seq: next_worker
+        dismissed_copy_seq: next_dismissed
+        pinned_waiting_seq: 0
+        stale_search_applied: s.stale_search_applied
+    }
+}
+
+priv fn apply_trigger(s: OverlayMState, is_hold: bool, bug_mode: u8) -> OverlayMState {
+    let new_seq = s.worker_next_seq
+    let next_stale_copy = if s.inflight_copy_seq != 0 { s.inflight_copy_seq } else { s.stale_copy_seq }
+    let next_stale_search = if s.inflight_search_seq != 0 { s.inflight_search_seq } else { s.stale_search_seq }
+    let next_keys = if bug_mode == 4 { s.keys_active } else { false }
+    OverlayMState {
+        phase: PH_HIDDEN
+        outcome: OUT_NONE
+        seq: new_seq
+        hold_active: is_hold
+        hold_pinned: false
+        keys_active: next_keys
+        shown: false
+        pending_search_seq: 0
+        auto_dismiss_seq: 0
+        inflight_copy_seq: new_seq
+        inflight_copy_is_hold: is_hold
+        stale_copy_seq: next_stale_copy
+        inflight_search_seq: s.inflight_search_seq
+        stale_search_seq: next_stale_search
+        worker_next_seq: new_seq + 1
+        dismissed_copy_seq: 0
+        pinned_waiting_seq: 0
+        stale_search_applied: s.stale_search_applied
+    }
+}
+
+priv fn apply_copy_ok(s: OverlayMState, delay: bool, bug_mode: u8) -> OverlayMState {
+    let cseq = s.inflight_copy_seq
+    if s.seq != cseq {
+        // Stale copy result: fixed mode drops without calling show().
+        let next_shown = if bug_mode == 1 { true } else { s.shown }
+        return OverlayMState {
+            phase: s.phase
+            outcome: s.outcome
+            seq: s.seq
+            hold_active: s.hold_active
+            hold_pinned: s.hold_pinned
+            keys_active: s.keys_active
+            shown: next_shown
+            pending_search_seq: s.pending_search_seq
+            auto_dismiss_seq: s.auto_dismiss_seq
+            inflight_copy_seq: 0
+            inflight_copy_is_hold: false
+            stale_copy_seq: s.stale_copy_seq
+            inflight_search_seq: s.inflight_search_seq
+            stale_search_seq: s.stale_search_seq
+            worker_next_seq: s.worker_next_seq
+            dismissed_copy_seq: s.dismissed_copy_seq
+            pinned_waiting_seq: s.pinned_waiting_seq
+            stale_search_applied: s.stale_search_applied
+        }
+    }
+    let req_keys = !s.hold_active
+    let next_keys = if req_keys { true } else { if bug_mode == 4 { s.keys_active } else { false } }
+    let next_outcome = if delay { OUT_WAITING } else { OUT_SEARCHING }
+    let next_pending = if delay { cseq } else { 0 }
+    let next_search = if delay { s.inflight_search_seq } else { cseq }
+    OverlayMState {
+        phase: PH_ACTIVE
+        outcome: next_outcome
+        seq: s.seq
+        hold_active: s.hold_active
+        hold_pinned: s.hold_pinned
+        keys_active: next_keys
+        shown: true
+        pending_search_seq: next_pending
+        auto_dismiss_seq: 0
+        inflight_copy_seq: 0
+        inflight_copy_is_hold: false
+        stale_copy_seq: s.stale_copy_seq
+        inflight_search_seq: next_search
+        stale_search_seq: s.stale_search_seq
+        worker_next_seq: s.worker_next_seq
+        dismissed_copy_seq: s.dismissed_copy_seq
+        pinned_waiting_seq: 0
+        stale_search_applied: s.stale_search_applied
+    }
+}
+
+priv fn apply_copy_no_item(s: OverlayMState, bug_mode: u8) -> OverlayMState {
+    let cseq = s.inflight_copy_seq
+    if s.seq != cseq {
+        let next_shown = if bug_mode == 1 { true } else { s.shown }
+        return OverlayMState {
+            phase: s.phase
+            outcome: s.outcome
+            seq: s.seq
+            hold_active: s.hold_active
+            hold_pinned: s.hold_pinned
+            keys_active: s.keys_active
+            shown: next_shown
+            pending_search_seq: s.pending_search_seq
+            auto_dismiss_seq: cseq
+            inflight_copy_seq: 0
+            inflight_copy_is_hold: false
+            stale_copy_seq: s.stale_copy_seq
+            inflight_search_seq: s.inflight_search_seq
+            stale_search_seq: s.stale_search_seq
+            worker_next_seq: s.worker_next_seq
+            dismissed_copy_seq: s.dismissed_copy_seq
+            pinned_waiting_seq: s.pinned_waiting_seq
+            stale_search_applied: s.stale_search_applied
+        }
+    }
+    OverlayMState {
+        phase: PH_NO_ITEM
+        outcome: OUT_NONE
+        seq: s.seq
+        hold_active: s.hold_active
+        hold_pinned: s.hold_pinned
+        keys_active: false
+        shown: true
+        pending_search_seq: 0
+        auto_dismiss_seq: cseq
+        inflight_copy_seq: 0
+        inflight_copy_is_hold: false
+        stale_copy_seq: s.stale_copy_seq
+        inflight_search_seq: s.inflight_search_seq
+        stale_search_seq: s.stale_search_seq
+        worker_next_seq: s.worker_next_seq
+        dismissed_copy_seq: s.dismissed_copy_seq
+        pinned_waiting_seq: 0
+        stale_search_applied: s.stale_search_applied
+    }
+}
+
+priv fn apply_research(s: OverlayMState, bug_mode: u8) -> OverlayMState {
+    let next_seq = if bug_mode == 2 { s.seq + 1 } else { s.worker_next_seq }
+    let next_worker = if bug_mode == 2 { s.worker_next_seq } else { s.worker_next_seq + 1 }
+    let next_pinned = if s.hold_active { true } else { s.hold_pinned }
+    OverlayMState {
+        phase: PH_ACTIVE
+        outcome: OUT_SEARCHING
+        seq: next_seq
+        hold_active: s.hold_active
+        hold_pinned: next_pinned
+        keys_active: true
+        shown: true
+        pending_search_seq: 0
+        auto_dismiss_seq: 0
+        inflight_copy_seq: s.inflight_copy_seq
+        inflight_copy_is_hold: s.inflight_copy_is_hold
+        stale_copy_seq: s.stale_copy_seq
+        inflight_search_seq: next_seq
+        stale_search_seq: s.stale_search_seq
+        worker_next_seq: next_worker
+        dismissed_copy_seq: s.dismissed_copy_seq
+        pinned_waiting_seq: 0
+        stale_search_applied: s.stale_search_applied
+    }
+}
+
+impl verify.Named<OverlayAct> for OverlayModel {
+    fn action_name(_m: Self, a: OverlayAct) -> str {
+        match a {
+            .TriggerHold => "trigger_hold"
+            .TriggerLocked => "trigger_locked"
+            .CopyOkImmediate => "copy_ok_imm"
+            .CopyOkDelay => "copy_ok_delay"
+            .CopyNoItem => "copy_no_item"
+            .CopyStale => "copy_stale"
+            .ReleaseHold => "release_hold"
+            .Pin => "pin"
+            .Dismiss => "dismiss"
+            .OpenItemSearch => "open_item_search"
+            .Research => "research"
+            .SearchDone => "search_done"
+            .FirePendingSearch => "fire_pending_search"
+            .FireAutoDismiss => "fire_auto_dismiss"
+        }
+    }
+}
+
+impl verify.Model<OverlayMState, OverlayAct> for OverlayModel {
+    fn init(_m: Self, mut out: Vec<OverlayMState>) {
+        out.push(init_overlay_state())
+    }
+
+    fn actions(m: Self, s: OverlayMState, mut out: Vec<OverlayAct>) {
+        let can_alloc = s.worker_next_seq < 4 && s.seq < 4
+        if can_alloc {
+            out.push(.TriggerHold)
+            out.push(.TriggerLocked)
+            out.push(.OpenItemSearch)
+        }
+        if s.inflight_copy_seq != 0 {
+            out.push(.CopyOkImmediate)
+            out.push(.CopyOkDelay)
+            out.push(.CopyNoItem)
+        }
+        if s.stale_copy_seq != 0 {
+            out.push(.CopyStale)
+        }
+        if s.hold_active {
+            out.push(.ReleaseHold)
+            if s.phase == PH_ACTIVE && !s.hold_pinned {
+                out.push(.Pin)
+            }
+        }
+        if s.phase != PH_HIDDEN && (m.bug_mode == 1 || can_alloc) {
+            out.push(.Dismiss)
+        }
+        if s.phase == PH_ACTIVE && (m.bug_mode == 2 && s.seq < 3 || m.bug_mode != 2 && can_alloc) {
+            out.push(.Research)
+        }
+        if s.inflight_search_seq != 0 {
+            out.push(.SearchDone)
+        }
+        if s.pending_search_seq != 0 && can_alloc {
+            out.push(.FirePendingSearch)
+        }
+        if s.auto_dismiss_seq != 0 && (m.bug_mode == 1 || can_alloc) {
+            out.push(.FireAutoDismiss)
+        }
+    }
+
+    fn step(m: Self, s: OverlayMState, a: OverlayAct) -> Option<OverlayMState> {
+        let can_alloc = s.worker_next_seq < 4 && s.seq < 4
+        match a {
+            .TriggerHold => {
+                if !can_alloc { return .None }
+                .Some(apply_trigger(s, true, m.bug_mode))
+            }
+            .TriggerLocked => {
+                if !can_alloc { return .None }
+                .Some(apply_trigger(s, false, m.bug_mode))
+            }
+            .CopyOkImmediate => {
+                if s.inflight_copy_seq == 0 { return .None }
+                .Some(apply_copy_ok(s, false, m.bug_mode))
+            }
+            .CopyOkDelay => {
+                if s.inflight_copy_seq == 0 { return .None }
+                .Some(apply_copy_ok(s, true, m.bug_mode))
+            }
+            .CopyNoItem => {
+                if s.inflight_copy_seq == 0 { return .None }
+                .Some(apply_copy_no_item(s, m.bug_mode))
+            }
+            .CopyStale => {
+                if s.stale_copy_seq == 0 { return .None }
+                let next_shown = if m.bug_mode == 1 && s.seq != s.stale_copy_seq { true } else { s.shown }
+                .Some(OverlayMState {
+                    phase: s.phase
+                    outcome: s.outcome
+                    seq: s.seq
+                    hold_active: s.hold_active
+                    hold_pinned: s.hold_pinned
+                    keys_active: s.keys_active
+                    shown: next_shown
+                    pending_search_seq: s.pending_search_seq
+                    auto_dismiss_seq: s.auto_dismiss_seq
+                    inflight_copy_seq: s.inflight_copy_seq
+                    inflight_copy_is_hold: s.inflight_copy_is_hold
+                    stale_copy_seq: 0
+                    inflight_search_seq: s.inflight_search_seq
+                    stale_search_seq: s.stale_search_seq
+                    worker_next_seq: s.worker_next_seq
+                    dismissed_copy_seq: s.dismissed_copy_seq
+                    pinned_waiting_seq: s.pinned_waiting_seq
+                    stale_search_applied: s.stale_search_applied
+                })
+            }
+            .ReleaseHold => {
+                if !s.hold_active { return .None }
+                let stays_open = s.hold_pinned || s.phase == PH_NO_ITEM
+                if stays_open {
+                    let next_pending = if m.bug_mode == 3 { 0 } else { s.pending_search_seq }
+                    return .Some(OverlayMState {
+                        phase: s.phase
+                        outcome: s.outcome
+                        seq: s.seq
+                        hold_active: false
+                        hold_pinned: s.hold_pinned
+                        keys_active: s.keys_active
+                        shown: s.shown
+                        pending_search_seq: next_pending
+                        auto_dismiss_seq: s.auto_dismiss_seq
+                        inflight_copy_seq: s.inflight_copy_seq
+                        inflight_copy_is_hold: s.inflight_copy_is_hold
+                        stale_copy_seq: s.stale_copy_seq
+                        inflight_search_seq: s.inflight_search_seq
+                        stale_search_seq: s.stale_search_seq
+                        worker_next_seq: s.worker_next_seq
+                        dismissed_copy_seq: s.dismissed_copy_seq
+                        pinned_waiting_seq: s.pinned_waiting_seq
+                        stale_search_applied: s.stale_search_applied
+                    })
+                }
+                if m.bug_mode != 1 && !can_alloc { return .None }
+                .Some(apply_dismiss(s, m.bug_mode))
+            }
+            .Pin => {
+                if !s.hold_active || s.phase != PH_ACTIVE || s.hold_pinned { return .None }
+                let pw = if s.phase == PH_ACTIVE && s.outcome == OUT_WAITING && s.pending_search_seq == s.seq {
+                    s.seq
+                } else {
+                    s.pinned_waiting_seq
+                }
+                .Some(OverlayMState {
+                    phase: s.phase
+                    outcome: s.outcome
+                    seq: s.seq
+                    hold_active: s.hold_active
+                    hold_pinned: true
+                    keys_active: true
+                    shown: s.shown
+                    pending_search_seq: s.pending_search_seq
+                    auto_dismiss_seq: s.auto_dismiss_seq
+                    inflight_copy_seq: s.inflight_copy_seq
+                    inflight_copy_is_hold: s.inflight_copy_is_hold
+                    stale_copy_seq: s.stale_copy_seq
+                    inflight_search_seq: s.inflight_search_seq
+                    stale_search_seq: s.stale_search_seq
+                    worker_next_seq: s.worker_next_seq
+                    dismissed_copy_seq: s.dismissed_copy_seq
+                    pinned_waiting_seq: pw
+                    stale_search_applied: s.stale_search_applied
+                })
+            }
+            .Dismiss => {
+                if s.phase == PH_HIDDEN || (m.bug_mode != 1 && !can_alloc) { return .None }
+                .Some(apply_dismiss(s, m.bug_mode))
+            }
+            .OpenItemSearch => {
+                if !can_alloc { return .None }
+                let next_stale_copy = if s.inflight_copy_seq != 0 { s.inflight_copy_seq } else { s.stale_copy_seq }
+                let next_stale_search = if s.inflight_search_seq != 0 { s.inflight_search_seq } else { s.stale_search_seq }
+                .Some(OverlayMState {
+                    phase: PH_ITEM_SEARCH
+                    outcome: OUT_NONE
+                    seq: s.worker_next_seq
+                    hold_active: false
+                    hold_pinned: false
+                    keys_active: true
+                    shown: true
+                    pending_search_seq: 0
+                    auto_dismiss_seq: 0
+                    inflight_copy_seq: 0
+                    inflight_copy_is_hold: false
+                    stale_copy_seq: next_stale_copy
+                    inflight_search_seq: s.inflight_search_seq
+                    stale_search_seq: next_stale_search
+                    worker_next_seq: s.worker_next_seq + 1
+                    dismissed_copy_seq: 0
+                    pinned_waiting_seq: 0
+                    stale_search_applied: s.stale_search_applied
+                })
+            }
+            .Research => {
+                if s.phase != PH_ACTIVE { return .None }
+                if m.bug_mode == 2 && s.seq >= 3 { return .None }
+                if m.bug_mode != 2 && !can_alloc { return .None }
+                .Some(apply_research(s, m.bug_mode))
+            }
+            .SearchDone => {
+                if s.inflight_search_seq == 0 { return .None }
+                let matches = s.seq == s.inflight_search_seq && s.phase == PH_ACTIVE
+                let next_outcome = if matches { OUT_RESULTS } else { s.outcome }
+                let next_stale_applied = if matches && s.stale_search_seq == s.inflight_search_seq {
+                    true
+                } else {
+                    s.stale_search_applied
+                }
+                let next_stale_search = if s.stale_search_seq == s.inflight_search_seq {
+                    0
+                } else {
+                    s.stale_search_seq
+                }
+                .Some(OverlayMState {
+                    phase: s.phase
+                    outcome: next_outcome
+                    seq: s.seq
+                    hold_active: s.hold_active
+                    hold_pinned: s.hold_pinned
+                    keys_active: s.keys_active
+                    shown: s.shown
+                    pending_search_seq: s.pending_search_seq
+                    auto_dismiss_seq: s.auto_dismiss_seq
+                    inflight_copy_seq: s.inflight_copy_seq
+                    inflight_copy_is_hold: s.inflight_copy_is_hold
+                    stale_copy_seq: s.stale_copy_seq
+                    inflight_search_seq: 0
+                    stale_search_seq: next_stale_search
+                    worker_next_seq: s.worker_next_seq
+                    dismissed_copy_seq: s.dismissed_copy_seq
+                    pinned_waiting_seq: s.pinned_waiting_seq
+                    stale_search_applied: next_stale_applied
+                })
+            }
+            .FirePendingSearch => {
+                if s.pending_search_seq == 0 || !can_alloc { return .None }
+                let pseq = s.pending_search_seq
+                let cleared = OverlayMState {
+                    phase: s.phase
+                    outcome: s.outcome
+                    seq: s.seq
+                    hold_active: s.hold_active
+                    hold_pinned: s.hold_pinned
+                    keys_active: s.keys_active
+                    shown: s.shown
+                    pending_search_seq: 0
+                    auto_dismiss_seq: s.auto_dismiss_seq
+                    inflight_copy_seq: s.inflight_copy_seq
+                    inflight_copy_is_hold: s.inflight_copy_is_hold
+                    stale_copy_seq: s.stale_copy_seq
+                    inflight_search_seq: s.inflight_search_seq
+                    stale_search_seq: s.stale_search_seq
+                    worker_next_seq: s.worker_next_seq
+                    dismissed_copy_seq: s.dismissed_copy_seq
+                    pinned_waiting_seq: 0
+                    stale_search_applied: s.stale_search_applied
+                }
+                if s.seq == pseq && s.phase == PH_ACTIVE && s.outcome == OUT_WAITING {
+                    .Some(apply_research(cleared, m.bug_mode))
+                } else {
+                    .Some(cleared)
+                }
+            }
+            .FireAutoDismiss => {
+                if s.auto_dismiss_seq == 0 { return .None }
+                let aseq = s.auto_dismiss_seq
+                let cleared = OverlayMState {
+                    phase: s.phase
+                    outcome: s.outcome
+                    seq: s.seq
+                    hold_active: s.hold_active
+                    hold_pinned: s.hold_pinned
+                    keys_active: s.keys_active
+                    shown: s.shown
+                    pending_search_seq: s.pending_search_seq
+                    auto_dismiss_seq: 0
+                    inflight_copy_seq: s.inflight_copy_seq
+                    inflight_copy_is_hold: s.inflight_copy_is_hold
+                    stale_copy_seq: s.stale_copy_seq
+                    inflight_search_seq: s.inflight_search_seq
+                    stale_search_seq: s.stale_search_seq
+                    worker_next_seq: s.worker_next_seq
+                    dismissed_copy_seq: s.dismissed_copy_seq
+                    pinned_waiting_seq: s.pinned_waiting_seq
+                    stale_search_applied: s.stale_search_applied
+                }
+                if s.seq == aseq && s.phase == PH_NO_ITEM {
+                    if m.bug_mode != 1 && !can_alloc { return .None }
+                    .Some(apply_dismiss(cleared, m.bug_mode))
+                } else {
+                    .Some(cleared)
+                }
+            }
+        }
+    }
+
+    fn check(_m: Self, s: OverlayMState, mut broken: Vec<verify.FailureId>) {
+        if s.phase == PH_HIDDEN && (s.shown || s.keys_active || s.hold_pinned) {
+            broken.push(verify.FailureId.invariant("hidden_clean", .Custom("dirty_hidden_state")))
+        }
+        if s.phase == PH_NO_ITEM && s.keys_active {
+            broken.push(verify.FailureId.invariant("no_item_no_keys", .Custom("keys_on_toast")))
+        }
+        if s.phase == PH_ACTIVE && s.hold_active && !s.hold_pinned && s.keys_active {
+            broken.push(verify.FailureId.invariant("hold_unpinned_no_keys", .Custom("keys_while_holding")))
+        }
+        let expected_shown = s.phase != PH_HIDDEN
+        if s.shown != expected_shown {
+            broken.push(verify.FailureId.invariant("shown_matches_phase", .Custom("shown_phase_mismatch")))
+        }
+        if s.phase == PH_ACTIVE && s.dismissed_copy_seq != 0 && s.seq == s.dismissed_copy_seq {
+            broken.push(verify.FailureId.invariant("no_ghost_resurrection", .Custom("resurrected_after_dismiss")))
+        }
+        if s.pinned_waiting_seq != 0 && s.phase == PH_ACTIVE && s.outcome == OUT_WAITING && s.seq == s.pinned_waiting_seq && s.pending_search_seq != s.seq {
+            broken.push(verify.FailureId.invariant("pinned_waiting_preserved", .Custom("pending_search_killed")))
+        }
+        if s.stale_search_applied {
+            broken.push(verify.FailureId.invariant("no_stale_search_collision", .Custom("stale_search_overwrote")))
+        }
+    }
+}
+
+test "overlay lifecycle exhaustive BFS model proof" {
+    let sp = verify.spec<OverlayModel, OverlayMState, OverlayAct>(OverlayModel { bug_mode: 0 })
+    let space = sp.explore(.{ name: "overlay_lifecycle_spec", deadlock: false })
+    assert space.is_exhausted() && space.states_len() > 0
+}
+
+test "overlay lifecycle mutation gates catch all 4 real bugs" {
+    let m1 = verify.spec<OverlayModel, OverlayMState, OverlayAct>(OverlayModel { bug_mode: 1 })
+        .try_explore(.{ name: "overlay_bug_dismiss", deadlock: false }).verdict
+    let m2 = verify.spec<OverlayModel, OverlayMState, OverlayAct>(OverlayModel { bug_mode: 2 })
+        .try_explore(.{ name: "overlay_bug_split_seq", deadlock: false }).verdict
+    let m3 = verify.spec<OverlayModel, OverlayMState, OverlayAct>(OverlayModel { bug_mode: 3 })
+        .try_explore(.{ name: "overlay_bug_hold_pending", deadlock: false }).verdict
+    let m4 = verify.spec<OverlayModel, OverlayMState, OverlayAct>(OverlayModel { bug_mode: 4 })
+        .try_explore(.{ name: "overlay_bug_keys_leak", deadlock: false }).verdict
+    verify.assert_all_break([
+        verify.breaks("dismiss_no_bump_show", m1, op: .Some("hidden_clean"), kind: .Some(.Custom("dirty_hidden_state"))),
+        verify.breaks("split_seq_counter", m2, op: .Some("no_stale_search_collision"), kind: .Some(.Custom("stale_search_overwrote"))),
+        verify.breaks("hold_release_kills_pending", m3, op: .Some("pinned_waiting_preserved"), kind: .Some(.Custom("pending_search_killed"))),
+        verify.breaks("trigger_leaks_keys", m4, op: .Some("hidden_clean"), kind: .Some(.Custom("dirty_hidden_state"))),
+    ])
+}

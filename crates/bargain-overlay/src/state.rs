@@ -1,7 +1,15 @@
 //! Explicit state machine types for the `bargain_poe2` overlay popup and settings window.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
+
+static NEXT_REQUEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Allocates a monotonically increasing request sequence shared by UI and worker threads.
+pub(crate) fn next_request_seq() -> u64 {
+    NEXT_REQUEST_SEQ.fetch_add(1, Ordering::Relaxed)
+}
 
 use anomaly_rune_ui::{
     PickerOption, PickerState, ShortcutRecorderState, SidebarState, Toast, ToastHost,
@@ -1221,7 +1229,11 @@ impl OverlayState {
 
     /// Releases keyboard focus if held, cancels any pending delayed search, and hides the overlay.
     pub fn dismiss(&mut self) {
-        let _ = self.worker_tx.send(WorkerCommand::CancelPendingSearch);
+        let old_seq = self.request_seq;
+        self.request_seq = next_request_seq();
+        let _ = self
+            .worker_tx
+            .send(WorkerCommand::CancelPendingSearch(old_seq));
         self.disable_outside();
         if let Some(handle) = &self.overlay {
             if self.keys_active {
@@ -1238,7 +1250,9 @@ impl OverlayState {
     /// Requests keyboard focus for interactive min/max text input inside the overlay.
     pub fn request_keys(&mut self) {
         self.pin_overlay();
-        let _ = self.worker_tx.send(WorkerCommand::CancelPendingSearch);
+        let _ = self
+            .worker_tx
+            .send(WorkerCommand::CancelPendingSearch(self.request_seq));
         if let PriceCheckPhase::Active(active) = &mut self.phase
             && matches!(active.outcome, SearchOutcome::Waiting { .. })
         {
@@ -1462,7 +1476,7 @@ impl OverlayState {
     /// Dispatches a fresh `trade2` search from current filters while keeping `Escape` responsive.
     pub fn trigger_research(&mut self) {
         self.pin_overlay();
-        let next_seq = self.request_seq.wrapping_add(1);
+        let next_seq = next_request_seq();
         let (league, request) = match &self.phase {
             PriceCheckPhase::Active(active) => (active.league.clone(), active.build_request()),
             _ => return,

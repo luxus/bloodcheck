@@ -147,4 +147,4 @@ bargain_poe2 probe
 nix develop path:. --no-write-lock-file --command just ci
 ```
 
-Runs Python unit tests, dependency budget check (`scripts/check_dep_budget.py`), structural/threading guardrails (`scripts/check_guards.py`), `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo nextest` (or `cargo test`), and doc tests. GitHub Actions CI also runs `clippy` and `cargo test` on `windows-latest`.
+Runs Blood workspace checks, lints, `pkg/verify` formal model proofs and property tests (`blood/bargain_core/`), dependency budget and structural/threading guardrails (`blood/bargain_tool/`), `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo nextest` (or `cargo test`), and doc tests. GitHub Actions CI runs Blood checks/guards/FFI/Chrome-sync builds plus Rust checks on Linux and pure-Rust `fmt`, `clippy`, and `cargo test` on `windows-latest`.

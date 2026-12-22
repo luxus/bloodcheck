@@ -23,22 +23,32 @@ Dependency direction: `bargain-overlay` -> `bargain-parser`, `bargain-trade`,
 `bargain-platform`. The three library crates never depend on each other or on
 `rune*`.
 
+## Blood Workspace (`blood/`)
+
+| Package | Responsibility |
+|---|---|
+| `bargain_tool` | Native repository guardrails (`guards`), dependency budget (`dep-budget`), and stat alias sync (`sync-stats`). Replaces the retired Python `scripts/*.py` helpers. |
+| `bargain_core` | Exhaustive `pkg/verify` BFS models, mutation gates, and shrinking property tests for `RateLimiter`, `OverlayState`, and Smart Preselect v2, plus opt-in Linux `staticlib` FFI (`--features blood-engine`). |
+| `bargain_chrome_sync` | Standalone Linux Chrome Native Messaging host (`io.bargain_poe2.sync`). |
+| `promo_video` | Deterministic 10s 1080p60 showcase video generator. |
+
 ## Key Rules and What Enforces Them
 
 | Rule | Enforcer |
 |---|---|
 | No `unwrap`/`expect`/`dbg!` and `clippy::pedantic` clean | Crate-root & workspace lints + `just clippy` |
-| Strict crate boundaries & single `anomalyco/rune` rev pin | `scripts/check_guards.py` |
-| No blocking I/O / `sleep` on the `bargain-overlay` event loop | `scripts/check_guards.py` (`/// Worker body` / `std::thread::spawn`) |
-| Zero UI tests inside `crates/bargain-overlay/` | `scripts/check_guards.py` |
-| No WebView/Electron/forbidden crates in binary dependency graph | `scripts/check_dep_budget.py` |
-| File size (`<= 1500` lines), folder shape (`<= 40` `.rs`), no private paths/hosts | `scripts/check_guards.py` |
+| Strict crate boundaries & single `anomalyco/rune` rev pin | `blood/bargain_tool/guards.blood` (`bargain-tool guards`) |
+| No blocking I/O / `sleep` on the `bargain-overlay` event loop | `blood/bargain_tool/guards.blood` (`/// Worker body` / `std::thread::spawn`) |
+| Zero UI tests inside `crates/bargain-overlay/` | `blood/bargain_tool/guards.blood` |
+| No WebView/Electron/forbidden crates in binary dependency graph | `blood/bargain_tool/dep_budget.blood` (`bargain-tool dep-budget`) |
+| File size (`<= 1500` lines), folder shape (`<= 40` `.rs`), no private paths/hosts | `blood/bargain_tool/guards.blood` |
+| Concurrency/state-machine & preselect invariants | `blood/bargain_core/*_verify_tests.blood` (`blood test`) |
 
 ## Non-Negotiable Verification
 
 Run `just ci` before reporting any change complete:
 
-- `just scripts` (`unittest`, `check_dep_budget.py`, `check_guards.py`)
+- `just scripts` (`blood-check`, `blood-test` including `pkg/verify` proofs, and `blood-guards`)
 - `just fmt` (`cargo fmt --all --check`)
 - `just clippy` (`cargo clippy --locked --workspace --all-targets -- -D warnings`)
 - `just test` (`cargo nextest` or `cargo test --locked --workspace`)

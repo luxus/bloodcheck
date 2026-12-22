@@ -17,6 +17,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  BLOOD_VERSION: "0.0.19"
+  BLOOD_URL: https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz
+  BLOOD_SHA256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
 
 jobs:
   check:
@@ -34,7 +37,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libfontconfig1-dev libxkbcommon-dev libwayland-dev pkg-config mold
+            libfontconfig1-dev libxkbcommon-dev libwayland-dev pkg-config mold clang lld
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Install Rust toolchain (GitHub-hosted)
         if: runner.environment == 'github-hosted'
@@ -50,12 +53,38 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
           cache-bin: false
-      - name: Script unit tests
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
-      - name: Dependency budget
-        run: python3 scripts/check_dep_budget.py
-      - name: Guardrails
-        run: python3 scripts/check_guards.py
+      - name: Install Blood toolchain
+        run: |
+          if command -v blood >/dev/null 2>&1 && blood --version | grep -q "blood ${BLOOD_VERSION} "; then
+            blood --version
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/blood"
+          curl -fsSL -o "$RUNNER_TEMP/blood.tar.gz" "$BLOOD_URL"
+          echo "$BLOOD_SHA256  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/blood/blood" --version
+      - name: Fetch Blood packages
+        run: cd blood && blood pkg fetch --frozen
+      - name: Blood check, lint, and tests
+        run: cd blood && blood check && blood lint bargain_tool bargain_core bargain_chrome_sync promo_video && blood test
+      - name: Guardrails and dependency budget
+        run: |
+          mkdir -p blood/target
+          cd blood && blood build bargain_tool.main -o target/bargain-tool
+          cd ..
+          ./blood/target/bargain-tool guards .
+          ./blood/target/bargain-tool dep-budget --repo .
+      - name: Blood FFI staticlib and Rust bridge check
+        run: |
+          mkdir -p blood/target
+          cd blood && blood build bargain_core --emit staticlib --emit-header target/bargain_core.h -o target/libbargain_core.a
+          cd ..
+          cargo clippy --locked -p bargain-parser -p bargain-trade --features blood-engine --all-targets -- -D warnings
+          cargo test --locked -p bargain-parser -p bargain-trade --features blood-engine
+      - name: Build standalone Chrome sync host (Blood)
+        run: cd blood && blood build bargain_chrome_sync.main -o target/bargain-chrome-sync
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
