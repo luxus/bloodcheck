@@ -1,0 +1,61 @@
+namespace bargain_core
+
+// PoE 2 Distilled Emotion anointment decoder backed by anointments.json.
+
+pub const EMOTION_NAMES: [str; 13] = [
+    "Diluted Liquid Ire",
+    "Diluted Liquid Guilt",
+    "Diluted Liquid Greed",
+    "Liquid Paranoia",
+    "Liquid Envy",
+    "Liquid Disgust",
+    "Liquid Despair",
+    "Concentrated Liquid Fear",
+    "Concentrated Liquid Suffering",
+    "Concentrated Liquid Isolation",
+    "Potent Liquid Melancholy",
+    "Potent Liquid Ferocity",
+    "Potent Liquid Contempt",
+]
+
+pub struct AnointmentDb {
+    pub map: Map<str, [u8; 3]>
+}
+
+pub fn load_anointment_db(raw: [u8]) -> Option<AnointmentDb> {
+    let cur = std.json.Cursor.new(raw)
+    if !((try cur.kind()) is .Ok(.Object)) { return .None }
+    let map: Map<str, [u8; 3]> = Map.new()
+    let it = cur
+    while (try it.next_field()) is .Ok(.Some(f)) {
+        let .Ok(key) = (try f.key_str()) else { continue }
+        let arr = f.value
+        let .Ok(.Some(c0)) = (try arr.next_elem()) else { continue }
+        let .Ok(v0) = (try c0.as_u64()) else { continue }
+        let .Ok(.Some(c1)) = (try arr.next_elem()) else { continue }
+        let .Ok(v1) = (try c1.as_u64()) else { continue }
+        let .Ok(.Some(c2)) = (try arr.next_elem()) else { continue }
+        let .Ok(v2) = (try c2.as_u64()) else { continue }
+        if v0 <= 255 && v1 <= 255 && v2 <= 255 {
+            map.insert(move key, [v0.to_u8(), v1.to_u8(), v2.to_u8()])
+        }
+    }
+    .Some(AnointmentDb { map })
+}
+
+pub fn decode_anointment_ids(db: AnointmentDb, mod_text: str) -> Option<[u8; 3]> {
+    let base = mod_text.trim()
+    let stripped = (str_strip_suffix(base, " (enchant)") ?? base).trim()
+    let notable = (str_strip_prefix(stripped, "Allocates ") ?? str_strip_prefix(stripped, "allocates ")?)
+    let key = ascii_lower_str(notable.trim())
+    db.map.get_cloned(key)
+}
+
+pub fn decode_anointment_names(db: AnointmentDb, mod_text: str) -> Option<[str; 3]> {
+    let ids = decode_anointment_ids(db, mod_text)?
+    let a = ids[0].to_u64()
+    let b = ids[1].to_u64()
+    let c = ids[2].to_u64()
+    if a >= 13 || b >= 13 || c >= 13 { return .None }
+    .Some([EMOTION_NAMES[a], EMOTION_NAMES[b], EMOTION_NAMES[c]])
+}

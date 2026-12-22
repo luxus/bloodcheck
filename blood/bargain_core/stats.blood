@@ -1,0 +1,766 @@
+namespace bargain_core
+
+// 1-to-1 port of crates/bargain-parser/src/stats.rs using zero-copy std.json.Cursor
+// and O(1) bucket-indexed StatDatabase lookup tables.
+
+priv const SUFFIX_MARKERS: [str; 12] = [
+    " (unscalable)",
+    " — Unscalable Value",
+    " - Unscalable Value",
+    " (augmented)",
+    " (implicit)",
+    " (rune)",
+    " (enchant)",
+    " (fractured)",
+    " (desecrated)",
+    " (crafted)",
+    " (scourge)",
+    " (added rune)",
+]
+
+@derive(Copy, Eq)
+priv enum StatQualifier {
+    None
+    Local
+    Global
+    Charm
+    Flask
+    Jewel
+    Weapons
+    Armour
+    Jewellery
+    Other
+}
+
+pub struct IndexedStatEntry {
+    pub id: str
+    pub text: str
+    pub kind: str
+    qualifier: StatQualifier
+    fixed_value: Option<f64>
+    negate: bool
+    is_alias: bool
+}
+
+pub struct StatDatabase {
+    pub by_template: Map<str, u64>
+    pub by_singular: Map<str, u64>
+    pub template_buckets: Vec<Vec<IndexedStatEntry>>
+    pub singular_buckets: Vec<Vec<IndexedStatEntry>>
+}
+
+pub fn stats_template_count(db: StatDatabase) -> u64 {
+    db.by_template.len()
+}
+
+priv fn push_bucket(
+    mut index: Map<str, u64>,
+    mut buckets: Vec<Vec<IndexedStatEntry>>,
+    key: str,
+    move entry: IndexedStatEntry,
+) {
+    match index.get_cloned(key) {
+        .Some(idx) => {
+            buckets[idx].push(entry)
+        }
+        .None => {
+            let idx = buckets.len()
+            let v: Vec<IndexedStatEntry> = [entry]
+            buckets.push(move v)
+            index.insert(key.clone(), idx)
+        }
+    }
+}
+
+priv fn clone_indexed(e: IndexedStatEntry) -> IndexedStatEntry {
+    IndexedStatEntry {
+        id: e.id.clone()
+        text: e.text.clone()
+        kind: e.kind.clone()
+        qualifier: e.qualifier
+        fixed_value: e.fixed_value
+        negate: e.negate
+        is_alias: e.is_alias
+    }
+}
+
+priv fn extract_stat_qualifier(text: str) -> (str, StatQualifier) {
+    let trimmed = text.trim()
+    let suffixes: [str; 10] = [
+        " (Local)",
+        " (Global)",
+        " (Charm)",
+        " (Flask)",
+        " (Jewel)",
+        " (Weapons)",
+        " (Armour)",
+        " (Jewellery)",
+        " (Gold Piles)",
+        " (Tablets)",
+    ]
+    let quals: [StatQualifier; 10] = [
+        .Local, .Global, .Charm, .Flask, .Jewel,
+        .Weapons, .Armour, .Jewellery, .Other, .Other,
+    ]
+    for i in 0..suffixes.len() {
+        if str_strip_suffix(trimmed, suffixes[i]) is .Some(prefix) {
+            return (str_trim_end_ws(prefix), quals[i])
+        }
+    }
+    (trimmed, .None)
+}
+
+pub fn normalize_template(text: str) -> str {
+    let trimmed = text.trim()
+    let stripped = str_strip_prefix(trimmed, "+") ?? (str_strip_prefix(trimmed, "-") ?? trimmed)
+    let r1 = str_replace_all(stripped, "+#", "#")
+    let r2 = str_replace_all(r1, "-#", "#")
+    let toks = split_ws_tokens(r2)
+    let joined = std.text.join(toks, " ")
+    ascii_lower_str(joined)
+}
+
+priv fn is_singular_word(s: str) -> bool {
+    let raw: [u8] = s
+    for i in 0..raw.len() {
+        let b = raw[i]
+        if !is_ascii_alnum(b) && b != '-' {
+            break false
+        }
+    } else {
+        true
+    }
+}
+
+priv fn trim_end_punct(s: str) -> (str, str) {
+    let raw: [u8] = s
+    let end = raw.len()
+    while end > 0 {
+        let c = raw[end - 1]
+        if c == ',' || c == '.' || c == ';' || c == ':' {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    (str_slice_owned(s, 0, end), str_slice_owned(s, end, raw.len()))
+}
+
+pub fn singularize_template(normalized: str) -> str {
+    let toks = split_ws_tokens(normalized)
+    let out: Vec<str> = []
+    for i in 0..toks.len() {
+        let tok = toks[i]
+        let (trimmed, suffix) = trim_end_punct(tok)
+        if !is_singular_word(trimmed) {
+            out.push(tok.clone())
+            continue
+        }
+        let n = trimmed.len()
+        let base = if n >= 5 && trimmed.ends_with("ies") {
+            let stem = str_slice_owned(trimmed, 0, n - 3)
+            "${stem}y"
+        } else if n >= 5
+            && (trimmed.ends_with("ches")
+                || trimmed.ends_with("shes")
+                || trimmed.ends_with("xes")
+                || trimmed.ends_with("zes"))
+        {
+            str_slice_owned(trimmed, 0, n - 2)
+        } else if n >= 4
+            && trimmed.ends_with("s")
+            && !trimmed.ends_with("ss")
+            && !trimmed.ends_with("us")
+            && !trimmed.ends_with("is")
+            && !trimmed.ends_with("os")
+        {
+            str_slice_owned(trimmed, 0, n - 1)
+        } else {
+            out.push(tok.clone())
+            continue
+        }
+        if suffix == "" {
+            out.push(base)
+        } else {
+            out.push("$base$suffix")
+        }
+    }
+    std.text.join(out, " ")
+}
+
+priv fn index_stat_aliases(
+    mut by_template: Map<str, u64>,
+    mut template_buckets: Vec<Vec<IndexedStatEntry>>,
+    mut by_singular: Map<str, u64>,
+    mut singular_buckets: Vec<Vec<IndexedStatEntry>>,
+    by_suffix: Map<str, u64>,
+    suffix_buckets: Vec<Vec<IndexedStatEntry>>,
+    aliases_json: [u8],
+) {
+    if aliases_json.len() == 0 { return }
+    let root = std.json.Cursor.new(aliases_json)
+    if !((try root.kind()) is .Ok(.Array)) { return }
+    let it = root
+    while (try it.next_elem()) is .Ok(.Some(el)) {
+        let m_text = ""
+        let suffixes: Vec<str> = []
+        let fixed_v: Option<f64> = .None
+        let negate = false
+        let fit = el
+        while (try fit.next_field()) is .Ok(.Some(f)) {
+            if f.key_eq("m") {
+                m_text = match (try f.value.as_str()) { .Ok(s) => s, .Err(_) => "" }
+            } else if f.key_eq("s") {
+                let sit = f.value
+                while (try sit.next_elem()) is .Ok(.Some(se)) {
+                    if (try se.as_str()) is .Ok(sv) {
+                        suffixes.push(sv)
+                    }
+                }
+            } else if f.key_eq("v") {
+                if !((try f.value.kind()) is .Ok(.Null)) {
+                    fixed_v = match (try f.value.as_f64()) { .Ok(v) => .Some(v), .Err(_) => .None }
+                }
+            } else if f.key_eq("n") {
+                negate = match (try f.value.as_bool()) { .Ok(v) => v, .Err(_) => false }
+            }
+        }
+        let alias_key = normalize_template(m_text)
+        if alias_key == "" { continue }
+        let alias_singular = singularize_template(alias_key)
+        for si in 0..suffixes.len() {
+            let .Some(bidx) = by_suffix.get_cloned(suffixes[si]) else { continue }
+            let targets = suffix_buckets[bidx]
+            for ti in 0..targets.len() {
+                let cloned = clone_indexed(targets[ti])
+                cloned.fixed_value = fixed_v
+                cloned.negate = negate
+                cloned.is_alias = true
+                let cloned2 = clone_indexed(cloned)
+                push_bucket(mut by_template, mut template_buckets, alias_key, move cloned)
+                push_bucket(mut by_singular, mut singular_buckets, alias_singular, move cloned2)
+            }
+        }
+    }
+}
+
+pub fn load_stat_database(stats_json: [u8], aliases_json: [u8]) -> Option<StatDatabase> {
+    let root = std.json.Cursor.new(stats_json)
+    if !((try root.kind()) is .Ok(.Object)) { return .None }
+    let .Ok(result_cur) = (try root.field("result")) else { return .None }
+    if !((try result_cur.kind()) is .Ok(.Array)) { return .None }
+
+    let by_template: Map<str, u64> = Map.new()
+    let by_singular: Map<str, u64> = Map.new()
+    let by_suffix: Map<str, u64> = Map.new()
+    let template_buckets: Vec<Vec<IndexedStatEntry>> = []
+    let singular_buckets: Vec<Vec<IndexedStatEntry>> = []
+    let suffix_buckets: Vec<Vec<IndexedStatEntry>> = []
+
+    let git = result_cur
+    while (try git.next_elem()) is .Ok(.Some(grp)) {
+        let grp_id = ""
+        let raw_entries: Vec<(str, str, str)> = []
+        let gfit = grp
+        while (try gfit.next_field()) is .Ok(.Some(gf)) {
+            if gf.key_eq("id") {
+                grp_id = match (try gf.value.as_str()) { .Ok(s) => s, .Err(_) => "" }
+            } else if gf.key_eq("entries") {
+                let eit = gf.value
+                while (try eit.next_elem()) is .Ok(.Some(ent)) {
+                    let eid = ""
+                    let etext = ""
+                    let etype = ""
+                    let efit = ent
+                    while (try efit.next_field()) is .Ok(.Some(ef)) {
+                        if ef.key_eq("id") {
+                            eid = match (try ef.value.as_str()) { .Ok(s) => s, .Err(_) => "" }
+                        } else if ef.key_eq("text") {
+                            etext = match (try ef.value.as_str()) { .Ok(s) => s, .Err(_) => "" }
+                        } else if ef.key_eq("type") {
+                            etype = match (try ef.value.as_str()) { .Ok(s) => s, .Err(_) => "" }
+                        }
+                    }
+                    raw_entries.push((eid, etext, etype))
+                }
+            }
+        }
+        let group_is_pseudo = grp_id == "pseudo"
+        for ri in 0..raw_entries.len() {
+            let (eid, etext, etype) = raw_entries[ri]
+            let kind = if grp_id == "" { etype.clone() } else { grp_id.clone() }
+            let (stripped_base, qualifier) = extract_stat_qualifier(etext)
+            let key = normalize_template(etext)
+            let singular_key = singularize_template(key)
+            let indexed = IndexedStatEntry {
+                id: eid.clone()
+                text: etext.clone()
+                kind
+                qualifier
+                fixed_value: .None
+                negate: false
+                is_alias: false
+            }
+            if !group_is_pseudo {
+                if str_split_once(eid, ".") is .Some((_, suf)) {
+                    push_bucket(mut by_suffix, mut suffix_buckets, suf, clone_indexed(indexed))
+                }
+            }
+            if qualifier != .None {
+                let base_key = normalize_template(stripped_base)
+                let base_singular = singularize_template(base_key)
+                push_bucket(mut by_template, mut template_buckets, key, clone_indexed(indexed))
+                push_bucket(mut by_singular, mut singular_buckets, singular_key, clone_indexed(indexed))
+                push_bucket(mut by_template, mut template_buckets, base_key, clone_indexed(indexed))
+                push_bucket(mut by_singular, mut singular_buckets, base_singular, move indexed)
+            } else {
+                push_bucket(mut by_template, mut template_buckets, key, clone_indexed(indexed))
+                push_bucket(mut by_singular, mut singular_buckets, singular_key, move indexed)
+            }
+        }
+    }
+
+    index_stat_aliases(
+        mut by_template,
+        mut template_buckets,
+        mut by_singular,
+        mut singular_buckets,
+        by_suffix,
+        suffix_buckets,
+        aliases_json,
+    )
+
+    .Some(StatDatabase { by_template, by_singular, template_buckets, singular_buckets })
+}
+
+priv fn strip_trailing_max_level(input: str) -> Option<str> {
+    let trimmed = str_trim_end_ws(input)
+    let without_close = str_strip_suffix(trimmed, ")")?
+    let open = (try without_close.rfind(" (")).ok()?
+    let inner = str_slice_owned(without_close, open + 2, without_close.len())
+    let lower = ascii_lower_str(inner)
+    let rest = str_strip_prefix(lower, "max level ")?
+    if rest == "" { return .None }
+    let rb: [u8] = rest
+    for i in 0..rb.len() {
+        if !is_ascii_digit(rb[i]) {
+            return .None
+        }
+    }
+    .Some(str_slice_owned(trimmed, 0, open))
+}
+
+priv fn strip_mod_suffixes(input: str) -> (str, bool) {
+    let s = input.trim()
+    let unscalable = false
+    loop {
+        let stripped = for i in 0..SUFFIX_MARKERS.len() {
+            let marker = SUFFIX_MARKERS[i]
+            if str_strip_suffix(s, marker) is .Some(prefix) {
+                if marker == " (unscalable)" || marker == " — Unscalable Value" || marker == " - Unscalable Value" {
+                    unscalable = true
+                }
+                s = str_trim_end_ws(prefix)
+                break true
+            }
+        } else {
+            false
+        }
+        if !stripped {
+            if strip_trailing_max_level(s) is .Some(prefix) {
+                s = str_trim_end_ws(prefix)
+                continue
+            }
+            break
+        }
+    }
+    (s, unscalable)
+}
+
+priv struct CapturedNumber {
+    raw: str
+    mod_value: ModValue
+}
+
+priv fn parse_optional_range(text: str, start: u64) -> (Option<f64>, Option<f64>, u64) {
+    let raw: [u8] = text
+    if start >= raw.len() || raw[start] != '(' {
+        return (.None, .None, start)
+    }
+    let after_open = str_slice_owned(text, start + 1, raw.len())
+    let .Ok(close_rel) = (try after_open.find(")")) else {
+        return (.None, .None, start)
+    }
+    let inner = str_slice_owned(after_open, 0, close_rel)
+    let end = start + 1 + close_rel + 1
+    if str_split_once(inner, "-") is .Some((lo_s, hi_s)) {
+        if parse_f64_quiet(lo_s) is .Some(lo) && parse_f64_quiet(hi_s) is .Some(hi) {
+            return (.Some(lo), .Some(hi), end)
+        }
+    }
+    if parse_f64_quiet(inner) is .Some(single) {
+        return (.Some(single), .Some(single), end)
+    }
+    (.None, .None, start)
+}
+
+priv fn extract_numbers_and_template(input: str) -> (str, Vec<CapturedNumber>) {
+    let c1 = str_replace_all(input, "()", "")
+    let cleaned = str_replace_all(c1, "(...)", "")
+    let bytes: [u8] = cleaned
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let captured: Vec<CapturedNumber> = []
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        let is_signed_start = (b == '+' || b == '-')
+            && i + 1 < bytes.len()
+            && is_ascii_digit(bytes[i + 1])
+            && (i == 0 || !is_ascii_alnum(bytes[i - 1]))
+        if is_ascii_digit(b) || is_signed_start {
+            let num_start = i
+            if is_signed_start { i += 1 }
+            while i < bytes.len() && is_ascii_digit(bytes[i]) { i += 1 }
+            let is_decimal = false
+            if i + 1 < bytes.len() && bytes[i] == '.' && is_ascii_digit(bytes[i + 1]) {
+                is_decimal = true
+                i += 1
+                while i < bytes.len() && is_ascii_digit(bytes[i]) { i += 1 }
+            }
+            let raw_slice = str_slice_owned(cleaned, num_start, i)
+            let value = parse_f64_quiet(raw_slice) ?? 0.0
+            let (lo, hi, next_i) = parse_optional_range(cleaned, i)
+            i = next_i
+            if lo is .Some(lv) && std.f64.fract(lv) != 0.0 { is_decimal = true }
+            if hi is .Some(hv) && std.f64.fract(hv) != 0.0 { is_decimal = true }
+            captured.push(CapturedNumber {
+                raw: raw_slice
+                mod_value: ModValue { value, min: lo, max: hi, is_decimal }
+            })
+            out.push_byte('#')
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    ((try out.to_str()).ok() ?? "", captured)
+}
+
+pub fn extract_mod_template(raw_line: str) -> (str, Vec<ModValue>, bool) {
+    let (cleaned, unscalable) = strip_mod_suffixes(raw_line)
+    let (tpl, captured) = extract_numbers_and_template(cleaned)
+    let vals: Vec<ModValue> = []
+    for i in 0..captured.len() {
+        vals.push(captured[i].mod_value)
+    }
+    (tpl, vals, unscalable)
+}
+
+priv fn mask_has(mask: u8, idx: u64) -> bool {
+    (mask & (1u8 << idx.to_u8())) != 0
+}
+
+priv fn render_candidate_mask(template: str, captured: Vec<CapturedNumber>, mask: u8) -> str {
+    let bytes: [u8] = template
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 8)
+    let idx: u64 = 0
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == '#' {
+            if mask_has(mask, idx) && idx < captured.len() {
+                out.push_str(captured[idx].raw)
+            } else {
+                out.push_byte('#')
+            }
+            idx += 1
+        } else {
+            out.push_byte(b)
+        }
+    }
+    (try out.to_str()).ok() ?? template.clone()
+}
+
+priv fn is_local_armour_stat(key: str) -> bool {
+    key.contains("armour")
+        || key.contains("evasion rating")
+        || key.contains("maximum energy shield")
+        || key.contains("block chance")
+}
+
+priv fn is_local_weapon_stat(key: str) -> bool {
+    key.contains("attack speed")
+        || key.contains("accuracy rating")
+        || key.contains("culling strike")
+}
+
+priv fn qualifier_rank(qualifier: StatQualifier, category: Option<ItemCat>, normalized_key: str) -> u8 {
+    match qualifier {
+        .Local => {
+            let ma = if category is .Some(c) { cat_is_armour_or_shield(c) && is_local_armour_stat(normalized_key) } else { false }
+            let mw = if category is .Some(c) { cat_is_weapon(c) && is_local_weapon_stat(normalized_key) } else { false }
+            if ma || mw { 3u8 } else { 0u8 }
+        }
+        .Global => {
+            let aw = if category is .Some(c) { cat_is_armour_or_shield(c) || cat_is_weapon(c) } else { false }
+            if aw { 1u8 } else { 2u8 }
+        }
+        .Charm => if category is .Some(.Charm) { 3u8 } else { 0u8 }
+        .Flask => if category is .Some(.Flask) { 3u8 } else { 0u8 }
+        .Jewel => if category is .Some(.Jewel) { 3u8 } else { 0u8 }
+        .Weapons => if category is .Some(c) && cat_is_weapon(c) { 3u8 } else { 0u8 }
+        .Armour => if category is .Some(c) && cat_is_armour_or_shield(c) { 3u8 } else { 0u8 }
+        .Jewellery => if category is .Some(c) && cat_is_jewellery(c) { 3u8 } else { 0u8 }
+        .None => 1u8
+        .Other => 0u8
+    }
+}
+
+priv fn stat_id_context_rank(stat_id: str, preferred_kind: str, category: Option<ItemCat>) -> u8 {
+    let suffix = match str_split_once(stat_id, ".") {
+        .Some((_, rest)) => rest
+        .None => stat_id.clone()
+    }
+    let is_weapon = category is .Some(c) && cat_is_weapon(c)
+    let is_shield = category is .Some(c) && cat_is_shield(c)
+    let is_body_armour_rune = preferred_kind == "rune" && category is .Some(.BodyArmour)
+    if suffix.starts_with("stat_3831171903|") {
+        return if category is .Some(.Jewel) { 2u8 } else { 0u8 }
+    }
+    match suffix {
+        "stat_2704225257" => if is_body_armour_rune { 2u8 } else { 0u8 }
+        "stat_3981240776" => if !is_body_armour_rune { 2u8 } else { 0u8 }
+        "stat_3984865854" => if category is .Some(.Sceptre) { 2u8 } else { 0u8 }
+        "stat_1416406066" => if !(category is .Some(.Sceptre)) { 2u8 } else { 0u8 }
+        "stat_2897413282" | "stat_2375316951" | "stat_2933846633" => if is_weapon { 2u8 } else { 0u8 }
+        "stat_1379411836" | "stat_587431675" | "stat_3146310524" => if !is_weapon { 2u8 } else { 0u8 }
+        "stat_3217704906" => if category is .Some(.Focus) { 2u8 } else { 0u8 }
+        "stat_2886964002" | "stat_2819922232" => if category is .Some(.Staff) { 2u8 } else { 0u8 }
+        "stat_586295982" | "stat_1727490735" => if category is .Some(.Wand) { 2u8 } else { 0u8 }
+        "stat_2582079000" => if category is .Some(.Belt) { 2u8 } else { 1u8 }
+        "stat_1416292992" => if !(category is .Some(.Belt)) { 1u8 } else { 0u8 }
+        "stat_1030153674" => if is_shield { 2u8 } else { 0u8 }
+        "stat_1604736568" => if !is_shield { 2u8 } else { 0u8 }
+        _ => 1u8
+    }
+}
+
+priv fn pack_rank(kind_r: u8, direct_r: u8, ctx_r: u8, qual_r: u8) -> u32 {
+    (kind_r.to_u32() << 24) | (direct_r.to_u32() << 16) | (ctx_r.to_u32() << 8) | qual_r.to_u32()
+}
+
+priv fn pick_stat_match(
+    index: Map<str, u64>,
+    buckets: Vec<Vec<IndexedStatEntry>>,
+    key: str,
+    preferred_kind: str,
+    category: Option<ItemCat>,
+    captured: Vec<CapturedNumber>,
+    mask: u8,
+    unscalable: bool,
+) -> Option<StatMatch> {
+    let bidx = index.get_cloned(key)?
+    let entries = buckets[bidx]
+    if entries.len() == 0 { return .None }
+    let best_rank: u32 = 0
+    let best_idx: u64 = 0
+    let ranks: Vec<u32> = []
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let kind_r: u8 = if e.kind == preferred_kind { 2u8 } else if e.kind == "explicit" { 1u8 } else { 0u8 }
+        let direct_r: u8 = if !e.is_alias { 1u8 } else { 0u8 }
+        let ctx_r = stat_id_context_rank(e.id, preferred_kind, category)
+        let qual_r = qualifier_rank(e.qualifier, category, key)
+        let r = pack_rank(kind_r, direct_r, ctx_r, qual_r)
+        ranks.push(r)
+        if i == 0 || r > best_rank {
+            best_rank = r
+            best_idx = i
+        }
+    }
+    let chosen = entries[best_idx]
+    let alt_ids: Vec<str> = []
+    for i in 0..entries.len() {
+        if ranks[i] == best_rank && entries[i].id != chosen.id && !alt_ids.contains(entries[i].id) {
+            alt_ids.push(entries[i].id.clone())
+        }
+    }
+    let values: Vec<ModValue> = []
+    for i in 0..captured.len() {
+        if !mask_has(mask, i) {
+            let v = captured[i].mod_value
+            if chosen.negate {
+                let nmin: Option<f64> = match v.max { .Some(x) => .Some(-x), .None => .None }
+                let nmax: Option<f64> = match v.min { .Some(x) => .Some(-x), .None => .None }
+                values.push(ModValue { value: -v.value, min: nmin, max: nmax, is_decimal: v.is_decimal })
+            } else {
+                values.push(v)
+            }
+        }
+    }
+    if values.len() == 0 {
+        if chosen.fixed_value is .Some(fv) {
+            values.push(ModValue {
+                value: fv
+                min: .Some(fv)
+                max: .Some(fv)
+                is_decimal: f64_abs(fv - std.f64.round(fv)) > 1e-6
+            })
+        }
+    }
+    .Some(StatMatch {
+        id: chosen.id.clone()
+        alt_ids
+        text: chosen.text.clone()
+        template: chosen.text.clone()
+        values
+        unscalable
+    })
+}
+
+priv fn mask_list(n: u64) -> Vec<u8> {
+    match n {
+        0 => [0u8]
+        1 => [0u8, 1u8]
+        2 => [0u8, 1u8, 2u8, 3u8]
+        3 => [0u8, 1u8, 2u8, 4u8, 3u8, 5u8, 6u8, 7u8]
+        4 => [0u8, 1u8, 2u8, 4u8, 8u8, 3u8, 5u8, 9u8, 6u8, 10u8, 12u8, 7u8, 11u8, 13u8, 14u8, 15u8]
+        _ => []
+    }
+}
+
+priv fn lookup_template_passes(
+    db: StatDatabase,
+    template: str,
+    captured: Vec<CapturedNumber>,
+    masks: Vec<u8>,
+    preferred_kind: str,
+    category: Option<ItemCat>,
+    unscalable: bool,
+) -> Option<StatMatch> {
+    for i in 0..masks.len() {
+        let mask = masks[i]
+        let candidate = render_candidate_mask(template, captured, mask)
+        let key = normalize_template(candidate)
+        if pick_stat_match(db.by_template, db.template_buckets, key, preferred_kind, category, captured, mask, unscalable) is .Some(m) {
+            return .Some(m)
+        }
+    }
+    for i in 0..masks.len() {
+        let mask = masks[i]
+        let candidate = render_candidate_mask(template, captured, mask)
+        let key = singularize_template(normalize_template(candidate))
+        if pick_stat_match(db.by_singular, db.singular_buckets, key, preferred_kind, category, captured, mask, unscalable) is .Some(m) {
+            return .Some(m)
+        }
+    }
+    .None
+}
+
+priv fn replace_whole_word_ci(input: str, from: str, to: str) -> Option<str> {
+    let bytes: [u8] = input
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 8)
+    let changed = false
+    let i: u64 = 0
+    while i < bytes.len() {
+        if is_ascii_alpha(bytes[i]) {
+            let start = i
+            while i < bytes.len() && is_ascii_alpha(bytes[i]) { i += 1 }
+            let word = str_slice_owned(input, start, i)
+            if ascii_eq_ci(word, from) {
+                out.push_str(to)
+                changed = true
+            } else {
+                out.push_str(word)
+            }
+        } else {
+            out.push_byte(bytes[i])
+            i += 1
+        }
+    }
+    if changed { (try out.to_str()).ok() } else { .None }
+}
+
+pub fn match_mod_text_with_context(
+    db: StatDatabase,
+    raw_line: str,
+    origin: ModOrigin,
+    category: Option<ItemCat>,
+) -> Option<StatMatch> {
+    let (cleaned, unscalable) = strip_mod_suffixes(raw_line)
+    let (template, captured) = extract_numbers_and_template(cleaned)
+    let preferred_kind = origin_stat_bucket(origin)
+    let masks = mask_list(captured.len())
+    if masks.len() == 0 { return .None }
+
+    if lookup_template_passes(db, template, captured, masks, preferred_kind, category, unscalable) is .Some(m) {
+        return .Some(m)
+    }
+
+    let froms: [str; 4] = ["reduced", "increased", "less", "more"]
+    let tos: [str; 4] = ["increased", "reduced", "more", "less"]
+    for i in 0..4 {
+        if replace_whole_word_ci(template, froms[i], tos[i]) is .Some(swapped) {
+            if lookup_template_passes(db, swapped, captured, masks, preferred_kind, category, unscalable) is .Some(m) {
+                let neg_vals: Vec<ModValue> = []
+                for vi in 0..m.values.len() {
+                    let v = m.values[vi]
+                    let nmin: Option<f64> = match v.max { .Some(x) => .Some(-x), .None => .None }
+                    let nmax: Option<f64> = match v.min { .Some(x) => .Some(-x), .None => .None }
+                    neg_vals.push(ModValue { value: -v.value, min: nmin, max: nmax, is_decimal: v.is_decimal })
+                }
+                m.values = neg_vals
+                return .Some(m)
+            }
+        }
+    }
+
+    if captured.len() == 0 {
+        let chance_tpl = "#% chance to $template"
+        let empty_cap: Vec<CapturedNumber> = []
+        if lookup_template_passes(db, chance_tpl, empty_cap, [0u8], preferred_kind, category, unscalable) is .Some(m) {
+            if m.values.len() == 0 {
+                m.values.push(ModValue { value: 100.0, min: .Some(100.0), max: .Some(100.0), is_decimal: false })
+            }
+            return .Some(m)
+        }
+    }
+
+    .None
+}
+
+pub fn suggest_min_value(value: f64, tolerance: f64) -> f64 {
+    let clamped = if tolerance < 0.0 { 0.0 } else if tolerance > 1.0 { 1.0 } else { tolerance }
+    if value >= 0.0 {
+        std.f64.floor(value * clamped)
+    } else {
+        let denom = if clamped < 0.01 { 0.01 } else { clamped }
+        std.f64.floor(value / denom)
+    }
+}
+
+pub fn suggest_min_value_bounded(value: f64, tolerance: f64, min_bound: Option<f64>, max_bound: Option<f64>) -> f64 {
+    let s = suggest_min_value(value, tolerance)
+    if min_bound is .Some(lo) && s < lo { s = lo }
+    if max_bound is .Some(hi) && s > hi { s = hi }
+    s
+}
+
+pub fn suggest_unique_min_value(value: f64, tolerance: f64, min_bound: Option<f64>, max_bound: Option<f64>) -> f64 {
+    if min_bound is .Some(lo) && max_bound is .Some(hi) && f64_abs(hi - lo) > 1e-6 {
+        if value >= hi - 1e-6 {
+            return value
+        }
+        let clamped = if tolerance < 0.5 { 0.5 } else if tolerance > 1.0 { 1.0 } else { tolerance }
+        let frac = 1.0 - clamped
+        let raw = value - (hi - lo) * frac
+        if raw < lo { raw = lo }
+        let whole = f64_abs(value - std.f64.round(value)) < 1e-6
+            && f64_abs(lo - std.f64.round(lo)) < 1e-6
+            && f64_abs(hi - std.f64.round(hi)) < 1e-6
+        if whole {
+            return std.f64.floor(raw)
+        }
+        return std.f64.floor(raw * 10.0) / 10.0
+    }
+    suggest_min_value_bounded(value, tolerance, min_bound, max_bound)
+}

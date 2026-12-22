@@ -1,6 +1,8 @@
 //! Stat-ID-based PoE 2 pseudo-stat aggregation matching `trade2`, Exiled Exchange 2, and Sidekick.
 
-use crate::model::{ItemCategory, ModifierOrigin, ParsedItem, ParsedModifier};
+use crate::model::ParsedItem;
+#[cfg(any(test, not(all(target_os = "linux", feature = "blood-engine"))))]
+use crate::model::{ItemCategory, ModifierOrigin, ParsedModifier};
 use crate::preselect::PseudoModCandidate;
 
 /// Official GGG `trade2` pseudo stat ID for combined elemental resistances.
@@ -30,6 +32,7 @@ pub const PSEUDO_INC_MS_ID: &str = "pseudo.pseudo_increased_movement_speed";
 /// Official GGG `trade2` pseudo stat ID for remaining uses on Tablets.
 pub const PSEUDO_USES_REMAINING_ID: &str = "pseudo.pseudo_number_of_uses_remaining";
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PseudoKind {
     AllEleRes,
@@ -58,6 +61,7 @@ enum PseudoKind {
     TabletUsesRemaining,
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent orthogonal source flags across pseudo stat buckets"
@@ -108,6 +112,7 @@ struct PseudoAccumulator {
     uses_indices: Vec<usize>,
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 impl PseudoAccumulator {
     fn record_ele(&mut self, idx: usize, val: f64, non_rune: bool, mask: u8) {
         let count = f64::from(mask.count_ones());
@@ -416,26 +421,34 @@ pub fn build_aggregate_pseudos(
     item: &ParsedItem,
     preselect: bool,
 ) -> (Vec<PseudoModCandidate>, Vec<bool>) {
-    let is_armour = item.category.is_some_and(ItemCategory::is_armour_or_shield);
-    let mut covered = vec![false; item.modifiers.len()];
-    let mut acc = PseudoAccumulator::default();
-
-    for (idx, m) in item.modifiers.iter().enumerate() {
-        let Some(val) = m.values.first().map(|v| v.value) else {
-            continue;
-        };
-        if !val.is_finite() || val <= 0.0 {
-            continue;
-        }
-        if let Some(kind) = classify_pseudo_stat(m, is_armour) {
-            acc.record(idx, kind, val, m.origin);
-        }
+    #[cfg(all(target_os = "linux", feature = "blood-engine"))]
+    {
+        crate::blood_bridge::aggregate_pseudos(item, preselect)
     }
+    #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+    {
+        let is_armour = item.category.is_some_and(ItemCategory::is_armour_or_shield);
+        let mut covered = vec![false; item.modifiers.len()];
+        let mut acc = PseudoAccumulator::default();
 
-    let pseudos = acc.emit(item, preselect, &mut covered);
-    (pseudos, covered)
+        for (idx, m) in item.modifiers.iter().enumerate() {
+            let Some(val) = m.values.first().map(|v| v.value) else {
+                continue;
+            };
+            if !val.is_finite() || val <= 0.0 {
+                continue;
+            }
+            if let Some(kind) = classify_pseudo_stat(m, is_armour) {
+                acc.record(idx, kind, val, m.origin);
+            }
+        }
+
+        let pseudos = acc.emit(item, preselect, &mut covered);
+        (pseudos, covered)
+    }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn classify_pseudo_stat(m: &ParsedModifier, is_armour: bool) -> Option<PseudoKind> {
     let stat_id = m.stat_id.as_deref()?;
     if stat_id.starts_with("sanctum.") {
@@ -458,6 +471,7 @@ fn classify_pseudo_stat(m: &ParsedModifier, is_armour: bool) -> Option<PseudoKin
     classify_by_text(&m.text.to_ascii_lowercase(), is_armour)
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn classify_by_stat_suffix(suffix: &str) -> Option<PseudoKind> {
     match suffix {
         "stat_2901986750" => Some(PseudoKind::AllEleRes),
@@ -491,6 +505,7 @@ fn classify_by_stat_suffix(suffix: &str) -> Option<PseudoKind> {
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn classify_by_text(lower: &str, is_armour: bool) -> Option<PseudoKind> {
     if lower.contains("bonded:")
         || lower.contains("allies")
@@ -567,6 +582,7 @@ fn classify_by_text(lower: &str, is_armour: bool) -> Option<PseudoKind> {
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn pseudo_candidate(
     stat_id: &str,
     text: String,
@@ -584,6 +600,7 @@ fn pseudo_candidate(
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn mark_covered(covered: &mut [bool], indices: &[usize]) {
     for &idx in indices {
         if let Some(slot) = covered.get_mut(idx) {

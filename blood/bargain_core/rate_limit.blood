@@ -131,16 +131,6 @@ priv fn prune_expired_ms(mut ts: Vec<u64>, window_ms: u64, now_ms: u64) {
     }
 }
 
-priv fn ascii_lower_str(s: str) -> str {
-    let raw: [u8] = s
-    let out = std.bytes.Bytes.with_capacity(raw.len())
-    for i in 0..raw.len() {
-        let c = raw[i]
-        if c >= 'A' && c <= 'Z' { out.push_byte(c + 32) } else { out.push_byte(c) }
-    }
-    (try out.to_str()).ok() ?? s.clone()
-}
-
 priv fn find_header_value(headers: [(str, str)], lower_key: str) -> Option<str> {
     for i in 0..headers.len() {
         let (k, v) = headers[i]

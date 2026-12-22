@@ -1,0 +1,540 @@
+namespace bargain_core
+
+// Exact serde_json-compatible encoders and std.json.Cursor decoder for C ABI transport.
+
+pub fn json_push_f64(mut out: std.bytes.Bytes, x: f64) {
+    let safe = if std.f64.is_finite(x) { x } else { 0.0 }
+    let buf: [u8; 64] = [0; 64]
+    let at: u64 = 0
+    std.json.put_f64(mut buf, mut at, safe)
+    for i in 0..at {
+        out.push_byte(buf[i])
+    }
+}
+
+pub fn json_push_str_val(mut out: std.bytes.Bytes, s: str) {
+    std.json.push_str_with(mut out, s, std.json.PutStrOptions {})
+}
+
+pub fn json_push_opt_str(mut out: std.bytes.Bytes, opt: Option<str>) {
+    match opt {
+        .Some(s) => json_push_str_val(mut out, s)
+        .None => out.push_str("null")
+    }
+}
+
+pub fn json_push_opt_u32(mut out: std.bytes.Bytes, opt: Option<u32>) {
+    match opt {
+        .Some(v) => out.push_str("$v")
+        .None => out.push_str("null")
+    }
+}
+
+pub fn json_push_opt_f64(mut out: std.bytes.Bytes, opt: Option<f64>) {
+    match opt {
+        .Some(v) => json_push_f64(mut out, v)
+        .None => out.push_str("null")
+    }
+}
+
+pub fn json_push_opt_pair(mut out: std.bytes.Bytes, opt: Option<(f64, f64)>) {
+    match opt {
+        .Some((lo, hi)) => {
+            out.push_byte('[')
+            json_push_f64(mut out, lo)
+            out.push_byte(',')
+            json_push_f64(mut out, hi)
+            out.push_byte(']')
+        }
+        .None => out.push_str("null")
+    }
+}
+
+pub fn json_push_bool(mut out: std.bytes.Bytes, b: bool) {
+    out.push_str(if b { "true" } else { "false" })
+}
+
+pub fn json_push_str_vec(mut out: std.bytes.Bytes, xs: Vec<str>) {
+    out.push_byte('[')
+    for i in 0..xs.len() {
+        if i > 0 { out.push_byte(',') }
+        json_push_str_val(mut out, xs[i])
+    }
+    out.push_byte(']')
+}
+
+pub fn json_push_bool_vec(mut out: std.bytes.Bytes, xs: Vec<bool>) {
+    out.push_byte('[')
+    for i in 0..xs.len() {
+        if i > 0 { out.push_byte(',') }
+        json_push_bool(mut out, xs[i])
+    }
+    out.push_byte(']')
+}
+
+pub fn json_push_mod_value(mut out: std.bytes.Bytes, v: ModValue) {
+    out.push_str("{\"value\":")
+    json_push_f64(mut out, v.value)
+    out.push_str(",\"min\":")
+    json_push_opt_f64(mut out, v.min)
+    out.push_str(",\"max\":")
+    json_push_opt_f64(mut out, v.max)
+    out.push_str(",\"is_decimal\":")
+    json_push_bool(mut out, v.is_decimal)
+    out.push_byte('}')
+}
+
+pub fn json_push_mod_values(mut out: std.bytes.Bytes, xs: Vec<ModValue>) {
+    out.push_byte('[')
+    for i in 0..xs.len() {
+        if i > 0 { out.push_byte(',') }
+        json_push_mod_value(mut out, xs[i])
+    }
+    out.push_byte(']')
+}
+
+pub fn json_push_modifier(mut out: std.bytes.Bytes, m: ParsedModifier) {
+    out.push_str("{\"origin\":")
+    json_push_str_val(mut out, origin_serde_name(m.origin))
+    out.push_str(",\"affix_slot\":")
+    match m.affix_slot {
+        .Some(a) => json_push_str_val(mut out, affix_serde_name(a))
+        .None => out.push_str("null")
+    }
+    out.push_str(",\"text\":")
+    json_push_str_val(mut out, m.text)
+    out.push_str(",\"template\":")
+    json_push_str_val(mut out, m.template)
+    out.push_str(",\"values\":")
+    json_push_mod_values(mut out, m.values)
+    out.push_str(",\"tier\":")
+    json_push_opt_u32(mut out, m.tier)
+    out.push_str(",\"name\":")
+    json_push_opt_str(mut out, m.name)
+    out.push_str(",\"stat_id\":")
+    json_push_opt_str(mut out, m.stat_id)
+    out.push_str(",\"alt_stat_ids\":")
+    json_push_str_vec(mut out, m.alt_stat_ids)
+    out.push_str(",\"stat_text\":")
+    json_push_opt_str(mut out, m.stat_text)
+    out.push_str(",\"unscalable\":")
+    json_push_bool(mut out, m.unscalable)
+    out.push_byte('}')
+}
+
+pub fn json_push_pseudo(mut out: std.bytes.Bytes, p: PseudoModCandidate) {
+    out.push_str("{\"stat_id\":")
+    json_push_str_val(mut out, p.stat_id)
+    out.push_str(",\"text\":")
+    json_push_str_val(mut out, p.text)
+    out.push_str(",\"value\":")
+    json_push_f64(mut out, p.value)
+    out.push_str(",\"preselected\":")
+    json_push_bool(mut out, p.preselected)
+    out.push_str(",\"affix_slot\":")
+    match p.affix_slot {
+        .Some(a) => json_push_str_val(mut out, affix_serde_name(a))
+        .None => out.push_str("null")
+    }
+    out.push_str(",\"exact_value\":")
+    json_push_bool(mut out, p.exact_value)
+    out.push_byte('}')
+}
+
+pub fn encode_parsed_item_json(item: ParsedItem) -> str {
+    let out = std.bytes.Bytes.with_capacity(512)
+    out.push_str("{\"item_class\":")
+    json_push_str_val(mut out, item.item_class)
+    out.push_str(",\"category\":")
+    match item.category {
+        .Some(c) => json_push_str_val(mut out, cat_serde_name(c))
+        .None => out.push_str("null")
+    }
+    out.push_str(",\"rarity\":")
+    match item.rarity {
+        .Some(r) => json_push_str_val(mut out, rarity_serde_name(r))
+        .None => out.push_str("null")
+    }
+    out.push_str(",\"name\":")
+    json_push_opt_str(mut out, item.name)
+    out.push_str(",\"base_type\":")
+    json_push_opt_str(mut out, item.base_type)
+    out.push_str(",\"quality\":")
+    json_push_opt_u32(mut out, item.quality)
+    out.push_str(",\"item_level\":")
+    json_push_opt_u32(mut out, item.item_level)
+    out.push_str(",\"area_level\":")
+    json_push_opt_u32(mut out, item.area_level)
+    out.push_str(",\"augment_sockets\":")
+    json_push_opt_u32(mut out, item.augment_sockets)
+    out.push_str(",\"price_note\":")
+    json_push_opt_str(mut out, item.price_note)
+
+    out.push_str(",\"requirements\":{\"level\":")
+    json_push_opt_u32(mut out, item.requirements.level)
+    out.push_str(",\"strength\":")
+    json_push_opt_u32(mut out, item.requirements.strength)
+    out.push_str(",\"dexterity\":")
+    json_push_opt_u32(mut out, item.requirements.dexterity)
+    out.push_str(",\"intelligence\":")
+    json_push_opt_u32(mut out, item.requirements.intelligence)
+    out.push_byte('}')
+
+    out.push_str(",\"weapon\":{\"physical_damage\":")
+    json_push_opt_pair(mut out, item.weapon.physical_damage)
+    out.push_str(",\"elemental_damage\":[")
+    for i in 0..item.weapon.elemental_damage.len() {
+        if i > 0 { out.push_byte(',') }
+        let (lo, hi) = item.weapon.elemental_damage[i]
+        out.push_byte('[')
+        json_push_f64(mut out, lo)
+        out.push_byte(',')
+        json_push_f64(mut out, hi)
+        out.push_byte(']')
+    }
+    out.push_str("],\"chaos_damage\":")
+    json_push_opt_pair(mut out, item.weapon.chaos_damage)
+    out.push_str(",\"crit_chance\":")
+    json_push_opt_f64(mut out, item.weapon.crit_chance)
+    out.push_str(",\"attacks_per_second\":")
+    json_push_opt_f64(mut out, item.weapon.attacks_per_second)
+    out.push_str(",\"reload_time\":")
+    json_push_opt_f64(mut out, item.weapon.reload_time)
+    out.push_byte('}')
+
+    out.push_str(",\"armour\":{\"armour\":")
+    json_push_opt_u32(mut out, item.armour.armour)
+    out.push_str(",\"evasion\":")
+    json_push_opt_u32(mut out, item.armour.evasion)
+    out.push_str(",\"energy_shield\":")
+    json_push_opt_u32(mut out, item.armour.energy_shield)
+    out.push_str(",\"block_chance\":")
+    json_push_opt_f64(mut out, item.armour.block_chance)
+    out.push_str(",\"spirit\":")
+    json_push_opt_u32(mut out, item.armour.spirit)
+    out.push_byte('}')
+
+    out.push_str(",\"waystone\":{\"tier\":")
+    json_push_opt_u32(mut out, item.waystone.tier)
+    out.push_str(",\"monster_level\":")
+    json_push_opt_u32(mut out, item.waystone.monster_level)
+    out.push_str(",\"revives\":")
+    json_push_opt_u32(mut out, item.waystone.revives)
+    out.push_str(",\"pack_size\":")
+    json_push_opt_u32(mut out, item.waystone.pack_size)
+    out.push_str(",\"magic_monsters\":")
+    json_push_opt_u32(mut out, item.waystone.magic_monsters)
+    out.push_str(",\"rare_monsters\":")
+    json_push_opt_u32(mut out, item.waystone.rare_monsters)
+    out.push_str(",\"item_rarity\":")
+    json_push_opt_u32(mut out, item.waystone.item_rarity)
+    out.push_str(",\"item_quantity\":")
+    json_push_opt_u32(mut out, item.waystone.item_quantity)
+    out.push_str(",\"waystone_drop_chance\":")
+    json_push_opt_u32(mut out, item.waystone.waystone_drop_chance)
+    out.push_byte('}')
+
+    out.push_str(",\"gem\":{\"level\":")
+    json_push_opt_u32(mut out, item.gem.level)
+    out.push_str(",\"spirit_cost\":")
+    json_push_opt_u32(mut out, item.gem.spirit_cost)
+    out.push_byte('}')
+
+    out.push_str(",\"stack_size\":")
+    match item.stack_size {
+        .Some(ss) => out.push_str("{\"current\":${ss.current},\"max\":${ss.max}}")
+        .None => out.push_str("null")
+    }
+
+    out.push_str(",\"flags\":{\"corrupted\":")
+    json_push_bool(mut out, item.flags.corrupted)
+    out.push_str(",\"mirrored\":")
+    json_push_bool(mut out, item.flags.mirrored)
+    out.push_str(",\"sanctified\":")
+    json_push_bool(mut out, item.flags.sanctified)
+    out.push_str(",\"unidentified\":")
+    json_push_bool(mut out, item.flags.unidentified)
+    out.push_str(",\"fractured\":")
+    json_push_bool(mut out, item.flags.fractured)
+    out.push_str(",\"desecrated\":")
+    json_push_bool(mut out, item.flags.desecrated)
+    out.push_str(",\"foil\":")
+    json_push_bool(mut out, item.flags.foil)
+    out.push_byte('}')
+
+    out.push_str(",\"has_advanced_mods\":")
+    json_push_bool(mut out, item.has_advanced_mods)
+    out.push_str(",\"prefix_count\":")
+    json_push_opt_u32(mut out, item.prefix_count)
+    out.push_str(",\"suffix_count\":")
+    json_push_opt_u32(mut out, item.suffix_count)
+
+    out.push_str(",\"modifiers\":[")
+    for i in 0..item.modifiers.len() {
+        if i > 0 { out.push_byte(',') }
+        json_push_modifier(mut out, item.modifiers[i])
+    }
+    out.push_str("],\"unparsed\":")
+    json_push_str_vec(mut out, item.unparsed)
+    out.push_str(",\"sections\":")
+    json_push_str_vec(mut out, item.sections)
+    out.push_byte('}')
+    (try out.to_str()).ok() ?? "{}"
+}
+
+pub fn encode_stat_match_json(m: StatMatch) -> str {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("{\"id\":")
+    json_push_str_val(mut out, m.id)
+    out.push_str(",\"alt_ids\":")
+    json_push_str_vec(mut out, m.alt_ids)
+    out.push_str(",\"text\":")
+    json_push_str_val(mut out, m.text)
+    out.push_str(",\"template\":")
+    json_push_str_val(mut out, m.template)
+    out.push_str(",\"values\":")
+    json_push_mod_values(mut out, m.values)
+    out.push_str(",\"unscalable\":")
+    json_push_bool(mut out, m.unscalable)
+    out.push_byte('}')
+    (try out.to_str()).ok() ?? "{}"
+}
+
+pub fn encode_extracted_template_json(tpl: str, values: Vec<ModValue>, unscalable: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(128)
+    out.push_byte('[')
+    json_push_str_val(mut out, tpl)
+    out.push_byte(',')
+    json_push_mod_values(mut out, values)
+    out.push_byte(',')
+    json_push_bool(mut out, unscalable)
+    out.push_byte(']')
+    (try out.to_str()).ok() ?? "[\"\",[],false]"
+}
+
+pub fn encode_pseudo_list_and_covered_json(pseudos: Vec<PseudoModCandidate>, covered: Vec<bool>) -> str {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("[[")
+    for i in 0..pseudos.len() {
+        if i > 0 { out.push_byte(',') }
+        json_push_pseudo(mut out, pseudos[i])
+    }
+    out.push_str("],")
+    json_push_bool_vec(mut out, covered)
+    out.push_byte(']')
+    (try out.to_str()).ok() ?? "[[],[]]"
+}
+
+pub fn encode_preselect_plan_json(plan: PreselectPlan) -> str {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("{\"selected_indices\":")
+    json_push_bool_vec(mut out, plan.selected_indices)
+    out.push_str(",\"pseudo_mods\":[")
+    for i in 0..plan.pseudo_mods.len() {
+        if i > 0 { out.push_byte(',') }
+        json_push_pseudo(mut out, plan.pseudo_mods[i])
+    }
+    out.push_str("],\"preselect_ilvl\":")
+    json_push_bool(mut out, plan.preselect_ilvl)
+    out.push_byte('}')
+    (try out.to_str()).ok() ?? "{}"
+}
+
+pub fn encode_client_log_event_json(ev: ClientLogEvent) -> str {
+    let out = std.bytes.Bytes.with_capacity(128)
+    match ev {
+        .WindowFocusGained => out.push_str("\"WindowFocusGained\"")
+        .WindowFocusLost => out.push_str("\"WindowFocusLost\"")
+        .AreaEntered { area } => {
+            out.push_str("{\"AreaEntered\":{\"area\":")
+            json_push_str_val(mut out, area)
+            out.push_str("}}")
+        }
+        .IncomingWhisper { from, message } => {
+            out.push_str("{\"IncomingWhisper\":{\"from\":")
+            json_push_str_val(mut out, from)
+            out.push_str(",\"message\":")
+            json_push_str_val(mut out, message)
+            out.push_str("}}")
+        }
+        .OutgoingWhisper { to, message } => {
+            out.push_str("{\"OutgoingWhisper\":{\"to\":")
+            json_push_str_val(mut out, to)
+            out.push_str(",\"message\":")
+            json_push_str_val(mut out, message)
+            out.push_str("}}")
+        }
+    }
+    (try out.to_str()).ok() ?? "null"
+}
+
+priv fn cur_opt_u32(c: std.json.Cursor) -> Option<u32> {
+    if (try c.kind()) is .Ok(.Null) { return .None }
+    let .Ok(v) = (try c.as_u64()) else { return .None }
+    if v <= std.u32.MAX.to_u64() { .Some(v.to_u32()) } else { .None }
+}
+
+priv fn cur_opt_f64(c: std.json.Cursor) -> Option<f64> {
+    if (try c.kind()) is .Ok(.Null) { return .None }
+    match (try c.as_f64()) { .Ok(v) => .Some(v), .Err(_) => .None }
+}
+
+priv fn cur_opt_str(c: std.json.Cursor) -> Option<str> {
+    if (try c.kind()) is .Ok(.Null) { return .None }
+    match (try c.as_str()) { .Ok(v) => .Some(v), .Err(_) => .None }
+}
+
+priv fn cur_pair(c: std.json.Cursor) -> Option<(f64, f64)> {
+    if (try c.kind()) is .Ok(.Null) { return .None }
+    let it = c
+    let .Ok(.Some(a)) = (try it.next_elem()) else { return .None }
+    let .Ok(lo) = (try a.as_f64()) else { return .None }
+    let .Ok(.Some(b)) = (try it.next_elem()) else { return .None }
+    let .Ok(hi) = (try b.as_f64()) else { return .None }
+    .Some((lo, hi))
+}
+
+priv fn cur_str_vec(c: std.json.Cursor) -> Vec<str> {
+    let out: Vec<str> = []
+    let it = c
+    while (try it.next_elem()) is .Ok(.Some(el)) {
+        if (try el.as_str()) is .Ok(s) {
+            out.push(s)
+        }
+    }
+    out
+}
+
+priv fn cur_mod_value(c: std.json.Cursor) -> ModValue {
+    let mv = ModValue {}
+    let it = c
+    while (try it.next_field()) is .Ok(.Some(f)) {
+        if f.key_eq("value") {
+            mv.value = match (try f.value.as_f64()) { .Ok(v) => v, .Err(_) => 0.0 }
+        } else if f.key_eq("min") {
+            mv.min = cur_opt_f64(f.value)
+        } else if f.key_eq("max") {
+            mv.max = cur_opt_f64(f.value)
+        } else if f.key_eq("is_decimal") {
+            mv.is_decimal = match (try f.value.as_bool()) { .Ok(v) => v, .Err(_) => false }
+        }
+    }
+    mv
+}
+
+priv fn cur_modifier(c: std.json.Cursor) -> ParsedModifier {
+    let m = ParsedModifier {}
+    let it = c
+    while (try it.next_field()) is .Ok(.Some(f)) {
+        if f.key_eq("origin") {
+            if (try f.value.as_str()) is .Ok(s) { m.origin = origin_from_serde_name(s) }
+        } else if f.key_eq("affix_slot") {
+            if cur_opt_str(f.value) is .Some(s) { m.affix_slot = affix_from_serde_name(s) }
+        } else if f.key_eq("text") {
+            m.text = match (try f.value.as_str()) { .Ok(s) => s, .Err(_) => "" }
+        } else if f.key_eq("template") {
+            m.template = match (try f.value.as_str()) { .Ok(s) => s, .Err(_) => "" }
+        } else if f.key_eq("values") {
+            let vit = f.value
+            while (try vit.next_elem()) is .Ok(.Some(ve)) {
+                m.values.push(cur_mod_value(ve))
+            }
+        } else if f.key_eq("tier") {
+            m.tier = cur_opt_u32(f.value)
+        } else if f.key_eq("name") {
+            m.name = cur_opt_str(f.value)
+        } else if f.key_eq("stat_id") {
+            m.stat_id = cur_opt_str(f.value)
+        } else if f.key_eq("alt_stat_ids") {
+            m.alt_stat_ids = cur_str_vec(f.value)
+        } else if f.key_eq("stat_text") {
+            m.stat_text = cur_opt_str(f.value)
+        } else if f.key_eq("unscalable") {
+            m.unscalable = match (try f.value.as_bool()) { .Ok(v) => v, .Err(_) => false }
+        }
+    }
+    m
+}
+
+pub fn decode_parsed_item_json(raw: [u8]) -> Option<ParsedItem> {
+    let root = std.json.Cursor.new(raw)
+    if !((try root.kind()) is .Ok(.Object)) { return .None }
+    let item = ParsedItem {}
+    let it = root
+    while (try it.next_field()) is .Ok(.Some(f)) {
+        if f.key_eq("item_class") {
+            item.item_class = match (try f.value.as_str()) { .Ok(s) => s, .Err(_) => "" }
+        } else if f.key_eq("category") {
+            if cur_opt_str(f.value) is .Some(s) { item.category = .Some(cat_from_serde_name(s)) }
+        } else if f.key_eq("rarity") {
+            if cur_opt_str(f.value) is .Some(s) { item.rarity = .Some(rarity_from_serde_name(s)) }
+        } else if f.key_eq("name") {
+            item.name = cur_opt_str(f.value)
+        } else if f.key_eq("base_type") {
+            item.base_type = cur_opt_str(f.value)
+        } else if f.key_eq("quality") {
+            item.quality = cur_opt_u32(f.value)
+        } else if f.key_eq("item_level") {
+            item.item_level = cur_opt_u32(f.value)
+        } else if f.key_eq("area_level") {
+            item.area_level = cur_opt_u32(f.value)
+        } else if f.key_eq("augment_sockets") {
+            item.augment_sockets = cur_opt_u32(f.value)
+        } else if f.key_eq("price_note") {
+            item.price_note = cur_opt_str(f.value)
+        } else if f.key_eq("weapon") {
+            let wit = f.value
+            while (try wit.next_field()) is .Ok(.Some(wf)) {
+                if wf.key_eq("physical_damage") {
+                    item.weapon.physical_damage = cur_pair(wf.value)
+                } else if wf.key_eq("elemental_damage") {
+                    let eit = wf.value
+                    while (try eit.next_elem()) is .Ok(.Some(ee)) {
+                        if cur_pair(ee) is .Some(p) { item.weapon.elemental_damage.push(p) }
+                    }
+                } else if wf.key_eq("chaos_damage") {
+                    item.weapon.chaos_damage = cur_pair(wf.value)
+                } else if wf.key_eq("crit_chance") {
+                    item.weapon.crit_chance = cur_opt_f64(wf.value)
+                } else if wf.key_eq("attacks_per_second") {
+                    item.weapon.attacks_per_second = cur_opt_f64(wf.value)
+                } else if wf.key_eq("reload_time") {
+                    item.weapon.reload_time = cur_opt_f64(wf.value)
+                }
+            }
+        } else if f.key_eq("waystone") {
+            let wit = f.value
+            while (try wit.next_field()) is .Ok(.Some(wf)) {
+                if wf.key_eq("tier") { item.waystone.tier = cur_opt_u32(wf.value) }
+            }
+        } else if f.key_eq("flags") {
+            let fit = f.value
+            while (try fit.next_field()) is .Ok(.Some(ff)) {
+                let b = match (try ff.value.as_bool()) { .Ok(v) => v, .Err(_) => false }
+                if ff.key_eq("corrupted") { item.flags.corrupted = b }
+                else if ff.key_eq("mirrored") { item.flags.mirrored = b }
+                else if ff.key_eq("sanctified") { item.flags.sanctified = b }
+                else if ff.key_eq("unidentified") { item.flags.unidentified = b }
+                else if ff.key_eq("fractured") { item.flags.fractured = b }
+                else if ff.key_eq("desecrated") { item.flags.desecrated = b }
+                else if ff.key_eq("foil") { item.flags.foil = b }
+            }
+        } else if f.key_eq("has_advanced_mods") {
+            item.has_advanced_mods = match (try f.value.as_bool()) { .Ok(v) => v, .Err(_) => false }
+        } else if f.key_eq("prefix_count") {
+            item.prefix_count = cur_opt_u32(f.value)
+        } else if f.key_eq("suffix_count") {
+            item.suffix_count = cur_opt_u32(f.value)
+        } else if f.key_eq("modifiers") {
+            let mit = f.value
+            while (try mit.next_elem()) is .Ok(.Some(me)) {
+                item.modifiers.push(cur_modifier(me))
+            }
+        } else if f.key_eq("unparsed") {
+            item.unparsed = cur_str_vec(f.value)
+        } else if f.key_eq("sections") {
+            item.sections = cur_str_vec(f.value)
+        }
+    }
+    .Some(item)
+}

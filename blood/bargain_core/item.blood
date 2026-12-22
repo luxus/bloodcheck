@@ -1,0 +1,686 @@
+namespace bargain_core
+
+// 1-to-1 port of crates/bargain-parser/src/item.rs.
+
+pub const SECTION_SEPARATOR: str = "--------"
+priv const CANNOT_USE_PREFIX: str = "You cannot use this item."
+
+pub fn parse_raw_sections(input: str) -> Vec<str> {
+    let raw: [u8] = input
+    let sections: Vec<str> = []
+    let start: u64 = 0
+    let cursor: u64 = 0
+    let i: u64 = 0
+    while i <= raw.len() {
+        let at_end = i == raw.len()
+        let is_nl = !at_end && raw[i] == '\n'
+        if is_nl || at_end {
+            let line_end = if i > cursor && raw[i - 1] == '\r' { i - 1 } else { i }
+            let line = str_slice_owned(input, cursor, line_end)
+            if line == SECTION_SEPARATOR {
+                let chunk = str_slice_owned(input, start, cursor).trim()
+                if chunk != "" {
+                    sections.push(chunk)
+                }
+                start = if at_end { raw.len() } else { i + 1 }
+            }
+            cursor = if at_end { raw.len() } else { i + 1 }
+        }
+        i += 1
+    }
+    if start < raw.len() {
+        let tail = str_slice_owned(input, start, raw.len()).trim()
+        if tail != "" {
+            sections.push(tail)
+        }
+    }
+    sections
+}
+
+priv fn clean_lines(section: str) -> Vec<str> {
+    let lines = str_split_lines_trim_crlf(section)
+    let out: Vec<str> = []
+    for i in 0..lines.len() {
+        let t = lines[i].trim()
+        if t != "" && !t.starts_with(CANNOT_USE_PREFIX) {
+            out.push(t)
+        }
+    }
+    out
+}
+
+priv fn strip_base_type_prefixes(raw: str, rarity: Option<Rarity>) -> str {
+    let s = raw.trim()
+    if rarity is .Some(.Currency) || rarity is .Some(.DivinationCard) || rarity is .Some(.Quest) {
+        return s
+    }
+    loop {
+        let next: Option<str> = match str_strip_prefix(s, "Superior ") {
+            .Some(r) => .Some(r.trim())
+            .None => match str_strip_prefix(s, "Exceptional ") {
+                .Some(r) => .Some(r.trim())
+                .None => .None
+            }
+        }
+        if next is .Some(rest) && rest != "" {
+            s = rest
+        } else {
+            break
+        }
+    }
+    s
+}
+
+priv fn parse_header(lines: Vec<str>, mut item: ParsedItem) -> Result<(), i32> {
+    let name_lines: Vec<str> = []
+    let saw_header_field = false
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if str_strip_prefix(line, "Item Class:") is .Some(rest) {
+            let cls = rest.trim()
+            item.item_class = cls.clone()
+            item.category = .Some(cat_from_item_class(cls))
+            saw_header_field = true
+        } else if str_strip_prefix(line, "Rarity:") is .Some(rest) {
+            item.rarity = .Some(rarity_from_label(rest))
+            saw_header_field = true
+        } else {
+            name_lines.push(line.clone())
+        }
+    }
+    if !saw_header_field {
+        return .Err(2i32)
+    }
+    if name_lines.len() == 1 {
+        item.base_type = .Some(strip_base_type_prefixes(name_lines[0], item.rarity))
+    } else if name_lines.len() >= 2 {
+        item.name = .Some(name_lines[0].clone())
+        item.base_type = .Some(strip_base_type_prefixes(name_lines[1], item.rarity))
+    }
+    .Ok(())
+}
+
+priv fn parse_first_u32(raw: str) -> Option<u32> {
+    let bytes: [u8] = raw
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < bytes.len() && !is_ascii_digit(bytes[i]) { i += 1 }
+    while i < bytes.len() && (is_ascii_digit(bytes[i]) || bytes[i] == ',') {
+        if is_ascii_digit(bytes[i]) { out.push_byte(bytes[i]) }
+        i += 1
+    }
+    if out.len() == 0 { return .None }
+    let s = (try out.to_str()).ok()?
+    parse_u32_quiet(s)
+}
+
+priv fn parse_first_f64(raw: str) -> Option<f64> {
+    let bytes: [u8] = raw
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < bytes.len() && !is_ascii_digit(bytes[i]) && bytes[i] != '-' { i += 1 }
+    while i < bytes.len() && (is_ascii_digit(bytes[i]) || bytes[i] == '.' || bytes[i] == '-') {
+        out.push_byte(bytes[i])
+        i += 1
+    }
+    if out.len() == 0 { return .None }
+    let s = (try out.to_str()).ok()?
+    parse_f64_quiet(s)
+}
+
+priv fn parse_damage_range(raw: str) -> Option<(f64, f64)> {
+    let toks = split_ws_tokens(raw)
+    if toks.len() == 0 { return .None }
+    let (lo_s, hi_s) = str_split_once(toks[0], "-")?
+    let lo = parse_f64_quiet(str_replace_all(lo_s, ",", ""))?
+    let hi = parse_f64_quiet(str_replace_all(hi_s, ",", ""))?
+    .Some((lo, hi))
+}
+
+priv fn parse_flag_section(lines: Vec<str>, mut item: ParsedItem) -> bool {
+    if lines.len() != 1 { return false }
+    match lines[0] {
+        "Corrupted" => item.flags.corrupted = true
+        "Mirrored" => item.flags.mirrored = true
+        "Sanctified" => item.flags.sanctified = true
+        "Unidentified" => item.flags.unidentified = true
+        "Fractured Item" => item.flags.fractured = true
+        "Desecrated Item" => item.flags.desecrated = true
+        "Foil Unique" => item.flags.foil = true
+        _ => return false
+    }
+    true
+}
+
+priv fn parse_price_note_section(lines: Vec<str>, mut item: ParsedItem) -> bool {
+    if lines.len() == 1 {
+        if str_strip_prefix(lines[0], "Note:") is .Some(rest) {
+            item.price_note = .Some(rest.trim())
+            return true
+        }
+    }
+    false
+}
+
+priv fn parse_item_level_section(lines: Vec<str>, mut item: ParsedItem) -> bool {
+    let matched = false
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if str_strip_prefix(line, "Item Level:") is .Some(rest) {
+            item.item_level = parse_first_u32(rest)
+            matched = true
+        } else if str_strip_prefix(line, "Area Level:") is .Some(rest) {
+            item.area_level = parse_first_u32(rest)
+            matched = true
+        }
+    }
+    matched
+}
+
+priv fn parse_sockets_section(lines: Vec<str>, mut item: ParsedItem) -> bool {
+    if lines.len() == 1 {
+        if str_strip_prefix(lines[0], "Sockets:") is .Some(rest) {
+            let rb: [u8] = rest
+            let count: u64 = 0
+            for i in 0..rb.len() {
+                if rb[i] == 'S' { count += 1 }
+            }
+            item.augment_sockets = if count <= std.u32.MAX.to_u64() { .Some(count.to_u32()) } else { .None }
+            return true
+        }
+    }
+    false
+}
+
+priv fn parse_requirements_section(lines: Vec<str>, mut item: ParsedItem) -> bool {
+    let first = lines[0]
+    if first == "Requirements:" {
+        for i in 1..lines.len() {
+            let line = lines[i]
+            if str_strip_prefix(line, "Level:") is .Some(r) { item.requirements.level = parse_first_u32(r) }
+            else if str_strip_prefix(line, "Str:") is .Some(r) { item.requirements.strength = parse_first_u32(r) }
+            else if str_strip_prefix(line, "Dex:") is .Some(r) { item.requirements.dexterity = parse_first_u32(r) }
+            else if str_strip_prefix(line, "Int:") is .Some(r) { item.requirements.intelligence = parse_first_u32(r) }
+        }
+        return true
+    }
+    if str_strip_prefix(first, "Requires:") is .Some(rest) {
+        let parts = rest.split(",")
+        for i in 0..parts.len() {
+            let trimmed = parts[i].trim()
+            if str_strip_prefix(trimmed, "Level ") is .Some(num) {
+                item.requirements.level = parse_first_u32(num)
+            } else if trimmed.ends_with("Str") {
+                item.requirements.strength = parse_first_u32(trimmed)
+            } else if trimmed.ends_with("Dex") {
+                item.requirements.dexterity = parse_first_u32(trimmed)
+            } else if trimmed.ends_with("Int") {
+                item.requirements.intelligence = parse_first_u32(trimmed)
+            }
+        }
+        return true
+    }
+    false
+}
+
+priv fn parse_core_property(line: str, is_gem: bool, mut item: ParsedItem) -> bool {
+    let qual_rest: Option<str> = match str_strip_prefix(line, "Quality:") {
+        .Some(r) => .Some(r)
+        .None => match str_strip_prefix(line, "Quality (") {
+            .Some(after) => match str_split_once(after, "):") {
+                .Some((_, val)) => .Some(val)
+                .None => .None
+            }
+            .None => .None
+        }
+    }
+    if qual_rest is .Some(rest) {
+        item.quality = parse_first_u32(rest)
+        return true
+    }
+    if item.category is .Some(.Jewel) && (line.starts_with("Limited to:") || line.starts_with("Radius:")) {
+        return true
+    }
+    if str_strip_prefix(line, "Stack Size:") is .Some(rest) {
+        if str_split_once(rest, "/") is .Some((a, b)) {
+            if parse_first_u32(a) is .Some(cur) && parse_first_u32(b) is .Some(mx) {
+                item.stack_size = .Some(StackSize { current: cur, max: mx })
+                return true
+            }
+        }
+    }
+    if is_gem {
+        if str_strip_prefix(line, "Level:") is .Some(rest) {
+            item.gem.level = parse_first_u32(rest)
+            return true
+        }
+    }
+    if str_strip_prefix(line, "Spirit:") is .Some(rest) {
+        if is_gem { item.gem.spirit_cost = parse_first_u32(rest) }
+        else { item.armour.spirit = parse_first_u32(rest) }
+        return true
+    }
+    if str_strip_prefix(line, "Waystone Tier:") is .Some(rest) {
+        item.waystone.tier = parse_first_u32(rest)
+        return true
+    }
+    false
+}
+
+priv fn parse_combat_property(line: str, mut item: ParsedItem) -> bool {
+    if str_strip_prefix(line, "Armour:") is .Some(r) { item.armour.armour = parse_first_u32(r) }
+    else if str_strip_prefix(line, "Evasion Rating:") is .Some(r) { item.armour.evasion = parse_first_u32(r) }
+    else if str_strip_prefix(line, "Energy Shield:") is .Some(r) { item.armour.energy_shield = parse_first_u32(r) }
+    else if str_strip_prefix(line, "Block chance:") is .Some(r) { item.armour.block_chance = parse_first_f64(r) }
+    else if str_strip_prefix(line, "Physical Damage:") is .Some(r) { item.weapon.physical_damage = parse_damage_range(r) }
+    else if str_strip_prefix(line, "Elemental Damage:") is .Some(r) {
+        let parts = r.split(",")
+        for i in 0..parts.len() {
+            if parse_damage_range(parts[i]) is .Some(rng) {
+                item.weapon.elemental_damage.push(rng)
+            }
+        }
+    } else if str_strip_prefix(line, "Fire Damage:") is .Some(r) {
+        if parse_damage_range(r) is .Some(rng) { item.weapon.elemental_damage.push(rng) }
+    } else if str_strip_prefix(line, "Cold Damage:") is .Some(r) {
+        if parse_damage_range(r) is .Some(rng) { item.weapon.elemental_damage.push(rng) }
+    } else if str_strip_prefix(line, "Lightning Damage:") is .Some(r) {
+        if parse_damage_range(r) is .Some(rng) { item.weapon.elemental_damage.push(rng) }
+    } else if str_strip_prefix(line, "Chaos Damage:") is .Some(r) { item.weapon.chaos_damage = parse_damage_range(r) }
+    else if str_strip_prefix(line, "Critical Hit Chance:") is .Some(r) { item.weapon.crit_chance = parse_first_f64(r) }
+    else if str_strip_prefix(line, "Attacks per Second:") is .Some(r) { item.weapon.attacks_per_second = parse_first_f64(r) }
+    else if str_strip_prefix(line, "Reload Time:") is .Some(r) { item.weapon.reload_time = parse_first_f64(r) }
+    else { return false }
+    true
+}
+
+priv fn parse_waystone_property(line: str, mut item: ParsedItem) -> bool {
+    if str_strip_prefix(line, "Monster Level:") is .Some(r) { item.waystone.monster_level = parse_first_u32(r) }
+    else if str_strip_prefix(line, "Revives Available:") is .Some(r) { item.waystone.revives = parse_first_u32(r) }
+    else if str_strip_prefix(line, "Monster Pack Size:") is .Some(r) { item.waystone.pack_size = parse_first_u32(r) }
+    else if str_strip_prefix(line, "Magic Monsters:") is .Some(r) { item.waystone.magic_monsters = parse_first_u32(r) }
+    else if str_strip_prefix(line, "Rare Monsters:") is .Some(r) { item.waystone.rare_monsters = parse_first_u32(r) }
+    else if str_strip_prefix(line, "Item Rarity:") is .Some(r) { item.waystone.item_rarity = parse_first_u32(r) }
+    else if str_strip_prefix(line, "Item Quantity:") is .Some(r) { item.waystone.item_quantity = parse_first_u32(r) }
+    else if str_strip_prefix(line, "Waystone Drop Chance:") is .Some(r) { item.waystone.waystone_drop_chance = parse_first_u32(r) }
+    else { return false }
+    true
+}
+
+priv fn parse_flask_or_charm_property(line: str, item: ParsedItem) -> bool {
+    if !(item.category is .Some(.Charm) || item.category is .Some(.Flask)) {
+        return false
+    }
+    line.starts_with("Lasts ")
+        || line.starts_with("Recovers ")
+        || (line.starts_with("Consumes ") && line.contains("Charges"))
+        || (line.starts_with("Currently has ") && line.contains("Charges"))
+}
+
+priv fn parse_property_section(lines: Vec<str>, mut item: ParsedItem) -> bool {
+    let parsed_any = false
+    let is_gem = item.rarity is .Some(.Gem)
+        || item.category is .Some(.SkillGem)
+        || item.category is .Some(.SupportGem)
+        || item.category is .Some(.MetaGem)
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if parse_core_property(line, is_gem, mut item)
+            || parse_combat_property(line, mut item)
+            || parse_waystone_property(line, mut item)
+            || parse_flask_or_charm_property(line, item)
+        {
+            parsed_any = true
+        }
+    }
+    parsed_any
+}
+
+priv fn is_modifier_section(lines: Vec<str>) -> bool {
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if l.starts_with("{")
+            || l.ends_with("(implicit)")
+            || l.ends_with("(rune)")
+            || l.ends_with("(enchant)")
+            || l.ends_with("(fractured)")
+            || l.ends_with("(desecrated)")
+        {
+            break true
+        }
+    } else {
+        false
+    }
+}
+
+priv fn has_ascii_digit(s: str) -> bool {
+    let b: [u8] = s
+    for i in 0..b.len() {
+        if is_ascii_digit(b[i]) { break true }
+    } else {
+        false
+    }
+}
+
+priv fn is_flavor_text_section(lines: Vec<str>, item: ParsedItem) -> bool {
+    if !(item.rarity is .Some(.Unique)) { return false }
+    let has_non_implicit = for i in 0..item.modifiers.len() {
+        if item.modifiers[i].origin != .Implicit { break true }
+    } else {
+        false
+    }
+    if !has_non_implicit { return false }
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if l.starts_with("{") || l.contains("%") || has_ascii_digit(l) || l.starts_with("Adds ") || l.starts_with("Grants ") {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_non_mod_help_line(line: str, item: ParsedItem) -> bool {
+    let is_cur_gem_jew = item.rarity is .Some(.Currency) || item.rarity is .Some(.Gem) || item.category is .Some(.Jewel)
+    if is_cur_gem_jew && (line.starts_with("Right click") || line.starts_with("Shift click") || line.starts_with("Place into")) {
+        return true
+    }
+    let is_cf = item.category is .Some(.Charm) || item.category is .Some(.Flask)
+    is_cf && (line.starts_with("Used automatically when")
+        || line.starts_with("Right click to drink")
+        || line.contains("Can only hold charges while in belt")
+        || line.contains("Refill at Wells"))
+}
+
+priv fn detect_inline_origin(line: str) -> Option<ModOrigin> {
+    if line.ends_with("(implicit)") { .Some(.Implicit) }
+    else if line.ends_with("(rune)") || line.ends_with("(added rune)") { .Some(.Rune) }
+    else if line.ends_with("(enchant)") { .Some(.Enchant) }
+    else if line.ends_with("(fractured)") { .Some(.Fractured) }
+    else if line.ends_with("(desecrated)") { .Some(.Desecrated) }
+    else if line.ends_with("(crafted)") { .Some(.Crafted) }
+    else { .None }
+}
+
+priv fn parse_mod_info_line(line: str) -> (ModOrigin, Option<AffixSlot>, Option<u32>, Option<str>) {
+    let s1 = str_strip_prefix(line, "{") ?? line
+    let s2 = str_strip_suffix(s1, "}") ?? s1
+    let inner = s2.trim()
+    let head = match str_split_once(inner, "—") {
+        .Some((h, _)) => h.trim()
+        .None => inner
+    }
+    let origin: ModOrigin = if head.contains("Fractured") { .Fractured }
+        else if head.contains("Desecrated") { .Desecrated }
+        else if head.contains("Rune") { .Rune }
+        else if head.contains("Implicit") { .Implicit }
+        else if head.contains("Enchant") { .Enchant }
+        else if head.contains("Corrupted") || head.contains("Corruption") { .Corrupted }
+        else if head.contains("Crafted") { .Crafted }
+        else if head.contains("Prefix") { .Prefix }
+        else if head.contains("Suffix") { .Suffix }
+        else { .Explicit }
+
+    let affix_slot: Option<AffixSlot> = if origin == .Implicit || origin == .Rune || origin == .Enchant || origin == .Corrupted {
+        .None
+    } else if head.contains("Prefix") {
+        .Some(.Prefix)
+    } else if head.contains("Suffix") {
+        .Some(.Suffix)
+    } else {
+        .None
+    }
+
+    let name: Option<str> = match str_split_once(head, "\"") {
+        .Some((_, rest)) => match str_split_once(rest, "\"") {
+            .Some((n, _)) => .Some(n)
+            .None => .None
+        }
+        .None => .None
+    }
+
+    let tier: Option<u32> = match str_split_once(head, "Tier:") {
+        .Some((_, rest)) => parse_first_u32(rest)
+        .None => .None
+    }
+
+    (origin, affix_slot, tier, name)
+}
+
+priv fn join_multiline_mod(lines: Vec<str>, start: u64, span: u64) -> (str, str) {
+    let unscalable = false
+    let raw_parts: Vec<str> = []
+    let clean_parts: Vec<str> = []
+    let markers: [str; 3] = [" — Unscalable Value", " - Unscalable Value", " (unscalable)"]
+    for k in 0..span {
+        let orig = lines[start + k]
+        raw_parts.push(orig.clone())
+        let s = orig.trim()
+        for mi in 0..markers.len() {
+            if str_strip_suffix(s, markers[mi]) is .Some(prefix) {
+                s = str_trim_end_ws(prefix)
+                unscalable = true
+                break
+            }
+        }
+        clean_parts.push(s)
+    }
+    let display = std.text.join(raw_parts, " ")
+    let joined = std.text.join(clean_parts, " ")
+    if unscalable {
+        joined = "$joined (unscalable)"
+    }
+    (display, joined)
+}
+
+priv fn push_parsed_modifier(
+    origin: ModOrigin,
+    affix_slot: Option<AffixSlot>,
+    text: str,
+    move matched: Option<StatMatch>,
+    tier: Option<u32>,
+    name: Option<str>,
+    mut item: ParsedItem,
+) {
+    let stat_id: Option<str> = .None
+    let alt_stat_ids: Vec<str> = []
+    let stat_text: Option<str> = .None
+    let template = ""
+    let values: Vec<ModValue> = []
+    let unscalable = false
+    match matched {
+        .Some(m) => {
+            template = m.template
+            values = m.values
+            unscalable = m.unscalable
+            stat_id = .Some(m.id.clone())
+            alt_stat_ids = m.alt_ids
+            stat_text = .Some(m.text)
+        }
+        .None => {
+            let (t, vs, u) = extract_mod_template(text)
+            template = t
+            values = vs
+            unscalable = u
+        }
+    }
+    if stat_id is .None {
+        item.unparsed.push(text.clone())
+    }
+    for i in 0..values.len() {
+        if values[i].min is .Some(_) || values[i].max is .Some(_) {
+            item.has_advanced_mods = true
+            break
+        }
+    }
+    item.modifiers.push(ParsedModifier {
+        origin
+        affix_slot
+        text: text.clone()
+        template
+        values
+        tier
+        name: clone_opt_str(name)
+        stat_id
+        alt_stat_ids
+        stat_text
+        unscalable
+    })
+}
+
+priv fn clone_opt_str(opt: Option<str>) -> Option<str> {
+    match opt {
+        .Some(s) => .Some(s.clone())
+        .None => .None
+    }
+}
+
+priv fn flush_mod_lines(
+    buf: Vec<str>,
+    default_origin: ModOrigin,
+    default_affix_slot: Option<AffixSlot>,
+    tier: Option<u32>,
+    name: Option<str>,
+    stats: StatDatabase,
+    mut item: ParsedItem,
+) {
+    let i: u64 = 0
+    while i < buf.len() {
+        let base_inline = detect_inline_origin(buf[i])
+        let origin = base_inline ?? default_origin
+        let affix_slot: Option<AffixSlot> = match base_inline {
+            .Some(.Implicit) | .Some(.Rune) | .Some(.Enchant) => .None
+            _ => default_affix_slot
+        }
+        let matched_span: u64 = 0
+        let matched_display = ""
+        let matched_val: Option<StatMatch> = .None
+        let spans: [u64; 2] = [3, 2]
+        for si in 0..2 {
+            let span = spans[si]
+            if i + span > buf.len() { continue }
+            let same_origin = for k in 0..span {
+                if detect_inline_origin(buf[i + k]) != base_inline {
+                    break false
+                }
+            } else {
+                true
+            }
+            if !same_origin { continue }
+            let (display_text, joined) = join_multiline_mod(buf, i, span)
+            if match_mod_text_with_context(stats, joined, origin, item.category) is .Some(m) {
+                matched_span = span
+                matched_display = display_text
+                matched_val = .Some(m)
+                break
+            }
+        }
+        if matched_span > 0 {
+            push_parsed_modifier(origin, affix_slot, matched_display, move matched_val, tier, clone_opt_str(name), mut item)
+            i += matched_span
+            continue
+        }
+        let single = buf[i].clone()
+        let single_match = match_mod_text_with_context(stats, single, origin, item.category)
+        push_parsed_modifier(origin, affix_slot, single, move single_match, tier, clone_opt_str(name), mut item)
+        i += 1
+    }
+}
+
+priv fn parse_modifier_section(lines: Vec<str>, stats: StatDatabase, mut item: ParsedItem) {
+    let current_origin: ModOrigin = .Explicit
+    let current_affix_slot: Option<AffixSlot> = .None
+    let current_tier: Option<u32> = .None
+    let current_name: Option<str> = .None
+    let in_reminder = false
+    let pending: Vec<str> = []
+
+    for i in 0..lines.len() {
+        let trimmed = lines[i].trim()
+        if trimmed == "" { continue }
+        if trimmed.starts_with("{") && trimmed.ends_with("}") {
+            flush_mod_lines(pending, current_origin, current_affix_slot, current_tier, clone_opt_str(current_name), stats, mut item)
+            pending = []
+            item.has_advanced_mods = true
+            let (orig, slot, tier, name) = parse_mod_info_line(trimmed)
+            current_origin = orig
+            current_affix_slot = slot
+            current_tier = tier
+            current_name = name
+            match slot {
+                .Some(.Prefix) => {
+                    let prev = item.prefix_count ?? 0u32
+                    item.prefix_count = .Some(prev + 1u32)
+                    if item.suffix_count is .None { item.suffix_count = .Some(0u32) }
+                }
+                .Some(.Suffix) => {
+                    let prev = item.suffix_count ?? 0u32
+                    item.suffix_count = .Some(prev + 1u32)
+                    if item.prefix_count is .None { item.prefix_count = .Some(0u32) }
+                }
+                .None => ()
+            }
+            if orig == .Fractured { item.flags.fractured = true }
+            else if orig == .Desecrated { item.flags.desecrated = true }
+            continue
+        }
+        if in_reminder {
+            if trimmed.ends_with(")") { in_reminder = false }
+            continue
+        }
+        if trimmed.starts_with("(") {
+            flush_mod_lines(pending, current_origin, current_affix_slot, current_tier, clone_opt_str(current_name), stats, mut item)
+            pending = []
+            if !trimmed.ends_with(")") { in_reminder = true }
+            continue
+        }
+        if is_non_mod_help_line(trimmed, item) {
+            flush_mod_lines(pending, current_origin, current_affix_slot, current_tier, clone_opt_str(current_name), stats, mut item)
+            pending = []
+            continue
+        }
+        pending.push(trimmed)
+    }
+    flush_mod_lines(pending, current_origin, current_affix_slot, current_tier, current_name, stats, mut item)
+}
+
+pub fn parse_item(input: str, stats: StatDatabase) -> Result<ParsedItem, i32> {
+    let raw_sections = parse_raw_sections(input)
+    if raw_sections.len() == 0 {
+        return .Err(1i32)
+    }
+    let item = ParsedItem { sections: raw_sections.clone() }
+    let header_lines = clean_lines(raw_sections[0])
+    parse_header(header_lines, mut item)?
+
+    let in_modifiers = false
+    for i in 1..raw_sections.len() {
+        let lines = clean_lines(raw_sections[i])
+        if lines.len() == 0 { continue }
+        if parse_flag_section(lines, mut item)
+            || parse_price_note_section(lines, mut item)
+            || parse_requirements_section(lines, mut item)
+            || parse_item_level_section(lines, mut item)
+            || parse_sockets_section(lines, mut item)
+        {
+            continue
+        }
+        if !in_modifiers && parse_property_section(lines, mut item) {
+            continue
+        }
+        if item.rarity is .Some(.Currency) && !is_modifier_section(lines) {
+            continue
+        }
+        if is_modifier_section(lines) || in_modifiers || item.rarity is .Some(_) {
+            if is_flavor_text_section(lines, item) {
+                continue
+            }
+            in_modifiers = true
+            parse_modifier_section(lines, stats, mut item)
+        } else {
+            for li in 0..lines.len() {
+                item.unparsed.push(lines[li].clone())
+            }
+        }
+    }
+    .Ok(item)
+}

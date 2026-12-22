@@ -1,6 +1,13 @@
 //! Smart modifier pre-selection and synthetic pseudo-stat planning for PoE 2 price checks.
 
-use crate::model::{AffixSlot, ItemCategory, ModifierOrigin, ParsedItem, ParsedModifier, Rarity};
+use serde::{Deserialize, Serialize};
+
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+use crate::model::ParsedModifier;
+use crate::model::{AffixSlot, ParsedItem};
+#[cfg(any(test, not(all(target_os = "linux", feature = "blood-engine"))))]
+use crate::model::{ItemCategory, ModifierOrigin, Rarity};
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 use crate::pseudo::build_aggregate_pseudos;
 pub use crate::pseudo::{
     PSEUDO_INC_ES_ID, PSEUDO_INC_MS_ID, PSEUDO_TOTAL_ALL_ATTRS_ID, PSEUDO_TOTAL_ALL_ELE_RES_ID,
@@ -67,7 +74,7 @@ impl PreselectMode {
 }
 
 /// Synthetic aggregate modifier (e.g., total elemental resistance or open affix slots).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PseudoModCandidate {
     pub stat_id: String,
     pub text: String,
@@ -78,7 +85,7 @@ pub struct PseudoModCandidate {
 }
 
 /// Output of [`build_preselect_plan`] consumed by the overlay filter state.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PreselectPlan {
     /// Parallel to `item.modifiers`; `true` means pre-selected as `Include (+)`.
     pub selected_indices: Vec<bool>,
@@ -101,57 +108,65 @@ pub fn build_preselect_plan_with_overrides(
     mode: PreselectMode,
     overrides: &PreselectOverrides,
 ) -> PreselectPlan {
-    let mod_count = item.modifiers.len();
-    let is_unique = item.rarity == Some(Rarity::Unique);
+    #[cfg(all(target_os = "linux", feature = "blood-engine"))]
+    {
+        crate::blood_bridge::preselect_plan(item, mode, overrides)
+    }
+    #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+    {
+        let mod_count = item.modifiers.len();
+        let is_unique = item.rarity == Some(Rarity::Unique);
 
-    let empty_affix_pseudos = build_empty_affix_pseudos(item);
+        let empty_affix_pseudos = build_empty_affix_pseudos(item);
 
-    match mode {
-        PreselectMode::None => {
-            let mut pseudo_mods = if is_unique {
-                Vec::new()
-            } else {
-                build_aggregate_pseudos(item, false).0
-            };
-            pseudo_mods.extend(empty_affix_pseudos);
-            PreselectPlan {
-                selected_indices: vec![false; mod_count],
-                pseudo_mods,
-                preselect_ilvl: false,
+        match mode {
+            PreselectMode::None => {
+                let mut pseudo_mods = if is_unique {
+                    Vec::new()
+                } else {
+                    build_aggregate_pseudos(item, false).0
+                };
+                pseudo_mods.extend(empty_affix_pseudos);
+                PreselectPlan {
+                    selected_indices: vec![false; mod_count],
+                    pseudo_mods,
+                    preselect_ilvl: false,
+                }
             }
-        }
-        PreselectMode::All => {
-            let selected_indices = item
-                .modifiers
-                .iter()
-                .map(|m| {
-                    if m.stat_id.is_none() {
-                        return false;
-                    }
-                    if is_unique {
-                        let fixed = (item.has_advanced_mods && !m.has_variable_roll())
-                            || m.unscalable
-                            || m.values.is_empty();
-                        !fixed
-                    } else {
-                        true
-                    }
-                })
-                .collect();
-            PreselectPlan {
-                selected_indices,
-                pseudo_mods: empty_affix_pseudos,
-                preselect_ilvl: item.item_level.is_some(),
+            PreselectMode::All => {
+                let selected_indices = item
+                    .modifiers
+                    .iter()
+                    .map(|m| {
+                        if m.stat_id.is_none() {
+                            return false;
+                        }
+                        if is_unique {
+                            let fixed = (item.has_advanced_mods && !m.has_variable_roll())
+                                || m.unscalable
+                                || m.values.is_empty();
+                            !fixed
+                        } else {
+                            true
+                        }
+                    })
+                    .collect();
+                PreselectPlan {
+                    selected_indices,
+                    pseudo_mods: empty_affix_pseudos,
+                    preselect_ilvl: item.item_level.is_some(),
+                }
             }
-        }
-        PreselectMode::Smart => {
-            let mut plan = build_smart_plan(item, is_unique, overrides);
-            plan.pseudo_mods.extend(empty_affix_pseudos);
-            plan
+            PreselectMode::Smart => {
+                let mut plan = build_smart_plan(item, is_unique, overrides);
+                plan.pseudo_mods.extend(empty_affix_pseudos);
+                plan
+            }
         }
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn build_empty_affix_pseudos(item: &ParsedItem) -> Vec<PseudoModCandidate> {
     let mut out = Vec::new();
     if let Some(n) = item.empty_prefix_count().filter(|&n| n > 0) {
@@ -177,12 +192,14 @@ fn build_empty_affix_pseudos(item: &ParsedItem) -> Vec<PseudoModCandidate> {
     out
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn matches_any_keyword(lower: &str, keywords: &[String]) -> bool {
     keywords
         .iter()
         .any(|kw| !kw.is_empty() && lower.contains(kw.as_str()))
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn build_smart_plan(
     item: &ParsedItem,
     is_unique: bool,
@@ -285,6 +302,7 @@ fn build_smart_plan(
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn score_modifier(m: &ParsedModifier, category: Option<ItemCategory>, has_weapon_dps: bool) -> i32 {
     if m.origin == ModifierOrigin::Rune {
         return -3;
@@ -348,16 +366,25 @@ fn score_modifier(m: &ParsedModifier, category: Option<ItemCategory>, has_weapon
 /// instead of `min`), e.g. negative values, crossbow reload time, or increased damage taken.
 #[must_use]
 pub fn is_negative_better_mod(text: &str, value: f64) -> bool {
-    if value < 0.0 {
-        return true;
+    #[cfg(all(target_os = "linux", feature = "blood-engine"))]
+    {
+        crate::blood_bridge::is_negative_better_mod(text, value)
     }
-    let lower = text.to_ascii_lowercase();
-    if lower.contains("reload time") {
-        return true;
+    #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+    {
+        if value < 0.0 {
+            return true;
+        }
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("reload time") {
+            return true;
+        }
+        lower.contains("increased")
+            && (lower.contains("damage taken") || lower.contains("mana cost"))
     }
-    lower.contains("increased") && (lower.contains("damage taken") || lower.contains("mana cost"))
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn is_local_weapon_mod(lower: &str) -> bool {
     let local_phys = lower.contains("increased physical damage") && !lower.contains("global");
     let local_flat = lower.starts_with("adds ")
@@ -374,6 +401,7 @@ fn is_local_weapon_mod(lower: &str) -> bool {
     local_phys || local_flat || local_as || local_crit
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn is_junk_mod(lower: &str) -> bool {
     lower.contains("light radius")
         || lower.contains("thorns")
@@ -387,6 +415,7 @@ fn is_junk_mod(lower: &str) -> bool {
         || lower.contains("flask charges")
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn is_local_defence_mod(lower: &str) -> bool {
     let mentions_defence = lower.contains("armour")
         || lower.contains("evasion rating")
@@ -404,6 +433,7 @@ fn is_local_defence_mod(lower: &str) -> bool {
         || lower.contains("to maximum energy shield")
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn is_top_priority_mod(lower: &str, category: Option<ItemCategory>) -> bool {
     if lower.contains("to level of all") && lower.contains("skill") {
         return true;
@@ -450,6 +480,7 @@ fn is_top_priority_mod(lower: &str, category: Option<ItemCategory>) -> bool {
     false
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn is_core_mod(lower: &str) -> bool {
     lower.contains("to maximum life")
         || lower.contains("to maximum energy shield")
@@ -476,6 +507,7 @@ fn is_core_mod(lower: &str) -> bool {
         || lower.contains("movement speed")
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn is_secondary_mod(lower: &str) -> bool {
     lower.contains("to strength")
         || lower.contains("to dexterity")

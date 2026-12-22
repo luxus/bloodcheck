@@ -4,6 +4,8 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod anointments;
+#[cfg(all(target_os = "linux", feature = "blood-engine"))]
+mod blood_bridge;
 pub mod client_txt;
 pub mod item;
 pub mod model;

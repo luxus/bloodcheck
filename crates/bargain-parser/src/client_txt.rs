@@ -15,44 +15,51 @@ pub enum ClientLogEvent {
 /// Parses a single line from `Client.txt`, returning `None` for unrelated lines.
 #[must_use]
 pub fn parse_client_log_line(line: &str) -> Option<ClientLogEvent> {
-    let trimmed = line.trim_end_matches(['\r', '\n']);
-    if trimmed.contains("[WINDOW] Gained focus") {
-        return Some(ClientLogEvent::WindowFocusGained);
+    #[cfg(all(target_os = "linux", feature = "blood-engine"))]
+    {
+        crate::blood_bridge::parse_client_log_line(line)
     }
-    if trimmed.contains("[WINDOW] Lost focus") {
-        return Some(ClientLogEvent::WindowFocusLost);
-    }
+    #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+    {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.contains("[WINDOW] Gained focus") {
+            return Some(ClientLogEvent::WindowFocusGained);
+        }
+        if trimmed.contains("[WINDOW] Lost focus") {
+            return Some(ClientLogEvent::WindowFocusLost);
+        }
 
-    let body = strip_log_prefix(trimmed)?;
+        let body = strip_log_prefix(trimmed)?;
 
-    if let Some(rest) = body.strip_prefix(": You have entered ") {
-        let area = rest.trim_end_matches('.').trim();
-        if !area.is_empty() {
-            return Some(ClientLogEvent::AreaEntered {
-                area: area.to_owned(),
+        if let Some(rest) = body.strip_prefix(": You have entered ") {
+            let area = rest.trim_end_matches('.').trim();
+            if !area.is_empty() {
+                return Some(ClientLogEvent::AreaEntered {
+                    area: area.to_owned(),
+                });
+            }
+        }
+
+        if let Some(rest) = body.strip_prefix("@From ")
+            && let Some((from, msg)) = rest.split_once(':')
+        {
+            return Some(ClientLogEvent::IncomingWhisper {
+                from: from.trim().to_owned(),
+                message: msg.trim().to_owned(),
             });
         }
-    }
 
-    if let Some(rest) = body.strip_prefix("@From ")
-        && let Some((from, msg)) = rest.split_once(':')
-    {
-        return Some(ClientLogEvent::IncomingWhisper {
-            from: from.trim().to_owned(),
-            message: msg.trim().to_owned(),
-        });
-    }
+        if let Some(rest) = body.strip_prefix("@To ")
+            && let Some((to, msg)) = rest.split_once(':')
+        {
+            return Some(ClientLogEvent::OutgoingWhisper {
+                to: to.trim().to_owned(),
+                message: msg.trim().to_owned(),
+            });
+        }
 
-    if let Some(rest) = body.strip_prefix("@To ")
-        && let Some((to, msg)) = rest.split_once(':')
-    {
-        return Some(ClientLogEvent::OutgoingWhisper {
-            to: to.trim().to_owned(),
-            message: msg.trim().to_owned(),
-        });
+        None
     }
-
-    None
 }
 
 /// Strips an optional leading `<GUILD> ` prefix and surrounding whitespace from a whisper sender.
@@ -90,6 +97,7 @@ pub fn parse_client_log_chunk(chunk: &str) -> Vec<ClientLogEvent> {
     chunk.lines().filter_map(parse_client_log_line).collect()
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn strip_log_prefix(line: &str) -> Option<&str> {
     if let Some(idx) = line.find("] ") {
         let after_bracket = line.get(idx + 2..)?;

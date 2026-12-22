@@ -1,6 +1,7 @@
 namespace bargain_core
 
 // Smart Preselect v2 decision engine mirroring crates/bargain-parser/src/preselect.rs.
+// Shared enums (Rarity, ItemCat, ModOrigin) and ASCII helpers live in parser_model.blood.
 
 @derive(Copy, Eq)
 pub enum PreselectMode {
@@ -9,64 +10,11 @@ pub enum PreselectMode {
     None
 }
 
-@derive(Copy, Eq)
-pub enum ModOrigin {
-    Implicit
-    Explicit
-    Prefix
-    Suffix
-    Enchant
-    Rune
-    Fractured
-    Desecrated
-    Crafted
-    Mutated
-    Corrupted
-    Pseudo
-}
-
-@derive(Copy, Eq)
-pub enum ItemCat {
-    BodyArmour
-    Helmet
-    Gloves
-    Boots
-    Shield
-    Focus
-    Quiver
-    Bow
-    Wand
-    Staff
-    Sceptre
-    Amulet
-    Ring
-    Belt
-    Jewel
-    Waystone
-    Other
-}
-
-@derive(Copy, Eq)
-pub enum Rarity {
-    Normal
-    Magic
-    Rare
-    Unique
-    Currency
-    Other
-}
-
-pub fn cat_is_armour_or_shield(c: ItemCat) -> bool {
-    match c {
-        .BodyArmour | .Helmet | .Gloves | .Boots | .Shield | .Focus => true
-        _ => false
-    }
-}
-
-pub fn cat_is_jewellery(c: ItemCat) -> bool {
-    match c {
-        .Amulet | .Ring | .Belt => true
-        _ => false
+pub fn preselect_mode_from_code(code: i32) -> PreselectMode {
+    match code {
+        1 => .All
+        2 => .None
+        _ => .Smart
     }
 }
 
@@ -108,20 +56,6 @@ pub struct PreselectBugFlags {
     pub ignore_pseudo_cap: bool = false
 }
 
-priv fn ascii_lower(s: str) -> str {
-    let raw: [u8] = s
-    let out = std.bytes.Bytes.with_capacity(raw.len())
-    for i in 0..raw.len() {
-        let ch = raw[i]
-        if ch >= 'A' && ch <= 'Z' {
-            out.push_byte(ch + 32)
-        } else {
-            out.push_byte(ch)
-        }
-    }
-    (try out.to_str()).ok() ?? s.clone()
-}
-
 priv fn matches_any_keyword(lower: str, keywords: Vec<str>) -> bool {
     for i in 0..keywords.len() {
         if keywords[i] != "" && lower.contains(keywords[i]) {
@@ -136,7 +70,7 @@ pub fn is_negative_better_mod(text: str, value: f64) -> bool {
     if value < 0.0 {
         return true
     }
-    let lower = ascii_lower(text)
+    let lower = ascii_lower_str(text)
     if lower.contains("reload time") {
         return true
     }
@@ -270,7 +204,7 @@ pub fn score_modifier(m: view ModInput, category: ItemCat, has_weapon_dps: bool)
     if m.origin == .Implicit && cat_is_jewellery(category) {
         return -2
     }
-    let lower = ascii_lower(m.text)
+    let lower = ascii_lower_str(m.text)
     if is_junk_mod(lower) {
         return -2
     }
@@ -357,7 +291,7 @@ pub fn plan_preselect_with_flags(
                         continue
                     }
                     if !flags.unique_skip_overrides {
-                        let lower = ascii_lower(m.text)
+                        let lower = ascii_lower_str(m.text)
                         if matches_any_keyword(lower, inp.always_ignore) {
                             continue
                         }
@@ -381,7 +315,7 @@ pub fn plan_preselect_with_flags(
                     if !m.has_stat_id || m.covered_by_pseudo {
                         continue
                     }
-                    let lower = ascii_lower(m.text)
+                    let lower = ascii_lower_str(m.text)
                     if !flags.waystone_skip_ignore
                         && matches_any_keyword(lower, inp.always_ignore)
                     {
@@ -408,7 +342,7 @@ pub fn plan_preselect_with_flags(
                 if !m.has_stat_id || m.covered_by_pseudo {
                     continue
                 }
-                let lower = ascii_lower(m.text)
+                let lower = ascii_lower_str(m.text)
                 if matches_any_keyword(lower, inp.always_ignore) {
                     continue
                 }
@@ -440,5 +374,123 @@ pub fn plan_preselect_with_flags(
             }
             PreselectResult { selected, preselect_ilvl }
         }
+    }
+}
+
+priv fn parse_csv_keywords(csv: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if csv == "" { return out }
+    let parts = csv.split(",")
+    for i in 0..parts.len() {
+        let t = ascii_lower_str(parts[i].trim())
+        if t != "" { out.push(t) }
+    }
+    out
+}
+
+pub fn parse_preselect_overrides(include_csv: str, ignore_csv: str) -> PreselectOverrides {
+    PreselectOverrides {
+        always_include: parse_csv_keywords(include_csv)
+        always_ignore: parse_csv_keywords(ignore_csv)
+    }
+}
+
+priv fn build_empty_affix_pseudos(item: ParsedItem) -> Vec<PseudoModCandidate> {
+    let out: Vec<PseudoModCandidate> = []
+    if item_empty_prefix_count(item) is .Some(n) && n > 0 {
+        out.push(PseudoModCandidate {
+            stat_id: PSEUDO_EMPTY_PREFIX_ID
+            text: "Empty Prefix Modifier"
+            value: n.to_f64()
+            preselected: false
+            affix_slot: .Some(.Prefix)
+            exact_value: true
+        })
+    }
+    if item_empty_suffix_count(item) is .Some(n) && n > 0 {
+        out.push(PseudoModCandidate {
+            stat_id: PSEUDO_EMPTY_SUFFIX_ID
+            text: "Empty Suffix Modifier"
+            value: n.to_f64()
+            preselected: false
+            affix_slot: .Some(.Suffix)
+            exact_value: true
+        })
+    }
+    out
+}
+
+pub fn build_preselect_plan_full(item: ParsedItem, mode: PreselectMode, overrides: PreselectOverrides) -> PreselectPlan {
+    let is_unique = item.rarity is .Some(.Unique)
+    let empty_affix_pseudos = build_empty_affix_pseudos(item)
+    let covered: Vec<bool> = []
+    let pseudo_mods: Vec<PseudoModCandidate> = []
+    let preselected_pseudos: u64 = 0
+    match mode {
+        .None => {
+            if !is_unique {
+                let (pm, _) = build_aggregate_pseudos(item, false)
+                pseudo_mods = pm
+            }
+            for _ in 0..item.modifiers.len() { covered.push(false) }
+        }
+        .All => {
+            for _ in 0..item.modifiers.len() { covered.push(false) }
+        }
+        .Smart => {
+            if is_unique {
+                for _ in 0..item.modifiers.len() { covered.push(false) }
+            } else {
+                let (pm, cov) = build_aggregate_pseudos(item, true)
+                for i in 0..pm.len() {
+                    if pm[i].preselected { preselected_pseudos += 1 }
+                }
+                pseudo_mods = pm
+                covered = cov
+            }
+        }
+    }
+    let mods: Vec<ModInput> = []
+    for i in 0..item.modifiers.len() {
+        let m = item.modifiers[i]
+        let is_skill = match m.stat_id {
+            .Some(sid) => sid.starts_with("skill.")
+            .None => false
+        }
+        let has_values = m.values.len() > 0
+        let first_val = if has_values { m.values[0].value } else { 0.0 }
+        mods.push(ModInput {
+            origin: m.origin
+            text: m.text.clone()
+            has_stat_id: m.stat_id is .Some(_)
+            is_skill
+            first_val
+            has_values
+            has_variable_roll: mod_has_variable_roll(m)
+            unscalable: m.unscalable
+            tier: m.tier
+            covered_by_pseudo: if i < covered.len() { covered[i] } else { false }
+        })
+    }
+    let inp = PreselectInput {
+        category: item.category ?? .Unknown
+        rarity: item.rarity ?? .Unknown
+        item_level: item.item_level
+        has_advanced_mods: item.has_advanced_mods
+        fractured: item.flags.fractured
+        has_weapon_dps: weapon_total_dps(item.weapon) is .Some(_)
+        preselected_pseudos
+        always_include: overrides.always_include.clone()
+        always_ignore: overrides.always_ignore.clone()
+        mods
+    }
+    let res = plan_preselect(inp, mode)
+    for i in 0..empty_affix_pseudos.len() {
+        pseudo_mods.push(empty_affix_pseudos[i].clone())
+    }
+    PreselectPlan {
+        selected_indices: res.selected
+        pseudo_mods
+        preselect_ilvl: res.preselect_ilvl
     }
 }

@@ -1,14 +1,18 @@
 //! Path of Exile 2 clipboard item text parser (plain `Ctrl+C` and advanced `Ctrl+Alt+C`).
 
-use crate::model::{
-    AffixSlot, ItemCategory, ModValue, ModifierOrigin, ParseError, ParsedItem, ParsedModifier,
-    Rarity, StackSize,
-};
-use crate::stats::{StatDatabase, extract_mod_template};
+#[cfg(any(test, not(all(target_os = "linux", feature = "blood-engine"))))]
+use crate::model::{AffixSlot, ItemCategory, ModifierOrigin, Rarity};
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+use crate::model::{ModValue, ParsedModifier, StackSize};
+use crate::model::{ParseError, ParsedItem};
+use crate::stats::StatDatabase;
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+use crate::stats::extract_mod_template;
 
 /// Separator line used by PoE 2 clipboard item text.
 pub const SECTION_SEPARATOR: &str = "--------";
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 const CANNOT_USE_PREFIX: &str = "You cannot use this item.";
 
 /// Splits raw PoE 2 clipboard text into non-empty trimmed sections.
@@ -64,55 +68,70 @@ pub fn parse_item_default(input: &str) -> Result<ParsedItem, ParseError> {
 /// Returns [`ParseError::EmptyInput`] or [`ParseError::MissingHeader`] when the
 /// text does not begin with a valid PoE 2 header.
 pub fn parse_item(input: &str, stats: &StatDatabase) -> Result<ParsedItem, ParseError> {
-    let raw_sections = parse_raw_sections(input);
-    if raw_sections.is_empty() {
-        return Err(ParseError::EmptyInput);
+    #[cfg(all(target_os = "linux", feature = "blood-engine"))]
+    {
+        let handle = if let Some(h) = stats.blood_handle() {
+            h
+        } else {
+            crate::blood_bridge::empty_stats_handle().ok_or_else(|| {
+                ParseError::InvalidStatsJson("Blood empty stats handle unavailable".to_owned())
+            })?
+        };
+        crate::blood_bridge::parse_item(input, handle)
     }
+    #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+    {
+        let raw_sections = parse_raw_sections(input);
+        if raw_sections.is_empty() {
+            return Err(ParseError::EmptyInput);
+        }
 
-    let mut item = ParsedItem {
-        sections: raw_sections.iter().map(|s| (*s).to_owned()).collect(),
-        ..ParsedItem::default()
-    };
+        let mut item = ParsedItem {
+            sections: raw_sections.iter().map(|s| (*s).to_owned()).collect(),
+            ..ParsedItem::default()
+        };
 
-    let header_lines = clean_lines(raw_sections[0]);
-    parse_header(&header_lines, &mut item)?;
+        let header_lines = clean_lines(raw_sections[0]);
+        parse_header(&header_lines, &mut item)?;
 
-    let mut in_modifiers = false;
-    for section in raw_sections.iter().skip(1) {
-        let lines = clean_lines(section);
-        if lines.is_empty() {
-            continue;
-        }
-        if parse_flag_section(&lines, &mut item)
-            || parse_price_note_section(&lines, &mut item)
-            || parse_requirements_section(&lines, &mut item)
-            || parse_item_level_section(&lines, &mut item)
-            || parse_sockets_section(&lines, &mut item)
-        {
-            continue;
-        }
-        if !in_modifiers && parse_property_section(&lines, &mut item) {
-            continue;
-        }
-        if item.rarity == Some(Rarity::Currency) && !is_modifier_section(&lines) {
-            continue;
-        }
-        if is_modifier_section(&lines) || in_modifiers || item.rarity.is_some() {
-            if is_flavor_text_section(&lines, &item) {
+        let mut in_modifiers = false;
+        for section in raw_sections.iter().skip(1) {
+            let lines = clean_lines(section);
+            if lines.is_empty() {
                 continue;
             }
-            in_modifiers = true;
-            parse_modifier_section(&lines, stats, &mut item);
-        } else {
-            for line in lines {
-                item.unparsed.push(line.to_owned());
+            if parse_flag_section(&lines, &mut item)
+                || parse_price_note_section(&lines, &mut item)
+                || parse_requirements_section(&lines, &mut item)
+                || parse_item_level_section(&lines, &mut item)
+                || parse_sockets_section(&lines, &mut item)
+            {
+                continue;
+            }
+            if !in_modifiers && parse_property_section(&lines, &mut item) {
+                continue;
+            }
+            if item.rarity == Some(Rarity::Currency) && !is_modifier_section(&lines) {
+                continue;
+            }
+            if is_modifier_section(&lines) || in_modifiers || item.rarity.is_some() {
+                if is_flavor_text_section(&lines, &item) {
+                    continue;
+                }
+                in_modifiers = true;
+                parse_modifier_section(&lines, stats, &mut item);
+            } else {
+                for line in lines {
+                    item.unparsed.push(line.to_owned());
+                }
             }
         }
-    }
 
-    Ok(item)
+        Ok(item)
+    }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn clean_lines(section: &str) -> Vec<&str> {
     section
         .lines()
@@ -121,6 +140,7 @@ fn clean_lines(section: &str) -> Vec<&str> {
         .collect()
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn parse_header(lines: &[&str], item: &mut ParsedItem) -> Result<(), ParseError> {
     let mut name_lines = Vec::new();
     let mut saw_header_field = false;
@@ -157,6 +177,7 @@ fn parse_header(lines: &[&str], item: &mut ParsedItem) -> Result<(), ParseError>
     Ok(())
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn strip_base_type_prefixes(raw: &str, rarity: Option<Rarity>) -> String {
     let mut s = raw.trim();
     if matches!(
@@ -178,6 +199,7 @@ fn strip_base_type_prefixes(raw: &str, rarity: Option<Rarity>) -> String {
     s.to_owned()
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn parse_flag_section(lines: &[&str], item: &mut ParsedItem) -> bool {
     if lines.len() != 1 {
         return false;
@@ -195,6 +217,7 @@ fn parse_flag_section(lines: &[&str], item: &mut ParsedItem) -> bool {
     true
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn parse_price_note_section(lines: &[&str], item: &mut ParsedItem) -> bool {
     if lines.len() == 1
         && let Some(rest) = lines[0].strip_prefix("Note:")
@@ -205,6 +228,7 @@ fn parse_price_note_section(lines: &[&str], item: &mut ParsedItem) -> bool {
     false
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn parse_item_level_section(lines: &[&str], item: &mut ParsedItem) -> bool {
     let mut matched = false;
     for line in lines {
@@ -219,6 +243,7 @@ fn parse_item_level_section(lines: &[&str], item: &mut ParsedItem) -> bool {
     matched
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn parse_sockets_section(lines: &[&str], item: &mut ParsedItem) -> bool {
     if lines.len() == 1
         && let Some(rest) = lines[0].strip_prefix("Sockets:")
@@ -230,6 +255,7 @@ fn parse_sockets_section(lines: &[&str], item: &mut ParsedItem) -> bool {
     false
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn parse_requirements_section(lines: &[&str], item: &mut ParsedItem) -> bool {
     let first = lines[0];
     if first == "Requirements:" {
@@ -264,6 +290,7 @@ fn parse_requirements_section(lines: &[&str], item: &mut ParsedItem) -> bool {
     false
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn parse_property_section(lines: &[&str], item: &mut ParsedItem) -> bool {
     let mut parsed_any = false;
     let is_gem = item.rarity == Some(Rarity::Gem)
@@ -285,6 +312,7 @@ fn parse_property_section(lines: &[&str], item: &mut ParsedItem) -> bool {
     parsed_any
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn parse_core_property(line: &str, is_gem: bool, item: &mut ParsedItem) -> bool {
     if let Some(rest) = line.strip_prefix("Quality:").or_else(|| {
         line.strip_prefix("Quality (")
@@ -327,6 +355,7 @@ fn parse_core_property(line: &str, is_gem: bool, item: &mut ParsedItem) -> bool 
     false
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn parse_combat_property(line: &str, item: &mut ParsedItem) -> bool {
     if let Some(rest) = line.strip_prefix("Armour:") {
         item.armour.armour = parse_first_u32(rest);
@@ -364,6 +393,7 @@ fn parse_combat_property(line: &str, item: &mut ParsedItem) -> bool {
     true
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn parse_waystone_property(line: &str, item: &mut ParsedItem) -> bool {
     if let Some(rest) = line.strip_prefix("Monster Level:") {
         item.waystone.monster_level = parse_first_u32(rest);
@@ -387,6 +417,7 @@ fn parse_waystone_property(line: &str, item: &mut ParsedItem) -> bool {
     true
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn parse_flask_or_charm_property(line: &str, item: &ParsedItem) -> bool {
     if !matches!(
         item.category,
@@ -400,6 +431,7 @@ fn parse_flask_or_charm_property(line: &str, item: &ParsedItem) -> bool {
         || (line.starts_with("Currently has ") && line.contains("Charges"))
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn is_modifier_section(lines: &[&str]) -> bool {
     lines.iter().any(|l| {
         l.starts_with('{')
@@ -411,6 +443,7 @@ fn is_modifier_section(lines: &[&str]) -> bool {
     })
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn is_flavor_text_section(lines: &[&str], item: &ParsedItem) -> bool {
     item.rarity == Some(Rarity::Unique)
         && item
@@ -426,6 +459,7 @@ fn is_flavor_text_section(lines: &[&str], item: &ParsedItem) -> bool {
         })
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn parse_modifier_section(lines: &[&str], stats: &StatDatabase, item: &mut ParsedItem) {
     let mut current_origin = ModifierOrigin::Explicit;
     let mut current_affix_slot: Option<AffixSlot> = None;
@@ -523,6 +557,7 @@ fn parse_modifier_section(lines: &[&str], stats: &StatDatabase, item: &mut Parse
     );
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn flush_mod_lines(
     buf: &[&str],
     default_origin: ModifierOrigin,
@@ -582,6 +617,7 @@ fn flush_mod_lines(
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn join_multiline_mod(lines: &[&str]) -> String {
     let mut unscalable = false;
     let mut parts = Vec::with_capacity(lines.len());
@@ -607,6 +643,7 @@ fn join_multiline_mod(lines: &[&str]) -> String {
     joined
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn push_parsed_modifier(
     origin: ModifierOrigin,
     affix_slot: Option<AffixSlot>,
@@ -645,6 +682,7 @@ fn push_parsed_modifier(
     });
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn is_non_mod_help_line(line: &str, item: &ParsedItem) -> bool {
     if (matches!(item.rarity, Some(Rarity::Currency | Rarity::Gem))
         || item.category == Some(ItemCategory::Jewel))
@@ -663,6 +701,7 @@ fn is_non_mod_help_line(line: &str, item: &ParsedItem) -> bool {
         || line.contains("Refill at Wells"))
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn detect_inline_origin(line: &str) -> Option<ModifierOrigin> {
     if line.ends_with("(implicit)") {
         Some(ModifierOrigin::Implicit)
@@ -681,6 +720,7 @@ fn detect_inline_origin(line: &str) -> Option<ModifierOrigin> {
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn parse_mod_info_line(
     line: &str,
 ) -> (
@@ -746,6 +786,7 @@ fn parse_mod_info_line(
     (origin, affix_slot, tier, name)
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn parse_first_u32(raw: &str) -> Option<u32> {
     let digits: String = raw
         .chars()
@@ -760,6 +801,7 @@ fn parse_first_u32(raw: &str) -> Option<u32> {
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn parse_first_f64(raw: &str) -> Option<f64> {
     let token: String = raw
         .chars()
@@ -773,6 +815,7 @@ fn parse_first_f64(raw: &str) -> Option<f64> {
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn parse_damage_range(raw: &str) -> Option<(f64, f64)> {
     let cleaned = raw.split_whitespace().next()?;
     let (lo_s, hi_s) = cleaned.split_once('-')?;

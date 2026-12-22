@@ -18,7 +18,7 @@ fn main() {
     );
     let abs = lib_dir.canonicalize().unwrap_or(lib_dir);
     println!("cargo:rustc-link-search=native={}", abs.display());
-    println!("cargo:rustc-link-lib=static=bargain_core");
+    println!("cargo:rustc-link-lib=static:-bundle=bargain_core");
     println!("cargo:rustc-link-lib=m");
     println!("cargo:rustc-link-lib=pthread");
     println!("cargo:rustc-link-lib=dl");

@@ -1,15 +1,17 @@
 //! Stat template matcher backed by GGG `trade2/data/stats` JSON.
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::model::{ItemCategory, ModValue, ModifierOrigin, ParseError};
 
 const EMBEDDED_STATS_JSON: &str = include_str!("../data/trade2_stats.json");
 const EMBEDDED_STAT_ALIASES_JSON: &str = include_str!("../data/stat_aliases.json");
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 const SUFFIX_MARKERS: &[&str] = &[
     " (unscalable)",
     " — Unscalable Value",
@@ -25,11 +27,16 @@ const SUFFIX_MARKERS: &[&str] = &[
     " (added rune)",
 ];
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 const PLACEHOLDER_MAP_0: &[&[usize]] = &[&[]];
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 const PLACEHOLDER_MAP_1: &[&[usize]] = &[&[], &[0]];
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 const PLACEHOLDER_MAP_2: &[&[usize]] = &[&[], &[0], &[1], &[0, 1]];
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 const PLACEHOLDER_MAP_3: &[&[usize]] =
     &[&[], &[0], &[1], &[2], &[0, 1], &[0, 2], &[1, 2], &[0, 1, 2]];
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 const PLACEHOLDER_MAP_4: &[&[usize]] = &[
     &[],
     &[0],
@@ -58,7 +65,7 @@ pub struct StatEntry {
 }
 
 /// Successful match of a modifier line against a [`StatDatabase`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatMatch {
     pub id: String,
     pub alt_ids: Vec<String>,
@@ -68,17 +75,20 @@ pub struct StatMatch {
     pub unscalable: bool,
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 #[derive(Deserialize)]
 struct RawStatsResponse {
     result: Vec<RawStatGroup>,
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 #[derive(Deserialize)]
 struct RawStatGroup {
     id: String,
     entries: Vec<RawStatEntry>,
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 #[derive(Deserialize)]
 struct RawStatEntry {
     id: String,
@@ -87,6 +97,7 @@ struct RawStatEntry {
     r#type: String,
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StatQualifier {
     None,
@@ -101,6 +112,7 @@ enum StatQualifier {
     Other,
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 #[derive(Deserialize)]
 struct RawStatAlias {
     m: String,
@@ -111,6 +123,7 @@ struct RawStatAlias {
     n: bool,
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 #[derive(Clone, Debug)]
 struct IndexedStatEntry {
     entry: StatEntry,
@@ -123,7 +136,11 @@ struct IndexedStatEntry {
 /// Lookup index mapping normalised `#`-placeholder templates to `trade2` stat IDs.
 #[derive(Clone, Debug, Default)]
 pub struct StatDatabase {
+    #[cfg(all(target_os = "linux", feature = "blood-engine"))]
+    blood: Option<Arc<crate::blood_bridge::BloodStatsHandle>>,
+    #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
     by_template: HashMap<String, Vec<IndexedStatEntry>>,
+    #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
     by_singular: HashMap<String, Vec<IndexedStatEntry>>,
 }
 
@@ -156,71 +173,86 @@ pub fn runtime_stats() -> Option<Arc<StatDatabase>> {
 }
 
 impl StatDatabase {
+    #[cfg(all(target_os = "linux", feature = "blood-engine"))]
+    pub(crate) fn blood_handle(&self) -> Option<&crate::blood_bridge::BloodStatsHandle> {
+        self.blood.as_deref()
+    }
+
     /// Parses official GGG `/api/trade2/data/stats` JSON into a lookup index.
     ///
     /// # Errors
     /// Returns [`ParseError::InvalidStatsJson`] if JSON deserialisation fails.
     pub fn from_trade2_json(json: &str) -> Result<Self, ParseError> {
-        let raw: RawStatsResponse = serde_json::from_str(json)
-            .map_err(|err| ParseError::InvalidStatsJson(err.to_string()))?;
+        #[cfg(all(target_os = "linux", feature = "blood-engine"))]
+        {
+            let handle = crate::blood_bridge::open_stats_db(json, EMBEDDED_STAT_ALIASES_JSON)?;
+            Ok(Self {
+                blood: Some(Arc::new(handle)),
+            })
+        }
+        #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+        {
+            let raw: RawStatsResponse = serde_json::from_str(json)
+                .map_err(|err| ParseError::InvalidStatsJson(err.to_string()))?;
 
-        let mut by_template: HashMap<String, Vec<IndexedStatEntry>> = HashMap::new();
-        let mut by_singular: HashMap<String, Vec<IndexedStatEntry>> = HashMap::new();
-        let mut by_suffix: HashMap<String, Vec<IndexedStatEntry>> = HashMap::new();
-        for group in raw.result {
-            let group_is_pseudo = group.id == "pseudo";
-            for entry in group.entries {
-                let kind = if group.id.is_empty() {
-                    entry.r#type
-                } else {
-                    group.id.clone()
-                };
-                let (stripped_base, qualifier) = extract_stat_qualifier(&entry.text);
-                let key = normalize_template(&entry.text);
-                let singular_key = singularize_template(&key);
-                let extra_keys = (qualifier != StatQualifier::None).then(|| {
-                    let base_key = normalize_template(stripped_base);
-                    let base_singular = singularize_template(&base_key);
-                    (base_key, base_singular)
-                });
-                let suffix = entry.id.split_once('.').map(|(_, rest)| rest.to_owned());
-                let stat_entry = StatEntry {
-                    id: entry.id,
-                    text: entry.text,
-                    kind,
-                };
-                let indexed = IndexedStatEntry {
-                    entry: stat_entry,
-                    qualifier,
-                    fixed_value: None,
-                    negate: false,
-                    is_alias: false,
-                };
-                if !group_is_pseudo && let Some(suf) = suffix {
-                    by_suffix.entry(suf).or_default().push(indexed.clone());
-                }
-                by_template.entry(key).or_default().push(indexed.clone());
-                by_singular
-                    .entry(singular_key)
-                    .or_default()
-                    .push(indexed.clone());
-
-                if let Some((base_key, base_singular)) = extra_keys {
-                    by_template
-                        .entry(base_key)
+            let mut by_template: HashMap<String, Vec<IndexedStatEntry>> = HashMap::new();
+            let mut by_singular: HashMap<String, Vec<IndexedStatEntry>> = HashMap::new();
+            let mut by_suffix: HashMap<String, Vec<IndexedStatEntry>> = HashMap::new();
+            for group in raw.result {
+                let group_is_pseudo = group.id == "pseudo";
+                for entry in group.entries {
+                    let kind = if group.id.is_empty() {
+                        entry.r#type
+                    } else {
+                        group.id.clone()
+                    };
+                    let (stripped_base, qualifier) = extract_stat_qualifier(&entry.text);
+                    let key = normalize_template(&entry.text);
+                    let singular_key = singularize_template(&key);
+                    let extra_keys = (qualifier != StatQualifier::None).then(|| {
+                        let base_key = normalize_template(stripped_base);
+                        let base_singular = singularize_template(&base_key);
+                        (base_key, base_singular)
+                    });
+                    let suffix = entry.id.split_once('.').map(|(_, rest)| rest.to_owned());
+                    let stat_entry = StatEntry {
+                        id: entry.id,
+                        text: entry.text,
+                        kind,
+                    };
+                    let indexed = IndexedStatEntry {
+                        entry: stat_entry,
+                        qualifier,
+                        fixed_value: None,
+                        negate: false,
+                        is_alias: false,
+                    };
+                    if !group_is_pseudo && let Some(suf) = suffix {
+                        by_suffix.entry(suf).or_default().push(indexed.clone());
+                    }
+                    by_template.entry(key).or_default().push(indexed.clone());
+                    by_singular
+                        .entry(singular_key)
                         .or_default()
                         .push(indexed.clone());
-                    by_singular.entry(base_singular).or_default().push(indexed);
+
+                    if let Some((base_key, base_singular)) = extra_keys {
+                        by_template
+                            .entry(base_key)
+                            .or_default()
+                            .push(indexed.clone());
+                        by_singular.entry(base_singular).or_default().push(indexed);
+                    }
                 }
             }
+
+            index_stat_aliases(&mut by_template, &mut by_singular, &by_suffix);
+
+            Ok(Self {
+                by_template,
+                by_singular,
+            })
         }
-
-        index_stat_aliases(&mut by_template, &mut by_singular, &by_suffix);
-
-        Ok(Self {
-            by_template,
-            by_singular,
-        })
     }
 
     /// Returns the embedded curated `trade2` stat database compiled into the crate.
@@ -233,7 +265,16 @@ impl StatDatabase {
     /// Number of unique normalised stat templates indexed.
     #[must_use]
     pub fn template_count(&self) -> usize {
-        self.by_template.len()
+        #[cfg(all(target_os = "linux", feature = "blood-engine"))]
+        {
+            self.blood
+                .as_deref()
+                .map_or(0, crate::blood_bridge::BloodStatsHandle::template_count)
+        }
+        #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+        {
+            self.by_template.len()
+        }
     }
 
     /// Matches a modifier line against the database, preferring `origin`'s bucket.
@@ -251,82 +292,90 @@ impl StatDatabase {
         origin: ModifierOrigin,
         category: Option<ItemCategory>,
     ) -> Option<StatMatch> {
-        const ANTONYMS: &[(&str, &str)] = &[
-            ("reduced", "increased"),
-            ("increased", "reduced"),
-            ("less", "more"),
-            ("more", "less"),
-        ];
-        let (cleaned, unscalable) = strip_mod_suffixes(raw_line);
-        let (template, captured) = extract_numbers_and_template(&cleaned);
-        let preferred_kind = origin.stat_bucket();
-
-        let maps = match captured.len() {
-            0 => PLACEHOLDER_MAP_0,
-            1 => PLACEHOLDER_MAP_1,
-            2 => PLACEHOLDER_MAP_2,
-            3 => PLACEHOLDER_MAP_3,
-            4 => PLACEHOLDER_MAP_4,
-            _ => return None,
-        };
-
-        if let Some(m) = self.lookup_template_passes(
-            &template,
-            &captured,
-            maps,
-            preferred_kind,
-            category,
-            unscalable,
-        ) {
-            return Some(m);
+        #[cfg(all(target_os = "linux", feature = "blood-engine"))]
+        {
+            crate::blood_bridge::match_mod(self.blood.as_deref()?, raw_line, origin, category)
         }
+        #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+        {
+            const ANTONYMS: &[(&str, &str)] = &[
+                ("reduced", "increased"),
+                ("increased", "reduced"),
+                ("less", "more"),
+                ("more", "less"),
+            ];
+            let (cleaned, unscalable) = strip_mod_suffixes(raw_line);
+            let (template, captured) = extract_numbers_and_template(&cleaned);
+            let preferred_kind = origin.stat_bucket();
 
-        for &(from, to) in ANTONYMS {
-            if let Some(swapped) = replace_whole_word_ci(&template, from, to)
-                && let Some(mut m) = self.lookup_template_passes(
-                    &swapped,
-                    &captured,
-                    maps,
-                    preferred_kind,
-                    category,
-                    unscalable,
-                )
-            {
-                for v in &mut m.values {
-                    v.value = -v.value;
-                    let (old_min, old_max) = (v.min, v.max);
-                    v.min = old_max.map(|x| -x);
-                    v.max = old_min.map(|x| -x);
-                }
-                return Some(m);
-            }
-        }
+            let maps = match captured.len() {
+                0 => PLACEHOLDER_MAP_0,
+                1 => PLACEHOLDER_MAP_1,
+                2 => PLACEHOLDER_MAP_2,
+                3 => PLACEHOLDER_MAP_3,
+                4 => PLACEHOLDER_MAP_4,
+                _ => return None,
+            };
 
-        if captured.is_empty() {
-            let chance_tpl = format!("#% chance to {template}");
-            if let Some(mut m) = self.lookup_template_passes(
-                &chance_tpl,
-                &[],
-                PLACEHOLDER_MAP_0,
+            if let Some(m) = self.lookup_template_passes(
+                &template,
+                &captured,
+                maps,
                 preferred_kind,
                 category,
                 unscalable,
             ) {
-                if m.values.is_empty() {
-                    m.values.push(ModValue {
-                        value: 100.0,
-                        min: Some(100.0),
-                        max: Some(100.0),
-                        is_decimal: false,
-                    });
-                }
                 return Some(m);
             }
-        }
 
-        None
+            for &(from, to) in ANTONYMS {
+                if let Some(swapped) = replace_whole_word_ci(&template, from, to)
+                    && let Some(mut m) = self.lookup_template_passes(
+                        &swapped,
+                        &captured,
+                        maps,
+                        preferred_kind,
+                        category,
+                        unscalable,
+                    )
+                {
+                    for v in &mut m.values {
+                        v.value = -v.value;
+                        let (old_min, old_max) = (v.min, v.max);
+                        v.min = old_max.map(|x| -x);
+                        v.max = old_min.map(|x| -x);
+                    }
+                    return Some(m);
+                }
+            }
+
+            if captured.is_empty() {
+                let chance_tpl = format!("#% chance to {template}");
+                if let Some(mut m) = self.lookup_template_passes(
+                    &chance_tpl,
+                    &[],
+                    PLACEHOLDER_MAP_0,
+                    preferred_kind,
+                    category,
+                    unscalable,
+                ) {
+                    if m.values.is_empty() {
+                        m.values.push(ModValue {
+                            value: 100.0,
+                            min: Some(100.0),
+                            max: Some(100.0),
+                            is_decimal: false,
+                        });
+                    }
+                    return Some(m);
+                }
+            }
+
+            None
+        }
     }
 
+    #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
     fn lookup_template_passes(
         &self,
         template: &str,
@@ -372,6 +421,7 @@ impl StatDatabase {
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn index_stat_aliases(
     by_template: &mut HashMap<String, Vec<IndexedStatEntry>>,
     by_singular: &mut HashMap<String, Vec<IndexedStatEntry>>,
@@ -408,6 +458,7 @@ fn index_stat_aliases(
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn pick_stat_match(
     index: &HashMap<String, Vec<IndexedStatEntry>>,
     key: &str,
@@ -474,6 +525,7 @@ fn pick_stat_match(
     })
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn stat_id_context_rank(stat_id: &str, preferred_kind: &str, category: Option<ItemCategory>) -> u8 {
     let prefer = |cond: bool| if cond { 2 } else { 0 };
     let suffix = stat_id.split_once('.').map_or(stat_id, |(_, rest)| rest);
@@ -524,6 +576,7 @@ fn stat_id_context_rank(stat_id: &str, preferred_kind: &str, category: Option<It
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn extract_stat_qualifier(text: &str) -> (&str, StatQualifier) {
     const QUALIFIERS: &[(&str, StatQualifier)] = &[
         (" (Local)", StatQualifier::Local),
@@ -546,6 +599,7 @@ fn extract_stat_qualifier(text: &str) -> (&str, StatQualifier) {
     (trimmed, StatQualifier::None)
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn qualifier_rank(
     qualifier: StatQualifier,
     category: Option<ItemCategory>,
@@ -583,6 +637,7 @@ fn qualifier_rank(
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn is_local_armour_stat(key: &str) -> bool {
     key.contains("armour")
         || key.contains("evasion rating")
@@ -590,12 +645,14 @@ fn is_local_armour_stat(key: &str) -> bool {
         || key.contains("block chance")
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn is_local_weapon_stat(key: &str) -> bool {
     key.contains("attack speed")
         || key.contains("accuracy rating")
         || key.contains("culling strike")
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn replace_whole_word_ci(input: &str, from: &str, to: &str) -> Option<String> {
     let mut changed = false;
     let mut out = String::with_capacity(input.len() + 8);
@@ -629,20 +686,34 @@ fn replace_whole_word_ci(input: &str, from: &str, to: &str) -> Option<String> {
 /// Extracts numeric rolls and returns a `#`-placeholder template for unrecognised mods too.
 #[must_use]
 pub fn extract_mod_template(raw_line: &str) -> (String, Vec<ModValue>, bool) {
-    let (cleaned, unscalable) = strip_mod_suffixes(raw_line);
-    let (template, captured) = extract_numbers_and_template(&cleaned);
-    let values = captured.into_iter().map(|c| c.mod_value).collect();
-    (template, values, unscalable)
+    #[cfg(all(target_os = "linux", feature = "blood-engine"))]
+    {
+        crate::blood_bridge::extract_template(raw_line)
+    }
+    #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+    {
+        let (cleaned, unscalable) = strip_mod_suffixes(raw_line);
+        let (template, captured) = extract_numbers_and_template(&cleaned);
+        let values = captured.into_iter().map(|c| c.mod_value).collect();
+        (template, values, unscalable)
+    }
 }
 
 /// Computes a conservative minimum filter roll for `trade2` search queries.
 #[must_use]
 pub fn suggest_min_value(value: f64, tolerance: f64) -> f64 {
-    let clamped = tolerance.clamp(0.0, 1.0);
-    if value >= 0.0 {
-        (value * clamped).floor()
-    } else {
-        (value / clamped.max(0.01)).floor()
+    #[cfg(all(target_os = "linux", feature = "blood-engine"))]
+    {
+        crate::blood_bridge::suggest_min_value(false, value, tolerance, None, None)
+    }
+    #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+    {
+        let clamped = tolerance.clamp(0.0, 1.0);
+        if value >= 0.0 {
+            (value * clamped).floor()
+        } else {
+            (value / clamped.max(0.01)).floor()
+        }
     }
 }
 
@@ -654,14 +725,21 @@ pub fn suggest_min_value_bounded(
     min_bound: Option<f64>,
     max_bound: Option<f64>,
 ) -> f64 {
-    let mut suggested = suggest_min_value(value, tolerance);
-    if let Some(lo) = min_bound {
-        suggested = suggested.max(lo);
+    #[cfg(all(target_os = "linux", feature = "blood-engine"))]
+    {
+        crate::blood_bridge::suggest_min_value(false, value, tolerance, min_bound, max_bound)
     }
-    if let Some(hi) = max_bound {
-        suggested = suggested.min(hi);
+    #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+    {
+        let mut suggested = suggest_min_value(value, tolerance);
+        if let Some(lo) = min_bound {
+            suggested = suggested.max(lo);
+        }
+        if let Some(hi) = max_bound {
+            suggested = suggested.min(hi);
+        }
+        suggested
     }
-    suggested
 }
 
 /// Computes a Unique minimum roll relative to the `(min, max)` roll span (exact on perfect rolls).
@@ -672,32 +750,41 @@ pub fn suggest_unique_min_value(
     min_bound: Option<f64>,
     max_bound: Option<f64>,
 ) -> f64 {
-    if let (Some(lo), Some(hi)) = (min_bound, max_bound)
-        && (hi - lo).abs() > 1e-6
+    #[cfg(all(target_os = "linux", feature = "blood-engine"))]
     {
-        if value >= hi - 1e-6 {
-            return value;
-        }
-        let frac = 1.0 - tolerance.clamp(0.5, 1.0);
-        let raw = (value - (hi - lo) * frac).max(lo);
-        let whole = (value - value.round()).abs() < 1e-6
-            && (lo - lo.round()).abs() < 1e-6
-            && (hi - hi.round()).abs() < 1e-6;
-        return if whole {
-            raw.floor()
-        } else {
-            (raw * 10.0).floor() / 10.0
-        };
+        crate::blood_bridge::suggest_min_value(true, value, tolerance, min_bound, max_bound)
     }
-    suggest_min_value_bounded(value, tolerance, min_bound, max_bound)
+    #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+    {
+        if let (Some(lo), Some(hi)) = (min_bound, max_bound)
+            && (hi - lo).abs() > 1e-6
+        {
+            if value >= hi - 1e-6 {
+                return value;
+            }
+            let frac = 1.0 - tolerance.clamp(0.5, 1.0);
+            let raw = (value - (hi - lo) * frac).max(lo);
+            let whole = (value - value.round()).abs() < 1e-6
+                && (lo - lo.round()).abs() < 1e-6
+                && (hi - hi.round()).abs() < 1e-6;
+            return if whole {
+                raw.floor()
+            } else {
+                (raw * 10.0).floor() / 10.0
+            };
+        }
+        suggest_min_value_bounded(value, tolerance, min_bound, max_bound)
+    }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 #[derive(Clone, Debug)]
 struct CapturedNumber {
     raw: String,
     mod_value: ModValue,
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn strip_mod_suffixes(input: &str) -> (String, bool) {
     let mut s = input.trim().to_owned();
     let mut unscalable = false;
@@ -727,6 +814,7 @@ fn strip_mod_suffixes(input: &str) -> (String, bool) {
     (s, unscalable)
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn strip_trailing_max_level(input: &str) -> Option<&str> {
     let trimmed = input.trim_end();
     let without_close = trimmed.strip_suffix(')')?;
@@ -741,6 +829,7 @@ fn strip_trailing_max_level(input: &str) -> Option<&str> {
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn normalize_template(text: &str) -> String {
     let trimmed = text.trim();
     let stripped = trimmed
@@ -756,6 +845,7 @@ fn normalize_template(text: &str) -> String {
         .to_ascii_lowercase()
 }
 
+#[cfg(any(test, not(all(target_os = "linux", feature = "blood-engine"))))]
 fn singularize_template(normalized: &str) -> String {
     normalized
         .split_whitespace()
@@ -800,6 +890,7 @@ fn singularize_template(normalized: &str) -> String {
         .join(" ")
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn render_candidate(template: &str, captured: &[CapturedNumber], keep_literal: &[usize]) -> String {
     let mut out = String::with_capacity(template.len() + 8);
     let mut idx = 0usize;
@@ -820,6 +911,7 @@ fn render_candidate(template: &str, captured: &[CapturedNumber], keep_literal: &
     out
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn extract_numbers_and_template(input: &str) -> (String, Vec<CapturedNumber>) {
     let cleaned = input.replace("()", "").replace("(...)", "");
     let bytes = cleaned.as_bytes();
@@ -880,6 +972,7 @@ fn extract_numbers_and_template(input: &str) -> (String, Vec<CapturedNumber>) {
     (out, captured)
 }
 
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
 fn parse_optional_range(text: &str, start: usize) -> (Option<f64>, Option<f64>, usize) {
     let Some(rest) = text.get(start..) else {
         return (None, None, start);

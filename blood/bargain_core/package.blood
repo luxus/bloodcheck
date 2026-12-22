@@ -5,6 +5,19 @@ Package {
             "bargain_blood_waystone_classify",
             "bargain_blood_parse_rate_triple",
             "bargain_blood_rate_wait_ms",
+            "bargain_blood_stats_open",
+            "bargain_blood_stats_close",
+            "bargain_blood_anointment_open",
+            "bargain_blood_anointment_close",
+            "bargain_blood_decode_anointment",
+            "bargain_blood_match_mod",
+            "bargain_blood_extract_template",
+            "bargain_blood_parse_item",
+            "bargain_blood_aggregate_pseudos",
+            "bargain_blood_preselect_plan",
+            "bargain_blood_parse_client_log",
+            "bargain_blood_suggest_min_value",
+            "bargain_blood_is_negative_better",
         ]
     }
     test_deps: [Dep { name: "verify", source: .Blood }]

@@ -1,0 +1,203 @@
+namespace bargain_core
+
+priv fn read_data_file(name: str) -> Vec<u8> needs { std.sys.Fs } {
+    let p1 = "../crates/bargain-parser/data/$name"
+    if (try std.sys.Fs.read(p1)) is .Ok(b) {
+        return b
+    }
+    let p2 = "../../crates/bargain-parser/data/$name"
+    if (try std.sys.Fs.read(p2)) is .Ok(b) {
+        return b
+    }
+    []
+}
+
+priv fn load_real_stats() -> Option<StatDatabase> needs { std.sys.Fs } {
+    let stats = read_data_file("trade2_stats.json")
+    let aliases = read_data_file("stat_aliases.json")
+    if stats.len() == 0 { return .None }
+    load_stat_database(stats, aliases)
+}
+
+test "real trade2 stats load, disambiguate, negate, and fallback" {
+    provide { std.sys.SystemFs } {
+        let .Some(db) = load_real_stats() else { assert false; return }
+        assert stats_template_count(db) >= 500
+
+        let life = match_mod_text_with_context(db, "+87(80-89) to maximum Life", .Explicit, .None)
+        assert life is .Some(m) && m.id == "explicit.stat_3299347043" && m.values.len() == 1 && f64_abs(m.values[0].value - 87.0) < 1e-6
+
+        let boots_ar = match_mod_text_with_context(db, "+59(50-70) to Armour", .Explicit, .Some(.Boots))
+        assert boots_ar is .Some(m) && m.id == "explicit.stat_3484657501"
+        let ring_ar = match_mod_text_with_context(db, "+50 to Armour", .Explicit, .Some(.Ring))
+        assert ring_ar is .Some(m) && m.id == "explicit.stat_809229260"
+
+        let rune_spirit = match_mod_text_with_context(db, "+20 to Spirit", .Rune, .Some(.BodyArmour))
+        assert rune_spirit is .Some(m) && m.id == "rune.stat_2704225257"
+        let eq_spirit = match_mod_text_with_context(db, "+53(51-53) to Spirit", .Explicit, .Some(.BodyArmour))
+        assert eq_spirit is .Some(m) && m.id == "explicit.stat_3981240776"
+
+        let bow_crit = match_mod_text_with_context(db, "30% increased Critical Hit Chance", .Explicit, .Some(.Bow))
+        assert bow_crit is .Some(m) && m.id == "explicit.stat_2375316951"
+        let ring_crit = match_mod_text_with_context(db, "30% increased Critical Hit Chance", .Explicit, .Some(.Ring))
+        assert ring_crit is .Some(m) && m.id == "explicit.stat_587431675"
+
+        let ant = match_mod_text_with_context(db, "10(8-12)% reduced Movement Speed", .Explicit, .Some(.Boots))
+        assert ant is .Some(m) && f64_abs(m.values[0].value - (-10.0)) < 1e-6 && m.values[0].min is .Some(lo) && f64_abs(lo - (-12.0)) < 1e-6
+
+        let fewer = match_mod_text_with_context(db, "You can apply one fewer Curse", .Implicit, .None)
+        assert fewer is .Some(m) && m.id == "implicit.stat_30642521" && f64_abs(m.values[0].value - (-1.0)) < 1e-6
+
+        let tied = match_mod_text_with_context(db, "Enemies in your Presence are Blinded", .Explicit, .Some(.Helmet))
+        assert tied is .Some(m) && m.alt_ids.len() == 1 && m.id != m.alt_ids[0]
+    }
+}
+
+test "real anointments json decodes beef" {
+    provide { std.sys.SystemFs } {
+        let raw = read_data_file("anointments.json")
+        let .Some(db) = load_anointment_db(raw) else { assert false; return }
+        let res = decode_anointment_names(db, "Allocates Beef (enchant)")
+        assert res is .Some(names)
+            && names[0] == "Concentrated Liquid Fear"
+            && names[1] == "Liquid Disgust"
+            && names[2] == "Concentrated Liquid Fear"
+        assert decode_anointment_names(db, "+50 to maximum Life") is .None
+    }
+}
+
+test "real poe2 item fixtures and full preselect parity" {
+    provide { std.sys.SystemFs } {
+        let .Some(db) = load_real_stats() else { assert false; return }
+        let brood = """
+Item Class: Body Armours
+Rarity: Rare
+Brood Coat
+Slipstrike Vest
+--------
+Evasion Rating: 953
+--------
+Requires: Level 70, 121 Dex
+--------
+Item Level: 75
+--------
++231 to Evasion Rating
+27% increased Evasion Rating
++32% to Fire Resistance
++21% to Cold Resistance
+"""
+        let .Ok(item) = parse_item(brood, db) else { assert false; return }
+        assert item.category is .Some(.BodyArmour) && item.rarity is .Some(.Rare)
+        assert item.armour.evasion is .Some(953)
+        assert item.modifiers.len() == 4 && item.unparsed.len() == 0
+
+        let plan = build_preselect_plan_full(item, .Smart, PreselectOverrides {})
+        assert plan.selected_indices.len() == 4
+        assert plan.pseudo_mods.len() >= 1
+        assert plan.pseudo_mods[0].stat_id == PSEUDO_TOTAL_ELE_RES_ID
+        assert f64_abs(plan.pseudo_mods[0].value - 53.0) < 1e-6 && plan.pseudo_mods[0].preselected
+
+        let hexed = """
+Item Class: Daggers
+Rarity: Normal
+Superior Exceptional Hexed Blade
+--------
+Quality: +24% (augmented)
+Physical Damage: 20-40
+Fire Damage: 5-15 (fire)
+Lightning Damage: 1-9 (lightning)
+Attacks per Second: 1.00
+--------
+Item Level: 82
+"""
+        let .Ok(dagger) = parse_item(hexed, db) else { assert false; return }
+        assert dagger.base_type is .Some("Hexed Blade")
+        assert dagger.weapon.elemental_damage.len() == 2
+        assert weapon_total_dps(dagger.weapon) is .Some(d) && f64_abs(d - 45.0) < 1e-6
+
+        let charm = """
+Item Class: Charms
+Rarity: Unique
+Nascent Hope
+Thawing Charm
+--------
+Lasts 3 Seconds
+Consumes 40 of 40 Charges on use
+Currently has 40 Charges
+Grants Immunity to Freeze
+--------
+Requires: Level 12
+--------
+Item Level: 79
+--------
+{ Implicit Modifier }
+Used when you become Frozen
+--------
+{ Unique Modifier }
+25(20-25)% Chance to gain a charge when you kill an enemy
+{ Unique Modifier — Charm }
+Energy Shield Recharge starts on use — Unscalable Value
+--------
+"Even in the face of the Winter of the World,
+life found a way. The Spirit always provides."
+--------
+Used automatically when condition is met. Can only hold charges while in belt. Refill at Wells or by killing monsters.
+"""
+        let .Ok(ch) = parse_item(charm, db) else { assert false; return }
+        assert ch.unparsed.len() == 0 && ch.modifiers.len() == 3
+
+        let roundtrip = encode_parsed_item_json(item)
+        let decoded = decode_parsed_item_json(roundtrip)
+        assert decoded is .Some(di) && di.modifiers.len() == 4 && di.item_level is .Some(75)
+    }
+}
+
+test "parser never traps and unmatched mods land in unparsed property" {
+    let tiny_json = """
+{"result":[{"id":"explicit","entries":[{"id":"explicit.stat_1","text":"+# to maximum Life","type":"explicit"}]}]}
+"""
+    let .Some(db) = load_stat_database(tiny_json, "") else { assert false; return }
+    let tokens: [str; 12] = [
+        "Item Class: Rings",
+        "Rarity: Rare",
+        "--------",
+        "{ Prefix Modifier \"",
+        "}",
+        "+999999999999999999999999%",
+        "+45 to maximum Life",
+        "Grants 7% chance to summon a dancing cheese wheel",
+        "Requires: Level , Str",
+        "Physical Damage: abc-def",
+        "Stack Size: 1/",
+        "✦ÆØÅ日本語",
+    ]
+    verify.property(.{ name: "parse_item_fuzz", seed: 777, trials: 300 }) { mut t =>
+        let parts: Vec<str> = []
+        let count = t.pick(12)
+        for _ in 0..count {
+            parts.push(tokens[t.pick(tokens.len())].clone())
+        }
+        let raw = std.text.join(parts, "\n")
+        match parse_item(raw, db) {
+            .Ok(item) => {
+                for i in 0..item.modifiers.len() {
+                    if item.modifiers[i].stat_id is .None && !item.unparsed.contains(item.modifiers[i].text) {
+                        return false
+                    }
+                }
+                true
+            }
+            .Err(_) => true
+        }
+    }
+}
+
+test "singularize and suggest min value parity" {
+    assert singularize_template("enemies in area") == "enemy in area"
+    assert singularize_template("breaches open") == "breach open"
+    assert singularize_template("has # charm slots") == "has # charm slot"
+    assert singularize_template("glass status radius chaos") == "glass status radius chaos"
+    assert f64_abs(suggest_min_value(87.0, 0.9) - 78.0) < 1e-6
+    assert f64_abs(suggest_unique_min_value(58.0, 0.9, .Some(40.0), .Some(60.0)) - 56.0) < 1e-6
+    assert f64_abs(suggest_unique_min_value(8.8, 0.9, .Some(7.0), .Some(12.0)) - 8.3) < 1e-6
+}

@@ -32,8 +32,9 @@ blood-guards:
 blood-ffi-test:
     mkdir -p blood/target
     cd blood && blood build bargain_core --emit staticlib --emit-header target/bargain_core.h -o target/libbargain_core.a
-    cargo clippy --locked -p bargain-parser -p bargain-trade --features blood-engine --all-targets -- -D warnings
+    cargo clippy --locked -p bargain-parser -p bargain-trade -p bargain-overlay --features blood-engine --all-targets -- -D warnings
     cargo test --locked -p bargain-parser -p bargain-trade --features blood-engine
+    cargo build --locked -p bargain-overlay --features blood-engine
 
 # Build the standalone Blood Chrome Native Messaging host
 blood-chrome-sync:
