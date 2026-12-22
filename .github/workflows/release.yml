@@ -46,7 +46,23 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev pkg-config clang lld zip
+            libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev pkg-config lld zip
+          clang_bin=""
+          for v in 20 19 18 17 16; do
+            if command -v "clang-${v}" >/dev/null 2>&1; then
+              clang_bin="$(command -v "clang-${v}")"
+              break
+            fi
+          done
+          if [[ -z "$clang_bin" ]]; then
+            curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+            echo "deb https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" | sudo tee /etc/apt/sources.list.d/llvm-18.list >/dev/null
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang-18
+            clang_bin="$(command -v clang-18)"
+          fi
+          echo "BLOOD_CC=${clang_bin}" >> "$GITHUB_ENV"
+          "$clang_bin" --version
       - name: Rust toolchain
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
