@@ -1,0 +1,348 @@
+namespace bargain_tool
+
+priv const GGG_STATS_URL: str = "https://www.pathofexile.com/api/trade2/data/stats"
+priv const EE2_STATS_URL: str = "https://raw.githubusercontent.com/Kvan7/Exiled-Exchange-2/master/renderer/public/data/en/stats.ndjson"
+priv const USER_AGENT: str = "bargain_poe2/0.1 (stat-sync)"
+
+pub struct AliasRecord {
+    pub m: str
+    pub s: Vec<str>
+    pub v: Option<i64> = .None
+    pub n: bool = false
+}
+
+priv fn collapse_spaces_lower(s: str) -> str {
+    let raw: [u8] = s.trim()
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let prev_space = false
+    for i in 0..raw.len() {
+        let c = raw[i]
+        let is_sp = c == ' ' || c == '\t' || c == '\r' || c == '\n'
+        if is_sp {
+            if !prev_space && out.len() > 0 {
+                out.push_byte(' ')
+                prev_space = true
+            }
+        } else {
+            let low = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+            out.push_byte(low)
+            prev_space = false
+        }
+    }
+    (try out.to_str()).ok() ?? ""
+}
+
+priv fn obj_field_view(v: view std.json.Value, key: str) -> Option<view std.json.Value> {
+    v.get_view(key)
+}
+
+priv fn obj_str(v: view std.json.Value, key: str) -> Option<str> {
+    let .Some(fv) = obj_field_view(v, key) else { return .None }
+    match fv {
+        std.json.Value.Str { value } => .Some(value.clone())
+        _ => .None
+    }
+}
+
+priv fn obj_bool(v: view std.json.Value, key: str) -> bool {
+    let .Some(fv) = obj_field_view(v, key) else { return false }
+    match fv {
+        std.json.Value.Bool { value } => value
+        _ => false
+    }
+}
+
+priv fn obj_int(v: view std.json.Value, key: str) -> Option<i64> {
+    let .Some(fv) = obj_field_view(v, key) else { return .None }
+    match fv {
+        std.json.Value.Number { value } => (try std.num.parse_i64(value.text)).ok()
+        _ => .None
+    }
+}
+
+priv fn stat_suffix(tid: str) -> Option<str> {
+    let dot = (try tid.find(".")).ok() ?? return .None
+    let sfx: view str = tid[(dot + 1)..tid.len()]
+    if sfx.starts_with("stat_") {
+        .Some(sfx.to_owned())
+    } else {
+        .None
+    }
+}
+
+priv fn collect_suffixes(ids: view std.json.Value) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    match ids {
+        std.json.Value.Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys.get(i) == "pseudo" { continue }
+                match values.get(i) {
+                    std.json.Value.List { items } => {
+                        for j in 0..items.len() {
+                            match items.get(j) {
+                                std.json.Value.Str { value } => {
+                                    if stat_suffix(value) is .Some(sfx) {
+                                        if seen.insert(sfx.clone()) {
+                                            out.push(sfx)
+                                        }
+                                    }
+                                }
+                                _ => ()
+                            }
+                        }
+                    }
+                    _ => ()
+                }
+            }
+        }
+        _ => ()
+    }
+    out.sort()
+    out
+}
+
+priv fn process_alias_record(rec: view std.json.Value, mut seen: Set<str>, mut out: Vec<AliasRecord>) {
+    let .Some(trade) = obj_field_view(rec, "trade") else { return }
+    if obj_field_view(trade, "option") is .Some(_) { return }
+    let .Some(ids) = obj_field_view(trade, "ids") else { return }
+    let suffixes = collect_suffixes(ids)
+    if suffixes.len() == 0 { return }
+    let ref_str = obj_str(rec, "ref") ?? ""
+    let ref_norm = collapse_spaces_lower(ref_str)
+    let .Some(matchers) = obj_field_view(rec, "matchers") else { return }
+    let std.json.Value.List { items } = matchers else { return }
+    let sfx_key = std.text.join(suffixes, ",")
+    for i in 0..items.len() {
+        let matcher = items.get(i)
+        let ms = (obj_str(matcher, "string") ?? "").trim()
+        if ms == "" { continue }
+        let ms_norm = collapse_spaces_lower(ms)
+        let val: Option<i64> = if ms.contains("#") { .None } else { obj_int(matcher, "value") }
+        let neg = obj_bool(matcher, "negate")
+        if ms_norm == ref_norm && val is .None && !neg { continue }
+        let val_key: str = match val {
+            .Some(n) => "$n"
+            .None => "_"
+        }
+        let neg_key: str = if neg { "1" } else { "0" }
+        let dedup_key = "$ms_norm|$sfx_key|$val_key|$neg_key"
+        if !seen.insert(dedup_key) { continue }
+        out.push(AliasRecord { m: ms, s: suffixes.clone(), v: val, n: neg })
+    }
+}
+
+priv fn cmp_alias(a: AliasRecord, b: AliasRecord) -> Ordering {
+    let am = collapse_spaces_lower(a.m)
+    let bm = collapse_spaces_lower(b.m)
+    let c = am.cmp(bm)
+    if !(c is .Equal) { return c }
+    let aj = std.text.join(a.s, ",")
+    let bj = std.text.join(b.s, ",")
+    aj.cmp(bj)
+}
+
+pub fn extract_aliases(ndjson_text: str) -> Vec<AliasRecord> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<AliasRecord> = []
+    let lines = ndjson_text.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line == "" { continue }
+        let doc = (try std.json.decode_value_bytes(line, 64)).ok() ?? continue
+        match obj_field_view(doc, "stats") {
+            .Some(std.json.Value.List { items }) => {
+                for j in 0..items.len() {
+                    process_alias_record(items.get(j), mut seen, mut out)
+                }
+            }
+            _ => process_alias_record(doc, mut seen, mut out)
+        }
+    }
+    out.sort_by { a, b => cmp_alias(a, b) }
+    out
+}
+
+priv fn parse_oils_triple(oils: str) -> Option<[u64; 3]> {
+    let parts = oils.split(",")
+    let vals: Vec<u64> = []
+    for p in parts {
+        let t = p.trim()
+        if t == "" { continue }
+        let n = (try std.num.parse_u64(t)).ok() ?? continue
+        if n > 12 { return .None }
+        vals.push(n)
+    }
+    if vals.len() != 3 { return .None }
+    .Some([vals[0], vals[1], vals[2]])
+}
+
+priv fn process_anoint_record(rec: view std.json.Value, mut out: Map<str, [u64; 3]>) {
+    let ref_str = (obj_str(rec, "ref") ?? "").trim()
+    if ref_str != "Allocates #" { return }
+    let .Some(matchers) = obj_field_view(rec, "matchers") else { return }
+    let std.json.Value.List { items } = matchers else { return }
+    for i in 0..items.len() {
+        let matcher = items.get(i)
+        let ms = (obj_str(matcher, "string") ?? "").trim()
+        if !ms.starts_with("Allocates ") { continue }
+        let oils = obj_str(matcher, "oils") ?? continue
+        let .Some(triple) = parse_oils_triple(oils) else { continue }
+        let notable_view: view str = ms[10..ms.len()]
+        let notable = collapse_spaces_lower(notable_view.to_owned())
+        if notable != "" {
+            out.insert(notable, triple)
+        }
+    }
+}
+
+pub fn extract_anointments(ndjson_text: str) -> Map<str, [u64; 3]> {
+    let out: Map<str, [u64; 3]> = Map.new()
+    let lines = ndjson_text.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line == "" { continue }
+        let doc = (try std.json.decode_value_bytes(line, 64)).ok() ?? continue
+        match obj_field_view(doc, "stats") {
+            .Some(std.json.Value.List { items }) => {
+                for j in 0..items.len() {
+                    process_anoint_record(items.get(j), mut out)
+                }
+            }
+            _ => process_anoint_record(doc, mut out)
+        }
+    }
+    out
+}
+
+pub fn encode_aliases_json(aliases: [AliasRecord]) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_byte('[')
+    for i in 0..aliases.len() {
+        if i > 0 { b.push_byte(',') }
+        let rec = aliases[i]
+        b.push_str("{\"m\":")
+        std.json.push_str_with(mut b, rec.m, std.json.PutStrOptions {})
+        b.push_str(",\"s\":[")
+        for j in 0..rec.s.len() {
+            if j > 0 { b.push_byte(',') }
+            std.json.push_str_with(mut b, rec.s[j], std.json.PutStrOptions {})
+        }
+        b.push_byte(']')
+        if rec.v is .Some(v) {
+            b.push_str(",\"v\":")
+            b.push_i64(v)
+        }
+        if rec.n {
+            b.push_str(",\"n\":true")
+        }
+        b.push_byte('}')
+    }
+    b.push_str("]\n")
+    (try b.to_str()).ok() ?? "[]\n"
+}
+
+pub fn encode_anointments_json(anoints: Map<str, [u64; 3]>) -> str {
+    let keys: Vec<str> = []
+    anoints.for_each { k, _ => keys.push(k.clone()) }
+    keys.sort()
+    let b = std.bytes.Bytes.new()
+    b.push_byte('{')
+    for i in 0..keys.len() {
+        if i > 0 { b.push_byte(',') }
+        let k = keys[i]
+        let .Some(t) = anoints.get_cloned(k) else { continue }
+        std.json.push_str_with(mut b, k, std.json.PutStrOptions {})
+        b.push_str(":[")
+        b.push_u64(t[0])
+        b.push_byte(',')
+        b.push_u64(t[1])
+        b.push_byte(',')
+        b.push_u64(t[2])
+        b.push_byte(']')
+    }
+    b.push_str("}\n")
+    (try b.to_str()).ok() ?? "{}\n"
+}
+
+priv fn count_trade2_entries(raw_json: str) -> Result<u64, str> {
+    let doc = match (try std.json.decode_value_bytes(raw_json, 64)) {
+        .Ok(d) => d
+        .Err(_) => return .Err("failed to parse GGG trade2 stats JSON")
+    }
+    let total: u64 = 0
+    if obj_field_view(doc, "result") is .Some(std.json.Value.List { items }) {
+        for i in 0..items.len() {
+            if obj_field_view(items.get(i), "entries") is .Some(std.json.Value.List { items: ents }) {
+                total += ents.len()
+            }
+        }
+    }
+    .Ok(total)
+}
+
+priv fn fetch_https(url: str) -> Result<str, str> needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "-fsSL")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "30")
+    std.sys.arg(mut cmd, "-H")
+    std.sys.arg(mut cmd, "User-Agent: $USER_AGENT")
+    std.sys.arg(mut cmd, url)
+    let out = match (try std.sys.run_bytes(cmd, 16_777_216)) {
+        .Ok(o) => o
+        .Err(_) => return .Err("failed to invoke curl for $url")
+    }
+    if !(out.status is .Code(0)) {
+        return .Err("curl failed for $url")
+    }
+    match (try std.text.from_utf8_slice(out.stdout.view_of())) {
+        .Ok(t) => .Ok(t)
+        .Err(_) => .Err("invalid UTF-8 response from $url")
+    }
+}
+
+pub fn sync_stats(root: str, aliases_only: bool) -> Result<Vec<str>, str> needs { std.sys.Fs, std.sys.Process } {
+    let msgs: Vec<str> = []
+    let data_dir = std.path.join(root, "crates/bargain-parser/data")
+    if !aliases_only {
+        let raw_ggg = fetch_https(GGG_STATS_URL)?
+        let total = count_trade2_entries(raw_ggg)?
+        if total < 500 {
+            return .Err("refusing truncated trade2 stats payload ($total entries)")
+        }
+        let pretty = match (try std.json.format_pretty(raw_ggg)) {
+            .Ok(p) => p
+            .Err(_) => return .Err("failed to format trade2 stats JSON")
+        }
+        let out_path = std.path.join(data_dir, "trade2_stats.json")
+        match (try std.sys.write_text(out_path, "$pretty\n")) {
+            .Ok(_) => ()
+            .Err(_) => return .Err("failed to write $out_path")
+        }
+        msgs.push("updated crates/bargain-parser/data/trade2_stats.json ($total entries)")
+    }
+    let raw_ee2 = fetch_https(EE2_STATS_URL)?
+    let aliases = extract_aliases(raw_ee2)
+    if aliases.len() < 100 {
+        return .Err("refusing unexpectedly small alias set (${aliases.len()} aliases)")
+    }
+    let alias_path = std.path.join(data_dir, "stat_aliases.json")
+    match (try std.sys.write_text(alias_path, encode_aliases_json(aliases.view_of()))) {
+        .Ok(_) => ()
+        .Err(_) => return .Err("failed to write $alias_path")
+    }
+    msgs.push("updated crates/bargain-parser/data/stat_aliases.json (${aliases.len()} aliases)")
+
+    let anoints = extract_anointments(raw_ee2)
+    if anoints.len() < 20 {
+        return .Err("refusing unexpectedly small anointment set (${anoints.len()})")
+    }
+    let anoint_path = std.path.join(data_dir, "anointments.json")
+    match (try std.sys.write_text(anoint_path, encode_anointments_json(anoints))) {
+        .Ok(_) => ()
+        .Err(_) => return .Err("failed to write $anoint_path")
+    }
+    msgs.push("updated crates/bargain-parser/data/anointments.json (${anoints.len()} anointments)")
+    .Ok(move msgs)
+}

@@ -30,6 +30,10 @@ __pycache__/
 # Local devenv cache
 .devenv/
 
+# Blood compiler local store and build outputs
+.blood/
+blood/target/
+
 # Release build artifacts
 dist/
 

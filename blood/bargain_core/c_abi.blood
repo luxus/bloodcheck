@@ -1,0 +1,28 @@
+namespace bargain_core
+
+@export("bargain_blood_waystone_classify")
+pub fn c_waystone_classify(text: [u8]) -> i32 {
+    classify_waystone_code(text)
+}
+
+@export("bargain_blood_parse_rate_triple")
+pub fn c_parse_rate_triple(raw: [u8], mut out_triple: [u64]) -> i32 {
+    if out_triple.len() < 3 { return 0i32 }
+    let text = (try std.text.from_utf8_slice(raw)).ok() ?? return 0i32
+    let .Some((a, b, c)) = parse_triple(text) else { return 0i32 }
+    out_triple[0] = a.to_u64()
+    out_triple[1] = b
+    out_triple[2] = c
+    1i32
+}
+
+@export("bargain_blood_rate_wait_ms")
+pub fn c_rate_wait_ms(
+    max_hits: u32,
+    window_ms: u64,
+    blocked_until_ms: u64,
+    timestamps: [u64],
+    now_ms: u64,
+) -> u64 {
+    window_wait_ms(max_hits, window_ms, blocked_until_ms, timestamps, now_ms)
+}

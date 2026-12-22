@@ -1,0 +1,63 @@
+namespace promo_video
+
+pub const VIDEO_DURATION_S: f64 = 10.0
+pub const CUT_1_S: f64 = 2.2
+pub const CUT_2_S: f64 = 4.4
+pub const CUT_3_S: f64 = 6.2
+pub const CUT_4_S: f64 = 8.1
+
+pub fn render_soundtrack_buffer() -> audio.Buffer {
+    let tr = audio.sfx.Track.new(audio.ms_to_ns(VIDEO_DURATION_S * 1000.0), audio.SR)
+    tr.add_studio_bed(VIDEO_DURATION_S, 55.0, -30.0)
+    tr.add_velvet_swell(0u64, audio.sfx.VelvetCue {
+        dur_s: 3.2
+        hit_s: 0.12
+        bass_level: 0.30
+        sub_level: 0.50
+        gong_level: 0.28
+    })
+    tr.add_harmonic_tick(0.28, audio.sfx.harmonic_tick_hz(0), -0.2, -16.0)
+    tr.add_harmonic_tick(0.42, audio.sfx.harmonic_tick_hz(2), 0.2, -17.0)
+
+    tr.add_anticipation_riser(CUT_1_S, 0.42, -20.0)
+    tr.add_cinema_impact(CUT_1_S, 1.0, -11.0)
+    tr.add_harmonic_tick(CUT_1_S + 0.08, audio.sfx.harmonic_tick_hz(4), 0.15, -16.0)
+
+    tr.add_anticipation_riser(CUT_2_S, 0.38, -21.0)
+    tr.add_cinema_impact(CUT_2_S, 1.12, -12.0)
+    tr.add_harmonic_tick(CUT_2_S + 0.06, audio.sfx.harmonic_tick_hz(5), -0.2, -15.0)
+
+    tr.add_anticipation_riser(CUT_3_S, 0.38, -20.0)
+    tr.add_cinema_impact(CUT_3_S, 0.94, -11.0)
+    tr.add_harmonic_tick(CUT_3_S + 0.07, audio.sfx.harmonic_tick_hz(7), 0.25, -15.0)
+
+    tr.add_anticipation_riser(CUT_4_S, 0.48, -19.0)
+    tr.add_cinema_impact(CUT_4_S, 0.85, -9.5)
+    tr.add_bronze_gong(audio.ms_to_ns(CUT_4_S * 1000.0), 0.22)
+    tr.add_harmonic_tick(CUT_4_S + 0.16, audio.sfx.harmonic_tick_hz(9), 0.0, -15.0)
+
+    // Smooth fade-in (0.04s) and fade-out (0.6s) to eliminate start/end clicks.
+    let total = tr.frames()
+    let sr = tr.sample_rate.to_f64()
+    let fade_in = (0.04 * sr).to_u64()
+    let fade_out = (0.60 * sr).to_u64()
+    for i in 0..total {
+        let g: f32 = 1.0
+        if i < fade_in {
+            g = (i.to_f64() / fade_in.to_f64()).to_f32()
+        } else if total > fade_out && i >= total - fade_out {
+            let rem = (total - i).to_f64()
+            g = (rem / fade_out.to_f64()).to_f32()
+        }
+        if g < 1.0 {
+            tr.samples[i * 2] = tr.samples[i * 2] * g
+            tr.samples[i * 2 + 1] = tr.samples[i * 2 + 1] * g
+        }
+    }
+    tr.master_clean(-16.0, -1.5)
+}
+
+pub fn render_soundtrack_wav() -> Vec<u8> fails { audio.Error } {
+    let buf = render_soundtrack_buffer()
+    audio.encode_wav_i16(buf)?
+}

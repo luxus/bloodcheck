@@ -1,0 +1,8 @@
+Workspace {
+    members: [
+        "bargain_tool",
+        "bargain_core",
+        "bargain_chrome_sync",
+        "promo_video",
+    ]
+}

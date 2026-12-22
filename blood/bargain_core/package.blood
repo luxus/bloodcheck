@@ -1,0 +1,11 @@
+Package {
+    name: "bargain_core"
+    ffi: Ffi {
+        symbols: [
+            "bargain_blood_waystone_classify",
+            "bargain_blood_parse_rate_triple",
+            "bargain_blood_rate_wait_ms",
+        ]
+    }
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

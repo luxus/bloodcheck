@@ -1,0 +1,309 @@
+namespace promo_video
+
+pub const WIDTH: u64 = 1920
+pub const HEIGHT: u64 = 1080
+pub const FPS: u64 = 60
+pub const TOTAL_FRAMES: u64 = 600
+
+pub struct SceneMeta {
+    pub start_ns: u64
+    pub end_ns: u64
+    pub pill: str
+    pub title: str
+    pub sub1: str
+    pub sub2: str
+}
+
+pub struct PromoAssets {
+    pub bg: Vec<u8>
+    pub emblem: svg.Surface
+    pub pill: svg.Surface
+    pub shots: Vec<image.Image>
+}
+
+pub fn scene_list() -> Vec<SceneMeta> {
+    [
+        SceneMeta {
+            start_ns: 0
+            end_ns: timeline.ms(2200)
+            pill: "CTRL+D"
+            title: "RARE ITEM"
+            sub1: "SMART PRESELECT V2"
+            sub2: "PRE/SUF + TIER BADGES"
+        },
+        SceneMeta {
+            start_ns: timeline.ms(2200)
+            end_ns: timeline.ms(4400)
+            pill: "BUYOUT"
+            title: "UNIQUE ITEM"
+            sub1: "POE2SCOUT 7D SPARKLINE"
+            sub2: "INSTANT HIDEOUT TRAVEL"
+        },
+        SceneMeta {
+            start_ns: timeline.ms(4400)
+            end_ns: timeline.ms(6200)
+            pill: "EXCHANGE"
+            title: "CURRENCY"
+            sub1: "POE.NINJA 7D TREND"
+            sub2: "ZERO RATE-LIMIT GUESSES"
+        },
+        SceneMeta {
+            start_ns: timeline.ms(6200)
+            end_ns: timeline.ms(8100)
+            pill: "CTRL+SPACE"
+            title: "ITEM SEARCH"
+            sub1: "OFFLINE ECONOMY CACHE"
+            sub2: "TRADE / WIKI / POE2DB"
+        },
+        SceneMeta {
+            start_ns: timeline.ms(8100)
+            end_ns: timeline.ms(10000)
+            pill: "NATIVE"
+            title: "47 THEMES"
+            sub1: "WAYLAND + HYPRLAND"
+            sub2: "RUST + BLOOD POWERED"
+        },
+    ]
+}
+
+priv fn fit_size(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    let sw = src_w.to_f64()
+    let sh = src_h.to_f64()
+    let rw = max_w.to_f64() / sw
+    let rh = max_h.to_f64() / sh
+    let s = if rw < rh { rw } else { rh }
+    let w = (sw * s).to_u32()
+    let h = (sh * s).to_u32()
+    let cw = if w < 1 { 1 } else { w }
+    let ch = if h < 1 { 1 } else { h }
+    (cw, ch)
+}
+
+priv fn build_background(w: u64, h: u64) -> Vec<u8> {
+    let buf: Vec<u8> = Vec.with_capacity(w * h * 4)
+    let cx = w.to_f64() * 0.66
+    let cy = h.to_f64() * 0.48
+    let inv_rx = 1.0 / (w.to_f64() * 0.58)
+    let inv_ry = 1.0 / (h.to_f64() * 0.72)
+    for y in 0..h {
+        let dy = (y.to_f64() - cy) * inv_ry
+        let grid_y = y % 64 == 0
+        for x in 0..w {
+            let dx = (x.to_f64() - cx) * inv_rx
+            let d2 = dx * dx + dy * dy
+            let glow = if d2 < 1.0 { (1.0 - d2) * (1.0 - d2) } else { 0.0 }
+            let grid = if grid_y || (x % 64 == 0) { 4.0 } else { 0.0 }
+            let r = (12.0 + glow * 34.0 + grid).to_u8()
+            let g = (10.0 + glow * 22.0 + grid * 0.85).to_u8()
+            let b = (9.0 + glow * 10.0 + grid * 0.6).to_u8()
+            buf.push(r)
+            buf.push(g)
+            buf.push(b)
+            buf.push(255u8)
+        }
+    }
+    buf
+}
+
+pub fn load_assets(screenshots_dir: str) -> PromoAssets needs { std.sys.Fs } fails { std.sys.IoError, image.Error, svg.Error } {
+    let names: [str; 5] = [
+        "rare-item.png",
+        "unique-item.png",
+        "currency.png",
+        "item-search.png",
+        "settings.png",
+    ]
+    let shots: Vec<image.Image> = []
+    for i in 0..names.len() {
+        let path = std.path.join(screenshots_dir, names[i])
+        let bytes = std.sys.Fs.read(path)?
+        let raw = image.decode(bytes.view_of(), image.Caps.default())?
+        let (tw, th) = fit_size(raw.w, raw.h, 920u32, 850u32)
+        let scaled = image.resize(raw, tw, th)?
+        shots.push(scaled)
+    }
+    let emblem = svg.render(EMBLEM_SVG, 72, 72)?
+    let pill = svg.render(PILL_FRAME_SVG, 360, 72)?
+    let bg = build_background(WIDTH, HEIGHT)
+    PromoAssets { bg, emblem, pill, shots }
+}
+
+priv fn blit_rgba_alpha(
+    mut fb: [u8],
+    fb_w: u64,
+    fb_h: u64,
+    src: [u8],
+    src_w: u64,
+    src_h: u64,
+    dst_x: i64,
+    dst_y: i64,
+    opacity: f32,
+) {
+    if !(opacity > 0.001) { return }
+    let op = if opacity > 1.0 { 1.0 } else { opacity }
+    for sy in 0..src_h {
+        let py = dst_y + sy.to_i64()
+        if py < 0 || py >= fb_h.to_i64() { continue }
+        let fb_row = py.to_u64() * fb_w * 4
+        let src_row = sy * src_w * 4
+        for sx in 0..src_w {
+            let px = dst_x + sx.to_i64()
+            if px < 0 || px >= fb_w.to_i64() { continue }
+            let si = src_row + sx * 4
+            let sa = (src[si + 3].to_f32() / 255.0) * op
+            if sa <= 0.001 { continue }
+            let di = fb_row + px.to_u64() * 4
+            if sa >= 0.999 {
+                fb[di] = src[si]
+                fb[di + 1] = src[si + 1]
+                fb[di + 2] = src[si + 2]
+                fb[di + 3] = 255
+            } else {
+                let inv = 1.0 - sa
+                fb[di] = (fb[di].to_f32() * inv + src[si].to_f32() * sa).to_u8()
+                fb[di + 1] = (fb[di + 1].to_f32() * inv + src[si + 1].to_f32() * sa).to_u8()
+                fb[di + 2] = (fb[di + 2].to_f32() * inv + src[si + 2].to_f32() * sa).to_u8()
+                fb[di + 3] = 255
+            }
+        }
+    }
+}
+
+priv fn fill_rect_alpha(
+    mut fb: [u8],
+    fb_w: u64,
+    fb_h: u64,
+    x0: i64,
+    y0: i64,
+    rw: u64,
+    rh: u64,
+    r: u8,
+    g: u8,
+    b: u8,
+    alpha: f32,
+) {
+    if !(alpha > 0.001) { return }
+    let a = if alpha > 1.0 { 1.0 } else { alpha }
+    let inv = 1.0 - a
+    let xs = if x0 < 0 { 0u64 } else { x0.to_u64() }
+    let ys = if y0 < 0 { 0u64 } else { y0.to_u64() }
+    let xe_i = x0 + rw.to_i64()
+    let ye_i = y0 + rh.to_i64()
+    if xe_i <= 0 || ye_i <= 0 { return }
+    let xe = if xe_i.to_u64() > fb_w { fb_w } else { xe_i.to_u64() }
+    let ye = if ye_i.to_u64() > fb_h { fb_h } else { ye_i.to_u64() }
+    if xs >= xe || ys >= ye { return }
+    for py in ys..ye {
+        let row = py * fb_w * 4
+        for px in xs..xe {
+            let i = row + px * 4
+            fb[i] = (fb[i].to_f32() * inv + r.to_f32() * a).to_u8()
+            fb[i + 1] = (fb[i + 1].to_f32() * inv + g.to_f32() * a).to_u8()
+            fb[i + 2] = (fb[i + 2].to_f32() * inv + b.to_f32() * a).to_u8()
+            fb[i + 3] = 255
+        }
+    }
+}
+
+priv fn draw_card_border(mut fb: [u8], x0: i64, y0: i64, cw: u64, ch: u64, alpha: f32) {
+    fill_rect_alpha(mut fb, WIDTH, HEIGHT, x0 - 2, y0 - 2, cw + 4, 2, 212, 162, 74, alpha * 0.72)
+    fill_rect_alpha(mut fb, WIDTH, HEIGHT, x0 - 2, y0 + ch.to_i64(), cw + 4, 2, 212, 162, 74, alpha * 0.72)
+    fill_rect_alpha(mut fb, WIDTH, HEIGHT, x0 - 2, y0, 2, ch, 212, 162, 74, alpha * 0.72)
+    fill_rect_alpha(mut fb, WIDTH, HEIGHT, x0 + cw.to_i64(), y0, 2, ch, 212, 162, 74, alpha * 0.72)
+}
+
+priv fn active_scene_index(scenes: [SceneMeta], t_ns: u64) -> u64 {
+    for i in 0..scenes.len() {
+        if t_ns >= scenes[i].start_ns && t_ns < scenes[i].end_ns {
+            return i
+        }
+    }
+    scenes.len() - 1
+}
+
+pub fn render_frame_into(
+    assets: view PromoAssets,
+    scenes: [SceneMeta],
+    frame: u64,
+    mut fb: [u8],
+) {
+    let t_ns = timeline.frame_to_ns(frame, timeline.Fps(FPS.to_u32()))
+    let cuts: [u64; 4] = [timeline.ms(2200), timeline.ms(4400), timeline.ms(6200), timeline.ms(8100)]
+    let shot = timeline.ShotWindow.at(cuts, t_ns)
+    let _clamped_ns = shot.pose_ns(t_ns, timeline.Fps(FPS.to_u32()))
+    let idx = active_scene_index(scenes, t_ns)
+    let sc = scenes[idx]
+
+    // Copy precomputed obsidian-gold background into reused framebuffer.
+    for i in 0..assets.bg.len() {
+        fb[i] = assets.bg[i]
+    }
+
+    let local_ns = if t_ns >= sc.start_ns { t_ns - sc.start_ns } else { 0 }
+    let dur_ns = if sc.end_ns > sc.start_ns { sc.end_ns - sc.start_ns } else { 1 }
+    let local_s = local_ns.to_f64() / 1_000_000_000.0
+    let enter_pose = motion.sample(motion.POP.enter, 0.0, 0.0, 1.0, local_s.to_f32())
+    let drift_u = timeline.ease_window(t_ns, sc.start_ns, dur_ns)
+    let fade_in = timeline.ease_window(t_ns, sc.start_ns, timeline.ms(240))
+    let fade_out_start = if sc.end_ns > timeline.ms(220) { sc.end_ns - timeline.ms(220) } else { sc.start_ns }
+    let fade_out = if idx + 1 < scenes.len() {
+        1.0 - timeline.ease_window(t_ns, fade_out_start, timeline.ms(220))
+    } else {
+        1.0 - timeline.ease_window(t_ns, timeline.ms(9650), timeline.ms(350))
+    }
+    let alpha = if fade_in < fade_out { fade_in } else { fade_out }
+
+    // Left hero branding (persistent across all 5 shots).
+    let brand_alpha = timeline.ease_window(t_ns, 0, timeline.ms(350))
+    blit_rgba_alpha(mut fb, WIDTH, HEIGHT, assets.emblem.pixels.view_of(), assets.emblem.width, assets.emblem.height, 118, 128, brand_alpha)
+    draw_text_rgba(mut fb, WIDTH, HEIGHT, "BARGAIN POE2", 210, 144, 6, 244, 214, 142, brand_alpha)
+    fill_rect_alpha(mut fb, WIDTH, HEIGHT, 120, 226, 540, 2, 212, 162, 74, brand_alpha * 0.65)
+
+    // Scene pill + keycap / tag via SVG surface.
+    let text_shift = ((1.0 - enter_pose.x) * 28.0).to_i64()
+    blit_rgba_alpha(mut fb, WIDTH, HEIGHT, assets.pill.pixels.view_of(), assets.pill.width, assets.pill.height, 120, 326 + text_shift, alpha)
+    let pw = text_pixel_width(sc.pill, 4)
+    let pill_tx = 120 + ((360 - pw) / 2).to_i64()
+    draw_text_rgba(mut fb, WIDTH, HEIGHT, sc.pill, pill_tx, 348 + text_shift, 4, 246, 210, 122, alpha)
+
+    // Scene headline and subtitles.
+    draw_text_rgba(mut fb, WIDTH, HEIGHT, sc.title, 120, 448 + text_shift, 7, 239, 230, 213, alpha)
+    draw_text_rgba(mut fb, WIDTH, HEIGHT, sc.sub1, 120, 542 + text_shift, 3, 212, 162, 74, alpha)
+    draw_text_rgba(mut fb, WIDTH, HEIGHT, sc.sub2, 120, 584 + text_shift, 3, 183, 157, 118, alpha)
+
+    // Shot progress pips on the left.
+    for p in 0..scenes.len() {
+        let px = 120 + (p * 46).to_i64()
+        let pw_pip: u64 = if p == idx { 30 } else { 12 }
+        let pr: u8 = if p == idx { 244 } else { 110 }
+        let pg: u8 = if p == idx { 202 } else { 90 }
+        let pb: u8 = if p == idx { 108 } else { 65 }
+        fill_rect_alpha(mut fb, WIDTH, HEIGHT, px, 720, pw_pip, 8, pr, pg, pb, brand_alpha)
+    }
+
+    // Footer tagline.
+    draw_text_rgba(mut fb, WIDTH, HEIGHT, "NO ELECTRON  /  PURE RUST + BLOOD", 120, 968, 2, 138, 118, 92, brand_alpha)
+
+    // Right screenshot showcase with spring pop + gentle drift + drop shadow.
+    let img = assets.shots[idx]
+    let iw = img.w.to_u64()
+    let ih = img.h.to_u64()
+    let base_x = 1310 - (iw / 2).to_i64()
+    let base_y = 532 - (ih / 2).to_i64()
+    let pop_dy = ((1.0 - enter_pose.x) * 64.0).to_i64()
+    let drift_dy = ((0.5 - drift_u) * 14.0).to_i64()
+    let sx = base_x
+    let sy = base_y + pop_dy + drift_dy
+
+    // Layered soft drop shadow behind screenshot card.
+    fill_rect_alpha(mut fb, WIDTH, HEIGHT, sx - 18, sy - 8, iw + 36, ih + 38, 0, 0, 0, alpha * 0.22)
+    fill_rect_alpha(mut fb, WIDTH, HEIGHT, sx - 10, sy + 2, iw + 20, ih + 22, 0, 0, 0, alpha * 0.36)
+    blit_rgba_alpha(mut fb, WIDTH, HEIGHT, img.pixels.view_of(), iw, ih, sx, sy, alpha)
+    draw_card_border(mut fb, sx, sy, iw, ih, alpha)
+
+    // Bottom hairline progress bar across entire 10s film.
+    let progress = frame.to_f64() / (TOTAL_FRAMES - 1).to_f64()
+    let bar_w = (progress * WIDTH.to_f64()).to_u64()
+    fill_rect_alpha(mut fb, WIDTH, HEIGHT, 0, (HEIGHT - 5).to_i64(), WIDTH, 5, 36, 28, 20, 0.9)
+    fill_rect_alpha(mut fb, WIDTH, HEIGHT, 0, (HEIGHT - 5).to_i64(), bar_w, 5, 229, 185, 97, 1.0)
+}

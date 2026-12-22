@@ -1,0 +1,63 @@
+namespace promo_video
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    let out_wav = "dist/bargain_poe2_demo.wav"
+    let screenshots = "docs/screenshots"
+    let raw_rgba = false
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--out-wav" && i + 1 < args.len() {
+            out_wav = args[i + 1].clone()
+            i += 2
+        } else if a == "--screenshots" && i + 1 < args.len() {
+            screenshots = args[i + 1].clone()
+            i += 2
+        } else if a == "--raw-rgba" {
+            raw_rgba = true
+            i += 1
+        } else {
+            std.sys.Stdio.eprintln("usage: promo-video [--out-wav PATH] [--screenshots DIR] [--raw-rgba]")
+            return 2
+        }
+    }
+
+    let wav_bytes = match (try render_soundtrack_wav()) {
+        .Ok(b) => b
+        .Err(_) => {
+            std.sys.Stdio.eprintln("failed to synthesize promo soundtrack")
+            return 1
+        }
+    }
+    let wav_parent = (try std.path.parent(out_wav)).ok() ?? ""
+    if wav_parent != "" && wav_parent != "." {
+        if (try std.sys.Fs.make_dir_all(wav_parent)) is .Err(_) {
+            std.sys.Stdio.eprintln("failed to create output directory: $wav_parent")
+            return 1
+        }
+    }
+    if (try std.sys.Fs.write(out_wav, wav_bytes)) is .Err(_) {
+        std.sys.Stdio.eprintln("failed to write WAV file: $out_wav")
+        return 1
+    }
+    if !raw_rgba {
+        return 0
+    }
+
+    let assets_opt: Option<PromoAssets> = try load_assets(screenshots)
+    let .Some(assets) = assets_opt else {
+        std.sys.Stdio.eprintln("failed to load promo assets from $screenshots")
+        return 1
+    }
+    let scenes = scene_list()
+    let fb: Vec<u8> = Vec.filled(WIDTH * HEIGHT * 4, 0u8)
+    for frame in 0..TOTAL_FRAMES {
+        render_frame_into(assets, scenes.view_of(), frame, mut fb.items.slice_mut(0, WIDTH * HEIGHT * 4))
+        if (try std.sys.Stdio.write_out(fb.view_of())) is .Err(_) {
+            std.sys.Stdio.eprintln("failed writing frame $frame to stdout")
+            return 1
+        }
+    }
+    0
+}

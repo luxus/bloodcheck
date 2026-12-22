@@ -1,0 +1,111 @@
+namespace bargain_core
+
+@derive(Copy, Eq)
+pub enum WaystoneDanger {
+    Medium
+    High
+}
+
+pub const HIGH_NEEDLES: [str; 9] = [
+    "reflects ",
+    "reflect ",
+    "cannot regenerate",
+    "less recovery rate",
+    "maximum player resistances",
+    "maximum resistances",
+    "temporal chains",
+    "monsters penetrate",
+    "penetrate ",
+]
+
+pub const HIGH_TAGS: [str; 9] = [
+    "Reflect",
+    "Reflect",
+    "No Regen",
+    "Less Recov",
+    "-Max Res",
+    "-Max Res",
+    "Temp Chains",
+    "Pen",
+    "Pen",
+]
+
+pub const MEDIUM_NEEDLES: [str; 19] = [
+    "elemental weakness",
+    "enfeeble",
+    "vulnerability",
+    "despair",
+    "burning ground",
+    "chilled ground",
+    "shocked ground",
+    "desecrated ground",
+    "as extra fire damage",
+    "as extra cold damage",
+    "as extra lightning damage",
+    "as extra chaos damage",
+    "critical hit chance",
+    "critical damage bonus",
+    "reduced flask charges",
+    "reduced armour",
+    "reduced energy shield",
+    "reduced evasion",
+    "cursed with",
+]
+
+pub const MEDIUM_TAGS: [str; 19] = [
+    "Ele Weak",
+    "Enfeeble",
+    "Vuln",
+    "Despair",
+    "Ground",
+    "Ground",
+    "Ground",
+    "Ground",
+    "Extra Dmg",
+    "Extra Dmg",
+    "Extra Dmg",
+    "Extra Dmg",
+    "Crit",
+    "Crit",
+    "Flasks",
+    "-Armour",
+    "-ES",
+    "-Evasion",
+    "Curse",
+]
+
+priv fn lower_ascii(text: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for i in 0..text.len() {
+        let b = text[i]
+        if b >= 'A' && b <= 'Z' { out.push_byte(b + 32) } else { out.push_byte(b) }
+    }
+    (try out.to_str()).ok() ?? ""
+}
+
+/// Returns `0` for no warning, `1..=9` for High rules, or `101..=119` for Medium rules.
+pub fn classify_waystone_code(raw: [u8]) -> i32 {
+    let low = lower_ascii(raw)
+    for i in 0..HIGH_NEEDLES.len() {
+        if low.contains(HIGH_NEEDLES[i]) {
+            return (i + 1).to_i32()
+        }
+    }
+    for i in 0..MEDIUM_NEEDLES.len() {
+        if low.contains(MEDIUM_NEEDLES[i]) {
+            return (i + 101).to_i32()
+        }
+    }
+    0i32
+}
+
+pub fn classify_waystone_mod(text: str) -> Option<(WaystoneDanger, str)> {
+    let code = classify_waystone_code(text)
+    if code >= 1 && code <= 9 {
+        .Some((.High, HIGH_TAGS[(code - 1).to_u64()]))
+    } else if code >= 101 && code <= 119 {
+        .Some((.Medium, MEDIUM_TAGS[(code - 101).to_u64()]))
+    } else {
+        .None
+    }
+}

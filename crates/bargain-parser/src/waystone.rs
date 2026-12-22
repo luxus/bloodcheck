@@ -37,6 +37,70 @@ pub fn analyze_waystone_dangers(item: &ParsedItem) -> Vec<WaystoneWarning> {
 }
 
 fn classify_waystone_mod(lower: &str) -> Option<(WaystoneDanger, &'static str)> {
+    #[cfg(all(target_os = "linux", feature = "blood-engine"))]
+    {
+        classify_waystone_mod_blood(lower)
+    }
+    #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+    {
+        classify_waystone_mod_rust(lower)
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "blood-engine"))]
+fn classify_waystone_mod_blood(lower: &str) -> Option<(WaystoneDanger, &'static str)> {
+    unsafe extern "C" {
+        fn bargain_blood_waystone_classify(text_ptr: *const u8, text_len: usize) -> i32;
+    }
+    const HIGH_TAGS: &[&str; 9] = &[
+        "Reflect",
+        "Reflect",
+        "No Regen",
+        "Less Recov",
+        "-Max Res",
+        "-Max Res",
+        "Temp Chains",
+        "Pen",
+        "Pen",
+    ];
+    const MEDIUM_TAGS: &[&str; 19] = &[
+        "Ele Weak",
+        "Enfeeble",
+        "Vuln",
+        "Despair",
+        "Ground",
+        "Ground",
+        "Ground",
+        "Ground",
+        "Extra Dmg",
+        "Extra Dmg",
+        "Extra Dmg",
+        "Extra Dmg",
+        "Crit",
+        "Crit",
+        "Flasks",
+        "-Armour",
+        "-ES",
+        "-Evasion",
+        "Curse",
+    ];
+    let bytes = lower.as_bytes();
+    // SAFETY: `bytes` is a valid immutable slice for the duration of this synchronous C call,
+    // and `bargain_blood_waystone_classify` only reads `text_len` bytes without retaining the pointer.
+    let code = unsafe { bargain_blood_waystone_classify(bytes.as_ptr(), bytes.len()) };
+    if (1..=9).contains(&code) {
+        let idx = usize::try_from(code - 1).ok()?;
+        return Some((WaystoneDanger::High, *HIGH_TAGS.get(idx)?));
+    }
+    if (101..=119).contains(&code) {
+        let idx = usize::try_from(code - 101).ok()?;
+        return Some((WaystoneDanger::Medium, *MEDIUM_TAGS.get(idx)?));
+    }
+    None
+}
+
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+fn classify_waystone_mod_rust(lower: &str) -> Option<(WaystoneDanger, &'static str)> {
     const HIGH: &[(&str, &str)] = &[
         ("reflects ", "Reflect"),
         ("reflect ", "Reflect"),

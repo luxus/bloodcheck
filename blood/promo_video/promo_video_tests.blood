@@ -1,0 +1,34 @@
+namespace promo_video
+
+test "promo timeline spans exactly 10 seconds at 60 fps" {
+    let t_end = timeline.frame_to_ns(TOTAL_FRAMES, timeline.Fps(FPS.to_u32()))
+    assert t_end == timeline.ms(10000)
+    let scenes = scene_list()
+    assert scenes.len() == 5
+    assert scenes[0].start_ns == 0
+    assert scenes[4].end_ns == timeline.ms(10000)
+}
+
+test "motion spring settles cleanly" {
+    let p0 = motion.sample(motion.POP.enter, 0.0, 0.0, 1.0, 0.0)
+    let p1 = motion.sample(motion.POP.enter, 0.0, 0.0, 1.0, 1.0)
+    assert p0.x == 0.0 && (p1.x - 1.0).abs() < 0.01
+}
+
+test "svg emblem and pill render valid RGBA surfaces" {
+    let emblem = svg.render(EMBLEM_SVG, 72, 72)?
+    assert emblem.width == 72 && emblem.height == 72 && emblem.pixels.len() == 72 * 72 * 4
+    let pill = svg.render(PILL_FRAME_SVG, 360, 72)?
+    assert pill.width == 360 && pill.height == 72 && pill.pixels.len() == 360 * 72 * 4
+}
+
+test "synthesized soundtrack is non-silent and unclipped" {
+    let buf = render_soundtrack_buffer()
+    assert buf.frames() == 480000
+    let peak: f32 = 0.0
+    for i in 0..buf.samples.len() {
+        let a = buf.samples[i].abs()
+        if a > peak { peak = a }
+    }
+    assert peak > 0.05 && peak <= 1.0
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "bargain_tool"
+    entry: "bargain_tool.main"
+    deps: [Dep { name: "toml", source: .Blood }, Dep { name: "regex", source: .Blood }]
+}

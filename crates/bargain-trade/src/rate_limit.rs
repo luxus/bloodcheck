@@ -50,6 +50,42 @@ pub fn parse_rate_limit_header(
 }
 
 fn parse_triple(raw: &str) -> Option<(u32, u64, u64)> {
+    #[cfg(all(target_os = "linux", feature = "blood-engine"))]
+    {
+        parse_triple_blood(raw)
+    }
+    #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+    {
+        parse_triple_rust(raw)
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "blood-engine"))]
+fn parse_triple_blood(raw: &str) -> Option<(u32, u64, u64)> {
+    unsafe extern "C" {
+        fn bargain_blood_parse_rate_triple(
+            raw_ptr: *const u8,
+            raw_len: usize,
+            out_triple_ptr: *mut u64,
+            out_triple_len: usize,
+        ) -> i32;
+    }
+    let bytes = raw.as_bytes();
+    let mut out = [0u64; 3];
+    // SAFETY: `bytes` is a valid immutable slice and `out` is an exclusively borrowed 3-element
+    // stack buffer for the duration of this synchronous C call; neither pointer is retained.
+    let ok = unsafe {
+        bargain_blood_parse_rate_triple(bytes.as_ptr(), bytes.len(), out.as_mut_ptr(), out.len())
+    };
+    if ok != 1 {
+        return None;
+    }
+    let max_hits = u32::try_from(out[0]).ok()?;
+    Some((max_hits, out[1], out[2]))
+}
+
+#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
+fn parse_triple_rust(raw: &str) -> Option<(u32, u64, u64)> {
     let mut parts = raw.trim().split(':');
     let a = parts.next()?.trim().parse::<u32>().ok()?;
     let b = parts.next()?.trim().parse::<u64>().ok()?;
@@ -102,7 +138,7 @@ impl RateLimiter {
             let max_hits = usize::try_from(bucket.spec.max_hits).unwrap_or(usize::MAX);
             if max_hits > 0
                 && bucket.timestamps.len() >= max_hits
-                && let Some(oldest) = bucket.timestamps.front()
+                && let Some(oldest) = bucket.timestamps.get(bucket.timestamps.len() - max_hits)
             {
                 let release_at = *oldest + window;
                 if release_at > now {
@@ -263,5 +299,54 @@ mod tests {
             limiter.wait_duration("search", t0 + Duration::from_secs(31)),
             Duration::ZERO
         );
+    }
+
+    #[test]
+    fn waits_for_excess_hits_when_bucket_exceeds_max_hits() {
+        let mut limiter = RateLimiter::new();
+        let t0 = Instant::now();
+        let headers = vec![
+            ("X-Rate-Limit-Policy".into(), "search".into()),
+            ("X-Rate-Limit-Rules".into(), "Ip".into()),
+            ("X-Rate-Limit-Ip".into(), "1:10:60".into()),
+            ("X-Rate-Limit-Ip-State".into(), "1:10:0".into()),
+        ];
+        limiter.update_from_headers("search", &headers, t0);
+
+        let t1 = t0 + Duration::from_secs(4);
+        let over_headers = vec![
+            ("X-Rate-Limit-Policy".into(), "search".into()),
+            ("X-Rate-Limit-Rules".into(), "Ip".into()),
+            ("X-Rate-Limit-Ip".into(), "1:10:60".into()),
+            ("X-Rate-Limit-Ip-State".into(), "2:10:0".into()),
+        ];
+        limiter.update_from_headers("search", &over_headers, t1);
+
+        let wait = limiter.wait_duration("search", t1);
+        assert_eq!(wait, Duration::from_secs(10));
+        assert_eq!(limiter.wait_duration("search", t1 + wait), Duration::ZERO);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "blood-engine"))]
+    #[test]
+    fn blood_rate_wait_matches_sliding_window_contract() {
+        unsafe extern "C" {
+            fn bargain_blood_rate_wait_ms(
+                max_hits: u32,
+                window_ms: u64,
+                blocked_until_ms: u64,
+                timestamps_ptr: *const u64,
+                timestamps_len: usize,
+                now_ms: u64,
+            ) -> u64;
+        }
+        let ts = [0u64, 500u64];
+        // SAFETY: `ts` is a valid immutable slice for the duration of this synchronous call.
+        let wait = unsafe { bargain_blood_rate_wait_ms(1, 1000, 0, ts.as_ptr(), ts.len(), 500) };
+        assert_eq!(wait, 1000);
+        // SAFETY: `ts` is a valid immutable slice for the duration of this synchronous call.
+        let after =
+            unsafe { bargain_blood_rate_wait_ms(1, 1000, 0, ts.as_ptr(), ts.len(), 500 + wait) };
+        assert_eq!(after, 0);
     }
 }
