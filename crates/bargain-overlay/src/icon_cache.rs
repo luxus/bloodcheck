@@ -2,16 +2,19 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::thread;
 
+use anomaly_rune_ui::Paint;
 use bargain_trade::{
     EconomyEntry, EconomySnapshot, IconCacheStore, build_icon_client, fetch_icon_bytes,
 };
 use rune::{El, Image, ImageCache, ImageLimits, OverlayHandle, Pixels, SurfaceFit, el};
+use rune_kit::Skeleton;
 
 use crate::state::OverlayState;
 
-const MAX_ICON_BATCH: usize = 24;
+const MAX_ICON_BATCH: usize = 48;
 const PREFETCH_CURRENCIES: &[&str] = &[
     "Divine Orb",
     "Exalted Orb",
@@ -66,6 +69,7 @@ pub struct IconStore {
     direct_pixels: HashMap<String, Pixels>,
     in_flight: HashSet<String>,
     failed: HashSet<String>,
+    fetcher: Option<mpsc::Sender<Vec<String>>>,
 }
 
 impl Default for IconStore {
@@ -84,6 +88,7 @@ impl IconStore {
             direct_pixels: HashMap::new(),
             in_flight: HashSet::new(),
             failed: HashSet::new(),
+            fetcher: None,
         }
     }
 
@@ -128,6 +133,12 @@ impl IconStore {
         self.failed.insert(url);
     }
 
+    /// Returns `true` when `url` failed to fetch or decode during this session.
+    #[must_use]
+    pub fn is_failed(&self, url: &str) -> bool {
+        self.failed.contains(url)
+    }
+
     /// Returns `true` when `url` has not been loaded, failed, or queued yet.
     #[must_use]
     pub fn is_unrequested(&self, url: &str) -> bool {
@@ -151,6 +162,32 @@ impl IconStore {
             claimed.push(url);
         }
         claimed
+    }
+
+    /// Sends `urls` to the persistent background icon worker, spawning it lazily on first use.
+    pub fn enqueue_fetch(&mut self, urls: Vec<String>, overlay: OverlayHandle<OverlayState>) {
+        if urls.is_empty() {
+            return;
+        }
+        if let Some(tx) = &self.fetcher {
+            match tx.send(urls) {
+                Ok(()) => return,
+                Err(send_err) => {
+                    self.spawn_worker(send_err.0, overlay);
+                    return;
+                }
+            }
+        }
+        self.spawn_worker(urls, overlay);
+    }
+
+    fn spawn_worker(&mut self, initial: Vec<String>, overlay: OverlayHandle<OverlayState>) {
+        let (tx, rx) = mpsc::channel::<Vec<String>>();
+        let _ = tx.send(initial);
+        self.fetcher = Some(tx);
+        thread::spawn(move || {
+            run_icon_fetch_worker(&rx, &overlay);
+        });
     }
 }
 
@@ -176,8 +213,53 @@ pub fn icon_el_help(pixels: Option<&Pixels>, size: f32, help: &str) -> Option<El
     )
 }
 
+fn icon_skeleton(size: f32, circle: bool, p: Paint) -> El {
+    let base = if circle {
+        Skeleton::new().circle(size)
+    } else {
+        Skeleton::new().size(size, size).radius(p.m.radii.sm)
+    };
+    base.color(p.k.c.layer_02)
+        .build(p.k)
+        .min_w(size)
+        .min_h(size)
+}
+
+/// Renders an icon when decoded, or a pulsing square skeleton while `url` is still loading.
+#[must_use]
+pub fn icon_el_or_skeleton(
+    state: &OverlayState,
+    url: Option<&str>,
+    size: f32,
+    help: &str,
+    p: Paint,
+) -> Option<El> {
+    let u = url?;
+    if let Some(px) = state.icons.pixels(u) {
+        return icon_el_help(Some(px), size, help);
+    }
+    if state.icons.is_failed(u) {
+        None
+    } else {
+        Some(icon_skeleton(size, false, p))
+    }
+}
+
+/// Renders a fixed-size icon slot with a pulsing skeleton while loading so row text never jumps.
+#[must_use]
+pub fn icon_slot_or_skeleton(
+    state: &OverlayState,
+    url: Option<&str>,
+    size: f32,
+    help: &str,
+    p: Paint,
+) -> El {
+    icon_el_or_skeleton(state, url, size, help, p)
+        .unwrap_or_else(|| el().size(size, size).min_w(size).min_h(size))
+}
+
 /// Renders an icon + amount pair (`28 [orb]`) with a full currency name hover tooltip.
-/// Falls back to compact text (`28 ex`) until the icon finishes decoding.
+/// Shows a pulsing circular skeleton while the icon loads, falling back to compact text on failure.
 #[must_use]
 pub fn currency_amount_el(
     state: &OverlayState,
@@ -186,9 +268,10 @@ pub fn currency_amount_el(
     icon_size: f32,
     font: rune::TextStyle,
     color: rune::Color,
+    p: Paint,
 ) -> El {
-    let icon_pixels = currency_icon_url(state.economy_snapshot.as_deref(), currency_id)
-        .and_then(|u| state.icons.pixels(u));
+    let url = currency_icon_url(state.economy_snapshot.as_deref(), currency_id);
+    let icon_pixels = url.and_then(|u| state.icons.pixels(u));
     let full_name = currency_display_name(currency_id);
     if let Some(img) = icon_el_help(icon_pixels, icon_size, full_name) {
         rune::row()
@@ -198,6 +281,14 @@ pub fn currency_amount_el(
             .help(full_name.to_owned())
             .child(rune::text(amount.to_owned()).font(font).color(color))
             .child(img)
+    } else if url.is_some_and(|u| !state.icons.is_failed(u)) {
+        rune::row()
+            .gap(4.0)
+            .center_y()
+            .hit()
+            .help(full_name.to_owned())
+            .child(rune::text(amount.to_owned()).font(font).color(color))
+            .child(icon_skeleton(icon_size, true, p))
     } else {
         rune::text(format!(
             "{amount} {}",
@@ -210,7 +301,11 @@ pub fn currency_amount_el(
 }
 
 /// Renders a right-aligned fixed-width amount next to a currency icon so icons align vertically.
-/// Falls back to compact text (`ex` / `c` / `div`) until the icon finishes decoding.
+/// Shows a pulsing circular skeleton while the icon loads, falling back to compact text on failure.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "aligned currency cell borrows style, width, icon size, and theme paint"
+)]
 #[must_use]
 pub fn currency_amount_aligned_el(
     state: &OverlayState,
@@ -220,6 +315,7 @@ pub fn currency_amount_aligned_el(
     icon_size: f32,
     font: rune::TextStyle,
     color: rune::Color,
+    p: Paint,
 ) -> El {
     let num_box = rune::row()
         .w(amount_width)
@@ -227,8 +323,8 @@ pub fn currency_amount_aligned_el(
         .justify_end()
         .center_y()
         .child(rune::text(amount.to_owned()).font(font).color(color));
-    let icon_pixels = currency_icon_url(state.economy_snapshot.as_deref(), currency_id)
-        .and_then(|u| state.icons.pixels(u));
+    let url = currency_icon_url(state.economy_snapshot.as_deref(), currency_id);
+    let icon_pixels = url.and_then(|u| state.icons.pixels(u));
     let full_name = currency_display_name(currency_id);
     if let Some(img) = icon_el_help(icon_pixels, icon_size, full_name) {
         rune::row()
@@ -238,6 +334,14 @@ pub fn currency_amount_aligned_el(
             .help(full_name.to_owned())
             .child(num_box)
             .child(img)
+    } else if url.is_some_and(|u| !state.icons.is_failed(u)) {
+        rune::row()
+            .gap(5.0)
+            .center_y()
+            .hit()
+            .help(full_name.to_owned())
+            .child(num_box)
+            .child(icon_skeleton(icon_size, true, p))
     } else {
         rune::row()
             .gap(4.0)
@@ -252,14 +356,14 @@ pub fn currency_amount_aligned_el(
     }
 }
 
-/// Claims uncached icon URLs from `urls` and spawns a background fetch using `state.overlay`.
+/// Claims uncached icon URLs from `urls` and enqueues them on the persistent icon worker.
 pub fn request_icons(state: &mut OverlayState, urls: impl IntoIterator<Item = String>) {
     let Some(overlay) = state.overlay.clone() else {
         return;
     };
     let missing = state.icons.claim_missing(urls);
     if !missing.is_empty() {
-        spawn_icon_fetch(missing, overlay);
+        state.icons.enqueue_fetch(missing, overlay);
     }
 }
 
@@ -315,18 +419,84 @@ pub fn entry_icon_urls<'a>(entries: impl IntoIterator<Item = &'a EconomyEntry>) 
         .collect()
 }
 
-/// Spawns a background thread loading requested icons from disk cache or allowlisted HTTPS CDNs.
-pub fn spawn_icon_fetch(urls: Vec<String>, overlay: OverlayHandle<OverlayState>) {
-    if urls.is_empty() {
-        return;
+/// Worker body: persistent icon cache + HTTPS CDN fetcher reusing one Tokio runtime and HTTP client.
+fn run_icon_fetch_worker(rx: &mpsc::Receiver<Vec<String>>, overlay: &OverlayHandle<OverlayState>) {
+    let mut runtime: Option<tokio::runtime::Runtime> = None;
+    let mut client = None;
+
+    while let Ok(first_batch) = rx.recv() {
+        let batch = drain_dedup_batches(first_batch, rx);
+        let missing_remote = serve_cached_icons(&batch, overlay);
+        if missing_remote.is_empty() {
+            continue;
+        }
+        if runtime.is_none() {
+            match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => runtime = Some(rt),
+                Err(err) => {
+                    eprintln!("bargain_poe2 icon tokio init warning: {err}");
+                    mark_batch_failed(&missing_remote, overlay);
+                    continue;
+                }
+            }
+        }
+        if client.is_none() {
+            match build_icon_client() {
+                Ok(c) => client = Some(c),
+                Err(err) => {
+                    eprintln!("bargain_poe2 icon client init warning: {err}");
+                    mark_batch_failed(&missing_remote, overlay);
+                    continue;
+                }
+            }
+        }
+        let (Some(rt), Some(http)) = (runtime.as_ref(), client.as_ref()) else {
+            mark_batch_failed(&missing_remote, overlay);
+            continue;
+        };
+        for url in missing_remote {
+            match rt.block_on(fetch_icon_bytes(http, &url)) {
+                Ok(bytes) => {
+                    let _ = IconCacheStore::save_cached(&url, &bytes);
+                    let owned = url.clone();
+                    overlay.update(move |state, _| {
+                        state.icons.insert_encoded(owned, bytes);
+                    });
+                }
+                Err(err) => {
+                    eprintln!("bargain_poe2 icon fetch warning ({url}): {err}");
+                    let owned = url.clone();
+                    overlay.update(move |state, _| {
+                        state.icons.mark_failed(owned);
+                    });
+                }
+            }
+        }
     }
-    thread::spawn(move || {
-        fetch_and_push_icons(&urls, &overlay);
-    });
 }
 
-/// Worker body: loads icons from disk cache or HTTPS CDN (`web.poecdn.com` / `assets.poe.ninja`).
-fn fetch_and_push_icons(urls: &[String], overlay: &OverlayHandle<OverlayState>) {
+fn drain_dedup_batches(first_batch: Vec<String>, rx: &mpsc::Receiver<Vec<String>>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut batch = Vec::new();
+    for url in first_batch {
+        if seen.insert(url.clone()) {
+            batch.push(url);
+        }
+    }
+    while let Ok(extra) = rx.try_recv() {
+        for url in extra {
+            if seen.insert(url.clone()) {
+                batch.push(url);
+            }
+        }
+    }
+    batch
+}
+
+fn serve_cached_icons(urls: &[String], overlay: &OverlayHandle<OverlayState>) -> Vec<String> {
     let mut missing_remote = Vec::new();
     for url in urls {
         if let Some(bytes) = IconCacheStore::load_cached(url) {
@@ -338,48 +508,7 @@ fn fetch_and_push_icons(urls: &[String], overlay: &OverlayHandle<OverlayState>) 
             missing_remote.push(url.clone());
         }
     }
-    if missing_remote.is_empty() {
-        return;
-    }
-
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(err) => {
-            eprintln!("bargain_poe2 icon tokio init warning: {err}");
-            mark_batch_failed(&missing_remote, overlay);
-            return;
-        }
-    };
-    let client = match build_icon_client() {
-        Ok(c) => c,
-        Err(err) => {
-            eprintln!("bargain_poe2 icon client init warning: {err}");
-            mark_batch_failed(&missing_remote, overlay);
-            return;
-        }
-    };
-
-    for url in missing_remote {
-        match rt.block_on(fetch_icon_bytes(&client, &url)) {
-            Ok(bytes) => {
-                let _ = IconCacheStore::save_cached(&url, &bytes);
-                let owned = url.clone();
-                overlay.update(move |state, _| {
-                    state.icons.insert_encoded(owned, bytes);
-                });
-            }
-            Err(err) => {
-                eprintln!("bargain_poe2 icon fetch warning ({url}): {err}");
-                let owned = url.clone();
-                overlay.update(move |state, _| {
-                    state.icons.mark_failed(owned);
-                });
-            }
-        }
-    }
+    missing_remote
 }
 
 fn mark_batch_failed(urls: &[String], overlay: &OverlayHandle<OverlayState>) {

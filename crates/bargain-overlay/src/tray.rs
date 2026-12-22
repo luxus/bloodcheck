@@ -24,7 +24,7 @@ pub fn build_tray_menu(league: &str) -> Vec<TrayItem> {
         },
         TrayItem::Action {
             id: ITEM_SEARCH.to_owned(),
-            label: "Item Search".to_owned(),
+            label: "Economy Search".to_owned(),
             enabled: true,
         },
         TrayItem::Action {

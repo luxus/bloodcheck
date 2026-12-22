@@ -315,15 +315,15 @@ fn spawn_folder_opener(path: &Path) -> std::io::Result<()> {
 /// Worker body: opens an existing local folder in the OS file manager outside the UI event loop.
 pub(crate) fn handle_open_folder(path: &Path, app: &AppHandle<AppState>) {
     if !path.is_dir() {
-        app.update(|state, _| {
-            state.status_message = Some(("Extension folder not found on disk.".into(), true));
+        app.update(|state, tx| {
+            state.notify_tx("Extension folder not found on disk.", true, tx);
         });
         return;
     }
     if let Err(err) = spawn_folder_opener(path) {
         let msg = format!("Failed to open folder: {err}");
-        app.update(move |state, _| {
-            state.status_message = Some((msg, true));
+        app.update(move |state, tx| {
+            state.notify_tx(msg, true, tx);
         });
     }
 }
@@ -371,17 +371,17 @@ pub(crate) fn handle_install_chrome_host(app: &AppHandle<AppState>) {
                 result.exe_path.display()
             );
             let notice = "Chrome Native Messaging host registered.".to_owned();
-            app.update(move |state, _| {
+            app.update(move |state, tx| {
                 state.chrome_host_status = Some((status, false));
-                state.status_message = Some((notice, false));
+                state.notify_tx(notice, false, tx);
             });
         }
         Err(err) => {
             let msg = format!("Registration failed: {err}");
             let notice = msg.clone();
-            app.update(move |state, _| {
+            app.update(move |state, tx| {
                 state.chrome_host_status = Some((msg, true));
-                state.status_message = Some((notice, true));
+                state.notify_tx(notice, true, tx);
             });
         }
     }
@@ -489,20 +489,14 @@ pub(crate) fn handle_import_curl(
     );
 
     let curl_msg = status_text.clone();
-    app.update(move |state, _| {
-        state.has_poesessid = has_sess;
-        state
-            .poesessid
-            .replace_str(merged.poesessid.as_deref().unwrap_or_default());
-        state
-            .cf_clearance
-            .replace_str(merged.cf_clearance.as_deref().unwrap_or_default());
-        state.user_agent = rune::TextEdit::new(merged.user_agent);
+    app.update(move |state, tx| {
+        sync_credentials_into_state(state, &merged);
+        state.saved_credentials = merged;
         state.curl_status = Some((curl_msg, false));
-        state.status_message = Some((status_text, false));
+        state.notify_tx(status_text, false, tx);
     });
 
-    crate::worker::handle_fetch_leagues(trade_client.as_ref(), runtime, app, false);
+    crate::worker::handle_fetch_leagues(trade_client.as_ref(), runtime, app, false, false);
     if retry_overlay_search {
         overlay.update(|state, _| state.trigger_research());
     }
@@ -517,9 +511,9 @@ fn report_import_error(
     eprintln!("bargain_poe2 import-curl: {message}");
     let app_msg = message.clone();
     let curl_msg = message.clone();
-    app.update(move |state, _| {
+    app.update(move |state, tx| {
         state.curl_status = Some((curl_msg, true));
-        state.status_message = Some((app_msg, true));
+        state.notify_tx(app_msg, true, tx);
     });
     if update_overlay {
         overlay.update(move |state, _| {
@@ -576,15 +570,26 @@ pub fn handle_reload_credentials(
     *trade_client = Some(next_client);
     overlay.update(move |state, _| state.has_poesessid = has_sess);
     app.update(move |state, _| {
-        state.has_poesessid = has_sess;
-        state
-            .poesessid
-            .replace_str(loaded.poesessid.as_deref().unwrap_or_default());
-        state
-            .cf_clearance
-            .replace_str(loaded.cf_clearance.as_deref().unwrap_or_default());
-        state.user_agent = rune::TextEdit::new(loaded.user_agent);
+        sync_credentials_into_state(state, &loaded);
+        state.saved_credentials = loaded;
         state.curl_status = Some((status, false));
     });
-    crate::worker::handle_fetch_leagues(trade_client.as_ref(), runtime, app, false);
+    crate::worker::handle_fetch_leagues(trade_client.as_ref(), runtime, app, false, false);
+}
+
+fn sync_credentials_into_state(state: &mut AppState, creds: &TradeCredentials) {
+    state.has_poesessid = creds
+        .poesessid
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    state
+        .poesessid
+        .replace_str(creds.poesessid.as_deref().unwrap_or_default());
+    state
+        .cf_clearance
+        .replace_str(creds.cf_clearance.as_deref().unwrap_or_default());
+    state.editing_poesessid = false;
+    state.editing_cf_clearance = false;
+    state.cf_clearance_draft = rune::SecretInput::empty();
+    state.user_agent = rune::TextEdit::new(creds.user_agent.clone());
 }

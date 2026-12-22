@@ -20,6 +20,7 @@ use crate::state::{
 pub fn default_preview_size(view: &str) -> Option<(f32, f32)> {
     match view {
         "settings"
+        | "settings-collapsed"
         | "settings-onboarding"
         | "settings-shortcuts"
         | "settings-chat"
@@ -51,6 +52,12 @@ fn render_settings_preview(
     match view {
         "settings" => {
             state.active_tab = SettingsTab::General;
+            state.setup_dismissed = true;
+            state.has_poesessid = true;
+        }
+        "settings-collapsed" => {
+            state.active_tab = SettingsTab::General;
+            state.sidebar.open = false;
             state.setup_dismissed = true;
             state.has_poesessid = true;
         }

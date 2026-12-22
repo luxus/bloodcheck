@@ -216,6 +216,7 @@ pub fn themed_surface(element: El, p: Paint, level: SurfaceLevel, radius: f32) -
 pub struct ThemedSection {
     key: String,
     title: String,
+    icon: Option<&'static rune::Icon>,
     caption: Option<String>,
     accessory: Option<El>,
     rows: Vec<El>,
@@ -229,11 +230,19 @@ impl ThemedSection {
         Self {
             key: key.into(),
             title: title.into(),
+            icon: None,
             caption: None,
             accessory: None,
             rows: Vec::new(),
             below: Vec::new(),
         }
+    }
+
+    /// Optional 14pt monochrome icon rendered before the section label.
+    #[must_use]
+    pub const fn icon(mut self, glyph: &'static rune::Icon) -> Self {
+        self.icon = Some(glyph);
+        self
     }
 
     /// Optional control aligned to the right of the section label.
@@ -270,12 +279,20 @@ impl ThemedSection {
         let accessory = self
             .accessory
             .or_else(|| self.caption.map(|copy| caption(p, copy)));
-        let header = row()
+        let mut header = row()
             .key("header")
-            .h(anomaly_rune_ui::theme::SECTION_LABEL_LINE)
+            .min_h(anomaly_rune_ui::theme::SECTION_LABEL_LINE)
             .mx(p.m.row_px)
-            .gap(8.0)
-            .center_y()
+            .gap(6.0)
+            .center_y();
+        if let Some(glyph) = self.icon {
+            header = header.child(
+                rune::icon(glyph, 14.0)
+                    .color(p.k.c.icon_muted)
+                    .a11y_hidden(),
+            );
+        }
+        let header = header
             .child(p.section_label(&self.title).grow(1.0))
             .children(accessory);
 

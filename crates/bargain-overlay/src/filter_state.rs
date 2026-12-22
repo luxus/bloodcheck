@@ -720,6 +720,7 @@ pub fn preselect_mode_from_index(index: usize) -> &'static str {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PreferencePatch {
     pub league: Option<String>,
+    pub client_txt_path: Option<String>,
     pub listing_status: Option<String>,
     pub restore_clipboard: Option<bool>,
     pub auto_search_mode: Option<String>,
@@ -749,6 +750,9 @@ pub fn apply_preference_patch(
     let league_changed = patch.league.is_some();
     if let Some(next_league) = patch.league {
         updated.league = next_league;
+    }
+    if let Some(next_path) = patch.client_txt_path {
+        updated.client_txt_path = Some(next_path);
     }
     if let Some(next_status) = patch.listing_status {
         updated.listing_status = next_status;

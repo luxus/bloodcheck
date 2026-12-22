@@ -4,8 +4,9 @@ use anomaly_rune_ui::{
     Button, ButtonSize, ButtonTone, Callout, Paint, SettingsRow, ShortcutRecorder, SurfaceLevel,
     page, surface,
 };
-use rune::{El, col, el, row, spacer, text, text_input};
+use rune::{El, col, el, icon, row, spacer, text, text_input};
 
+use crate::icons;
 use crate::state::AppState;
 
 const COMMON_COMMANDS: [(&str, &str); 6] = [
@@ -41,6 +42,7 @@ pub fn chat_commands_tab(state: &AppState, p: Paint) -> El {
     let reference_card =
         crate::themes::themed_surface(ref_rows, p, SurfaceLevel::Card, p.m.radii.lg);
     let reference = crate::themes::ThemedSection::new("chat-common", "Common Commands")
+        .icon(&icons::TERMINAL)
         .caption("Executed via clipboard + Enter / Ctrl+V")
         .below(reference_card)
         .build(p);
@@ -62,8 +64,13 @@ pub fn chat_commands_tab(state: &AppState, p: Paint) -> El {
 
     let header_bar = row()
         .w_full()
-        .gap(8.0)
+        .gap(6.0)
         .center_y()
+        .child(
+            icon(&icons::MESSAGE, 14.0)
+                .color(p.k.c.icon_muted)
+                .a11y_hidden(),
+        )
         .child(text("Configured Commands").font(p.strong()).color(p.text()))
         .child(spacer())
         .child(reset_btn)
@@ -109,7 +116,8 @@ fn chat_command_card(idx: usize, entry: &crate::macros::ChatCommandRow, p: Paint
                         .find(|r| r.id == id_for_edit)
                         .map_or(&mut s.text_fallback, |r| &mut r.command)
                 })
-                .on_submit(|s: &mut AppState, _| s.dispatch_macros_update()),
+                .on_submit(|s: &mut AppState, _| s.dispatch_macros_update())
+                .on_focus_lost(|s: &mut AppState, _| s.dispatch_macros_update()),
         ),
         p,
         p.m.radii.md,
@@ -215,8 +223,13 @@ pub fn regex_hotkeys_tab(state: &AppState, p: Paint) -> El {
 
     let header_bar = row()
         .w_full()
-        .gap(8.0)
+        .gap(6.0)
         .center_y()
+        .child(
+            icon(&icons::SEARCH, 14.0)
+                .color(p.k.c.icon_muted)
+                .a11y_hidden(),
+        )
         .child(text("Regex Hotkeys").font(p.strong()).color(p.text()))
         .child(spacer())
         .child(add_btn);
@@ -261,7 +274,8 @@ fn regex_text_field(
                 .placeholder(placeholder, p.faint())
                 .color(p.text())
                 .on_edit(on_edit)
-                .on_submit(|s: &mut AppState, _| s.dispatch_macros_update()),
+                .on_submit(|s: &mut AppState, _| s.dispatch_macros_update())
+                .on_focus_lost(|s: &mut AppState, _| s.dispatch_macros_update()),
         ),
         p,
         p.m.radii.md,

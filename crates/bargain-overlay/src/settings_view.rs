@@ -1,13 +1,13 @@
 //! Settings window UI built on `anomaly-rune-ui` (`DensityProfile::Utility`).
 
 use anomaly_rune_ui::{
-    Button, ButtonSize, ButtonTone, Callout, DensityProfile, NavItem, Paint, Picker, PickerStyle,
-    Reserved, Segmented, SettingsRow, SettingsShell, ShellStyle, ShortcutRecorder, nav_group, page,
-    surface,
+    Button, ButtonSize, ButtonTone, Callout, DensityProfile, Paint, Picker, PickerStyle, Reserved,
+    Segmented, SettingsRow, ShortcutRecorder, page, surface,
 };
 use bargain_parser::whisper_reply_templates;
-use rune::{Cx, El, col, el, row, secret_input, spacer, text, text_input};
+use rune::{Cx, El, el, row, secret_input, text, text_input};
 
+use crate::icons;
 use crate::macros::SettingsTab;
 use crate::settings_tabs::{chat_commands_tab, regex_hotkeys_tab};
 use crate::state::{
@@ -26,7 +26,6 @@ const HYPRLAND_BIND_SNIPPET: &str = "bind = CTRL, D, exec, bargain_poe2 trigger 
 pub fn settings_view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let p = crate::themes::theme_paint(cx, &state.theme, state.dark, DensityProfile::Utility);
     let mut layer = Vec::new();
-    let style = ShellStyle::FloatingPanel;
 
     let body = match state.active_tab {
         SettingsTab::General => {
@@ -38,70 +37,29 @@ pub fn settings_view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             if state.current_zone.is_some() || !state.recent_whispers.is_empty() {
                 sections.push(activity_section(state, p));
             }
-            sections.push(footer_section(state, p));
+            sections.push(application_section(state, p));
             page(p, "general-page", sections)
         }
-        SettingsTab::Shortcuts => page(
-            p,
-            "shortcuts-page",
-            [shortcuts_section(state, p), footer_section(state, p)],
-        ),
-        SettingsTab::ChatCommands => col()
-            .w_full()
-            .gap(16.0)
-            .child(chat_commands_tab(state, p))
-            .child(footer_section(state, p)),
-        SettingsTab::RegexHotkeys => col()
-            .w_full()
-            .gap(16.0)
-            .child(regex_hotkeys_tab(state, p))
-            .child(footer_section(state, p)),
+        SettingsTab::Shortcuts => page(p, "shortcuts-page", [shortcuts_section(state, p)]),
+        SettingsTab::ChatCommands => chat_commands_tab(state, p),
+        SettingsTab::RegexHotkeys => regex_hotkeys_tab(state, p),
         SettingsTab::Account => page(
             p,
             "account-page",
             [
                 credentials_section(state, p),
                 crate::onboarding_view::chrome_sync_section(state, p),
-                footer_section(state, p),
             ],
         ),
     };
 
-    let sidebar_head = col()
-        .key("settings-brand")
-        .w_full()
-        .px(p.m.sidebar_px)
-        .pb(10.0)
-        .gap(2.0)
-        .child(text("bargain_poe2").font(p.headline()).color(p.text()))
-        .child(
-            text("PoE 2 Price Checker")
-                .font(p.description())
-                .color(p.muted()),
-        );
-
-    let nav_items = settings_nav_items(state, style, p);
-
-    let sidebar_foot = el()
-        .key("sidebar-version")
-        .px(p.m.sidebar_px)
-        .pt(8.0)
-        .child(
-            text(format!("v{}", env!("CARGO_PKG_VERSION")))
-                .font(p.description())
-                .color(p.faint()),
-        );
-
-    let shell = SettingsShell::new(state.active_tab.title(), body)
-        .style(style)
-        .sidebar(&state.sidebar, |s: &mut AppState| &mut s.sidebar)
-        .head(sidebar_head)
-        .nav(nav_items)
-        .foot(sidebar_foot)
-        .build(p);
+    let shell = crate::settings_shell::render_settings_shell(state, body, p);
 
     crate::theme_selector::mount_theme_selector_modal(state, p, &mut layer);
     crate::onboarding_view::mount_onboarding_modal(state, p, &mut layer);
+    anomaly_rune_ui::ToastOverlay::new(&state.toasts, |s: &mut AppState| &mut s.toasts)
+        .inset(16.0, 16.0)
+        .mount(p, cx, &mut layer);
 
     el().key("settings-root")
         .w_full()
@@ -109,38 +67,6 @@ pub fn settings_view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         .min_h(0.0)
         .child(shell)
         .children(layer)
-}
-
-fn settings_nav_items(state: &AppState, style: ShellStyle, p: Paint) -> [El; 7] {
-    [
-        nav_group(p, "nav-group-settings", "SETTINGS"),
-        NavItem::new("nav-general", p.k.glyph.dash, "General")
-            .shell(style)
-            .selected(state.active_tab == SettingsTab::General)
-            .on_press(|s: &mut AppState| s.set_active_tab(SettingsTab::General))
-            .build(p),
-        NavItem::new("nav-shortcuts", p.k.glyph.triangle_right, "Shortcuts")
-            .shell(style)
-            .selected(state.active_tab == SettingsTab::Shortcuts)
-            .on_press(|s: &mut AppState| s.set_active_tab(SettingsTab::Shortcuts))
-            .build(p),
-        NavItem::new("nav-chat", p.k.glyph.caret_right, "Chat Commands")
-            .shell(style)
-            .selected(state.active_tab == SettingsTab::ChatCommands)
-            .on_press(|s: &mut AppState| s.set_active_tab(SettingsTab::ChatCommands))
-            .build(p),
-        NavItem::new("nav-regex", p.k.glyph.search, "Regex Hotkeys")
-            .shell(style)
-            .selected(state.active_tab == SettingsTab::RegexHotkeys)
-            .on_press(|s: &mut AppState| s.set_active_tab(SettingsTab::RegexHotkeys))
-            .build(p),
-        nav_group(p, "nav-group-account", "CONNECTION"),
-        NavItem::new("nav-account", p.k.glyph.lock, "Account")
-            .shell(style)
-            .selected(state.active_tab == SettingsTab::Account)
-            .on_press(|s: &mut AppState| s.set_active_tab(SettingsTab::Account))
-            .build(p),
-    ]
 }
 
 fn update_status_summary(status: &crate::updater_worker::UpdateStatus) -> (String, bool) {
@@ -241,6 +167,7 @@ fn updates_section(state: &AppState, p: Paint) -> El {
     );
 
     crate::themes::ThemedSection::new("updates", "Updates")
+        .icon(&icons::DOWNLOAD)
         .row(
             SettingsRow::new("update-status", format!("v{}", env!("CARGO_PKG_VERSION")))
                 .description(status_desc)
@@ -283,7 +210,8 @@ fn league_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
                     .placeholder("Standard", p.faint())
                     .color(p.text())
                     .on_edit(|s: &mut AppState| &mut s.league)
-                    .on_submit(|s: &mut AppState, _| s.commit_league_input()),
+                    .on_submit(|s: &mut AppState, _| s.commit_league_input())
+                    .on_focus_lost(|s: &mut AppState, _| s.commit_league_input()),
             ),
             p,
             p.m.radii.md,
@@ -333,6 +261,7 @@ fn league_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
     .build(p);
 
     crate::themes::ThemedSection::new("league", "Trade League")
+        .icon(&icons::GLOBE)
         .row(
             SettingsRow::new("league-active", "Active league")
                 .description("Used for trade2 queries and browser links.")
@@ -348,40 +277,232 @@ fn league_section(state: &AppState, p: Paint, layer: &mut Vec<El>) -> El {
         .build(p)
 }
 
-fn secret_control(
-    key: &'static str,
-    label: &'static str,
-    placeholder: &'static str,
-    secret: &rune::SecretInput,
-    on_edit: fn(&mut AppState) -> &mut rune::SecretInput,
-    on_toggle: fn(&mut AppState),
-    p: Paint,
-) -> El {
-    let field = surface::control_field(
-        el().w(220.0).px(8.0).py(5.0).child(
-            secret_input(secret, p.row_title())
-                .key(key)
-                .label(label)
-                .placeholder(placeholder, p.faint())
-                .color(p.text())
-                .on_secret_edit(on_edit),
-        ),
-        p,
-        p.m.radii.md,
-        false,
-    );
-    let toggle = Button::new(if secret.is_revealed() { "Hide" } else { "Show" })
-        .key(format!("{key}-toggle"))
-        .help(if secret.is_revealed() {
+const MASKED_DISPLAY: &str = "••••••••••••";
+
+impl AppState {
+    fn begin_edit_poesessid(&mut self) {
+        self.editing_poesessid = true;
+    }
+
+    fn finish_edit_poesessid(&mut self) {
+        self.editing_poesessid = false;
+        self.commit_credentials();
+    }
+
+    fn begin_edit_cf_clearance(&mut self) {
+        self.cf_clearance_draft = rune::SecretInput::empty();
+        self.editing_cf_clearance = true;
+    }
+
+    fn commit_cf_clearance_draft(&mut self) {
+        let next = self.cf_clearance_draft.expose_secret(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        });
+        self.cf_clearance_draft = rune::SecretInput::empty();
+        self.editing_cf_clearance = false;
+        if let Some(value) = next {
+            self.cf_clearance.replace_str(&value);
+            self.commit_credentials();
+        }
+    }
+
+    fn cancel_edit_cf_clearance(&mut self) {
+        self.cf_clearance_draft = rune::SecretInput::empty();
+        self.editing_cf_clearance = false;
+    }
+
+    fn clear_cf_clearance(&mut self) {
+        self.cf_clearance.replace_str("");
+        self.cf_clearance_draft = rune::SecretInput::empty();
+        self.editing_cf_clearance = false;
+        self.commit_credentials();
+    }
+}
+
+fn secret_display_summary(secret: &rune::SecretInput) -> (bool, String) {
+    let revealed = secret.is_revealed();
+    secret.expose_secret(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return (false, String::new());
+        }
+        if !revealed {
+            return (true, MASKED_DISPLAY.to_owned());
+        }
+        let count = trimmed.chars().count();
+        if count <= 34 {
+            (true, trimmed.to_owned())
+        } else {
+            let head: String = trimmed.chars().take(10).collect();
+            let tail: String = trimmed
+                .chars()
+                .rev()
+                .take(6)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            (true, format!("{head}…{tail} ({count})"))
+        }
+    })
+}
+
+fn poesessid_control(state: &AppState, p: Paint) -> El {
+    let (has_value, summary) = secret_display_summary(&state.poesessid);
+    let revealed = state.poesessid.is_revealed();
+    let toggle = Button::new(if revealed { "Hide" } else { "Show" })
+        .key("settings-poesessid-toggle")
+        .help(if revealed {
             "Mask secret value"
         } else {
             "Reveal secret value"
         })
         .tone(ButtonTone::Ghost)
         .size(ButtonSize::Small)
-        .on_press(on_toggle)
+        .on_press(AppState::toggle_poesessid_visibility)
         .build(p);
-    row().gap(6.0).center_y().child(field).child(toggle)
+
+    if !has_value || state.editing_poesessid {
+        let field = surface::control_field(
+            el().w(200.0).px(8.0).py(5.0).child(
+                secret_input(&state.poesessid, p.row_title())
+                    .key("settings-poesessid")
+                    .label("POESESSID cookie")
+                    .placeholder("paste POESESSID", p.faint())
+                    .color(p.text())
+                    .on_secret_edit(|s: &mut AppState| &mut s.poesessid)
+                    .on_submit(|s: &mut AppState, _| s.finish_edit_poesessid())
+                    .on_focus_lost(|s: &mut AppState, _| s.finish_edit_poesessid()),
+            ),
+            p,
+            p.m.radii.md,
+            false,
+        );
+        let mut r = row().gap(6.0).center_y().child(field);
+        if state.editing_poesessid {
+            r = r.child(
+                Button::new("Done")
+                    .key("settings-poesessid-done")
+                    .help("Save and close editor")
+                    .tone(ButtonTone::Neutral)
+                    .size(ButtonSize::Small)
+                    .on_press(AppState::finish_edit_poesessid)
+                    .build(p),
+            );
+        }
+        return r.child(toggle);
+    }
+
+    let field = surface::control_field(
+        el().w(200.0).px(8.0).py(5.0).child(
+            text(summary)
+                .font(p.tabular(p.description()))
+                .color(p.text())
+                .truncate(),
+        ),
+        p,
+        p.m.radii.md,
+        false,
+    );
+    let edit_btn = Button::new("Edit")
+        .key("settings-poesessid-edit")
+        .help("Edit POESESSID cookie")
+        .tone(ButtonTone::Neutral)
+        .size(ButtonSize::Small)
+        .on_press(AppState::begin_edit_poesessid)
+        .build(p);
+    row()
+        .gap(6.0)
+        .center_y()
+        .child(field)
+        .child(edit_btn)
+        .child(toggle)
+}
+
+fn cf_clearance_control(state: &AppState, p: Paint) -> El {
+    let (has_value, summary) = secret_display_summary(&state.cf_clearance);
+    if !has_value || state.editing_cf_clearance {
+        let field = surface::control_field(
+            el().w(200.0).px(8.0).py(5.0).child(
+                secret_input(&state.cf_clearance_draft, p.row_title())
+                    .key("settings-cf-clearance")
+                    .label("cf_clearance cookie")
+                    .placeholder("paste new cf_clearance", p.faint())
+                    .color(p.text())
+                    .on_secret_edit(|s: &mut AppState| &mut s.cf_clearance_draft)
+                    .on_submit(|s: &mut AppState, _| s.commit_cf_clearance_draft())
+                    .on_focus_lost(|s: &mut AppState, _| s.commit_cf_clearance_draft()),
+            ),
+            p,
+            p.m.radii.md,
+            false,
+        );
+        let mut r = row().gap(6.0).center_y().child(field);
+        if has_value {
+            r = r
+                .child(
+                    Button::new("Cancel")
+                        .key("settings-cf-clearance-cancel")
+                        .help("Keep existing cf_clearance cookie")
+                        .tone(ButtonTone::Ghost)
+                        .size(ButtonSize::Small)
+                        .on_press(AppState::cancel_edit_cf_clearance)
+                        .build(p),
+                )
+                .child(
+                    Button::new("Clear")
+                        .key("settings-cf-clearance-clear")
+                        .help("Remove stored cf_clearance cookie")
+                        .tone(ButtonTone::Ghost)
+                        .size(ButtonSize::Small)
+                        .on_press(AppState::clear_cf_clearance)
+                        .build(p),
+                );
+        }
+        return r;
+    }
+
+    let revealed = state.cf_clearance.is_revealed();
+    let field = surface::control_field(
+        el().w(200.0).px(8.0).py(5.0).child(
+            text(summary)
+                .font(p.tabular(p.description()))
+                .color(p.text())
+                .truncate(),
+        ),
+        p,
+        p.m.radii.md,
+        false,
+    );
+    let replace_btn = Button::new("Replace")
+        .key("settings-cf-clearance-edit")
+        .help("Paste a new cf_clearance cookie")
+        .tone(ButtonTone::Neutral)
+        .size(ButtonSize::Small)
+        .on_press(AppState::begin_edit_cf_clearance)
+        .build(p);
+    let toggle = Button::new(if revealed { "Hide" } else { "Show" })
+        .key("settings-cf-clearance-toggle")
+        .help(if revealed {
+            "Mask secret value"
+        } else {
+            "Show abbreviated cf_clearance preview"
+        })
+        .tone(ButtonTone::Ghost)
+        .size(ButtonSize::Small)
+        .on_press(AppState::toggle_cf_clearance_visibility)
+        .build(p);
+    row()
+        .gap(6.0)
+        .center_y()
+        .child(field)
+        .child(replace_btn)
+        .child(toggle)
 }
 
 fn credentials_section(state: &AppState, p: Paint) -> El {
@@ -393,7 +514,9 @@ fn credentials_section(state: &AppState, p: Paint) -> El {
                 .single_line()
                 .placeholder("bargain_poe2/0.1", p.faint())
                 .color(p.text())
-                .on_edit(|s: &mut AppState| &mut s.user_agent),
+                .on_edit(|s: &mut AppState| &mut s.user_agent)
+                .on_submit(|s: &mut AppState, _| s.commit_credentials())
+                .on_focus_lost(|s: &mut AppState, _| s.commit_credentials()),
         ),
         p,
         p.m.radii.md,
@@ -421,36 +544,23 @@ fn credentials_section(state: &AppState, p: Paint) -> El {
         text("Sign in on pathofexile.com/trade2 → F12 → Network → Copy as cURL → Paste cURL. Saved mode 0600.")
             .font(p.description())
             .color(p.muted())
+            .wrap()
+            .w_full()
     };
 
     crate::themes::ThemedSection::new("session", "Session & Cloudflare")
+        .icon(&icons::KEY)
         .accessory(paste_curl_btn)
         .row(
             SettingsRow::new("poesessid", "POESESSID")
                 .description("Signed-in session cookie (required for Hideout travel; guest cookies are rejected).")
-                .control(secret_control(
-                    "settings-poesessid",
-                    "POESESSID cookie",
-                    "paste POESESSID",
-                    &state.poesessid,
-                    |s| &mut s.poesessid,
-                    AppState::toggle_poesessid_visibility,
-                    p,
-                ))
+                .control(poesessid_control(state, p))
                 .build(p),
         )
         .row(
             SettingsRow::new("cf-clearance", "cf_clearance")
                 .description("Optional cookie after solving Cloudflare in browser.")
-                .control(secret_control(
-                    "settings-cf-clearance",
-                    "cf_clearance cookie",
-                    "paste cf_clearance",
-                    &state.cf_clearance,
-                    |s| &mut s.cf_clearance,
-                    AppState::toggle_cf_clearance_visibility,
-                    p,
-                ))
+                .control(cf_clearance_control(state, p))
                 .build(p),
         )
         .row(
@@ -476,6 +586,7 @@ fn shortcuts_section(state: &AppState, p: Paint) -> El {
     .build(p);
 
     let section = crate::themes::ThemedSection::new("shortcuts", "Shortcuts")
+        .icon(&icons::KEYBOARD)
         .caption("Click chord to record · Esc cancels")
         .row(
             SettingsRow::new("hotkey-backend-row", "Shortcut backend")
@@ -519,7 +630,7 @@ fn hotkey_hold_row(state: &AppState, p: Paint) -> El {
     .reserved(
         Reserved::new()
             .with_state(&state.hotkey_locked, "Price Check (Keep Open)")
-            .with_state(&state.hotkey_item_search, "Item Search")
+            .with_state(&state.hotkey_item_search, "Economy Search")
             .with_state(&state.hotkey_settings, "Open Settings"),
     )
     .reset_to_spec("ctrl+d")
@@ -545,7 +656,7 @@ fn hotkey_locked_row(state: &AppState, p: Paint) -> El {
     .reserved(
         Reserved::new()
             .with_state(&state.hotkey_hold, "Price Check (Hold)")
-            .with_state(&state.hotkey_item_search, "Item Search")
+            .with_state(&state.hotkey_item_search, "Economy Search")
             .with_state(&state.hotkey_settings, "Open Settings"),
     )
     .reset_to_spec("ctrl+alt+d")
@@ -574,7 +685,7 @@ fn hotkey_settings_row(state: &AppState, p: Paint) -> El {
         Reserved::new()
             .with_state(&state.hotkey_hold, "Price Check (Hold)")
             .with_state(&state.hotkey_locked, "Price Check (Keep Open)")
-            .with_state(&state.hotkey_item_search, "Item Search"),
+            .with_state(&state.hotkey_item_search, "Economy Search"),
     )
     .reset_to_spec("ctrl+alt+s")
     .clearable(true)
@@ -597,7 +708,7 @@ fn hotkey_item_search_row(state: &AppState, p: Paint) -> El {
         |s: &mut AppState| &mut s.hotkey_item_search,
     )
     .inline()
-    .label("Item Search")
+    .label("Economy Search")
     .reserved(
         Reserved::new()
             .with_state(&state.hotkey_hold, "Price Check (Hold)")
@@ -609,7 +720,7 @@ fn hotkey_item_search_row(state: &AppState, p: Paint) -> El {
     .on_change(|s: &mut AppState, next, _| s.apply_hotkey_item_search(next))
     .build(p);
 
-    SettingsRow::new("hotkey-item-search-row", "Item Search")
+    SettingsRow::new("hotkey-item-search-row", "Economy Search")
         .description_or_problem(
             &state.hotkey_item_search,
             "Opens quick economy search for currencies, uniques, and fragments.",
@@ -672,6 +783,7 @@ fn integration_section(state: &AppState, p: Paint) -> El {
     .build(p);
 
     crate::themes::ThemedSection::new("integration", "Price Check & Appearance")
+        .icon(&icons::SLIDERS)
         .row(
             SettingsRow::new("listing-status", "Listing status")
                 .description("Instant targets PoE 2 asynchronous buyout listings (securable).")
@@ -771,7 +883,8 @@ fn mod_override_input(
                 .placeholder(placeholder, p.faint())
                 .color(p.text())
                 .on_edit(accessor)
-                .on_submit(|s: &mut AppState, _| s.commit_mod_overrides()),
+                .on_submit(|s: &mut AppState, _| s.commit_mod_overrides())
+                .on_focus_lost(|s: &mut AppState, _| s.commit_mod_overrides()),
         ),
         p,
         p.m.radii.md,
@@ -873,7 +986,9 @@ fn client_txt_control(state: &AppState, p: Paint) -> El {
                 .single_line()
                 .placeholder(placeholder, p.faint())
                 .color(p.text())
-                .on_edit(|s: &mut AppState| &mut s.client_txt_path),
+                .on_edit(|s: &mut AppState| &mut s.client_txt_path)
+                .on_submit(|s: &mut AppState, _| s.commit_client_txt())
+                .on_focus_lost(|s: &mut AppState, _| s.commit_client_txt()),
         ),
         p,
         p.m.radii.md,
@@ -916,7 +1031,8 @@ fn stat_fill_control(state: &AppState, p: Paint) -> El {
                     .single_line()
                     .color(p.text())
                     .on_edit(|s: &mut AppState| &mut s.stat_fill_percent)
-                    .on_submit(|s: &mut AppState, _| s.commit_stat_fill_percent()),
+                    .on_submit(|s: &mut AppState, _| s.commit_stat_fill_percent())
+                    .on_focus_lost(|s: &mut AppState, _| s.commit_stat_fill_percent()),
             ),
             p,
             p.m.radii.md,
@@ -935,11 +1051,13 @@ fn activity_section(state: &AppState, p: Paint) -> El {
         .as_deref()
         .unwrap_or("Waiting for Client.txt events…");
 
-    let mut section = crate::themes::ThemedSection::new("activity", "Activity & Whispers").row(
-        SettingsRow::new("current-zone", "Current zone")
-            .description(zone_copy)
-            .build(p),
-    );
+    let mut section = crate::themes::ThemedSection::new("activity", "Activity & Whispers")
+        .icon(&icons::MESSAGE)
+        .row(
+            SettingsRow::new("current-zone", "Current zone")
+                .description(zone_copy)
+                .build(p),
+        );
 
     if state.recent_whispers.is_empty() {
         section = section.row(
@@ -983,61 +1101,42 @@ fn activity_section(state: &AppState, p: Paint) -> El {
     section.build(p)
 }
 
-fn footer_section(state: &AppState, p: Paint) -> El {
-    let mut wrap = col().w_full().gap(12.0);
-    if let Some((msg, is_error)) = &state.status_message {
-        let callout = if *is_error {
-            Callout::danger("settings-status", "Error")
-        } else {
-            Callout::success("settings-status", "Status")
-        }
-        .role("status")
-        .description(msg.clone())
-        .build(p);
-        wrap = wrap.child(callout);
-    }
-
-    let save_btn = Button::new(if state.saving { "Saving…" } else { "Save" })
-        .key("settings-save")
-        .help("Save settings to disk")
-        .tone(ButtonTone::Primary)
-        .disabled(state.saving)
-        .on_press(AppState::submit_save)
-        .build(p);
-
-    let close_btn = Button::new("Close")
-        .key("settings-close")
-        .help("Hide Settings window (keeps background tray running)")
+fn application_section(_state: &AppState, p: Paint) -> El {
+    let guide_btn = Button::new("Open Guide")
+        .key("settings-show-guide")
+        .help("Re-open the quick setup guide")
         .tone(ButtonTone::Neutral)
-        .on_press(|s: &mut AppState| s.hide_window())
+        .size(ButtonSize::Small)
+        .on_press(|s: &mut AppState| {
+            s.set_setup_dismissed(false);
+            s.set_active_tab(SettingsTab::General);
+        })
         .build(p);
 
-    let quit_btn = Button::new("Quit Daemon")
+    let quit_btn = Button::new("Close completely")
         .key("settings-quit")
-        .help("Stop bargain_poe2 completely")
+        .help("Exit bargain_poe2 completely, stopping tray icon and global hotkeys")
         .tone(ButtonTone::Danger)
+        .size(ButtonSize::Small)
         .on_press(|s: &mut AppState| s.quit_daemon())
         .build(p);
 
-    let mut actions = row()
-        .key("settings-actions")
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(save_btn)
-        .child(close_btn);
-    if state.setup_dismissed {
-        actions = actions.child(
-            Button::new("Setup Guide")
-                .key("settings-show-guide")
-                .help("Re-open the quick setup guide")
-                .tone(ButtonTone::Neutral)
-                .on_press(|s: &mut AppState| {
-                    s.set_setup_dismissed(false);
-                    s.set_active_tab(SettingsTab::General);
-                })
+    crate::themes::ThemedSection::new("application", "Application")
+        .icon(&icons::POWER)
+        .caption("All settings save automatically")
+        .row(
+            SettingsRow::new("app-setup-guide", "Setup Guide")
+                .icon(&icons::BOOK)
+                .description("Quick guide for PoE 2 session, league, and shortcuts.")
+                .control(guide_btn)
                 .build(p),
-        );
-    }
-    wrap.child(actions.child(spacer()).child(quit_btn))
+        )
+        .row(
+            SettingsRow::new("app-quit", "Close completely")
+                .icon(&icons::POWER)
+                .description("Quit bargain_poe2 completely (tray icon and hotkeys stop).")
+                .control(quit_btn)
+                .build(p),
+        )
+        .build(p)
 }

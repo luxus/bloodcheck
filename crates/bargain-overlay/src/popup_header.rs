@@ -110,13 +110,11 @@ pub fn header_bar(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         p,
     );
 
-    let item_icon = active
-        .economy
-        .as_ref()
-        .and_then(|e| e.icon_url.as_deref())
-        .and_then(|u| state.icons.pixels(u));
+    let item_icon_url = active.economy.as_ref().and_then(|e| e.icon_url.as_deref());
     let text_col = col().gap(5.0).child(title_row).child(sub_row);
-    let panel = if let Some(img) = crate::icon_cache::icon_el_help(item_icon, 42.0, primary_title) {
+    let panel = if let Some(img) =
+        crate::icon_cache::icon_el_or_skeleton(state, item_icon_url, 42.0, primary_title, p)
+    {
         let icon_frame = crate::themes::themed_surface(
             el().size(48.0, 48.0)
                 .min_w(48.0)

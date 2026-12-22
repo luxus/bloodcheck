@@ -71,6 +71,7 @@ pub enum WorkerCommand {
     PriceCheckHoldRelease,
     OpenItemSearch,
     OpenSettings,
+    OpenLeagueSettings,
     UpdateHotkeys {
         hotkey_hold: Option<String>,
         hotkey_locked: Option<String>,
@@ -91,12 +92,10 @@ pub enum WorkerCommand {
         hideout_token: String,
         browser_url: String,
     },
-    SaveSettings {
-        settings: Box<AppSettings>,
-        credentials: TradeCredentials,
-    },
+    SaveCredentials(TradeCredentials),
     FetchLeagues {
         open_picker: bool,
+        notify: bool,
     },
     RefreshEconomy {
         force: bool,
@@ -576,6 +575,19 @@ fn dispatch_command(
             overlay.update(|state, _| state.release_keys());
             app.open();
         }
+        WorkerCommand::OpenLeagueSettings => {
+            overlay.update(|state, _| state.release_keys());
+            app.open();
+            app.update(|state, _| {
+                state.setup_dismissed = true;
+                state.set_active_tab(crate::macros::SettingsTab::General);
+                if state.available_leagues.is_empty() {
+                    state.request_fetch_leagues();
+                } else {
+                    state.open_league_picker();
+                }
+            });
+        }
         WorkerCommand::PriceCheckHoldRelease => {
             *pending_search = None;
             overlay.update(|state, _| {
@@ -603,7 +615,11 @@ fn dispatch_command(
         }
         WorkerCommand::UpdatePreferences(patch) => {
             let prev_league = settings.league.clone();
+            let prev_client_txt = settings.client_txt_path.clone();
             handle_update_preferences(*patch, settings, tray, app);
+            if settings.client_txt_path != prev_client_txt {
+                let _ = log_path_tx.send(settings.client_txt_path.as_ref().map(PathBuf::from));
+            }
             let (theme, dark, show_wiki, show_db, show_coe) = (
                 settings.theme.clone(),
                 settings.dark_mode,
@@ -696,53 +712,21 @@ fn dispatch_command(
                 overlay,
             );
         }
-        WorkerCommand::SaveSettings {
-            settings: new_settings,
-            credentials: new_credentials,
-        } => {
-            let prev_league = settings.league.clone();
-            handle_save_settings(
-                *new_settings,
-                new_credentials,
-                settings,
-                credentials,
-                trade_client,
-                tray,
-                log_path_tx,
-                hotkeys,
-                app,
-            );
-            let (has_sess, theme, dark, show_wiki, show_db, show_coe) = (
-                credentials
-                    .poesessid
-                    .as_deref()
-                    .is_some_and(|s| !s.trim().is_empty()),
-                settings.theme.clone(),
-                settings.dark_mode,
-                settings.show_wiki_link,
-                settings.show_poe2db_link,
-                settings.show_coe_link,
-            );
+        WorkerCommand::SaveCredentials(new_credentials) => {
+            handle_save_credentials(new_credentials, credentials, trade_client, app);
+            let has_sess = credentials
+                .poesessid
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
             overlay.update(move |s, _| {
                 s.has_poesessid = has_sess;
-                s.theme = theme;
-                s.dark = dark;
-                s.show_wiki_link = show_wiki;
-                s.show_poe2db_link = show_db;
-                s.show_coe_link = show_coe;
             });
-            if !settings.league.eq_ignore_ascii_case(&prev_league) {
-                economy.load_cached_and_maybe_refresh(
-                    &settings.league,
-                    false,
-                    worker_tx,
-                    app,
-                    overlay,
-                );
-            }
         }
-        WorkerCommand::FetchLeagues { open_picker } => {
-            handle_fetch_leagues(trade_client.as_ref(), runtime, app, open_picker);
+        WorkerCommand::FetchLeagues {
+            open_picker,
+            notify,
+        } => {
+            handle_fetch_leagues(trade_client.as_ref(), runtime, app, open_picker, notify);
         }
         WorkerCommand::ImportCurlFromClipboard {
             retry_overlay_search,
@@ -941,8 +925,8 @@ fn handle_update_preferences(
 
     if let Err(err) = SettingsStore::save_default(&updated) {
         let msg = format!("Failed to save settings: {err}");
-        app.update(move |state, _| {
-            state.status_message = Some((msg, true));
+        app.update(move |state, tx| {
+            state.notify_tx(msg, true, tx);
         });
         return;
     }
@@ -958,8 +942,8 @@ fn handle_update_preferences(
     } else {
         "Settings saved.".to_owned()
     };
-    app.update(move |state, _| {
-        state.status_message = Some((message, false));
+    app.update(move |state, tx| {
+        state.notify_tx(message, false, tx);
     });
 }
 
@@ -1341,35 +1325,16 @@ fn apply_search_outcome(
     });
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "save handler updates settings, credentials, client, tray, and log watcher directly"
-)]
-fn handle_save_settings(
-    new_settings: AppSettings,
+fn handle_save_credentials(
     new_credentials: TradeCredentials,
-    settings: &mut AppSettings,
     credentials: &mut TradeCredentials,
     trade_client: &mut Option<TradeClient>,
-    tray: Option<&Tray>,
-    log_path_tx: &Sender<Option<PathBuf>>,
-    hotkeys: &mut PlatformHotkeys,
     app: &AppHandle<AppState>,
 ) {
-    if let Err(err) = SettingsStore::save_default(&new_settings) {
-        let msg = format!("Failed to save settings: {err}");
-        app.update(move |state, _| {
-            state.saving = false;
-            state.status_message = Some((msg, true));
-        });
-        return;
-    }
-
     if let Err(err) = CredentialsStore::save_default(&new_credentials) {
         let msg = format!("Failed to save credentials: {err}");
-        app.update(move |state, _| {
-            state.saving = false;
-            state.status_message = Some((msg, true));
+        app.update(move |state, tx| {
+            state.notify_tx(msg, true, tx);
         });
         return;
     }
@@ -1378,36 +1343,23 @@ fn handle_save_settings(
         Ok(client) => client,
         Err(err) => {
             let msg = format!("Saved, but trade client failed: {err}");
-            app.update(move |state, _| {
-                state.saving = false;
-                state.status_message = Some((msg, true));
+            app.update(move |state, tx| {
+                state.notify_tx(msg, true, tx);
             });
             return;
         }
     };
 
-    *settings = new_settings;
-    *credentials = new_credentials;
+    *credentials = new_credentials.clone();
     *trade_client = Some(next_client);
-    let _ = log_path_tx.send(settings.client_txt_path.as_ref().map(PathBuf::from));
-    let (_, reload_err) = hotkeys.reload(settings);
-    if let Some(err) = reload_err {
-        eprintln!("bargain_poe2 shortcut reload warning: {err}");
-    }
-    if let Some(tray_handle) = tray {
-        tray_handle.set_menu(build_tray_menu(&settings.league));
-        tray_handle.set_tooltip(format!("bargain_poe2 ({})", settings.league));
-    }
-
-    let league = settings.league.clone();
     let has_sess = credentials
         .poesessid
         .as_deref()
         .is_some_and(|s| !s.trim().is_empty());
-    app.update(move |state, _| {
-        state.saving = false;
+    app.update(move |state, tx| {
         state.has_poesessid = has_sess;
-        state.status_message = Some((format!("Saved settings for league \"{league}\"."), false));
+        state.saved_credentials = new_credentials;
+        state.notify_tx("PoE 2 account saved.", false, tx);
     });
 }
 
@@ -1416,11 +1368,14 @@ pub(crate) fn handle_fetch_leagues(
     runtime: &tokio::runtime::Runtime,
     app: &AppHandle<AppState>,
     open_picker: bool,
+    notify: bool,
 ) {
     let Some(client) = trade_client else {
-        app.update(|state, _| {
+        app.update(move |state, tx| {
             state.leagues_loading = false;
-            state.status_message = Some(("Trade client unavailable.".into(), true));
+            if notify || open_picker {
+                state.notify_tx("Trade client unavailable.", true, tx);
+            }
         });
         return;
     };
@@ -1429,10 +1384,12 @@ pub(crate) fn handle_fetch_leagues(
         Ok(leagues) => {
             let names: Vec<String> = leagues.into_iter().map(|l| l.id).collect();
             let count = names.len();
-            app.update(move |state, _| {
+            app.update(move |state, tx| {
                 state.leagues_loading = false;
                 state.available_leagues = names;
-                state.status_message = Some((format!("Loaded {count} leagues."), false));
+                if notify {
+                    state.notify_tx(format!("Loaded {count} leagues."), false, tx);
+                }
                 if open_picker && !state.available_leagues.is_empty() {
                     state.open_league_picker();
                 }
@@ -1440,10 +1397,10 @@ pub(crate) fn handle_fetch_leagues(
         }
         Err(err) => {
             let msg = format!("Failed to load leagues: {err}");
-            app.update(move |state, _| {
+            app.update(move |state, tx| {
                 state.leagues_loading = false;
-                if open_picker {
-                    state.status_message = Some((msg, true));
+                if notify || open_picker {
+                    state.notify_tx(msg, true, tx);
                 }
             });
         }

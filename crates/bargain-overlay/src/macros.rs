@@ -29,7 +29,19 @@ impl SettingsTab {
             Self::Shortcuts => "Shortcuts",
             Self::ChatCommands => "Chat Commands",
             Self::RegexHotkeys => "Regex Hotkeys",
-            Self::Account => "Account",
+            Self::Account => "PoE 2 Account",
+        }
+    }
+
+    /// Monochrome sidebar/tab icon for this Settings section.
+    #[must_use]
+    pub const fn icon(self) -> &'static rune::Icon {
+        match self {
+            Self::General => &crate::icons::SLIDERS,
+            Self::Shortcuts => &crate::icons::KEYBOARD,
+            Self::ChatCommands => &crate::icons::MESSAGE,
+            Self::RegexHotkeys => &crate::icons::SEARCH,
+            Self::Account => &crate::icons::USER_SHIELD,
         }
     }
 }
@@ -128,8 +140,13 @@ fn next_unique_id(prefix: &str, existing: impl Iterator<Item = String>) -> Strin
 }
 
 impl AppState {
-    /// Switches the active Settings pane.
+    /// Switches the active Settings pane after flushing any pending credential or path edits.
     pub fn set_active_tab(&mut self, tab: SettingsTab) {
+        self.commit_client_txt();
+        self.commit_credentials();
+        self.editing_poesessid = false;
+        self.editing_cf_clearance = false;
+        self.cf_clearance_draft = rune::SecretInput::empty();
         self.active_tab = tab;
     }
 
@@ -154,10 +171,10 @@ impl AppState {
     /// Adds a blank custom chat command row.
     pub fn add_chat_command(&mut self) {
         if self.chat_commands.len() >= MAX_MACRO_UI_ENTRIES {
-            self.status_message = Some((
+            self.notify(
                 format!("Maximum of {MAX_MACRO_UI_ENTRIES} chat commands reached."),
                 true,
-            ));
+            );
             return;
         }
         let id = next_unique_id("cmd", self.chat_commands.iter().map(|r| r.id.clone()));
@@ -196,10 +213,10 @@ impl AppState {
     /// Adds a new blank regex hotkey row.
     pub fn add_regex_hotkey(&mut self) {
         if self.regex_hotkeys.len() >= MAX_MACRO_UI_ENTRIES {
-            self.status_message = Some((
+            self.notify(
                 format!("Maximum of {MAX_MACRO_UI_ENTRIES} regex hotkeys reached."),
                 true,
-            ));
+            );
             return;
         }
         let id = next_unique_id("rx", self.regex_hotkeys.iter().map(|r| r.id.clone()));
@@ -237,7 +254,7 @@ impl AppState {
         };
         let pattern = row.pattern.text.trim().to_owned();
         if pattern.is_empty() {
-            self.status_message = Some(("Regex pattern is empty.".to_owned(), true));
+            self.notify("Regex pattern is empty.", true);
             return;
         }
         let label = row.label.text.trim().to_owned();
@@ -247,13 +264,13 @@ impl AppState {
             format!("Copied regex \"{label}\" to clipboard.")
         };
         let Some(tx) = &self.worker_tx else {
-            self.status_message = Some(("Worker thread unavailable".into(), true));
+            self.notify("Worker thread unavailable", true);
             return;
         };
         if tx.send(WorkerCommand::CopyText(pattern)).is_err() {
-            self.status_message = Some(("Worker thread stopped".into(), true));
+            self.notify("Worker thread stopped", true);
         } else {
-            self.status_message = Some((notice, false));
+            self.notify(notice, false);
         }
     }
 
@@ -275,7 +292,7 @@ impl AppState {
     /// Persists the current chat command and regex hotkey lists and reloads global binds.
     pub fn dispatch_macros_update(&mut self) {
         let Some(tx) = &self.worker_tx else {
-            self.status_message = Some(("Worker thread unavailable".into(), true));
+            self.notify("Worker thread unavailable", true);
             return;
         };
         if tx
@@ -285,7 +302,7 @@ impl AppState {
             })
             .is_err()
         {
-            self.status_message = Some(("Worker thread stopped".into(), true));
+            self.notify("Worker thread stopped", true);
         }
     }
 }

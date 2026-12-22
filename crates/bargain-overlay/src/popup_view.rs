@@ -269,6 +269,7 @@ fn economy_card(
         24.0,
         p.tabular(p.headline()),
         p.text(),
+        p,
     ));
     if !equivalents.is_empty() {
         let mut eq_row = row()
@@ -286,6 +287,7 @@ fn economy_card(
                 15.0,
                 p.tabular(p.meta()),
                 p.muted(),
+                p,
             ));
         }
         price_line = price_line.child(eq_row);
@@ -388,7 +390,7 @@ fn format_small_div(val: f64) -> String {
     }
 }
 
-fn format_compact_count(val: f64) -> String {
+pub(crate) fn format_compact_count(val: f64) -> String {
     if val >= 1_000_000.0 {
         format!("{:.1}M", val / 1_000_000.0)
     } else if val >= 1_000.0 {
@@ -1193,7 +1195,7 @@ fn travel_status_banner(
                             .child(
                                 Button::new("Settings")
                                     .key("hideout-auth-settings")
-                                    .help("Open Settings → Account")
+                                    .help("Open Settings → PoE 2 Account")
                                     .tone(ButtonTone::Neutral)
                                     .size(ButtonSize::Small)
                                     .on_press(OverlayState::open_settings)
@@ -1240,6 +1242,7 @@ fn distribution_strip(
             22.0,
             p.tabular(p.headline()),
             p.text(),
+            p,
         ))
         .child(text("median").font(p.meta()).color(p.muted()))
         .child(spacer())
@@ -1321,6 +1324,7 @@ fn stat_chip(
             14.0,
             p.tabular(p.meta()),
             p.text(),
+            p,
         ))
 }
 
@@ -1340,6 +1344,7 @@ fn listing_row(
         20.0,
         p.tabular(p.strong()),
         p.text(),
+        p,
     );
     let mut left = row()
         .gap(6.0)

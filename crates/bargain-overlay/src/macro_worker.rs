@@ -142,8 +142,8 @@ pub fn handle_update_macros(
 
     if let Err(err) = SettingsStore::save_default(&updated) {
         let msg = format!("Failed to save commands/regex: {err}");
-        app.update(move |state, _| {
-            state.status_message = Some((msg, true));
+        app.update(move |state, tx| {
+            state.notify_tx(msg, true, tx);
         });
         return;
     }
@@ -161,8 +161,8 @@ pub fn handle_update_macros(
             false,
         )
     };
-    app.update(move |state, _| {
-        state.status_message = Some((status_text, is_error));
+    app.update(move |state, tx| {
+        state.notify_tx(status_text, is_error, tx);
     });
 }
 
@@ -248,8 +248,8 @@ pub fn handle_update_hotkeys(
 
     if let Err(err) = SettingsStore::save_default(&updated) {
         let msg = format!("Failed to save shortcuts: {err}");
-        app.update(move |state, _| {
-            state.status_message = Some((msg, true));
+        app.update(move |state, tx| {
+            state.notify_tx(msg, true, tx);
         });
         return;
     }
@@ -272,7 +272,7 @@ pub fn handle_update_hotkeys(
             false,
         )
     };
-    app.update(move |state, _| {
-        state.status_message = Some((status_text, is_error));
+    app.update(move |state, tx| {
+        state.notify_tx(status_text, is_error, tx);
     });
 }

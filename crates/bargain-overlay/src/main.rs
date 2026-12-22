@@ -8,6 +8,7 @@ mod demo_fixtures;
 mod economy_worker;
 mod filter_state;
 mod icon_cache;
+mod icons;
 mod item_search;
 mod macro_worker;
 mod macros;
@@ -20,6 +21,7 @@ mod popup_view;
 #[cfg(debug_assertions)]
 mod preview;
 mod query_builder;
+mod settings_shell;
 mod settings_tabs;
 mod settings_view;
 mod state;
@@ -68,6 +70,31 @@ use crate::worker::{
 };
 
 const APP_INSTANCE_ID: &str = "io.bargain_poe2.app";
+
+fn on_settings_poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    let flushed = state.flush_pending_toasts(tx);
+    let ticked = state.toasts.tick(now, tx);
+    flushed || ticked
+}
+
+fn on_overlay_poll(state: &mut OverlayState, now: f64, _tx: &mut Tx) -> bool {
+    let mut changed = false;
+    if let crate::state::PriceCheckPhase::ItemSearch(search) = &mut state.phase {
+        if let Some(until) = search.confirm_refresh_until
+            && now >= until
+        {
+            search.confirm_refresh_until = None;
+            changed = true;
+        }
+        if let Some(until) = search.confirm_league_until
+            && now >= until
+        {
+            search.confirm_league_until = None;
+            changed = true;
+        }
+    }
+    changed
+}
 
 fn on_app_reopen(state: &mut AppState, _has_visible_windows: bool, _tx: &mut Tx) -> bool {
     if let Some(app) = &state.app {
@@ -178,6 +205,7 @@ fn build_overlay_spec() -> OverlaySpec<OverlayState> {
     .outside_hole_frame(OutsideHoleFrame::Overlay)
     .outside_all_outputs(true)
     .on_key(on_overlay_key)
+    .poll(on_overlay_poll)
     .on_created(|created| {
         eprintln!("bargain_poe2 overlay created: {created:?}");
     })
@@ -290,7 +318,7 @@ fn register_portal_shortcuts(mut app: App<AppState>, settings: &AppSettings) -> 
         app = app.global_shortcut_named(
             hotkey,
             "item-search",
-            "Open bargain_poe2 quick Item Search",
+            "Open bargain_poe2 Economy Search",
             on_portal_item_search_shortcut,
         );
     }
@@ -396,12 +424,15 @@ fn build_settings_app(
     let init_tx = worker_tx.clone();
     let init_settings = settings.clone();
     let init_creds = credentials.clone();
-    let mut app = App::new(AppSpec::new(
-        "bargain_poe2 — Settings",
-        (860.0, 620.0),
-        AppState::placeholder,
-        settings_view,
-    ))
+    let mut app = App::new(AppSpec {
+        poll: Some(on_settings_poll),
+        ..AppSpec::new(
+            "bargain_poe2 — Settings",
+            (860.0, 620.0),
+            AppState::placeholder,
+            settings_view,
+        )
+    })
     .init(move || {
         AppState::new(
             init_tx,
@@ -479,7 +510,10 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
         let _ = worker_tx.send(WorkerCommand::ShowDemo);
     }
     if open_on_start || has_poesessid {
-        let _ = worker_tx.send(WorkerCommand::FetchLeagues { open_picker: false });
+        let _ = worker_tx.send(WorkerCommand::FetchLeagues {
+            open_picker: false,
+            notify: false,
+        });
     }
 
     let overlay_for_ipc = overlay.clone();

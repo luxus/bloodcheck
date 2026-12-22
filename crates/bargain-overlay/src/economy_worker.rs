@@ -120,7 +120,7 @@ impl EconomyManager {
 
         if should_refresh && !self.loading {
             self.loading = true;
-            self.push_status(app);
+            self.push_status(app, overlay);
             let league_owned = league.to_owned();
             let tx = worker_tx.clone();
             thread::spawn(move || {
@@ -131,7 +131,7 @@ impl EconomyManager {
                 });
             });
         } else {
-            self.push_status(app);
+            self.push_status(app, overlay);
         }
     }
 
@@ -158,7 +158,7 @@ impl EconomyManager {
                 self.last_error = Some(err);
             }
         }
-        self.push_status(app);
+        self.push_status(app, overlay);
     }
 
     /// Returns the cached economy snapshot for the current league, if loaded.
@@ -183,7 +183,7 @@ impl EconomyManager {
             state.economy_snapshot = snap;
             let missing = state.icons.claim_missing(prefetch);
             if !missing.is_empty() {
-                crate::icon_cache::spawn_icon_fetch(missing, overlay_for_icons);
+                state.icons.enqueue_fetch(missing, overlay_for_icons);
             }
         });
     }
@@ -244,11 +244,18 @@ impl EconomyManager {
         ("Not loaded yet".to_owned(), false)
     }
 
-    fn push_status(&self, app: &AppHandle<AppState>) {
+    fn push_status(&self, app: &AppHandle<AppState>, overlay: &OverlayHandle<OverlayState>) {
         let (status, loading) = self.status_summary();
         app.update(move |state, _| {
             state.economy_loading = loading;
             state.economy_status = status;
+        });
+        overlay.update(move |state, _| {
+            state.economy_loading = loading;
+            if !loading && let crate::state::PriceCheckPhase::ItemSearch(search) = &mut state.phase
+            {
+                search.confirm_refresh_until = None;
+            }
         });
     }
 }

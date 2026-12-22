@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
-use anomaly_rune_ui::{PickerOption, PickerState, ShortcutRecorderState, SidebarState};
+use anomaly_rune_ui::{
+    PickerOption, PickerState, ShortcutRecorderState, SidebarState, Toast, ToastHost,
+};
 use bargain_parser::{
     ParsedItem, PreselectMode, PreselectOverrides, WaystoneWarning, analyze_waystone_dangers,
     build_preselect_plan_with_overrides,
@@ -250,6 +252,7 @@ pub struct AppState {
     pub chrome_extension_dir: Option<std::path::PathBuf>,
     pub theme_selector: crate::theme_selector::ThemeSelectorState,
     pub league_picker: PickerState,
+    pub onboarding_league_picker: PickerState,
     pub league: TextEdit,
     pub available_leagues: Vec<String>,
     pub leagues_loading: bool,
@@ -257,8 +260,13 @@ pub struct AppState {
     pub economy_status: String,
     pub poesessid: SecretInput,
     pub cf_clearance: SecretInput,
+    pub cf_clearance_draft: SecretInput,
+    pub editing_poesessid: bool,
+    pub editing_cf_clearance: bool,
     pub user_agent: TextEdit,
+    pub saved_credentials: TradeCredentials,
     pub client_txt_path: TextEdit,
+    pub saved_client_txt: String,
     pub detected_client_txt: Option<String>,
     pub hotkey_hold: ShortcutRecorderState,
     pub hotkey_locked: ShortcutRecorderState,
@@ -280,10 +288,9 @@ pub struct AppState {
     pub show_coe_link: bool,
     pub auto_check_updates: bool,
     pub update_status: crate::updater_worker::UpdateStatus,
-    pub status_message: Option<(String, bool)>,
+    pub toasts: ToastHost,
+    pending_toasts: Vec<Toast>,
     pub curl_status: Option<(String, bool)>,
-    pub saving: bool,
-    pub max_fetch_listings: usize,
     pub listing_status: String,
     pub current_zone: Option<String>,
     pub recent_whispers: Vec<WhisperNotice>,
@@ -310,6 +317,7 @@ impl AppState {
             chrome_extension_dir: None,
             theme_selector: crate::theme_selector::ThemeSelectorState::default(),
             league_picker: PickerState::default(),
+            onboarding_league_picker: PickerState::default(),
             league: TextEdit::new("Standard"),
             available_leagues: Vec::new(),
             leagues_loading: false,
@@ -317,8 +325,13 @@ impl AppState {
             economy_status: "Not loaded yet".to_owned(),
             poesessid: SecretInput::empty(),
             cf_clearance: SecretInput::empty(),
+            cf_clearance_draft: SecretInput::empty(),
+            editing_poesessid: false,
+            editing_cf_clearance: false,
             user_agent: TextEdit::new(""),
+            saved_credentials: TradeCredentials::default(),
             client_txt_path: TextEdit::new(""),
+            saved_client_txt: String::new(),
             detected_client_txt: None,
             hotkey_hold: recorder_from_spec(Some("ctrl+d")),
             hotkey_locked: recorder_from_spec(Some("ctrl+alt+d")),
@@ -340,10 +353,9 @@ impl AppState {
             show_coe_link: true,
             auto_check_updates: true,
             update_status: crate::updater_worker::UpdateStatus::Idle,
-            status_message: None,
+            toasts: ToastHost::new(),
+            pending_toasts: Vec::new(),
             curl_status: None,
-            saving: false,
-            max_fetch_listings: 20,
             listing_status: "securable".to_owned(),
             current_zone: None,
             recent_whispers: Vec::new(),
@@ -385,6 +397,7 @@ impl AppState {
             chrome_extension_dir: None,
             theme_selector: crate::theme_selector::ThemeSelectorState::default(),
             league_picker: PickerState::default(),
+            onboarding_league_picker: PickerState::default(),
             league: TextEdit::new(settings.league.clone()),
             available_leagues: Vec::new(),
             leagues_loading: false,
@@ -392,8 +405,13 @@ impl AppState {
             economy_status: "Not loaded yet".to_owned(),
             poesessid: SecretInput::new(credentials.poesessid.clone().unwrap_or_default()),
             cf_clearance: SecretInput::new(credentials.cf_clearance.clone().unwrap_or_default()),
+            cf_clearance_draft: SecretInput::empty(),
+            editing_poesessid: false,
+            editing_cf_clearance: false,
             user_agent: TextEdit::new(credentials.user_agent.clone()),
-            client_txt_path: TextEdit::new(initial_client_txt),
+            saved_credentials: credentials.clone(),
+            client_txt_path: TextEdit::new(initial_client_txt.clone()),
+            saved_client_txt: initial_client_txt,
             detected_client_txt,
             hotkey_hold: recorder_from_spec(settings.hotkey_hold.as_deref()),
             hotkey_locked: recorder_from_spec(settings.hotkey_locked.as_deref()),
@@ -415,10 +433,9 @@ impl AppState {
             show_coe_link: settings.show_coe_link,
             auto_check_updates: settings.auto_check_updates,
             update_status: crate::updater_worker::UpdateStatus::Idle,
-            status_message: None,
+            toasts: ToastHost::new(),
+            pending_toasts: Vec::new(),
             curl_status: None,
-            saving: false,
-            max_fetch_listings: settings.max_fetch_listings,
             listing_status: settings.listing_status.clone(),
             current_zone: None,
             recent_whispers: Vec::new(),
@@ -439,48 +456,8 @@ impl AppState {
         }
     }
 
-    /// Validates form fields and dispatches persistence + client reload to the worker thread.
-    pub fn submit_save(&mut self) {
-        let stat_fill_percent = self
-            .stat_fill_percent
-            .text
-            .trim()
-            .parse::<u32>()
-            .unwrap_or(10)
-            .clamp(0, 50);
-
-        let settings = AppSettings {
-            league: self.league.text.clone(),
-            hotkey_hold: shortcut_spec_string(&self.hotkey_hold),
-            hotkey_locked: shortcut_spec_string(&self.hotkey_locked),
-            hotkey_settings: shortcut_spec_string(&self.hotkey_settings),
-            hotkey_item_search: shortcut_spec_string(&self.hotkey_item_search),
-            hotkey_backend: self.hotkey_backend.clone(),
-            client_txt_path: Some(self.client_txt_path.text.clone()),
-            restore_clipboard: self.restore_clipboard,
-            min_roll_tolerance: 0.9,
-            max_fetch_listings: self.max_fetch_listings,
-            listing_status: self.listing_status.clone(),
-            auto_search_mode: self.auto_search_mode.clone(),
-            auto_search_delay_ms: self.auto_search_delay_ms,
-            stat_fill_mode: self.stat_fill_mode.clone(),
-            stat_fill_percent,
-            primary_currency: self.primary_currency.clone(),
-            preselect_mode: self.preselect_mode.clone(),
-            always_select_mods: self.always_select_mods.text.clone(),
-            always_ignore_mods: self.always_ignore_mods.text.clone(),
-            show_wiki_link: self.show_wiki_link,
-            show_poe2db_link: self.show_poe2db_link,
-            show_coe_link: self.show_coe_link,
-            auto_check_updates: self.auto_check_updates,
-            theme: self.theme.clone(),
-            dark_mode: self.dark,
-            setup_dismissed: self.setup_dismissed,
-            chat_commands: self.chat_command_configs(),
-            regex_hotkeys: self.regex_hotkey_configs(),
-        }
-        .sanitized();
-
+    /// Persists `POESESSID`, `cf_clearance`, and `User-Agent` immediately when modified.
+    pub fn commit_credentials(&mut self) {
         let poesessid = self.poesessid.expose_secret(|s| {
             let trimmed = s.trim();
             if trimmed.is_empty() {
@@ -502,27 +479,66 @@ impl AppState {
             cf_clearance,
             user_agent: self.user_agent.text.trim().to_owned(),
         };
-
-        self.league = TextEdit::new(settings.league.clone());
-        self.stat_fill_percent = TextEdit::new(settings.stat_fill_percent.to_string());
-        self.saving = true;
-        self.status_message = Some(("Saving settings…".into(), false));
-
+        if credentials == self.saved_credentials {
+            return;
+        }
         let Some(tx) = &self.worker_tx else {
-            self.saving = false;
-            self.status_message = Some(("Worker thread unavailable".into(), true));
+            self.notify("Worker thread unavailable", true);
             return;
         };
         if tx
-            .send(WorkerCommand::SaveSettings {
-                settings: Box::new(settings),
-                credentials,
-            })
+            .send(WorkerCommand::SaveCredentials(credentials))
             .is_err()
         {
-            self.saving = false;
-            self.status_message = Some(("Worker thread stopped".into(), true));
+            self.notify("Worker thread stopped", true);
         }
+    }
+
+    fn build_toast(msg: impl Into<String>, is_error: bool) -> Toast {
+        if is_error {
+            Toast::danger(msg).key("settings-error").duration(6.0)
+        } else {
+            Toast::success(msg).key("settings-status").duration(3.5)
+        }
+    }
+
+    /// Pushes a bottom-right auto-dismissing toast immediately using `tx`.
+    pub fn notify_tx(&mut self, msg: impl Into<String>, is_error: bool, tx: &mut rune::Tx) {
+        self.toasts.push(Self::build_toast(msg, is_error), tx);
+    }
+
+    /// Queues a bottom-right auto-dismissing toast to be flushed on the next poll tick.
+    pub fn notify(&mut self, msg: impl Into<String>, is_error: bool) {
+        self.pending_toasts.push(Self::build_toast(msg, is_error));
+        if let Some(app) = &self.app {
+            app.wake();
+        }
+    }
+
+    /// Drains queued toasts into the active [`ToastHost`]. Returns `true` if any were flushed.
+    pub fn flush_pending_toasts(&mut self, tx: &mut rune::Tx) -> bool {
+        if self.pending_toasts.is_empty() {
+            return false;
+        }
+        let queued = std::mem::take(&mut self.pending_toasts);
+        for toast in queued {
+            self.toasts.push(toast, tx);
+        }
+        true
+    }
+
+    /// Persists the `Client.txt` log watcher path immediately when modified.
+    pub fn commit_client_txt(&mut self) {
+        let trimmed = self.client_txt_path.text.trim().to_owned();
+        if trimmed == self.saved_client_txt {
+            return;
+        }
+        self.saved_client_txt.clone_from(&trimmed);
+        self.client_txt_path = TextEdit::new(trimmed.clone());
+        self.dispatch_preferences(PreferencePatch {
+            client_txt_path: Some(trimmed),
+            ..PreferencePatch::default()
+        });
     }
 
     /// Requests an immediate bypass-cache reload of `poe.ninja` and `poe2scout` economy data.
@@ -546,18 +562,40 @@ impl AppState {
     /// Requests the active PoE 2 league list from GGG via the worker thread.
     pub fn request_fetch_leagues(&mut self) {
         self.leagues_loading = true;
-        self.status_message = Some(("Loading leagues from trade2…".into(), false));
         let Some(tx) = &self.worker_tx else {
             self.leagues_loading = false;
-            self.status_message = Some(("Worker thread unavailable".into(), true));
+            self.notify("Worker thread unavailable", true);
             return;
         };
         if tx
-            .send(WorkerCommand::FetchLeagues { open_picker: true })
+            .send(WorkerCommand::FetchLeagues {
+                open_picker: true,
+                notify: true,
+            })
             .is_err()
         {
             self.leagues_loading = false;
-            self.status_message = Some(("Worker thread stopped".into(), true));
+            self.notify("Worker thread stopped", true);
+        }
+    }
+
+    /// Fetches PoE 2 leagues while keeping the setup guide open and without opening the background picker.
+    pub fn request_fetch_leagues_in_guide(&mut self) {
+        self.leagues_loading = true;
+        let Some(tx) = &self.worker_tx else {
+            self.leagues_loading = false;
+            self.notify("Worker thread unavailable", true);
+            return;
+        };
+        if tx
+            .send(WorkerCommand::FetchLeagues {
+                open_picker: false,
+                notify: true,
+            })
+            .is_err()
+        {
+            self.leagues_loading = false;
+            self.notify("Worker thread stopped", true);
         }
     }
 
@@ -779,21 +817,22 @@ impl AppState {
 
     pub(crate) fn dispatch_preferences(&mut self, patch: PreferencePatch) {
         let Some(tx) = &self.worker_tx else {
-            self.status_message = Some(("Worker thread unavailable".into(), true));
+            self.notify("Worker thread unavailable", true);
             return;
         };
         if tx
             .send(WorkerCommand::UpdatePreferences(Box::new(patch)))
             .is_err()
         {
-            self.status_message = Some(("Worker thread stopped".into(), true));
+            self.notify("Worker thread stopped", true);
         }
     }
 
-    /// Copies the auto-discovered `Client.txt` path into the input box.
+    /// Copies the auto-discovered `Client.txt` path into the input box and persists immediately.
     pub fn use_detected_client_txt(&mut self) {
-        if let Some(path) = &self.detected_client_txt {
-            self.client_txt_path = TextEdit::new(path.clone());
+        if let Some(path) = self.detected_client_txt.clone() {
+            self.client_txt_path = TextEdit::new(path);
+            self.commit_client_txt();
         }
     }
 
@@ -815,13 +854,6 @@ impl AppState {
         self.cf_clearance.set_visibility(next);
     }
 
-    /// Hides the Settings window while keeping the overlay daemon running.
-    pub fn hide_window(&self) {
-        if let Some(app) = &self.app {
-            app.hide();
-        }
-    }
-
     /// Terminates the worker and exits the daemon cleanly.
     pub fn quit_daemon(&self) {
         if let Some(tx) = &self.worker_tx {
@@ -834,15 +866,15 @@ impl AppState {
 
     /// Imports `POESESSID`, `cf_clearance`, and `User-Agent` from a `Copy as cURL` clipboard entry.
     pub fn import_curl_from_clipboard(&mut self) {
-        let Some(tx) = &self.worker_tx else {
+        let Some(tx) = self.worker_tx.clone() else {
             let msg = "Worker thread unavailable".to_owned();
             self.curl_status = Some((msg.clone(), true));
-            self.status_message = Some((msg, true));
+            self.notify(msg, true);
             return;
         };
         let msg = "Importing credentials from clipboard…".to_owned();
         self.curl_status = Some((msg.clone(), false));
-        self.status_message = Some((msg, false));
+        self.notify(msg, false);
         if tx
             .send(WorkerCommand::ImportCurlFromClipboard {
                 retry_overlay_search: false,
@@ -851,7 +883,7 @@ impl AppState {
         {
             let err = "Worker thread stopped".to_owned();
             self.curl_status = Some((err.clone(), true));
-            self.status_message = Some((err, true));
+            self.notify(err, true);
         }
     }
 
@@ -974,28 +1006,28 @@ impl AppState {
     /// Opens the discovered local `extensions/chrome-sync` folder in the OS file manager.
     pub fn open_chrome_extension_folder(&mut self) {
         let Some(dir) = self.chrome_extension_dir.clone() else {
-            self.status_message = Some(("Extension folder not found on disk.".into(), true));
+            self.notify("Extension folder not found on disk.", true);
             return;
         };
         let Some(tx) = &self.worker_tx else {
-            self.status_message = Some(("Worker thread unavailable".into(), true));
+            self.notify("Worker thread unavailable", true);
             return;
         };
         if tx.send(WorkerCommand::OpenFolder(dir)).is_err() {
-            self.status_message = Some(("Worker thread stopped".into(), true));
+            self.notify("Worker thread stopped", true);
         }
     }
 
     /// Copies text to the clipboard via the worker thread and updates the status callout.
     pub fn copy_text(&mut self, text: String, confirmation: &'static str) {
         let Some(tx) = &self.worker_tx else {
-            self.status_message = Some(("Worker thread unavailable".into(), true));
+            self.notify("Worker thread unavailable", true);
             return;
         };
         if tx.send(WorkerCommand::CopyText(text)).is_ok() {
-            self.status_message = Some((confirmation.into(), false));
+            self.notify(confirmation, false);
         } else {
-            self.status_message = Some(("Worker thread stopped".into(), true));
+            self.notify("Worker thread stopped", true);
         }
     }
 }
@@ -1026,6 +1058,7 @@ pub struct OverlayState {
     pub windows_outside: Option<bargain_platform::WindowsOutsideWatcher>,
     pub recent_whisper: Option<WhisperNotice>,
     pub economy_snapshot: Option<Arc<EconomySnapshot>>,
+    pub economy_loading: bool,
     pub icons: crate::icon_cache::IconStore,
 }
 
@@ -1059,6 +1092,7 @@ impl OverlayState {
             windows_outside: None,
             recent_whisper: None,
             economy_snapshot: None,
+            economy_loading: false,
             icons: crate::icon_cache::IconStore::new(),
         }
     }

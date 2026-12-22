@@ -1,10 +1,10 @@
 //! First-run onboarding modal popup and Chrome extension sync panel for Settings.
 
 use anomaly_rune_ui::{
-    Button, ButtonSize, ButtonTone, Callout, Paint, SettingsRow, ShortcutRecorderState, StatusPill,
-    SurfaceLevel, Tone, surface,
+    Button, ButtonSize, ButtonTone, Callout, Paint, Picker, PickerStyle, SettingsRow,
+    ShortcutRecorderState, StatusPill, SurfaceLevel, Tone, surface,
 };
-use rune::{El, col, el, row, spacer, text};
+use rune::{El, ScrollSpec, col, el, row, spacer, text};
 
 use crate::macros::SettingsTab;
 use crate::state::AppState;
@@ -70,12 +70,19 @@ pub fn mount_onboarding_modal(state: &AppState, p: Paint, layer: &mut Vec<El>) {
             .a11y_hidden(),
     );
 
+    let mut picker_layer = Vec::new();
     let body = col()
         .w_full()
-        .padding(16.0)
-        .gap(10.0)
+        .px(14.0)
+        .py(10.0)
+        .gap(8.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
         .child(step_session_card(state, p))
-        .child(step_league_card(state, p))
+        .child(step_league_card(state, p, &mut picker_layer))
         .child(step_shortcuts_card(state, p));
 
     let dialog = col()
@@ -102,10 +109,11 @@ pub fn mount_onboarding_modal(state: &AppState, p: Paint, layer: &mut Vec<El>) {
             .role("none")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .px(24.0)
-            .py(28.0)
+            .py(14.0)
             .center()
             .child(modal_frame),
     );
+    layer.extend(picker_layer);
 }
 
 fn modal_header(p: Paint) -> El {
@@ -121,38 +129,79 @@ fn modal_header(p: Paint) -> El {
     row()
         .key("onboarding-head")
         .w_full()
-        .px(18.0)
-        .py(14.0)
+        .px(16.0)
+        .py(10.0)
         .gap(12.0)
         .center_y()
         .child(
             col()
                 .grow(1.0)
+                .min_w(0.0)
                 .gap(2.0)
                 .child(
                     text("Welcome to bargain_poe2")
                         .font(p.headline())
-                        .color(p.text()),
+                        .color(p.text())
+                        .wrap()
+                        .w_full(),
                 )
                 .child(
                     text("Quick setup before price checking in Path of Exile 2")
                         .font(p.description())
-                        .color(p.muted()),
+                        .color(p.muted())
+                        .wrap()
+                        .w_full(),
                 ),
         )
         .child(close_btn)
 }
 
-fn session_extension_buttons(state: &AppState, p: Paint) -> El {
-    let mut actions = row()
+fn option_row(
+    key: &'static str,
+    title: &'static str,
+    description: &'static str,
+    actions: El,
+    p: Paint,
+) -> El {
+    row()
+        .key(key)
         .w_full()
-        .gap(6.0)
+        .px(10.0)
+        .py(6.0)
+        .gap(10.0)
+        .center_y()
+        .fill(p.k.c.surface_weak)
+        .radius(p.m.radii.md)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text(title).font(p.strong()).color(p.text()).w_full())
+                .child(
+                    text(description)
+                        .font(p.meta())
+                        .color(p.muted())
+                        .wrap()
+                        .w_full(),
+                ),
+        )
+        .child(actions)
+}
+
+fn session_ext_actions(state: &AppState, p: Paint) -> El {
+    row()
+        .gap(4.0)
         .center_y()
         .child(
-            Button::new("Download Extension (.zip)")
+            Button::new("Download")
                 .key("onboarding-download-ext")
                 .help("Download the Chrome Sync extension zip from GitHub Releases")
-                .tone(ButtonTone::Neutral)
+                .tone(if state.has_poesessid {
+                    ButtonTone::Neutral
+                } else {
+                    ButtonTone::Primary
+                })
                 .size(ButtonSize::Small)
                 .on_press_tx(|_: &mut AppState, tx| {
                     crate::theme::safe_open_url(tx, CHROME_EXT_ZIP_URL);
@@ -160,7 +209,7 @@ fn session_extension_buttons(state: &AppState, p: Paint) -> El {
                 .build(p),
         )
         .child(
-            Button::new("Extension Guide")
+            Button::new("Guide")
                 .key("onboarding-ext-guide")
                 .help("Open Chrome Sync extension setup guide on GitHub")
                 .tone(ButtonTone::Ghost)
@@ -169,19 +218,31 @@ fn session_extension_buttons(state: &AppState, p: Paint) -> El {
                     crate::theme::safe_open_url(tx, CHROME_EXT_GUIDE_URL);
                 })
                 .build(p),
-        );
-    if state.chrome_extension_dir.is_some() {
-        actions = actions.child(
-            Button::new("Open Folder")
-                .key("onboarding-open-ext-folder")
-                .help("Open local Chrome Sync extension folder")
+        )
+}
+
+fn session_curl_actions(p: Paint) -> El {
+    row()
+        .gap(4.0)
+        .center_y()
+        .child(
+            Button::new("Open trade2")
+                .key("onboarding-open-trade")
+                .help("Open pathofexile.com/trade2 in your browser")
                 .tone(ButtonTone::Neutral)
                 .size(ButtonSize::Small)
-                .on_press(AppState::open_chrome_extension_folder)
+                .on_press_tx(|_: &mut AppState, tx| crate::theme::safe_open_url(tx, TRADE2_URL))
                 .build(p),
-        );
-    }
-    actions
+        )
+        .child(
+            Button::new("Paste cURL")
+                .key("onboarding-paste-curl")
+                .help("Import POESESSID / cookies from a clipboard cURL command")
+                .tone(ButtonTone::Neutral)
+                .size(ButtonSize::Small)
+                .on_press(AppState::import_curl_from_clipboard)
+                .build(p),
+        )
 }
 
 fn step_session_card(state: &AppState, p: Paint) -> El {
@@ -215,38 +276,19 @@ fn step_session_card(state: &AppState, p: Paint) -> El {
         .child(spacer())
         .child(pill);
 
-    let ext_actions = session_extension_buttons(state, p);
-
-    let curl_actions = row()
+    let manual_link = row()
         .w_full()
-        .gap(6.0)
+        .gap(4.0)
         .center_y()
         .child(
-            Button::new("Paste cURL")
-                .key("onboarding-paste-curl")
-                .help("Import POESESSID / cookies from a clipboard cURL command")
-                .tone(if state.has_poesessid {
-                    ButtonTone::Neutral
-                } else {
-                    ButtonTone::Primary
-                })
-                .size(ButtonSize::Small)
-                .on_press(AppState::import_curl_from_clipboard)
-                .build(p),
+            text("Or enter POESESSID manually in")
+                .font(p.meta())
+                .color(p.faint()),
         )
         .child(
-            Button::new("Open pathofexile.com/trade2")
-                .key("onboarding-open-trade")
-                .help("Open the official PoE 2 trade site in your browser")
-                .tone(ButtonTone::Neutral)
-                .size(ButtonSize::Small)
-                .on_press_tx(|_: &mut AppState, tx| crate::theme::safe_open_url(tx, TRADE2_URL))
-                .build(p),
-        )
-        .child(
-            Button::new("Account Settings…")
+            Button::new("PoE 2 Account →")
                 .key("onboarding-open-account")
-                .help("Jump to Settings → Account")
+                .help("Jump to Settings → PoE 2 Account")
                 .tone(ButtonTone::Ghost)
                 .size(ButtonSize::Small)
                 .on_press(|s: &mut AppState| {
@@ -260,20 +302,35 @@ fn step_session_card(state: &AppState, p: Paint) -> El {
         .key("onboarding-step-session")
         .w_full()
         .px(14.0)
-        .py(12.0)
-        .gap(8.0)
+        .py(10.0)
+        .gap(6.0)
         .child(title_row)
         .child(
-            text("Live trade2 queries and Hideout travel require your browser session cookie. Use the Chrome Sync extension or F12 → Network → Copy as cURL.")
+            text("Required for live trade2 queries and Hideout travel. Choose one option:")
                 .font(p.description())
-                .color(p.muted()),
+                .color(p.muted())
+                .wrap()
+                .w_full(),
         )
-        .child(ext_actions)
-        .child(curl_actions);
+        .child(option_row(
+            "onboarding-opt-chrome",
+            "Chrome Sync (recommended)",
+            "Installs a local Chrome/Chromium extension that keeps your POESESSID synced automatically.",
+            session_ext_actions(state, p),
+            p,
+        ))
+        .child(option_row(
+            "onboarding-opt-curl",
+            "Manual cURL",
+            "Log in on pathofexile.com/trade2, press F12 → Network → right-click a trade2 request → Copy as cURL.",
+            session_curl_actions(p),
+            p,
+        ))
+        .child(manual_link);
     crate::themes::themed_surface(card, p, SurfaceLevel::Card, p.m.radii.lg)
 }
 
-fn step_league_card(state: &AppState, p: Paint) -> El {
+fn step_league_card(state: &AppState, p: Paint, picker_layer: &mut Vec<El>) -> El {
     let raw = state.league.text.trim();
     let league_name = if raw.is_empty() { "Standard" } else { raw };
     let is_standard = league_name.eq_ignore_ascii_case("Standard");
@@ -288,32 +345,53 @@ fn step_league_card(state: &AppState, p: Paint) -> El {
         .build(p)
         .help("Currently selected PoE 2 league");
 
-    let load_btn = Button::new(if state.leagues_loading {
+    let has_leagues = !state.available_leagues.is_empty();
+    let load_label = if state.leagues_loading {
         "Loading…"
+    } else if has_leagues {
+        "Reload"
     } else {
         "Load Leagues"
-    })
-    .key("onboarding-load-leagues")
-    .help("Fetch active PoE 2 leagues from trade2")
-    .tone(if is_standard {
-        ButtonTone::Primary
+    };
+    let load_btn = Button::new(load_label)
+        .key("onboarding-load-leagues")
+        .help("Fetch active PoE 2 leagues from trade2")
+        .tone(if is_standard && !has_leagues {
+            ButtonTone::Primary
+        } else {
+            ButtonTone::Neutral
+        })
+        .size(ButtonSize::Small)
+        .disabled(state.leagues_loading)
+        .on_press(AppState::request_fetch_leagues_in_guide)
+        .build(p);
+
+    let controls = if has_leagues {
+        let options = state.league_picker_options();
+        let current = if raw.is_empty() { None } else { Some(raw) };
+        let picker = Picker::new(
+            "onboarding-league-picker",
+            &options,
+            current,
+            &state.onboarding_league_picker,
+            |s: &mut AppState| &mut s.onboarding_league_picker,
+        )
+        .style(PickerStyle::Field)
+        .width(188.0)
+        .label("Active league")
+        .on_choose(|s: &mut AppState, id, _| s.select_league(id))
+        .build(p, picker_layer);
+        row().gap(6.0).center_y().child(picker).child(load_btn)
     } else {
-        ButtonTone::Neutral
-    })
-    .size(ButtonSize::Small)
-    .disabled(state.leagues_loading)
-    .on_press(|s: &mut AppState| {
-        s.set_setup_dismissed(true);
-        s.request_fetch_leagues();
-    })
-    .build(p);
+        load_btn
+    };
 
     let card = col()
         .key("onboarding-step-league")
         .w_full()
         .px(14.0)
-        .py(12.0)
-        .gap(8.0)
+        .py(10.0)
+        .gap(6.0)
         .child(
             row()
                 .w_full()
@@ -337,10 +415,12 @@ fn step_league_card(state: &AppState, p: Paint) -> El {
                     el().grow(1.0).min_w(0.0).child(
                         text("Pick the active PoE 2 league so trade searches and economy prices match.")
                             .font(p.description())
-                            .color(p.muted()),
+                            .color(p.muted())
+                            .wrap()
+                            .w_full(),
                     ),
                 )
-                .child(load_btn),
+                .child(controls),
         );
     crate::themes::themed_surface(card, p, SurfaceLevel::Card, p.m.radii.lg)
 }
@@ -349,6 +429,7 @@ fn step_shortcuts_card(state: &AppState, p: Paint) -> El {
     let chips = row()
         .w_full()
         .gap(16.0)
+        .flex_wrap()
         .child(shortcut_chip(
             p,
             "guide-key-hold",
@@ -365,7 +446,7 @@ fn step_shortcuts_card(state: &AppState, p: Paint) -> El {
             p,
             "guide-key-search",
             shortcut_label(&state.hotkey_item_search, "CTRL+SPACE"),
-            "Quick Item Search",
+            "Economy Search",
         ))
         .child(shortcut_chip(
             p,
@@ -374,26 +455,48 @@ fn step_shortcuts_card(state: &AppState, p: Paint) -> El {
             "Open Settings",
         ));
 
+    let customize_btn = Button::new("Customize in Shortcuts →")
+        .key("onboarding-open-shortcuts")
+        .help("Jump to Settings → Shortcuts to change or disable hotkeys")
+        .tone(ButtonTone::Ghost)
+        .size(ButtonSize::Small)
+        .on_press(|s: &mut AppState| {
+            s.set_setup_dismissed(true);
+            s.set_active_tab(SettingsTab::Shortcuts);
+        })
+        .build(p);
+
     let card = col()
         .key("onboarding-step-shortcuts")
         .w_full()
         .px(14.0)
-        .py(12.0)
-        .gap(8.0)
+        .py(10.0)
+        .gap(6.0)
         .child(
             row()
                 .w_full()
                 .gap(8.0)
                 .center_y()
                 .child(step_badge("3", true, p))
-                .child(text("In-Game Shortcuts").font(p.strong()).color(p.text())),
+                .child(text("In-Game Shortcuts").font(p.strong()).color(p.text()))
+                .child(spacer())
+                .child(customize_btn),
+        )
+        .child(
+            text("These are the default shortcuts. You can change or disable any of them in Settings → Shortcuts.")
+                .font(p.description())
+                .color(p.muted())
+                .wrap()
+                .w_full(),
         )
         .child(chips);
     #[cfg(windows)]
     let card = card.child(
         text("Tip: If PoE 2 runs as Administrator, run bargain_poe2 as Administrator too.")
             .font(p.meta())
-            .color(p.tone(Tone::Warning)),
+            .color(p.tone(Tone::Warning))
+            .wrap()
+            .w_full(),
     );
     crate::themes::themed_surface(card, p, SurfaceLevel::Card, p.m.radii.lg)
 }
@@ -413,16 +516,19 @@ fn modal_footer(state: &AppState, p: Paint) -> El {
     row()
         .key("onboarding-foot")
         .w_full()
-        .px(18.0)
-        .py(12.0)
+        .px(16.0)
+        .py(9.0)
         .gap(12.0)
         .center_y()
         .child(
-            text("Re-open anytime via Setup Guide in Settings.")
-                .font(p.meta())
-                .color(p.faint()),
+            el().grow(1.0).min_w(0.0).child(
+                text("Re-open anytime via Setup Guide in Settings.")
+                    .font(p.meta())
+                    .color(p.faint())
+                    .wrap()
+                    .w_full(),
+            ),
         )
-        .child(spacer())
         .child(done_btn)
 }
 
@@ -489,6 +595,7 @@ pub fn chrome_sync_section(state: &AppState, p: Paint) -> El {
         );
 
     let mut section = crate::themes::ThemedSection::new("chrome-sync", "Chrome Extension Sync")
+        .icon(&crate::icons::PUZZLE)
         .caption("Automatic local cookie sync (no external servers)")
         .row(
             SettingsRow::new("chrome-extension-row", "Install Chrome Sync Extension")
