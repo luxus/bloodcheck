@@ -5,11 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use bargain_parser::parse_item_default;
-use bargain_platform::{
-    ClipboardBackend, HyprlandClient, TriggerCommand, WaylandClipboard, X11Clipboard,
-    check_uinput_writable, detect_gamescope, discover_poe2_client_txt, find_running_gamescope_poe2,
-    is_poe2_window, send_trigger,
-};
+use bargain_platform::{ClipboardBackend, SystemClipboard, TriggerCommand, send_trigger};
 use bargain_trade::{CredentialsStore, TradeClient, TradeError, parse_curl_credentials};
 
 use crate::query_builder::build_search_request;
@@ -348,7 +344,7 @@ pub fn print_help() {
 /// Imports `POESESSID`, `cf_clearance`, and `User-Agent` from a `Copy as cURL` command.
 pub fn run_import_curl(file: Option<&PathBuf>, clipboard: bool) -> ExitCode {
     let raw = if clipboard {
-        match WaylandClipboard::new().and_then(|mut clip| clip.read_text()) {
+        match SystemClipboard::new().and_then(|mut clip| clip.read_text()) {
             Ok(Some(text)) => text,
             Ok(None) => {
                 eprintln!("import-curl failed: clipboard is empty");
@@ -557,99 +553,7 @@ pub fn run_trigger(cmd: &TriggerCommand, delay_ms: Option<u64>) -> ExitCode {
     }
 }
 
-/// Prints live platform diagnostics for Hyprland, `/dev/uinput`, Gamescope, and Steam.
+/// Prints live platform diagnostics for the active OS.
 pub fn run_probe() -> ExitCode {
-    match check_uinput_writable() {
-        Ok(()) => println!("uinput: writable"),
-        Err(err) => println!("uinput: {err}"),
-    }
-
-    match HyprlandClient::from_env() {
-        Ok(client) => {
-            println!("hyprland_socket: {}", client.socket_path().display());
-            match client.cursor_pos() {
-                Ok(pos) => println!("cursorpos: ({}, {})", pos.x, pos.y),
-                Err(err) => println!("cursorpos: {err}"),
-            }
-            match client.monitors() {
-                Ok(monitors) => {
-                    for mon in &monitors {
-                        println!(
-                            "monitor: id={} name={} pos=({},{}) size={}x{} scale={} focused={}",
-                            mon.id,
-                            mon.name,
-                            mon.x,
-                            mon.y,
-                            mon.width,
-                            mon.height,
-                            mon.scale,
-                            mon.focused
-                        );
-                    }
-                }
-                Err(err) => println!("monitors: {err}"),
-            }
-            match client.active_window() {
-                Ok(Some(win)) => {
-                    println!(
-                        "activewindow: class={} title={:?} pid={} xwayland={} fullscreen={} poe2={}",
-                        win.class,
-                        win.title,
-                        win.pid,
-                        win.xwayland,
-                        win.fullscreen,
-                        is_poe2_window(&win)
-                    );
-                    if let Ok(pid) = u32::try_from(win.pid) {
-                        match detect_gamescope(pid) {
-                            Ok(Some(gs)) => println!(
-                                "gamescope: detected pid={} inner_display={:?} poe2_pid={:?}",
-                                gs.gamescope_pid, gs.inner_display, gs.poe2_pid
-                            ),
-                            Ok(None) => println!("gamescope: none"),
-                            Err(err) => println!("gamescope: {err}"),
-                        }
-                    }
-                }
-                Ok(None) => println!("activewindow: none"),
-                Err(err) => println!("activewindow: {err}"),
-            }
-        }
-        Err(err) => println!("hyprland: {err}"),
-    }
-
-    if let Some(gs) = find_running_gamescope_poe2() {
-        println!(
-            "running_gamescope_poe2: pid={} headless={} inner_display={:?} poe2_pid={:?}",
-            gs.gamescope_pid, gs.headless, gs.inner_display, gs.poe2_pid
-        );
-        if let Some(display) = &gs.inner_display {
-            let mut x11 = X11Clipboard::new(display.clone());
-            match x11.read_text() {
-                Ok(Some(text)) => println!(
-                    "gamescope_x11_clipboard ({display}): readable ({} bytes)",
-                    text.len()
-                ),
-                Ok(None) => println!("gamescope_x11_clipboard ({display}): readable (empty)"),
-                Err(err) => println!("gamescope_x11_clipboard ({display}): {err}"),
-            }
-        }
-    } else {
-        println!("running_gamescope_poe2: none");
-    }
-
-    let candidates = discover_poe2_client_txt();
-    if candidates.is_empty() {
-        println!("steam_client_txt: none found");
-    } else {
-        for path in candidates {
-            println!(
-                "steam_client_txt: {} (exists={})",
-                path.display(),
-                path.exists()
-            );
-        }
-    }
-
-    ExitCode::SUCCESS
+    crate::platform_bridge::run_platform_probe()
 }

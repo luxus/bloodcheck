@@ -30,7 +30,7 @@ pub use preselect::{
     PSEUDO_TOTAL_CHAOS_RES_ID, PSEUDO_TOTAL_DEX_ID, PSEUDO_TOTAL_ELE_RES_ID, PSEUDO_TOTAL_ES_ID,
     PSEUDO_TOTAL_INT_ID, PSEUDO_TOTAL_LIFE_ID, PSEUDO_TOTAL_MANA_ID, PSEUDO_TOTAL_STR_ID,
     PSEUDO_USES_REMAINING_ID, PreselectMode, PreselectOverrides, PreselectPlan, PseudoModCandidate,
-    build_preselect_plan, build_preselect_plan_with_overrides,
+    build_preselect_plan, build_preselect_plan_with_overrides, is_negative_better_mod,
 };
 pub use pseudo::build_aggregate_pseudos;
 pub use stats::{

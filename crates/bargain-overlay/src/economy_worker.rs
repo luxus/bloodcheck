@@ -4,20 +4,17 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::thread;
 
-use std::time::Duration;
-
 use bargain_parser::{ParsedItem, Rarity};
-use bargain_platform::{
-    ClipboardTarget, CompositorKind, CopyTiming, HyprlandClient, ModifierKey, OverlayRect,
-    PlatformError, UinputInjector, WaylandClipboard, X11Clipboard, copy_item_with_sentinel,
-    detect_compositor, detect_gamescope, is_poe2_window, placement_for_cursor,
-};
+use bargain_platform::{ClipboardTarget, ModifierKey, OverlayRect, PlatformError};
 use bargain_trade::{
     CredentialsStore, DEFAULT_ECONOMY_TTL_SECS, EconomyCacheStore, EconomyClient, EconomyEntry,
     EconomySnapshot, STARTUP_ECONOMY_MIN_AGE_SECS, StatsCacheStore, TradeClient, now_unix_secs,
 };
 use rune::{AppHandle, OverlayHandle};
 
+use crate::platform_bridge::{
+    PlatformInjector, cursor_and_monitors, logical_height_for_snapshot, placement_for_snapshot,
+};
 use crate::popup_view::{compact_popup_height, popup_height_for_mods};
 use crate::state::{AppState, OverlayState};
 use crate::worker::{OVERLAY_HEIGHT, OVERLAY_WIDTH, WorkerCommand};
@@ -311,64 +308,16 @@ fn maybe_refresh_stats_cache(runtime: &tokio::runtime::Runtime, force: bool) {
     }
 }
 
-/// Computes a clamped monitor-local overlay rectangle for an explicit `(width, height)`.
+/// Computes a clamped monitor-local rectangle of `(width, height)` at the current cursor.
 #[must_use]
 pub fn placement_rect_with_size(width: f32, height: f32) -> OverlayRect {
-    let default_rect = OverlayRect {
-        x: 120.0,
-        y: 80.0,
-        width,
-        height,
-    };
-    let Ok(client) = HyprlandClient::from_env() else {
-        return default_rect;
-    };
-    match (client.cursor_pos(), client.monitors()) {
-        (Ok(cursor), Ok(monitors)) => placement_for_cursor(cursor, &monitors, width, height).1,
-        _ => default_rect,
-    }
+    crate::platform_bridge::placement_rect_with_size(width, height)
 }
 
 /// Returns the logical pixel height of the monitor under the cursor (or focused/first monitor).
 #[must_use]
 pub fn current_monitor_logical_height() -> Option<f32> {
-    let client = HyprlandClient::from_env().ok()?;
-    let (cursor, monitors) = (client.cursor_pos().ok()?, client.monitors().ok()?);
-    monitor_logical_height_for(cursor, &monitors)
-}
-
-fn monitor_logical_height_for(
-    cursor: bargain_platform::CursorPos,
-    monitors: &[bargain_platform::MonitorInfo],
-) -> Option<f32> {
-    monitors
-        .iter()
-        .find(|m| {
-            #[allow(
-                clippy::cast_precision_loss,
-                reason = "monitor coordinates and dimensions fit comfortably in f32 mantissa"
-            )]
-            {
-                let (ox, oy, mw, mh) = (m.x as f32, m.y as f32, m.width as f32, m.height as f32);
-                cursor.x >= ox && cursor.x < ox + mw && cursor.y >= oy && cursor.y < oy + mh
-            }
-        })
-        .or_else(|| monitors.iter().find(|m| m.focused))
-        .or_else(|| monitors.first())
-        .map(|m| {
-            let scale = if m.scale.is_finite() && m.scale > 0.0 {
-                m.scale
-            } else {
-                1.0
-            };
-            #[allow(
-                clippy::cast_precision_loss,
-                reason = "monitor dimensions fit comfortably in f32 mantissa"
-            )]
-            {
-                m.height as f32 / scale
-            }
-        })
+    crate::platform_bridge::current_monitor_logical_height()
 }
 
 /// Computes a clamped monitor-local rectangle sized dynamically for modifier count, economy card, and results panel.
@@ -390,145 +339,33 @@ pub fn placement_rect_for_item(
         width: OVERLAY_WIDTH,
         height: height_for(None),
     };
-    let Ok(client) = HyprlandClient::from_env() else {
+    let Some((cursor, monitors)) = cursor_and_monitors() else {
         return default_rect;
     };
-    let (Ok(cursor), Ok(monitors)) = (client.cursor_pos(), client.monitors()) else {
-        return default_rect;
-    };
-    let mon_logical_h = monitor_logical_height_for(cursor, &monitors);
+    let mon_logical_h = logical_height_for_snapshot(cursor, &monitors);
     let height = height_for(mon_logical_h);
-    placement_for_cursor(cursor, &monitors, OVERLAY_WIDTH, height).1
+    placement_for_snapshot(cursor, &monitors, OVERLAY_WIDTH, height)
 }
-
-const COPY_TIMEOUT: Duration = Duration::from_millis(450);
-const COPY_POLL_INTERVAL: Duration = Duration::from_millis(12);
 
 /// Resolves active window focus, Gamescope bridge target, and initial overlay rectangle.
 #[must_use]
 pub fn resolve_context(
     poe2_log_focused: Option<bool>,
 ) -> (String, ClipboardTarget, OverlayRect, bool, String) {
-    let default_rect = OverlayRect {
-        x: 120.0,
-        y: 80.0,
-        width: OVERLAY_WIDTH,
-        height: OVERLAY_HEIGHT,
-    };
-
-    if matches!(detect_compositor(), CompositorKind::LayerShellGeneric) {
-        let focused = poe2_log_focused.unwrap_or(true);
-        let active_label = if focused {
-            "generic-wayland (layer-shell)"
-        } else {
-            "unfocused (Client.txt)"
-        };
-        return (
-            "HostWayland (generic layer-shell)".into(),
-            ClipboardTarget::HostWayland,
-            default_rect,
-            focused,
-            active_label.into(),
-        );
-    }
-
-    let Ok(client) = HyprlandClient::from_env() else {
-        return (
-            "HostWayland (no Hyprland IPC)".into(),
-            ClipboardTarget::HostWayland,
-            default_rect,
-            poe2_log_focused.unwrap_or(false),
-            "unknown".into(),
-        );
-    };
-
-    let rect = match (client.cursor_pos(), client.monitors()) {
-        (Ok(cursor), Ok(monitors)) => {
-            placement_for_cursor(cursor, &monitors, OVERLAY_WIDTH, OVERLAY_HEIGHT).1
-        }
-        _ => default_rect,
-    };
-
-    let Ok(Some(win)) = client.active_window() else {
-        return (
-            "HostWayland (no active window)".into(),
-            ClipboardTarget::HostWayland,
-            rect,
-            false,
-            "none".into(),
-        );
-    };
-
-    let active_class = win.class.clone();
-    if let Ok(pid) = u32::try_from(win.pid)
-        && let Ok(Some(gs)) = detect_gamescope(pid)
-        && let Some(display) = gs.inner_display
-    {
-        let focused = is_poe2_window(&win) || gs.poe2_pid.is_some();
-        return (
-            format!(
-                "GamescopeX11 ({display}, gs_pid={}, headless={})",
-                gs.gamescope_pid, gs.headless
-            ),
-            ClipboardTarget::GamescopeX11 { display },
-            rect,
-            focused,
-            active_class,
-        );
-    }
-
-    let poe2_focused = is_poe2_window(&win);
-    let mode = if win.xwayland { "XWayland" } else { "Wayland" };
-    (
-        format!("HostWayland ({mode}, class={})", win.class),
-        ClipboardTarget::HostWayland,
-        rect,
-        poe2_focused,
-        active_class,
-    )
+    crate::platform_bridge::resolve_context(poe2_log_focused, OVERLAY_WIDTH, OVERLAY_HEIGHT)
 }
 
-/// Sends `Ctrl+C` via `/dev/uinput` and reads the copied PoE 2 item text using the sentinel bridge.
+/// Sends `Ctrl+Alt+C` via the active OS injector and reads the copied PoE 2 item text.
 ///
 /// # Errors
-/// Returns [`PlatformError`] if `/dev/uinput` or clipboard access fails or times out.
+/// Returns [`PlatformError`] if keyboard injection or clipboard access fails or times out.
 pub fn perform_copy(
-    injector: &mut Option<UinputInjector>,
+    injector: &mut Option<PlatformInjector>,
     target: &ClipboardTarget,
     held_modifiers: &[ModifierKey],
     restore_clipboard: bool,
 ) -> Result<String, PlatformError> {
-    if injector.is_none() {
-        *injector = Some(UinputInjector::new()?);
-    }
-    let Some(dev) = injector.as_mut() else {
-        return Err(PlatformError::UinputIo("virtual keyboard missing".into()));
-    };
-
-    match target {
-        ClipboardTarget::HostWayland => {
-            let mut clip = WaylandClipboard::new()?;
-            copy_item_with_sentinel(
-                &mut clip,
-                || dev.send_advanced_copy(held_modifiers, CopyTiming::default(), false),
-                COPY_TIMEOUT,
-                COPY_POLL_INTERVAL,
-                restore_clipboard,
-            )
-            .map(|out| out.text)
-        }
-        ClipboardTarget::GamescopeX11 { display } => {
-            let mut clip = X11Clipboard::new(display.clone());
-            copy_item_with_sentinel(
-                &mut clip,
-                || dev.send_advanced_copy(held_modifiers, CopyTiming::default(), false),
-                COPY_TIMEOUT,
-                COPY_POLL_INTERVAL,
-                restore_clipboard,
-            )
-            .map(|out| out.text)
-        }
-    }
+    crate::platform_bridge::perform_copy(injector, target, held_modifiers, restore_clipboard)
 }
 
 /// Worker body: sends a user-initiated hideout travel request and posts status back to the overlay.

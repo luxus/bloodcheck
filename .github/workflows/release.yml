@@ -76,9 +76,61 @@ jobs:
           name: linux-x86_64
           path: dist/*
 
+  windows-x86_64:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+      - name: Rust toolchain
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "release-windows-x86_64"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+          cache-bin: false
+      - name: Build Windows x86_64 artifacts
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          if (-not $tag -and $env:GITHUB_REF -like "refs/tags/v*") {
+            $tag = $env:GITHUB_REF_NAME
+          }
+          if (-not $tag) {
+            $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+            $tag = "v$ver"
+          }
+          cargo build --release --locked -p bargain-overlay
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $exeName = "bargain_poe2-$tag-windows-x86_64.exe"
+          $zipName = "bargain_poe2-$tag-windows-x86_64.zip"
+          Copy-Item "target/release/bargain_poe2.exe" "dist/$exeName"
+          $stage = "dist/stage/bargain_poe2-$tag-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/bargain_poe2.exe" "$stage/bargain_poe2.exe"
+          if (Test-Path "README.md") { Copy-Item "README.md" "$stage/README.md" }
+          if (Test-Path "LICENSE") { Copy-Item "LICENSE" "$stage/LICENSE" }
+          if (Test-Path "extensions/chrome-sync") {
+            Copy-Item -Recurse "extensions/chrome-sync" "$stage/extensions/chrome-sync"
+          }
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$zipName" -Force
+          Remove-Item -Recurse -Force "dist/stage"
+          foreach ($file in @($exeName, $zipName)) {
+            $hash = (Get-FileHash -Algorithm SHA256 "dist/$file").Hash.ToLowerInvariant()
+            Set-Content -Encoding ascii -Path "dist/$file.sha256" -Value "$hash  $file"
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x86_64
+          path: dist/*
+
   publish:
     if: startsWith(github.ref, 'refs/tags/v') || startsWith(inputs.release_tag, 'v')
-    needs: [linux-x86_64]
+    needs: [linux-x86_64, windows-x86_64]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -113,6 +165,10 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: linux-x86_64
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-x86_64
           path: dist
       - name: Create the release
         env:

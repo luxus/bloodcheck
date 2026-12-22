@@ -80,7 +80,9 @@ fn run_update_check() -> UpdateStatus {
                         None,
                         None,
                         false,
-                        Some("AppImage asset missing for this release — download manually.".into()),
+                        Some(
+                            "Release binary missing for this platform — download manually.".into(),
+                        ),
                     ),
                 },
                 UpdateTarget::Managed(channel) => {
@@ -128,7 +130,7 @@ pub fn spawn_update_apply(
 fn run_update_apply(tag: &str, asset_url: &str, sha256_url: &str) -> UpdateStatus {
     let UpdateTarget::Swap(target_path) = detect_update_target() else {
         return UpdateStatus::Failed(
-            "In-place updates are only supported for AppImage builds.".into(),
+            "In-place updates are only supported for AppImage / portable .exe builds.".into(),
         );
     };
     let rt = match tokio::runtime::Builder::new_current_thread()

@@ -129,6 +129,7 @@ fn is_valid_extension_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))
 }
 
+#[cfg(not(windows))]
 fn resolve_config_root() -> Result<PathBuf, String> {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
         && !xdg.is_empty()
@@ -139,7 +140,7 @@ fn resolve_config_root() -> Result<PathBuf, String> {
     Ok(PathBuf::from(home).join(".config"))
 }
 
-/// Worker body: installs Chrome/Chromium/Brave Native Messaging host manifests.
+/// Worker body: installs Chrome/Chromium/Brave (and Edge on Windows) Native Messaging host manifests.
 #[must_use]
 pub fn run_install_chrome_host(extension_id: Option<&str>, binary: Option<&Path>) -> ExitCode {
     let ext_id = extension_id.unwrap_or(DEFAULT_CHROME_EXTENSION_ID);
@@ -166,14 +167,6 @@ pub fn run_install_chrome_host(extension_id: Option<&str>, binary: Option<&Path>
         return ExitCode::FAILURE;
     };
 
-    let config_root = match resolve_config_root() {
-        Ok(dir) => dir,
-        Err(err) => {
-            eprintln!("install-chrome-host failed: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-
     let manifest = json!({
         "name": NATIVE_HOST_NAME,
         "description": "Bargain PoE 2 local session cookie sync",
@@ -189,41 +182,94 @@ pub fn run_install_chrome_host(extension_id: Option<&str>, binary: Option<&Path>
         }
     };
 
-    let mut targets = vec![
-        config_root
-            .join("google-chrome")
-            .join("NativeMessagingHosts"),
-    ];
-    for browser_dir in ["chromium", "BraveSoftware/Brave-Browser"] {
-        let base = config_root.join(browser_dir);
-        if base.is_dir() {
-            targets.push(base.join("NativeMessagingHosts"));
+    #[cfg(windows)]
+    {
+        if let Err(err) = install_windows_chrome_host(&manifest_bytes) {
+            eprintln!("install-chrome-host failed: {err}");
+            return ExitCode::FAILURE;
         }
     }
 
-    let file_name = format!("{NATIVE_HOST_NAME}.json");
-    for dir in targets {
-        if let Err(err) = std::fs::create_dir_all(&dir) {
-            eprintln!(
-                "install-chrome-host failed: create {}: {err}",
-                dir.display()
-            );
-            return ExitCode::FAILURE;
+    #[cfg(not(windows))]
+    {
+        let config_root = match resolve_config_root() {
+            Ok(dir) => dir,
+            Err(err) => {
+                eprintln!("install-chrome-host failed: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+
+        let mut targets = vec![
+            config_root
+                .join("google-chrome")
+                .join("NativeMessagingHosts"),
+        ];
+        for browser_dir in ["chromium", "BraveSoftware/Brave-Browser"] {
+            let base = config_root.join(browser_dir);
+            if base.is_dir() {
+                targets.push(base.join("NativeMessagingHosts"));
+            }
         }
-        let target = dir.join(&file_name);
-        if let Err(err) = std::fs::write(&target, &manifest_bytes) {
-            eprintln!(
-                "install-chrome-host failed: write {}: {err}",
-                target.display()
-            );
-            return ExitCode::FAILURE;
+
+        let file_name = format!("{NATIVE_HOST_NAME}.json");
+        for dir in targets {
+            if let Err(err) = std::fs::create_dir_all(&dir) {
+                eprintln!(
+                    "install-chrome-host failed: create {}: {err}",
+                    dir.display()
+                );
+                return ExitCode::FAILURE;
+            }
+            let target = dir.join(&file_name);
+            if let Err(err) = std::fs::write(&target, &manifest_bytes) {
+                eprintln!(
+                    "install-chrome-host failed: write {}: {err}",
+                    target.display()
+                );
+                return ExitCode::FAILURE;
+            }
+            println!("installed {}", target.display());
         }
-        println!("installed {}", target.display());
     }
 
     println!("extension_id: {ext_id}");
     println!("load unpacked in chrome://extensions -> Developer mode -> extensions/chrome-sync");
     ExitCode::SUCCESS
+}
+
+/// Worker body: writes the Windows Native Messaging manifest and registers HKCU browser keys.
+#[cfg(windows)]
+fn install_windows_chrome_host(manifest_bytes: &[u8]) -> Result<(), String> {
+    let appdata = std::env::var_os("APPDATA").ok_or_else(|| "APPDATA is unset".to_owned())?;
+    let host_dir = PathBuf::from(appdata).join("bargain_poe2");
+    std::fs::create_dir_all(&host_dir)
+        .map_err(|err| format!("create {}: {err}", host_dir.display()))?;
+    let manifest_path = host_dir.join(format!("{NATIVE_HOST_NAME}.json"));
+    std::fs::write(&manifest_path, manifest_bytes)
+        .map_err(|err| format!("write {}: {err}", manifest_path.display()))?;
+    let manifest_str = manifest_path
+        .to_str()
+        .ok_or_else(|| "manifest path is not valid UTF-8".to_owned())?;
+
+    for key in [
+        format!(r"HKCU\Software\Google\Chrome\NativeMessagingHosts\{NATIVE_HOST_NAME}"),
+        format!(r"HKCU\Software\Microsoft\Edge\NativeMessagingHosts\{NATIVE_HOST_NAME}"),
+        format!(
+            r"HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\{NATIVE_HOST_NAME}"
+        ),
+    ] {
+        let status = std::process::Command::new("reg")
+            .args(["add", &key, "/ve", "/t", "REG_SZ", "/d", manifest_str, "/f"])
+            .status()
+            .map_err(|err| format!("run reg.exe for {key}: {err}"))?;
+        if !status.success() {
+            return Err(format!("reg.exe exited with {status} for {key}"));
+        }
+        println!("registered {key}");
+    }
+    println!("installed {}", manifest_path.display());
+    Ok(())
 }
 
 #[allow(

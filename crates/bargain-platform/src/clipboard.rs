@@ -12,6 +12,8 @@ use crate::error::PlatformError;
 pub enum ClipboardTarget {
     /// Host Wayland compositor clipboard via `wayland-data-control`.
     HostWayland,
+    /// Native Windows clipboard via `arboard`.
+    Windows,
     /// Nested Gamescope inner XWayland clipboard reached via `DISPLAY`.
     GamescopeX11 { display: String },
 }
@@ -31,7 +33,10 @@ pub trait ClipboardBackend {
     fn read_text(&mut self) -> Result<Option<String>, PlatformError>;
 }
 
-/// Host Wayland clipboard backend using `arboard` (`wayland-data-control`).
+/// Host system clipboard backend using `arboard` (`wayland-data-control` on Linux, native Win32 on Windows).
+pub type SystemClipboard = WaylandClipboard;
+
+/// Host Wayland / system clipboard backend using `arboard`.
 pub struct WaylandClipboard {
     inner: Clipboard,
 }

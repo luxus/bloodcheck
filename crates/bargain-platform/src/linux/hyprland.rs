@@ -15,12 +15,10 @@ const IPC_TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_RESPONSE_BYTES: u64 = 256 * 1024;
 const POE2_STEAM_APP_ID: &str = "2694490";
 
-/// Global logical cursor position reported by Hyprland.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-pub struct CursorPos {
-    pub x: f32,
-    pub y: f32,
-}
+pub use crate::geometry::{
+    CursorPos, MonitorInfo, OverlayRect, expand_rect_upward, placement_for_cursor,
+    translate_to_output,
+};
 
 /// Active window metadata returned by `j/activewindow`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -40,22 +38,6 @@ pub struct ActiveWindow {
     #[serde(default)]
     pub fullscreen: i64,
 }
-
-/// Monitor layout metadata returned by `j/monitors`.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct MonitorInfo {
-    pub id: i64,
-    pub name: String,
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
-    pub scale: f32,
-    #[serde(default)]
-    pub focused: bool,
-}
-
-pub use crate::traits::OverlayRect;
 
 /// Direct request client for Hyprland's `.socket.sock`.
 #[derive(Clone, Debug)]
@@ -250,114 +232,6 @@ pub fn is_poe2_window(win: &ActiveWindow) -> bool {
     class.contains(POE2_STEAM_APP_ID)
         || class.contains("pathofexile")
         || title.contains("path of exile 2")
-}
-
-/// Converts a global cursor coordinate into monitor-local logical coordinates
-/// for `OverlayPlacement::Rect` combined with `ExclusiveZone::Ignore`.
-#[must_use]
-pub fn translate_to_output(
-    global_x: f32,
-    global_y: f32,
-    output_x: f32,
-    output_y: f32,
-    width: f32,
-    height: f32,
-) -> OverlayRect {
-    OverlayRect {
-        x: global_x - output_x,
-        y: global_y - output_y,
-        width,
-        height,
-    }
-}
-
-/// Selects the monitor under `cursor` (falling back to the focused monitor) and
-/// returns its name and a clamped monitor-local overlay rectangle.
-#[must_use]
-pub fn placement_for_cursor(
-    cursor: CursorPos,
-    monitors: &[MonitorInfo],
-    popup_width: f32,
-    popup_height: f32,
-) -> (Option<String>, OverlayRect) {
-    let selected = monitors
-        .iter()
-        .find(|m| monitor_contains(m, cursor))
-        .or_else(|| monitors.iter().find(|m| m.focused))
-        .or_else(|| monitors.first());
-
-    let Some(mon) = selected else {
-        return (
-            None,
-            translate_to_output(cursor.x, cursor.y, 0.0, 0.0, popup_width, popup_height),
-        );
-    };
-
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "monitor coordinates and dimensions fit comfortably in f32 mantissa"
-    )]
-    let (ox, oy, mw, mh) = (
-        mon.x as f32,
-        mon.y as f32,
-        mon.width as f32,
-        mon.height as f32,
-    );
-    let mut rect = translate_to_output(cursor.x, cursor.y, ox, oy, popup_width, popup_height);
-
-    let scale = if mon.scale.is_finite() && mon.scale > 0.0 {
-        mon.scale
-    } else {
-        1.0
-    };
-    let logical_w = mw / scale;
-    let logical_h = mh / scale;
-    if logical_w > 0.0 && logical_h > 0.0 {
-        let max_x = (logical_w - popup_width).max(0.0);
-        let max_y = (logical_h - popup_height).max(0.0);
-        rect.x = rect.x.clamp(0.0, max_x);
-        rect.y = rect.y.clamp(0.0, max_y);
-    }
-
-    (Some(mon.name.clone()), rect)
-}
-
-/// Expands `current` upward toward `target_height`, anchoring its bottom edge and clamping to screen.
-#[must_use]
-pub fn expand_rect_upward(
-    current: OverlayRect,
-    target_height: f32,
-    monitor_logical_height: Option<f32>,
-) -> OverlayRect {
-    const SCREEN_MARGIN: f32 = 24.0;
-    const MAX_EXPANDED_HEIGHT: f32 = 1040.0;
-
-    let max_h = match monitor_logical_height {
-        Some(mon_h) if mon_h.is_finite() && mon_h > 0.0 => {
-            (mon_h - 2.0 * SCREEN_MARGIN).clamp(480.0, MAX_EXPANDED_HEIGHT)
-        }
-        _ => MAX_EXPANDED_HEIGHT,
-    };
-    let next_h = target_height.clamp(current.height, max_h);
-    if next_h <= current.height + 0.5 {
-        return current;
-    }
-
-    let bottom = current.y + current.height;
-    let mut next_y = (bottom - next_h).max(SCREEN_MARGIN);
-    if let Some(mon_h) = monitor_logical_height
-        && mon_h.is_finite()
-        && mon_h > 0.0
-    {
-        next_y = next_y.clamp(0.0, (mon_h - next_h - SCREEN_MARGIN).max(0.0));
-    }
-
-    OverlayRect {
-        x: current.x,
-        y: next_y,
-        width: current.width,
-        height: next_h,
-    }
 }
 
 /// Converts a canonical `rune::Shortcut` string into Hyprland `(mods, key)` syntax.
@@ -740,30 +614,6 @@ impl crate::traits::HotkeyBackend for HyprlandHotkeyManager {
     fn unbind_all(&mut self) {
         Self::unbind_all(self);
     }
-}
-
-fn monitor_contains(mon: &MonitorInfo, cursor: CursorPos) -> bool {
-    if mon.width == 0 || mon.height == 0 {
-        return false;
-    }
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "monitor coordinates and dimensions fit comfortably in f32 mantissa"
-    )]
-    let (x0, y0, w, h) = (
-        mon.x as f32,
-        mon.y as f32,
-        mon.width as f32,
-        mon.height as f32,
-    );
-    let scale = if mon.scale.is_finite() && mon.scale > 0.0 {
-        mon.scale
-    } else {
-        1.0
-    };
-    let x1 = x0 + (w / scale);
-    let y1 = y0 + (h / scale);
-    cursor.x >= x0 && cursor.x < x1 && cursor.y >= y0 && cursor.y < y1
 }
 
 #[cfg(test)]

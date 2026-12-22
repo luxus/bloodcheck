@@ -2,8 +2,8 @@
 
 use bargain_parser::{
     AffixSlot, ModifierOrigin, ParsedItem, ParsedModifier, PreselectPlan, PseudoModCandidate,
-    WaystoneDanger, analyze_waystone_dangers, decode_anointment, suggest_min_value_bounded,
-    suggest_unique_min_value,
+    WaystoneDanger, analyze_waystone_dangers, decode_anointment, is_negative_better_mod,
+    suggest_min_value_bounded, suggest_unique_min_value,
 };
 use bargain_platform::{AppSettings, normalize_listing_status};
 use bargain_trade::EconomySnapshot;
@@ -33,6 +33,7 @@ pub struct ModFilterRow {
     pub fixed_roll: bool,
     pub exact_pseudo: bool,
     pub has_value: bool,
+    pub lower_is_better: bool,
     pub match_exact_origin: bool,
     pub base_value: Option<f64>,
     pub roll_min: Option<f64>,
@@ -73,6 +74,7 @@ impl ModFilterRow {
             fixed_roll: false,
             exact_pseudo: pseudo.exact_value,
             has_value: true,
+            lower_is_better: false,
             match_exact_origin: false,
             base_value: Some(pseudo.value),
             roll_min: None,
@@ -102,29 +104,38 @@ impl ModFilterRow {
         let base_value = first_val.map(|v| v.value);
         let roll_min = first_val.and_then(|v| v.min);
         let roll_max = first_val.and_then(|v| v.max);
+        let lower_is_better =
+            first_val.is_some_and(|v| is_negative_better_mod(&modifier.text, v.value));
 
-        let (mode, min_text) = if fixed_roll {
+        let (mode, min_text, max_text) = if fixed_roll {
             let exact = first_val
                 .map(|v| format_amount(v.value))
                 .unwrap_or_default();
-            (ModFilterMode::Off, exact)
+            (ModFilterMode::Off, exact, String::new())
         } else {
-            let suggested = first_val
-                .map(|v| {
-                    let min_val = if is_unique {
-                        suggest_unique_min_value(v.value, tolerance, v.min, v.max)
-                    } else {
-                        suggest_min_value_bounded(v.value, tolerance, v.min, v.max)
-                    };
-                    format_amount(min_val)
-                })
-                .unwrap_or_default();
             let initial = if initial_selected && modifier.stat_id.is_some() {
                 ModFilterMode::Include
             } else {
                 ModFilterMode::Off
             };
-            (initial, suggested)
+            if lower_is_better {
+                let suggested_max = first_val
+                    .map(|v| format_amount(suggest_max_bound(v.value, tolerance, v.min, v.max)))
+                    .unwrap_or_default();
+                (initial, String::new(), suggested_max)
+            } else {
+                let suggested = first_val
+                    .map(|v| {
+                        let min_val = if is_unique {
+                            suggest_unique_min_value(v.value, tolerance, v.min, v.max)
+                        } else {
+                            suggest_min_value_bounded(v.value, tolerance, v.min, v.max)
+                        };
+                        format_amount(min_val)
+                    })
+                    .unwrap_or_default();
+                (initial, suggested, String::new())
+            }
         };
         Self {
             stat_id: modifier.stat_id.clone(),
@@ -140,12 +151,13 @@ impl ModFilterRow {
             fixed_roll,
             exact_pseudo: false,
             has_value,
+            lower_is_better,
             match_exact_origin: false,
             base_value,
             roll_min,
             roll_max,
             min_edit: TextEdit::new(min_text),
-            max_edit: TextEdit::new(""),
+            max_edit: TextEdit::new(max_text),
         }
     }
 
@@ -279,7 +291,7 @@ impl ModFilterRow {
         true
     }
 
-    /// Recomputes `min_edit` for a new tolerance multiplier (`1.0` for exact values).
+    /// Recomputes `min_edit` (or `max_edit` for lower-is-better stats) for a new tolerance multiplier (`1.0` for exact values).
     pub fn apply_tolerance(&mut self, tolerance: f64) {
         if !self.has_value || self.fixed_roll || self.exact_pseudo {
             return;
@@ -287,6 +299,12 @@ impl ModFilterRow {
         let Some(val) = self.base_value else {
             return;
         };
+        if self.lower_is_better {
+            let suggested = suggest_max_bound(val, tolerance, self.roll_min, self.roll_max);
+            self.min_edit = TextEdit::new("");
+            self.max_edit = TextEdit::new(format_amount(suggested));
+            return;
+        }
         let suggested = if self.is_unique {
             suggest_unique_min_value(val, tolerance, self.roll_min, self.roll_max)
         } else {
@@ -1082,6 +1100,33 @@ impl NumericFilterField {
             }
         }
     }
+}
+
+fn suggest_max_bound(
+    value: f64,
+    tolerance: f64,
+    min_bound: Option<f64>,
+    max_bound: Option<f64>,
+) -> f64 {
+    let frac = 1.0 - tolerance.clamp(0.0, 1.0);
+    let is_decimal = (value - value.round()).abs() > 1e-6;
+    let raw = if value >= 0.0 {
+        value * (1.0 + frac)
+    } else {
+        value * (1.0 - frac)
+    };
+    let mut suggested = if is_decimal {
+        (raw * 100.0).ceil() / 100.0
+    } else {
+        raw.ceil()
+    };
+    if let Some(lo) = min_bound {
+        suggested = suggested.max(lo);
+    }
+    if let Some(hi) = max_bound {
+        suggested = suggested.min(hi);
+    }
+    suggested
 }
 
 fn numeric_include_default(nonzero: Option<f64>, tolerance: f64, is_decimal: bool) -> f64 {

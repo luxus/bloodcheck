@@ -1,21 +1,21 @@
 //! Background worker handlers for Chat Command macros and Regex Hotkeys.
 
-use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use bargain_platform::{
-    AppSettings, ChatCommand, ClipboardBackend, ClipboardTarget, CopyTiming, HotkeyConfig,
-    HyprlandHotkeyManager, ModifierKey, PlatformError, RegexHotkey, SettingsStore, UinputInjector,
-    WaylandClipboard, X11Clipboard,
+    AppSettings, ChatCommand, CopyTiming, ModifierKey, RegexHotkey, SettingsStore,
 };
 use rune::{AppHandle, OverlayHandle};
 
 use crate::economy_worker::{placement_rect_with_size, resolve_context};
+use crate::platform_bridge::{
+    PlatformHotkeys, PlatformInjector, restore_clipboard_for_target, write_clipboard_for_target,
+};
 use crate::popup_view::{TOAST_HEIGHT, TOAST_WIDTH};
 use crate::state::{AppState, OverlayState, PriceCheckPhase};
 
-/// Worker body: sleeps briefly for clipboard/uinput settlement outside the UI event loop.
+/// Worker body: sleeps briefly for clipboard/input settlement outside the UI event loop.
 fn worker_sleep(duration: Duration) {
     thread::sleep(duration);
 }
@@ -34,7 +34,7 @@ pub fn handle_chat_command(
     held_modifiers: &[ModifierKey],
     settings: &AppSettings,
     last_whisper_sender: Option<&str>,
-    injector: &mut Option<UinputInjector>,
+    injector: &mut Option<PlatformInjector>,
     allow_unfocused: bool,
     poe2_log_focused: Option<bool>,
 ) {
@@ -80,7 +80,7 @@ pub fn handle_regex_hotkey(
     id: &str,
     held_modifiers: &[ModifierKey],
     settings: &AppSettings,
-    injector: &mut Option<UinputInjector>,
+    injector: &mut Option<PlatformInjector>,
     overlay: &OverlayHandle<OverlayState>,
     next_seq: &mut u64,
     auto_dismiss: &mut Option<(Instant, u64)>,
@@ -130,8 +130,7 @@ pub fn handle_update_macros(
     chat_commands: Vec<ChatCommand>,
     regex_hotkeys: Vec<RegexHotkey>,
     settings: &mut AppSettings,
-    hotkey_cfg_tx: Option<&Sender<HotkeyConfig>>,
-    hyprland_hotkeys: Option<&mut HyprlandHotkeyManager>,
+    hotkeys: &mut PlatformHotkeys,
     app: &AppHandle<AppState>,
 ) {
     let updated = AppSettings {
@@ -150,7 +149,7 @@ pub fn handle_update_macros(
     }
 
     *settings = updated;
-    let (live_reloaded, reload_err) = reload_hotkeys(settings, hotkey_cfg_tx, hyprland_hotkeys);
+    let (live_reloaded, reload_err) = hotkeys.reload(settings);
 
     let (status_text, is_error) = if let Some(err) = reload_err {
         (format!("Saved, but shortcut reload failed: {err}"), true)
@@ -182,72 +181,17 @@ fn resolve_chat_text(raw: &str, last_whisper_sender: Option<&str>) -> Option<Str
     Some(trimmed.to_owned())
 }
 
-fn ensure_injector(injector: &mut Option<UinputInjector>) -> bool {
+fn ensure_injector(injector: &mut Option<PlatformInjector>) -> bool {
     if injector.is_none() {
-        match UinputInjector::new() {
+        match PlatformInjector::new() {
             Ok(dev) => *injector = Some(dev),
             Err(err) => {
-                eprintln!("bargain_poe2 uinput init failed: {err}");
+                eprintln!("bargain_poe2 input injector init failed: {err}");
                 return false;
             }
         }
     }
     true
-}
-
-fn write_clipboard_for_target(
-    target: &ClipboardTarget,
-    text: &str,
-    save_previous: bool,
-) -> Option<String> {
-    match target {
-        ClipboardTarget::HostWayland => {
-            let mut clip = match WaylandClipboard::new() {
-                Ok(c) => c,
-                Err(err) => {
-                    eprintln!("bargain_poe2 clipboard init failed: {err}");
-                    return None;
-                }
-            };
-            let prev = if save_previous {
-                clip.read_text().ok().flatten()
-            } else {
-                None
-            };
-            if let Err(err) = clip.write_text(text) {
-                eprintln!("bargain_poe2 clipboard write failed: {err}");
-                return None;
-            }
-            prev
-        }
-        ClipboardTarget::GamescopeX11 { display } => {
-            let mut clip = X11Clipboard::new(display.clone());
-            let prev = if save_previous {
-                clip.read_text().ok().flatten()
-            } else {
-                None
-            };
-            if let Err(err) = clip.write_text(text) {
-                eprintln!("bargain_poe2 X11 clipboard write failed: {err}");
-                return None;
-            }
-            prev
-        }
-    }
-}
-
-fn restore_clipboard_for_target(target: &ClipboardTarget, previous: &str) {
-    match target {
-        ClipboardTarget::HostWayland => {
-            if let Ok(mut clip) = WaylandClipboard::new() {
-                let _ = clip.write_text(previous);
-            }
-        }
-        ClipboardTarget::GamescopeX11 { display } => {
-            let mut clip = X11Clipboard::new(display.clone());
-            let _ = clip.write_text(previous);
-        }
-    }
 }
 
 fn show_macro_toast(
@@ -279,7 +223,7 @@ fn show_macro_toast(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "hotkey update borrows settings, optional evdev/hyprland managers, and app handle"
+    reason = "hotkey update borrows settings, platform hotkey handle, and app handle"
 )]
 pub fn handle_update_hotkeys(
     hotkey_hold: Option<String>,
@@ -288,8 +232,7 @@ pub fn handle_update_hotkeys(
     hotkey_item_search: Option<String>,
     hotkey_backend: String,
     settings: &mut AppSettings,
-    hotkey_cfg_tx: Option<&Sender<HotkeyConfig>>,
-    hyprland_hotkeys: Option<&mut HyprlandHotkeyManager>,
+    hotkeys: &mut PlatformHotkeys,
     app: &AppHandle<AppState>,
 ) {
     let backend_changed = settings.hotkey_backend != hotkey_backend;
@@ -312,7 +255,7 @@ pub fn handle_update_hotkeys(
     }
 
     *settings = updated;
-    let (live_reloaded, reload_err) = reload_hotkeys(settings, hotkey_cfg_tx, hyprland_hotkeys);
+    let (live_reloaded, reload_err) = hotkeys.reload(settings);
 
     let (status_text, is_error) = if let Some(err) = reload_err {
         (format!("Shortcuts saved, but reload failed: {err}"), true)
@@ -332,21 +275,4 @@ pub fn handle_update_hotkeys(
     app.update(move |state, _| {
         state.status_message = Some((status_text, is_error));
     });
-}
-
-pub fn reload_hotkeys(
-    settings: &AppSettings,
-    hotkey_cfg_tx: Option<&Sender<HotkeyConfig>>,
-    hyprland_hotkeys: Option<&mut HyprlandHotkeyManager>,
-) -> (bool, Option<PlatformError>) {
-    if let Some(mgr) = hyprland_hotkeys {
-        return match mgr.apply_settings(settings) {
-            Ok(_) => (true, None),
-            Err(err) => (false, Some(err)),
-        };
-    }
-    if let Some(tx) = hotkey_cfg_tx {
-        return (tx.send(HotkeyConfig::from_settings(settings)).is_ok(), None);
-    }
-    (false, None)
 }

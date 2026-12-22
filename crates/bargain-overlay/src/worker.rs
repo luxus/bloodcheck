@@ -8,11 +8,12 @@ use bargain_parser::{
     ClientLogEvent, PreselectOverrides, parse_client_log_line, parse_item_default,
 };
 use bargain_platform::{
-    AppSettings, ChatCommand, ClientLogTailer, ClipboardBackend, EvdevHotkeyListener, HotkeyConfig,
-    HotkeyEvent, HyprlandHotkeyManager, ModifierKey, OverlayRect, PlatformError, RegexHotkey,
-    SettingsStore, TriggerCommand, TriggerServer, UinputInjector, WaylandClipboard,
-    looks_like_poe2_item,
+    AppSettings, ChatCommand, ClientLogTailer, ClipboardBackend, HotkeyEvent, ModifierKey,
+    OverlayRect, PlatformError, RegexHotkey, SettingsStore, TriggerCommand, TriggerServer,
+    WaylandClipboard, looks_like_poe2_item,
 };
+#[cfg(target_os = "linux")]
+use bargain_platform::{EvdevHotkeyListener, HotkeyConfig};
 use bargain_trade::{
     CredentialsStore, DEFAULT_ECONOMY_TTL_SECS, EconomySnapshot, TradeClient, TradeCredentials,
     TradeError, TradeSearchRequest, trade2_browser_url_with_query,
@@ -23,7 +24,8 @@ use crate::economy_worker::{
     EconomyManager, handle_travel_to_hideout, perform_copy, placement_rect_for_item,
     placement_rect_with_size, resolve_context,
 };
-use crate::macro_worker::{handle_update_hotkeys, reload_hotkeys};
+use crate::macro_worker::handle_update_hotkeys;
+use crate::platform_bridge::{PlatformHotkeys, PlatformInjector};
 use crate::popup_view::{TOAST_HEIGHT, TOAST_WIDTH};
 use crate::state::{
     ActiveCheck, AppState, OverlayState, PreferencePatch, PriceCheckPhase, SearchOutcome,
@@ -34,6 +36,7 @@ use crate::tray::build_tray_menu;
 pub const OVERLAY_WIDTH: f32 = 640.0;
 pub const OVERLAY_HEIGHT: f32 = 684.0;
 
+#[cfg(target_os = "linux")]
 const HOTKEY_POLL_INTERVAL: Duration = Duration::from_millis(12);
 const LOG_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_RECENT_WHISPERS: usize = 5;
@@ -42,7 +45,10 @@ const MAX_RECENT_WHISPERS: usize = 5;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TriggerSource {
     HyprlandBind,
+    #[allow(dead_code, reason = "constructed on Linux by evdev watcher")]
     Evdev,
+    #[allow(dead_code, reason = "constructed on Windows by WH_KEYBOARD_LL hook")]
+    WindowsHook,
     UnixSocket,
     Portal,
     Tray,
@@ -137,8 +143,7 @@ pub struct WorkerContext {
     pub worker_tx: Sender<WorkerCommand>,
     pub tray: Option<Tray>,
     pub log_path_tx: Sender<Option<PathBuf>>,
-    pub hotkey_cfg_tx: Option<Sender<HotkeyConfig>>,
-    pub hyprland_hotkeys: Option<HyprlandHotkeyManager>,
+    pub hotkeys: PlatformHotkeys,
     pub initial_settings: AppSettings,
     pub initial_credentials: TradeCredentials,
     pub allow_unfocused: bool,
@@ -205,6 +210,7 @@ pub fn run_trigger_server(
 }
 
 /// Worker body: passively watches keyboard `evdev` nodes for configured global hotkeys.
+#[cfg(target_os = "linux")]
 pub fn run_evdev_hotkey_watcher(
     initial_config: HotkeyConfig,
     cfg_rx: &Receiver<HotkeyConfig>,
@@ -224,7 +230,7 @@ pub fn run_evdev_hotkey_watcher(
 
     loop {
         for event in listener.poll_events() {
-            if !forward_hotkey_event(event, worker_tx) {
+            if !forward_hotkey_event(event, TriggerSource::Evdev, worker_tx) {
                 return;
             }
         }
@@ -232,7 +238,7 @@ pub fn run_evdev_hotkey_watcher(
         match cfg_rx.recv_timeout(HOTKEY_POLL_INTERVAL) {
             Ok(next_config) => {
                 if let Some(release_event) = listener.set_config(next_config)
-                    && !forward_hotkey_event(release_event, worker_tx)
+                    && !forward_hotkey_event(release_event, TriggerSource::Evdev, worker_tx)
                 {
                     return;
                 }
@@ -243,16 +249,20 @@ pub fn run_evdev_hotkey_watcher(
     }
 }
 
-fn forward_hotkey_event(event: HotkeyEvent, worker_tx: &Sender<WorkerCommand>) -> bool {
+pub(crate) fn forward_hotkey_event(
+    event: HotkeyEvent,
+    source: TriggerSource,
+    worker_tx: &Sender<WorkerCommand>,
+) -> bool {
     let cmd = match event {
         HotkeyEvent::PriceCheckHoldPressed { held_modifiers } => WorkerCommand::PriceCheck {
-            source: TriggerSource::Evdev,
+            source,
             mode: TriggerMode::Hold,
             held_modifiers,
         },
         HotkeyEvent::PriceCheckHoldReleased => WorkerCommand::PriceCheckHoldRelease,
         HotkeyEvent::PriceCheckLocked { held_modifiers } => WorkerCommand::PriceCheck {
-            source: TriggerSource::Evdev,
+            source,
             mode: TriggerMode::Locked,
             held_modifiers,
         },
@@ -346,10 +356,10 @@ pub fn run_price_check_worker(rx: &Receiver<WorkerCommand>, ctx: WorkerContext) 
         }
     };
 
-    let mut injector = match UinputInjector::new() {
+    let mut injector = match PlatformInjector::new() {
         Ok(dev) => Some(dev),
         Err(err) => {
-            eprintln!("bargain_poe2 uinput pre-init failed: {err}");
+            eprintln!("bargain_poe2 input injector pre-init failed: {err}");
             None
         }
     };
@@ -360,8 +370,7 @@ pub fn run_price_check_worker(rx: &Receiver<WorkerCommand>, ctx: WorkerContext) 
         worker_tx,
         tray,
         log_path_tx,
-        hotkey_cfg_tx,
-        mut hyprland_hotkeys,
+        mut hotkeys,
         initial_settings,
         initial_credentials,
         allow_unfocused,
@@ -430,8 +439,7 @@ pub fn run_price_check_worker(rx: &Receiver<WorkerCommand>, ctx: WorkerContext) 
             &worker_tx,
             tray.as_ref(),
             &log_path_tx,
-            hotkey_cfg_tx.as_ref(),
-            hyprland_hotkeys.as_mut(),
+            &mut hotkeys,
             allow_unfocused,
             &mut visible,
             &mut next_seq,
@@ -480,15 +488,14 @@ fn dispatch_command(
     credentials: &mut TradeCredentials,
     trade_client: &mut Option<TradeClient>,
     economy: &mut EconomyManager,
-    injector: &mut Option<UinputInjector>,
+    injector: &mut Option<PlatformInjector>,
     runtime: &tokio::runtime::Runtime,
     overlay: &OverlayHandle<OverlayState>,
     app: &AppHandle<AppState>,
     worker_tx: &Sender<WorkerCommand>,
     tray: Option<&Tray>,
     log_path_tx: &Sender<Option<PathBuf>>,
-    hotkey_cfg_tx: Option<&Sender<HotkeyConfig>>,
-    hyprland_hotkeys: Option<&mut HyprlandHotkeyManager>,
+    hotkeys: &mut PlatformHotkeys,
     allow_unfocused: bool,
     visible: &mut bool,
     next_seq: &mut u64,
@@ -588,8 +595,7 @@ fn dispatch_command(
                 hotkey_item_search,
                 hotkey_backend,
                 settings,
-                hotkey_cfg_tx,
-                hyprland_hotkeys,
+                hotkeys,
                 app,
             );
         }
@@ -701,8 +707,7 @@ fn dispatch_command(
                 trade_client,
                 tray,
                 log_path_tx,
-                hotkey_cfg_tx,
-                hyprland_hotkeys,
+                hotkeys,
                 app,
             );
             let (has_sess, theme, dark, show_wiki, show_db, show_coe) = (
@@ -814,8 +819,7 @@ fn dispatch_command(
             chat_commands,
             regex_hotkeys,
             settings,
-            hotkey_cfg_tx,
-            hyprland_hotkeys,
+            hotkeys,
             app,
         ),
         WorkerCommand::ClientLog(event) => {
@@ -955,7 +959,7 @@ fn handle_price_check(
     mode: TriggerMode,
     held_modifiers: &[ModifierKey],
     seq: u64,
-    injector: &mut Option<UinputInjector>,
+    injector: &mut Option<PlatformInjector>,
     settings: &AppSettings,
     trade_client: Option<&TradeClient>,
     economy: &EconomyManager,
@@ -972,7 +976,10 @@ fn handle_price_check(
 
     let from_clipboard_directly = source == TriggerSource::Tray;
     if !from_clipboard_directly && !poe2_focused && !allow_unfocused {
-        if matches!(source, TriggerSource::Evdev | TriggerSource::HyprlandBind) {
+        if matches!(
+            source,
+            TriggerSource::Evdev | TriggerSource::HyprlandBind | TriggerSource::WindowsHook
+        ) {
             return false;
         }
         let latency_ms = started.elapsed().as_millis();
@@ -1332,8 +1339,7 @@ fn handle_save_settings(
     trade_client: &mut Option<TradeClient>,
     tray: Option<&Tray>,
     log_path_tx: &Sender<Option<PathBuf>>,
-    hotkey_cfg_tx: Option<&Sender<HotkeyConfig>>,
-    hyprland_hotkeys: Option<&mut HyprlandHotkeyManager>,
+    hotkeys: &mut PlatformHotkeys,
     app: &AppHandle<AppState>,
 ) {
     if let Err(err) = SettingsStore::save_default(&new_settings) {
@@ -1370,7 +1376,7 @@ fn handle_save_settings(
     *credentials = new_credentials;
     *trade_client = Some(next_client);
     let _ = log_path_tx.send(settings.client_txt_path.as_ref().map(PathBuf::from));
-    let (_, reload_err) = reload_hotkeys(settings, hotkey_cfg_tx, hyprland_hotkeys);
+    let (_, reload_err) = hotkeys.reload(settings);
     if let Some(err) = reload_err {
         eprintln!("bargain_poe2 shortcut reload warning: {err}");
     }

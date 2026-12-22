@@ -18,6 +18,7 @@ use crate::state::{
 };
 use crate::theme::clip_line;
 
+#[cfg(target_os = "linux")]
 const HYPRLAND_BIND_SNIPPET: &str = "bind = CTRL, D, exec, bargain_poe2 trigger price-check";
 
 /// Top-level Rune view builder for the `bargain_poe2` Settings window.
@@ -452,7 +453,7 @@ fn shortcuts_section(state: &AppState, p: Paint) -> El {
     })
     .build(p);
 
-    crate::themes::ThemedSection::new("shortcuts", "Shortcuts")
+    let section = crate::themes::ThemedSection::new("shortcuts", "Shortcuts")
         .caption("Click chord to record · Esc cancels")
         .row(
             SettingsRow::new("hotkey-backend-row", "Shortcut backend")
@@ -463,26 +464,27 @@ fn shortcuts_section(state: &AppState, p: Paint) -> El {
         .row(hotkey_hold_row(state, p))
         .row(hotkey_locked_row(state, p))
         .row(hotkey_item_search_row(state, p))
-        .row(hotkey_settings_row(state, p))
-        .row(
-            SettingsRow::new("hyprland-bind", "Manual CLI bind")
-                .description(HYPRLAND_BIND_SNIPPET)
-                .control(
-                    Button::new("Copy")
-                        .key("copy-hyprland-bind")
-                        .tone(ButtonTone::Ghost)
-                        .size(ButtonSize::Small)
-                        .on_press(|s: &mut AppState| {
-                            s.copy_text(
-                                HYPRLAND_BIND_SNIPPET.to_owned(),
-                                "Copied Hyprland bind snippet to clipboard.",
-                            );
-                        })
-                        .build(p),
-                )
-                .build(p),
-        )
-        .build(p)
+        .row(hotkey_settings_row(state, p));
+    #[cfg(target_os = "linux")]
+    let section = section.row(
+        SettingsRow::new("hyprland-bind", "Manual CLI bind")
+            .description(HYPRLAND_BIND_SNIPPET)
+            .control(
+                Button::new("Copy")
+                    .key("copy-hyprland-bind")
+                    .tone(ButtonTone::Ghost)
+                    .size(ButtonSize::Small)
+                    .on_press(|s: &mut AppState| {
+                        s.copy_text(
+                            HYPRLAND_BIND_SNIPPET.to_owned(),
+                            "Copied Hyprland bind snippet to clipboard.",
+                        );
+                    })
+                    .build(p),
+            )
+            .build(p),
+    );
+    section.build(p)
 }
 
 fn hotkey_hold_row(state: &AppState, p: Paint) -> El {

@@ -57,20 +57,77 @@ pub fn poe2_client_txt_candidates(libraries: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
-/// Discovers candidate PoE 2 `Client.txt` paths from standard Linux Steam locations.
+/// Derives candidate Windows PoE 2 `Client.txt` paths from Steam library roots,
+/// standalone Grinding Gear Games installs, and `%USERPROFILE%`.
+#[must_use]
+pub fn poe2_windows_client_txt_candidates(
+    libraries: &[PathBuf],
+    user_profile: Option<&PathBuf>,
+) -> Vec<PathBuf> {
+    let mut out = Vec::with_capacity(libraries.len() + 3);
+    for lib in libraries {
+        out.push(
+            lib.join("steamapps")
+                .join("common")
+                .join("Path of Exile 2")
+                .join("logs")
+                .join("Client.txt"),
+        );
+    }
+    for root in [
+        r"C:\Program Files (x86)\Grinding Gear Games\Path of Exile 2\logs\Client.txt",
+        r"C:\Program Files\Grinding Gear Games\Path of Exile 2\logs\Client.txt",
+    ] {
+        let candidate = PathBuf::from(root);
+        if !out.contains(&candidate) {
+            out.push(candidate);
+        }
+    }
+    if let Some(profile) = user_profile {
+        let docs = profile
+            .join("Documents")
+            .join("My Games")
+            .join("Path of Exile 2")
+            .join("logs")
+            .join("Client.txt");
+        if !out.contains(&docs) {
+            out.push(docs);
+        }
+    }
+    out
+}
+
+/// Discovers candidate PoE 2 `Client.txt` paths from standard OS Steam/standalone locations.
 #[must_use]
 pub fn discover_poe2_client_txt() -> Vec<PathBuf> {
-    let Some(home) = env::var_os("HOME").map(PathBuf::from) else {
-        return Vec::new();
-    };
-    let vdf_paths = [
-        home.join(".local/share/Steam/steamapps/libraryfolders.vdf"),
-        home.join(".steam/steam/steamapps/libraryfolders.vdf"),
-    ];
+    #[cfg(windows)]
+    {
+        let vdf_paths = [
+            PathBuf::from(r"C:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf"),
+            PathBuf::from(r"C:\Program Files\Steam\steamapps\libraryfolders.vdf"),
+        ];
+        let libraries = read_vdf_libraries(&vdf_paths);
+        let profile = env::var_os("USERPROFILE").map(PathBuf::from);
+        poe2_windows_client_txt_candidates(&libraries, profile.as_ref())
+    }
+    #[cfg(not(windows))]
+    {
+        let Some(home) = env::var_os("HOME").map(PathBuf::from) else {
+            return Vec::new();
+        };
+        let vdf_paths = [
+            home.join(".local/share/Steam/steamapps/libraryfolders.vdf"),
+            home.join(".steam/steam/steamapps/libraryfolders.vdf"),
+        ];
+        let libraries = read_vdf_libraries(&vdf_paths);
+        poe2_client_txt_candidates(&libraries)
+    }
+}
 
+fn read_vdf_libraries(vdf_paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut libraries = Vec::new();
     for path in vdf_paths {
-        let Ok(file) = File::open(&path) else {
+        let Ok(file) = File::open(path) else {
             continue;
         };
         let mut text = String::new();
@@ -90,7 +147,7 @@ pub fn discover_poe2_client_txt() -> Vec<PathBuf> {
             }
         }
     }
-    poe2_client_txt_candidates(&libraries)
+    libraries
 }
 
 #[cfg(test)]
@@ -131,6 +188,29 @@ mod tests {
             candidates[0].ends_with(
                 "compatdata/2694490/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2/logs/Client.txt"
             )
+        );
+    }
+
+    #[test]
+    fn builds_windows_steam_and_standalone_candidates() {
+        let libs = vec![PathBuf::from(r"D:\SteamLibrary")];
+        let profile = PathBuf::from(r"C:\Users\Player");
+        let candidates = poe2_windows_client_txt_candidates(&libs, Some(&profile));
+        assert!(candidates.len() >= 4);
+        assert!(
+            candidates
+                .iter()
+                .any(|p| p.to_string_lossy().contains("SteamLibrary"))
+        );
+        assert!(
+            candidates
+                .iter()
+                .any(|p| p.to_string_lossy().contains("Grinding Gear Games"))
+        );
+        assert!(
+            candidates
+                .iter()
+                .any(|p| p.to_string_lossy().contains("My Games"))
         );
     }
 }

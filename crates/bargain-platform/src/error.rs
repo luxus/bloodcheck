@@ -18,8 +18,12 @@ pub enum PlatformError {
     ClipboardUnavailable(String),
     /// Gamescope inner XWayland clipboard bridge failed.
     GamescopeBridge(String),
-    /// Local trigger Unix socket error.
+    /// Local trigger IPC socket or named pipe error.
     IpcSocket(String),
+    /// Native Windows API call failed.
+    WindowsApi(String),
+    /// Target PoE 2 process is running elevated (Administrator) while `bargain_poe2` is not.
+    ElevatedTargetProcess,
     /// A blocking platform operation exceeded its deadline.
     Timeout,
     /// Clipboard changed after `Ctrl+C`, but did not contain PoE 2 item text.
@@ -43,6 +47,11 @@ impl fmt::Display for PlatformError {
             Self::ClipboardUnavailable(detail) => write!(f, "clipboard unavailable: {detail}"),
             Self::GamescopeBridge(detail) => write!(f, "Gamescope X11 bridge error: {detail}"),
             Self::IpcSocket(detail) => write!(f, "trigger IPC socket error: {detail}"),
+            Self::WindowsApi(detail) => write!(f, "Windows API error: {detail}"),
+            Self::ElevatedTargetProcess => write!(
+                f,
+                "Path of Exile 2 is running as Administrator — restart bargain_poe2 as Administrator"
+            ),
             Self::Timeout => write!(f, "platform operation timed out"),
             Self::NoItemCopied => write!(f, "clipboard did not contain PoE 2 item text"),
             Self::SettingsIo(detail) => write!(f, "settings I/O error: {detail}"),

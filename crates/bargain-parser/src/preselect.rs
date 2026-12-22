@@ -206,8 +206,30 @@ fn build_smart_plan(
     let (pseudo_mods, covered_by_pseudo) = build_aggregate_pseudos(item, true);
     let mut selected_indices = vec![false; mod_count];
 
+    if item.category == Some(ItemCategory::Waystone) {
+        for (idx, m) in item.modifiers.iter().enumerate() {
+            if m.stat_id.is_none() || covered_by_pseudo[idx] {
+                continue;
+            }
+            let lower = m.text.to_ascii_lowercase();
+            if overrides
+                .always_include
+                .iter()
+                .any(|kw| !kw.is_empty() && lower.contains(kw.as_str()))
+            {
+                selected_indices[idx] = true;
+            }
+        }
+        return PreselectPlan {
+            selected_indices,
+            pseudo_mods,
+            preselect_ilvl: false,
+        };
+    }
+
     let preselected_pseudos = pseudo_mods.iter().filter(|p| p.preselected).count();
-    let max_picks = 4usize.saturating_sub(preselected_pseudos);
+    let max_picks = 3usize.saturating_sub(preselected_pseudos);
+    let min_score = if item.flags.fractured { 5 } else { 3 };
     let has_weapon_dps = item.weapon.total_dps().is_some();
     let mut scored: Vec<(i32, usize)> = item
         .modifiers
@@ -234,7 +256,7 @@ fn build_smart_plan(
                 return None;
             }
             let score = score_modifier(m, item.category, has_weapon_dps);
-            (score > 0).then_some((score, idx))
+            (score >= min_score).then_some((score, idx))
         })
         .collect();
 
@@ -286,26 +308,48 @@ fn score_modifier(m: &ParsedModifier, category: Option<ItemCategory>, has_weapon
             .is_some_and(|id| id.starts_with("skill."))
     {
         return if m.values.first().is_some_and(|v| v.value >= 19.0) {
-            4
+            5
         } else {
             0
         };
     }
 
-    if is_top_priority_mod(&lower, category) {
-        return 4;
+    let base_score = if is_top_priority_mod(&lower, category) {
+        5
+    } else if is_core_mod(&lower) {
+        3
+    } else {
+        i32::from(is_secondary_mod(&lower))
+    };
+
+    let is_fractured = m.origin == ModifierOrigin::Fractured;
+    if base_score == 0 && !is_fractured && m.tier != Some(1) {
+        return 0;
     }
 
-    if is_core_mod(&lower) {
-        return 3;
-    }
+    let tier_delta = match m.tier {
+        Some(1) => 3,
+        Some(2) => 2,
+        Some(3) | None => 0,
+        Some(4) => -1,
+        Some(_) => -3,
+    };
+    let fractured_bonus = if is_fractured { 4 } else { 0 };
+    base_score + tier_delta + fractured_bonus
+}
 
-    if is_secondary_mod(&lower) {
-        return 1;
+/// Returns `true` when lower numeric values are better on `trade2` (so `max` should be filled
+/// instead of `min`), e.g. negative values, crossbow reload time, or increased damage taken.
+#[must_use]
+pub fn is_negative_better_mod(text: &str, value: f64) -> bool {
+    if value < 0.0 {
+        return true;
     }
-
-    // Unknown resolved mod: neutral, opt-in (avoid over-constraining trade2 searches).
-    0
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("reload time") {
+        return true;
+    }
+    lower.contains("increased") && (lower.contains("damage taken") || lower.contains("mana cost"))
 }
 
 fn is_local_weapon_mod(lower: &str) -> bool {
@@ -368,6 +412,35 @@ fn is_top_priority_mod(lower: &str, category: Option<ItemCategory>) -> bool {
     {
         return true;
     }
+    if matches!(
+        category,
+        Some(
+            ItemCategory::Wand | ItemCategory::Staff | ItemCategory::Sceptre | ItemCategory::Focus
+        )
+    ) && ((lower.contains("gain") && lower.contains("of damage as extra"))
+        || lower.contains("more spell damage")
+        || lower.contains("increased cast speed")
+        || lower.contains("critical hit chance for spells"))
+    {
+        return true;
+    }
+    if category == Some(ItemCategory::Quiver)
+        && (lower.contains("increased bow damage")
+            || lower.contains("increased attack speed")
+            || lower.contains("critical hit chance")
+            || lower.starts_with("adds "))
+    {
+        return true;
+    }
+    if category == Some(ItemCategory::Jewel)
+        && (lower.contains("increased maximum energy shield")
+            || lower.contains("critical")
+            || lower.contains("increased attack speed")
+            || lower.contains("increased cast speed")
+            || lower.contains("penetrates"))
+    {
+        return true;
+    }
     false
 }
 
@@ -388,6 +461,8 @@ fn is_core_mod(lower: &str) -> bool {
         || lower.starts_with("adds ")
         || lower.contains("increased physical damage")
         || lower.contains("increased spell damage")
+        || lower.contains("more spell damage")
+        || lower.contains("of damage as extra")
         || lower.contains("increased elemental damage")
         || lower.contains("to all attributes")
         || lower.contains("additional projectile")
@@ -611,10 +686,10 @@ mod tests {
             .find(|p| p.stat_id == PSEUDO_TOTAL_STR_ID)
             .unwrap();
         assert!(!str_p.preselected);
-        // 3 preselected pseudos leave 1 slot -> Block (+1) is picked; all others are covered.
+        // 3 preselected pseudos leave 0 slots under max_picks=3 so low-priority Block stays off.
         assert_eq!(
             plan.selected_indices,
-            vec![false, false, false, false, false, true]
+            vec![false, false, false, false, false, false]
         );
     }
 
@@ -1035,5 +1110,194 @@ Item Level: 79
             build_preselect_plan(&body, PreselectMode::Smart).selected_indices,
             vec![true]
         );
+    }
+
+    #[test]
+    fn smart_preselect_ranks_tiers_and_skips_low_tier_rolls() {
+        let mut t1_life = mod_with(
+            ModifierOrigin::Explicit,
+            "+115 to maximum Life",
+            "explicit.life",
+            115.0,
+            true,
+        );
+        t1_life.tier = Some(1);
+        let mut t7_mana = mod_with(
+            ModifierOrigin::Explicit,
+            "+18 to maximum Mana",
+            "explicit.mana",
+            18.0,
+            true,
+        );
+        t7_mana.tier = Some(7);
+        let mut t1_res = mod_with(
+            ModifierOrigin::Explicit,
+            "+44% to Fire Resistance",
+            "explicit.fire",
+            44.0,
+            true,
+        );
+        t1_res.tier = Some(1);
+        let mut t6_rarity = mod_with(
+            ModifierOrigin::Explicit,
+            "6% increased Rarity of Items found",
+            "explicit.rarity",
+            6.0,
+            true,
+        );
+        t6_rarity.tier = Some(6);
+        let item = ParsedItem {
+            category: Some(ItemCategory::Helmet),
+            rarity: Some(Rarity::Rare),
+            modifiers: vec![t1_life, t7_mana, t1_res, t6_rarity],
+            ..ParsedItem::default()
+        };
+        let plan = build_preselect_plan(&item, PreselectMode::Smart);
+        // Life & Fire Res are covered by pseudos (Life preselected, Fire Res <45% unchecked);
+        // T7 Mana and T6 Rarity get penalized below min_score and stay unchecked.
+        assert_eq!(plan.selected_indices, vec![false, false, false, false]);
+
+        let mut t1_cast = mod_with(
+            ModifierOrigin::Explicit,
+            "24% increased Cast Speed",
+            "explicit.cast",
+            24.0,
+            true,
+        );
+        t1_cast.tier = Some(1);
+        let mut t7_crit = mod_with(
+            ModifierOrigin::Explicit,
+            "12% increased Critical Hit Chance",
+            "explicit.crit",
+            12.0,
+            true,
+        );
+        t7_crit.tier = Some(7);
+        let ring = ParsedItem {
+            category: Some(ItemCategory::Ring),
+            rarity: Some(Rarity::Rare),
+            modifiers: vec![t1_cast, t7_crit],
+            ..ParsedItem::default()
+        };
+        assert_eq!(
+            build_preselect_plan(&ring, PreselectMode::Smart).selected_indices,
+            vec![true, false]
+        );
+    }
+
+    #[test]
+    fn smart_preselect_handles_fractured_amulet_like_pandemonium_charm() {
+        let mut frac_spirit = mod_with(
+            ModifierOrigin::Fractured,
+            "+43 to Spirit",
+            "fractured.spirit",
+            43.0,
+            true,
+        );
+        frac_spirit.tier = Some(2);
+        let mut rarity = mod_with(
+            ModifierOrigin::Suffix,
+            "10% increased Rarity of Items found",
+            "explicit.rarity",
+            10.0,
+            true,
+        );
+        rarity.tier = Some(3);
+        let mut melee_skills = mod_with(
+            ModifierOrigin::Suffix,
+            "+3 to Level of all Melee Skills",
+            "explicit.melee",
+            3.0,
+            true,
+        );
+        melee_skills.tier = Some(1);
+
+        let amulet = ParsedItem {
+            category: Some(ItemCategory::Amulet),
+            rarity: Some(Rarity::Rare),
+            flags: crate::model::ItemFlags {
+                fractured: true,
+                ..crate::model::ItemFlags::default()
+            },
+            modifiers: vec![frac_spirit, rarity, melee_skills],
+            ..ParsedItem::default()
+        };
+        assert_eq!(
+            build_preselect_plan(&amulet, PreselectMode::Smart).selected_indices,
+            vec![true, false, true]
+        );
+    }
+
+    #[test]
+    fn smart_preselect_skips_waystone_explicits_and_prioritizes_caster_staff_mods() {
+        let waystone = ParsedItem {
+            category: Some(ItemCategory::Waystone),
+            rarity: Some(Rarity::Rare),
+            modifiers: vec![mod_with(
+                ModifierOrigin::Explicit,
+                "30% increased Rarity of Items found",
+                "explicit.rarity",
+                30.0,
+                true,
+            )],
+            ..ParsedItem::default()
+        };
+        assert_eq!(
+            build_preselect_plan(&waystone, PreselectMode::Smart).selected_indices,
+            vec![false]
+        );
+
+        let staff = ParsedItem {
+            category: Some(ItemCategory::Staff),
+            rarity: Some(Rarity::Rare),
+            modifiers: vec![
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "Gain 37% of Damage as Extra Cold Damage",
+                    "explicit.extra_cold",
+                    37.0,
+                    true,
+                ),
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "35% more Spell Damage",
+                    "explicit.more_spell",
+                    35.0,
+                    true,
+                ),
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "+4 to Level of all Spell Skills",
+                    "explicit.spell_lvl",
+                    4.0,
+                    true,
+                ),
+                mod_with(
+                    ModifierOrigin::Explicit,
+                    "+25 to Strength",
+                    "explicit.str",
+                    25.0,
+                    true,
+                ),
+            ],
+            ..ParsedItem::default()
+        };
+        assert_eq!(
+            build_preselect_plan(&staff, PreselectMode::Smart).selected_indices,
+            vec![true, true, true, false]
+        );
+    }
+
+    #[test]
+    fn negative_better_mod_detects_inverted_trade2_bounds() {
+        assert!(is_negative_better_mod("10% reduced Movement Speed", -10.0));
+        assert!(is_negative_better_mod("Reload Time: 1.4 seconds", 1.4));
+        assert!(is_negative_better_mod("12% increased Damage taken", 12.0));
+        assert!(is_negative_better_mod("15% increased Mana Cost", 15.0));
+        assert!(!is_negative_better_mod(
+            "15% reduced Attribute Requirements",
+            15.0
+        ));
+        assert!(!is_negative_better_mod("+100 to maximum Life", 100.0));
     }
 }

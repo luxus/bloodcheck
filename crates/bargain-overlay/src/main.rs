@@ -11,6 +11,7 @@ mod item_search;
 mod macro_worker;
 mod macros;
 mod native_host;
+mod platform_bridge;
 mod popup_footer;
 mod popup_header;
 mod popup_view;
@@ -35,28 +36,33 @@ use std::thread;
 use std::time::Duration;
 
 use bargain_platform::{
-    AppSettings, HotkeyConfig, HyprlandClient, HyprlandHotkeyManager, SettingsStore,
-    TriggerCommand, TriggerServer, check_evdev_keyboards_readable, discover_poe2_client_txt,
+    AppSettings, SettingsStore, TriggerCommand, TriggerServer, discover_poe2_client_txt,
     send_trigger,
 };
 use bargain_trade::{CredentialsStore, TradeCredentials};
 use rune::{
-    App, AppSpec, ExclusiveZone, GlobalShortcutEvent, KeyEvent, KeyPolicy, OutsideHoleFrame,
-    OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec, PointerButton, ShortcutPhase, Tx,
-    WaylandLayer,
+    App, AppSpec, GlobalShortcutEvent, KeyEvent, KeyPolicy, OutsideHoleFrame, OverlayInput,
+    OverlayOptions, OverlayPlacement, OverlaySpec, PointerButton, ShortcutPhase, Tx,
 };
+#[cfg(target_os = "linux")]
+use rune::{ExclusiveZone, WaylandLayer};
 
 use crate::cli::{
     CliMode, DaemonOptions, parse_args, print_help, run_import_curl, run_parse, run_probe,
     run_search, run_trigger,
 };
+#[cfg(target_os = "linux")]
+use crate::platform_bridge::EvdevStart;
+use crate::platform_bridge::setup_hotkey_backend;
 use crate::popup_view::overlay_view;
 use crate::settings_view::settings_view;
 use crate::state::{AppState, OverlayState};
 use crate::tray::spawn_tray;
+#[cfg(target_os = "linux")]
+use crate::worker::run_evdev_hotkey_watcher;
 use crate::worker::{
     OVERLAY_HEIGHT, OVERLAY_WIDTH, TriggerMode, TriggerSource, WorkerCommand, WorkerContext,
-    run_client_log_watcher, run_evdev_hotkey_watcher, run_price_check_worker, run_trigger_server,
+    run_client_log_watcher, run_price_check_worker, run_trigger_server,
 };
 
 const APP_INSTANCE_ID: &str = "io.bargain_poe2.app";
@@ -144,14 +150,16 @@ fn load_startup_config() -> (AppSettings, TradeCredentials, Option<String>) {
 }
 
 fn build_overlay_spec() -> OverlaySpec<OverlayState> {
-    OverlaySpec::new(
+    let spec = OverlaySpec::new(
         "bargain_poe2-overlay",
         (OVERLAY_WIDTH, OVERLAY_HEIGHT),
         overlay_view,
-    )
-    .wayland_layer(WaylandLayer::Overlay)
-    .exclusive_zone(ExclusiveZone::Ignore)
-    .options(OverlayOptions {
+    );
+    #[cfg(target_os = "linux")]
+    let spec = spec
+        .wayland_layer(WaylandLayer::Overlay)
+        .exclusive_zone(ExclusiveZone::Ignore);
+    spec.options(OverlayOptions {
         placement: Some(OverlayPlacement::Rect {
             x: 120.0,
             y: 80.0,
@@ -180,7 +188,7 @@ fn spawn_background_services(
     worker_rx: mpsc::Receiver<WorkerCommand>,
     log_path_rx: mpsc::Receiver<Option<PathBuf>>,
     initial_log_path: Option<PathBuf>,
-    evdev_start: Option<(HotkeyConfig, mpsc::Receiver<HotkeyConfig>)>,
+    #[cfg(target_os = "linux")] evdev_start: Option<EvdevStart>,
     trigger_server: Option<TriggerServer>,
     worker_ctx: WorkerContext,
     overlay_handle: &rune::OverlayHandle<OverlayState>,
@@ -191,6 +199,7 @@ fn spawn_background_services(
         run_price_check_worker(&worker_rx, worker_ctx);
     });
 
+    #[cfg(target_os = "linux")]
     if let Some((initial_cfg, cfg_rx)) = evdev_start {
         let evdev_tx = worker_tx.clone();
         thread::spawn(move || {
@@ -220,90 +229,6 @@ fn spawn_background_services(
             let _ = exit_tx.send(WorkerCommand::Quit);
             exit_app.quit();
         });
-    }
-}
-
-type EvdevStart = (HotkeyConfig, mpsc::Receiver<HotkeyConfig>);
-
-struct HotkeySetup {
-    use_portal: bool,
-    active_label: String,
-    cfg_tx: Option<mpsc::Sender<HotkeyConfig>>,
-    evdev_start: Option<EvdevStart>,
-    hyprland_hotkeys: Option<HyprlandHotkeyManager>,
-}
-
-fn try_setup_hyprland_hotkeys(settings: &AppSettings) -> Option<HyprlandHotkeyManager> {
-    let client = HyprlandClient::from_env().ok()?;
-    let exe_path = match std::env::current_exe() {
-        Ok(path) => path,
-        Err(err) => {
-            eprintln!("bargain_poe2 hyprland bind skipped (current_exe): {err}");
-            return None;
-        }
-    };
-    let mut mgr = match HyprlandHotkeyManager::new(client, &exe_path) {
-        Ok(mgr) => mgr,
-        Err(err) => {
-            eprintln!("bargain_poe2 hyprland bind skipped: {err}");
-            return None;
-        }
-    };
-    match mgr.apply_settings(settings) {
-        Ok(count) => {
-            eprintln!("bargain_poe2 Hyprland IPC hotkeys active ({count} chord(s))");
-            Some(mgr)
-        }
-        Err(err) => {
-            eprintln!("bargain_poe2 Hyprland IPC bind failed (falling back): {err}");
-            None
-        }
-    }
-}
-
-fn setup_hotkey_backend(settings: &AppSettings, enable_portal: bool) -> HotkeySetup {
-    if settings.hotkey_backend == "auto"
-        && let Some(mgr) = try_setup_hyprland_hotkeys(settings)
-    {
-        return HotkeySetup {
-            use_portal: false,
-            active_label: "Active: Hyprland IPC (dynamic binds — physical & virtual keyboards)"
-                .to_owned(),
-            cfg_tx: None,
-            evdev_start: None,
-            hyprland_hotkeys: Some(mgr),
-        };
-    }
-
-    let evdev_available = check_evdev_keyboards_readable();
-    let use_evdev = settings.hotkey_backend == "auto" && evdev_available;
-    let use_portal = enable_portal
-        && (settings.hotkey_backend == "portal"
-            || (settings.hotkey_backend == "auto" && !evdev_available));
-
-    let active_label = if use_evdev {
-        "Active: evdev (direct — KDE, GNOME, Sway)".to_owned()
-    } else if use_portal {
-        "Active: XDG Desktop Portal (restart after changing chords)".to_owned()
-    } else if settings.hotkey_backend == "manual" {
-        "Active: Manual (compositor bind / CLI trigger)".to_owned()
-    } else {
-        "Active: Manual (no readable /dev/input keyboards; check `input` group)".to_owned()
-    };
-
-    let (cfg_tx, evdev_start) = if use_evdev {
-        let (tx, rx) = mpsc::channel::<HotkeyConfig>();
-        (Some(tx), Some((HotkeyConfig::from_settings(settings), rx)))
-    } else {
-        (None, None)
-    };
-
-    HotkeySetup {
-        use_portal,
-        active_label,
-        cfg_tx,
-        evdev_start,
-        hyprland_hotkeys: None,
     }
 }
 
@@ -391,7 +316,12 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
 
     let initial_log_path = settings.client_txt_path.as_deref().map(PathBuf::from);
 
-    let hotkey_setup = setup_hotkey_backend(&settings, opts.enable_portal);
+    let hotkey_setup = setup_hotkey_backend(
+        &settings,
+        opts.enable_portal,
+        opts.allow_unfocused,
+        &worker_tx,
+    );
     let init_tx = worker_tx.clone();
     let init_settings = settings.clone();
     let init_creds = credentials.clone();
@@ -459,8 +389,7 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
         worker_tx: worker_tx.clone(),
         tray,
         log_path_tx,
-        hotkey_cfg_tx: hotkey_setup.cfg_tx,
-        hyprland_hotkeys: hotkey_setup.hyprland_hotkeys,
+        hotkeys: hotkey_setup.hotkeys,
         initial_settings: settings,
         initial_credentials: credentials,
         allow_unfocused: opts.allow_unfocused,
@@ -470,6 +399,7 @@ fn run_daemon(opts: DaemonOptions) -> ExitCode {
         worker_rx,
         log_path_rx,
         initial_log_path,
+        #[cfg(target_os = "linux")]
         hotkey_setup.evdev_start,
         trigger_server,
         worker_ctx,

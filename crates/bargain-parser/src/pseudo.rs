@@ -240,7 +240,7 @@ impl PseudoAccumulator {
                 PSEUDO_TOTAL_ELE_RES_ID,
                 format!("+{val:.0}% total Elemental Resistance"),
                 val,
-                preselect && self.ele_has_non_rune,
+                preselect && self.ele_has_non_rune && val >= 45.0,
                 false,
             ));
             let min_all = (self.all_ele_total
@@ -264,7 +264,7 @@ impl PseudoAccumulator {
                 PSEUDO_TOTAL_CHAOS_RES_ID,
                 format!("+{val:.0}% total to Chaos Resistance"),
                 val,
-                preselect && self.chaos_has_non_rune,
+                preselect && self.chaos_has_non_rune && val >= 15.0,
                 false,
             ));
             mark_covered(covered, &self.chaos_indices);
@@ -290,7 +290,7 @@ impl PseudoAccumulator {
                     PSEUDO_TOTAL_LIFE_ID,
                     format!("+{total:.0} total maximum Life"),
                     total,
-                    preselect && self.flat_life_has_non_rune,
+                    preselect && self.flat_life_has_non_rune && total >= 60.0,
                     false,
                 ));
                 mark_covered(covered, &self.flat_life_indices);
@@ -304,7 +304,10 @@ impl PseudoAccumulator {
                     PSEUDO_TOTAL_MANA_ID,
                     format!("+{total:.0} total maximum Mana"),
                     total,
-                    preselect && self.flat_mana_has_non_rune && !self.flat_life_has_source,
+                    preselect
+                        && self.flat_mana_has_non_rune
+                        && !self.flat_life_has_source
+                        && total >= 70.0,
                     false,
                 ));
                 mark_covered(covered, &self.flat_mana_indices);
@@ -317,7 +320,7 @@ impl PseudoAccumulator {
                 PSEUDO_TOTAL_ES_ID,
                 format!("+{val:.0} total maximum Energy Shield"),
                 val,
-                preselect && self.global_es_has_non_rune,
+                preselect && self.global_es_has_non_rune && val >= 30.0,
                 false,
             ));
             mark_covered(covered, &self.global_es_indices);
@@ -329,7 +332,7 @@ impl PseudoAccumulator {
                 PSEUDO_INC_ES_ID,
                 format!("{val:.0}% total increased maximum Energy Shield"),
                 val,
-                preselect && self.inc_es_has_non_rune,
+                preselect && self.inc_es_has_non_rune && val >= 15.0,
                 false,
             ));
             mark_covered(covered, &self.inc_es_indices);
@@ -341,7 +344,7 @@ impl PseudoAccumulator {
                 PSEUDO_INC_MS_ID,
                 format!("{val:.0}% increased Movement Speed"),
                 val,
-                preselect && self.ms_has_non_implicit_non_rune,
+                preselect && self.ms_has_non_implicit_non_rune && val >= 20.0,
                 false,
             ));
             mark_covered(covered, &self.ms_indices);
@@ -638,7 +641,8 @@ mod tests {
         let (p, cov) = build_aggregate_pseudos(&single, true);
         let ele = find_pseudo(&p, PSEUDO_TOTAL_ELE_RES_ID).unwrap();
         assert!((ele.value - 38.0).abs() < f64::EPSILON);
-        assert!(ele.preselected);
+        // Below 45% threshold: emitted for opt-in, not auto-preselected.
+        assert!(!ele.preselected);
         assert_eq!(cov, vec![true]);
 
         let all_ele = ParsedItem {
@@ -655,7 +659,7 @@ mod tests {
         let (p, _) = build_aggregate_pseudos(&all_ele, true);
         let ele = find_pseudo(&p, PSEUDO_TOTAL_ELE_RES_ID).unwrap();
         assert!((ele.value - 36.0).abs() < f64::EPSILON);
-        assert!(ele.preselected);
+        assert!(!ele.preselected);
 
         let dual_and_hybrid = ParsedItem {
             category: Some(ItemCategory::Ring),
@@ -710,7 +714,8 @@ mod tests {
         let (p, _) = build_aggregate_pseudos(&mixed, true);
         let ele = find_pseudo(&p, PSEUDO_TOTAL_ELE_RES_ID).unwrap();
         assert!((ele.value - 42.0).abs() < f64::EPSILON);
-        assert!(ele.preselected);
+        // Below 45% threshold: emitted unchecked.
+        assert!(!ele.preselected);
 
         let rune_only = ParsedItem {
             category: Some(ItemCategory::BodyArmour),
@@ -940,5 +945,52 @@ mod tests {
         };
         let (p, _) = build_aggregate_pseudos(&dual_only, true);
         assert!(find_pseudo(&p, PSEUDO_TOTAL_ALL_ELE_RES_ID).is_none());
+    }
+
+    #[test]
+    fn enforces_practical_pseudo_preselect_thresholds() {
+        let low_fire = ParsedItem {
+            category: Some(ItemCategory::Ring),
+            rarity: Some(Rarity::Rare),
+            modifiers: vec![make_mod(
+                ModifierOrigin::Explicit,
+                "explicit.stat_3372524247",
+                "+12% to Fire Resistance",
+                12.0,
+            )],
+            ..ParsedItem::default()
+        };
+        let (p, _) = build_aggregate_pseudos(&low_fire, true);
+        assert!(
+            !find_pseudo(&p, PSEUDO_TOTAL_ELE_RES_ID)
+                .unwrap()
+                .preselected
+        );
+
+        let high_ele = ParsedItem {
+            category: Some(ItemCategory::Ring),
+            rarity: Some(Rarity::Rare),
+            modifiers: vec![
+                make_mod(
+                    ModifierOrigin::Explicit,
+                    "explicit.stat_3372524247",
+                    "+40% to Fire Resistance",
+                    40.0,
+                ),
+                make_mod(
+                    ModifierOrigin::Explicit,
+                    "explicit.stat_4220027924",
+                    "+35% to Cold Resistance",
+                    35.0,
+                ),
+            ],
+            ..ParsedItem::default()
+        };
+        let (p, _) = build_aggregate_pseudos(&high_ele, true);
+        assert!(
+            find_pseudo(&p, PSEUDO_TOTAL_ELE_RES_ID)
+                .unwrap()
+                .preselected
+        );
     }
 }

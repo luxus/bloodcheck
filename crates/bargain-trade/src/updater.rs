@@ -110,10 +110,14 @@ pub fn detect_update_target_from(
     if path_str.starts_with("/usr/") {
         return UpdateTarget::Managed(ManagedChannel::Distro);
     }
-    if path_str.contains("/target/debug/") || path_str.contains("/target/release/") {
+    if path_str.contains("/target/debug/")
+        || path_str.contains("/target/release/")
+        || path_str.contains("\\target\\debug\\")
+        || path_str.contains("\\target\\release\\")
+    {
         return UpdateTarget::Dev;
     }
-    if path_str.ends_with(".AppImage") {
+    if path_str.ends_with(".AppImage") || path_str.to_ascii_lowercase().ends_with(".exe") {
         return UpdateTarget::Swap(exe.to_path_buf());
     }
     UpdateTarget::Managed(ManagedChannel::Distro)
@@ -420,10 +424,15 @@ pub async fn fetch_latest_release(
         })
         .unwrap_or_else(|| release_notes_url(&release.tag_name));
 
+    let asset_suffix = if cfg!(windows) {
+        "-windows-x86_64.exe"
+    } else {
+        "-x86_64.AppImage"
+    };
     let appimage_asset = release
         .assets
         .iter()
-        .find(|a| a.name.ends_with("-x86_64.AppImage"))
+        .find(|a| a.name.ends_with(asset_suffix))
         .and_then(|asset| {
             let sidecar_name = format!("{}.sha256", asset.name);
             let sidecar = release.assets.iter().find(|a| a.name == sidecar_name)?;
@@ -600,6 +609,22 @@ mod tests {
         assert_eq!(
             detect_update_target_from(Path::new("/repo/target/debug/bargain_poe2"), None, false),
             UpdateTarget::Dev
+        );
+        assert_eq!(
+            detect_update_target_from(
+                Path::new(r"C:\repo\target\release\bargain_poe2.exe"),
+                None,
+                false
+            ),
+            UpdateTarget::Dev
+        );
+        assert_eq!(
+            detect_update_target_from(
+                Path::new(r"C:\Apps\bargain_poe2\bargain_poe2.exe"),
+                None,
+                false
+            ),
+            UpdateTarget::Swap(PathBuf::from(r"C:\Apps\bargain_poe2\bargain_poe2.exe"))
         );
 
         assert!(validate_url(GITHUB_API_LATEST_URL, ALLOWED_UPDATE_HOSTS, false).is_ok());
