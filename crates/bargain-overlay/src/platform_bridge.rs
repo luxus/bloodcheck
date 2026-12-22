@@ -614,7 +614,6 @@ pub fn restore_clipboard_for_target(target: &ClipboardTarget, previous: &str) {
 }
 
 /// Prints live platform diagnostics for the active OS (`probe` subcommand).
-#[must_use]
 pub fn run_platform_probe() -> ExitCode {
     #[cfg(target_os = "linux")]
     probe_linux();

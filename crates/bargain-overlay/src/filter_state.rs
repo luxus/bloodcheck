@@ -108,9 +108,7 @@ impl ModFilterRow {
             first_val.is_some_and(|v| is_negative_better_mod(&modifier.text, v.value));
 
         let (mode, min_text, max_text) = if fixed_roll {
-            let exact = first_val
-                .map(|v| format_amount(v.value))
-                .unwrap_or_default();
+            let exact = first_val.map_or_default(|v| format_amount(v.value));
             (ModFilterMode::Off, exact, String::new())
         } else {
             let initial = if initial_selected && modifier.stat_id.is_some() {
@@ -119,21 +117,19 @@ impl ModFilterRow {
                 ModFilterMode::Off
             };
             if lower_is_better {
-                let suggested_max = first_val
-                    .map(|v| format_amount(suggest_max_bound(v.value, tolerance, v.min, v.max)))
-                    .unwrap_or_default();
+                let suggested_max = first_val.map_or_default(|v| {
+                    format_amount(suggest_max_bound(v.value, tolerance, v.min, v.max))
+                });
                 (initial, String::new(), suggested_max)
             } else {
-                let suggested = first_val
-                    .map(|v| {
-                        let min_val = if is_unique {
-                            suggest_unique_min_value(v.value, tolerance, v.min, v.max)
-                        } else {
-                            suggest_min_value_bounded(v.value, tolerance, v.min, v.max)
-                        };
-                        format_amount(min_val)
-                    })
-                    .unwrap_or_default();
+                let suggested = first_val.map_or_default(|v| {
+                    let min_val = if is_unique {
+                        suggest_unique_min_value(v.value, tolerance, v.min, v.max)
+                    } else {
+                        suggest_min_value_bounded(v.value, tolerance, v.min, v.max)
+                    };
+                    format_amount(min_val)
+                });
                 (initial, suggested, String::new())
             }
         };

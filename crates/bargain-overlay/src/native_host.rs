@@ -16,7 +16,6 @@ pub const DEFAULT_CHROME_EXTENSION_ID: &str = "njojiklbnfmncafiljlmjdgdamanbmhf"
 const MAX_NATIVE_MSG_BYTES: usize = 65_536;
 
 /// Worker body: runs one Chrome Native Messaging request/response exchange over stdio.
-#[must_use]
 pub fn run_native_host() -> ExitCode {
     let response = match read_native_message() {
         Ok(msg) => handle_native_message(&msg),
@@ -338,7 +337,6 @@ pub fn ensure_chrome_host_registered() -> Result<ChromeHostInstallResult, String
 }
 
 /// Worker body: installs Chrome/Chromium/Brave (and Edge/Vivaldi on Windows) Native Messaging host manifests.
-#[must_use]
 pub fn run_install_chrome_host(extension_id: Option<&str>, binary: Option<&Path>) -> ExitCode {
     let ext_id = extension_id.unwrap_or(DEFAULT_CHROME_EXTENSION_ID);
     match install_chrome_host(extension_id, binary, false) {

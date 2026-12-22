@@ -178,8 +178,7 @@ impl RateLimiter {
                 .buckets
                 .iter()
                 .find(|b| b.spec == spec)
-                .map(|b| b.timestamps.clone())
-                .unwrap_or_default();
+                .map_or_default(|b| b.timestamps.clone());
             prune_expired(&mut timestamps, window, now);
 
             let server_hits = usize::try_from(server_state.current_hits).unwrap_or(0);

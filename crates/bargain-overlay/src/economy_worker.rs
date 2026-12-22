@@ -177,8 +177,7 @@ impl EconomyManager {
         let snap = self.snapshot.clone();
         let prefetch = snap
             .as_deref()
-            .map(crate::icon_cache::common_currency_icon_urls)
-            .unwrap_or_default();
+            .map_or_default(crate::icon_cache::common_currency_icon_urls);
         let overlay_for_icons = overlay.clone();
         overlay.update(move |state, _| {
             state.economy_snapshot = snap;
