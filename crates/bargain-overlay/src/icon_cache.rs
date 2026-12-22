@@ -208,6 +208,44 @@ pub fn currency_amount_el(
     }
 }
 
+/// Renders a right-aligned fixed-width amount next to a currency icon so icons align vertically.
+/// Falls back to compact text (`ex` / `c` / `div`) until the icon finishes decoding.
+#[must_use]
+pub fn currency_amount_aligned_el(
+    state: &OverlayState,
+    currency_id: &str,
+    amount: &str,
+    amount_width: f32,
+    icon_size: f32,
+    font: rune::TextStyle,
+    color: rune::Color,
+) -> El {
+    let num_box = rune::row()
+        .w(amount_width)
+        .min_w(amount_width)
+        .justify_end()
+        .center_y()
+        .child(rune::text(amount.to_owned()).font(font).color(color));
+    let icon_pixels = currency_icon_url(state.economy_snapshot.as_deref(), currency_id)
+        .and_then(|u| state.icons.pixels(u));
+    let full_name = currency_display_name(currency_id);
+    if let Some(img) = icon_el_help(icon_pixels, icon_size, full_name) {
+        rune::row()
+            .gap(5.0)
+            .center_y()
+            .hit()
+            .help(full_name.to_owned())
+            .child(num_box)
+            .child(img)
+    } else {
+        rune::row().gap(4.0).center_y().child(num_box).child(
+            rune::text(crate::theme::short_currency(currency_id).to_owned())
+                .font(font)
+                .color(color),
+        )
+    }
+}
+
 /// Claims uncached icon URLs from `urls` and spawns a background fetch using `state.overlay`.
 pub fn request_icons(state: &mut OverlayState, urls: impl IntoIterator<Item = String>) {
     let Some(overlay) = state.overlay.clone() else {

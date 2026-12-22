@@ -1335,10 +1335,11 @@ fn listing_row(
     has_any_travel: bool,
     p: Paint,
 ) -> El {
-    let price_cell = currency_amount_el(
+    let price_cell = crate::icon_cache::currency_amount_aligned_el(
         state,
         &listing.currency,
         &format_amount(listing.amount),
+        42.0,
         20.0,
         p.tabular(p.strong()),
         p.text(),
@@ -1346,7 +1347,7 @@ fn listing_row(
     let mut left = row()
         .gap(6.0)
         .center_y()
-        .child(el().w(68.0).child(price_cell));
+        .child(el().w(72.0).child(price_cell));
     if listing.listed_times > 1 {
         left = left.child(
             StatusPill::new(format!("×{}", listing.listed_times))
