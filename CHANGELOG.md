@@ -2,6 +2,22 @@
 
 All notable changes to `bargain_poe2` will be documented in this file.
 
+## [0.2.2] - 2026-12-22
+
+### Added
+
+- **Settings Icon Rail, Custom Icons & Auto-Save (`settings_shell.rs`, `icons.rs`):** Collapsible `212pt ↔ 56pt` icon rail with tooltips, custom 16×16 SVG icons for tabs and sections, `Application` section (`Setup Guide` + `Close completely`), `PoE 2 Account` tab rename, immediate auto-save on blur/Enter/tab switch, and auto-dismissing bottom-right `ToastHost` notifications.
+- **Economy Search Virtualization, Volume & Streamlined Layout (`item_search.rs`, `icon_cache.rs`):** Renamed `Item Search` → `Economy Search`, removed redundant header bar in favor of inline search input + cogwheel Settings button, virtualized full-list scrolling (`El::virtual_rows`) over all 1,153+ cached entries, pulsing `Skeleton` icon placeholders with a single persistent icon-fetch worker, `Item | Price | Volume | 7d Trend` columns (`poe.ninja` hourly volume & `poe2scout` listed count), clickable `Close`, and two-click footer actions (`Updated …` → `Click again to update`, active league → `Click again to change league`).
+- **Hover Tooltips Across Overlay & Settings (#15):** Added Rune `.help(...)` tooltips across Price Checker controls, Economy Search, Setup Guide, and Settings.
+
+### Fixed
+
+- **Setup Guide Layout & Flow (`onboarding_view.rs`):** Fixed text wrapping and modal height fitting, replaced the 6-button Step 1 layout with clear `Chrome Sync (recommended)` and `Manual cURL` option cards + `PoE 2 Account →` link, kept the guide open on `Load Leagues` with an inline league picker, and clarified Step 3 default shortcuts with `Customize in Shortcuts →`.
+- **`PoE 2 Account` Tab Freeze with Long `cf_clearance` (`settings_view.rs`):** Replaced eager single-line `secret_input` rendering for stored secrets with constant-length masked summaries (`••••••••••••`) + click-to-edit / `Replace` draft flow so 1,100+ character Cloudflare cookies no longer stall tab switching.
+- **Windows Outside-Click Dismiss (`WH_MOUSE_LL`):** Dismissed overlay popups when clicking outside on Windows via on-demand mouse hook watcher.
+- **Superior / Exceptional Base Prefixes & Split Elemental Damage (#16):** Normalized `Superior` / `Exceptional` prefixes and parsed split `Fire` / `Cold` / `Lightning Damage:` weapon lines in `bargain-parser`.
+- **Rust `1.100.1` Toolchain & Clippy:** Updated `rust-toolchain.toml` to `1.100.1` and resolved Linux/1.100 clippy lints.
+
 ## [0.2.1] - 2026-12-22
 
 ### Added
