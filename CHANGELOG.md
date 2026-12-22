@@ -2,6 +2,13 @@
 
 All notable changes to `bargain_poe2` will be documented in this file.
 
+## [0.2.4] - 2026-12-23
+
+### Changed
+
+- **Blood `bargain_core` Is Now the Sole Parser & Rate-Limit Engine (Linux-Only):** Ported the remaining PoE 2 parser pipeline (`item`, `stats`, `pseudo`, `preselect`, `anointments`, `client_txt`, `waystone`) to Blood in `blood/bargain_core`, deleted ~2,900 lines of duplicated pure-Rust fallback code from `bargain-parser` and `bargain-trade`, and linked `libbargain_core.a` directly by default (removing the opt-in `blood-engine` feature flag).
+- **Linux-Only Releases & CI:** Archived the last Windows-supported state on branch `windows-legacy` (`4af659a`), dropped Windows CI/release jobs on `main`, and updated the Linux release workflow to build and link `libbargain_core.a` directly plus publish `bargain_poe2-chrome-sync.zip`.
+
 ## [0.2.3] - 2026-12-22
 
 ### Added
