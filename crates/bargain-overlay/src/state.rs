@@ -193,10 +193,15 @@ impl ActiveCheck {
             },
             travel_status: None,
         };
-        let req = active.build_request();
-        let browser_url = trade2_browser_url_with_query(&active.league, None, Some(&req));
+        let browser_url = active.build_browser_url();
         active.outcome = SearchOutcome::Searching { browser_url };
         active
+    }
+
+    /// Builds a `trade2` browser search URL reflecting the current UI toggles and min/max edits.
+    #[must_use]
+    pub fn build_browser_url(&self) -> String {
+        trade2_browser_url_with_query(&self.league, None, Some(&self.build_request()))
     }
 
     /// Builds a `trade2` search request from the current UI toggle and min/max edits.
@@ -1127,7 +1132,7 @@ impl OverlayState {
         if let PriceCheckPhase::Active(active) = &mut self.phase
             && matches!(active.outcome, SearchOutcome::Waiting { .. })
         {
-            let browser_url = active.outcome.browser_url().to_owned();
+            let browser_url = active.build_browser_url();
             active.outcome = SearchOutcome::ManualReady { browser_url };
         }
         if let Some(handle) = &self.overlay {
@@ -1333,6 +1338,14 @@ impl OverlayState {
                     message,
                 },
             });
+        }
+    }
+
+    /// Opens the current item's live-built `trade2` search query in the user's browser.
+    pub fn open_in_browser(&mut self, tx: &mut rune::Tx) {
+        if let PriceCheckPhase::Active(active) = &self.phase {
+            let url = active.build_browser_url();
+            crate::theme::safe_open_url(tx, &url);
         }
     }
 

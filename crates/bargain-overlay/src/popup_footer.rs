@@ -5,12 +5,10 @@ use rune::{El, row, spacer, text};
 
 use crate::popup_header::is_pure_currency;
 use crate::state::{ActiveCheck, OverlayState, SearchOutcome, listing_status_label};
-use crate::theme::safe_open_url;
 
 /// Renders the bottom action bar inside the active price-check popup.
 #[must_use]
 pub fn footer_bar(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
-    let browser_url = active.outcome.browser_url().to_owned();
     let pure_currency = is_pure_currency(active);
     let hide_status = pure_currency && matches!(active.outcome, SearchOutcome::ManualReady { .. });
     let no_mod_card = active.mods.is_empty();
@@ -45,7 +43,7 @@ pub fn footer_bar(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
                 .label("Open search in Browser")
                 .tone(ButtonTone::Neutral)
                 .size(ButtonSize::Small)
-                .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &browser_url))
+                .on_press_tx(OverlayState::open_in_browser)
                 .build(p),
         );
     }

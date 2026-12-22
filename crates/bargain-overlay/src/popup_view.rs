@@ -568,7 +568,6 @@ fn modifiers_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
             .child(list),
     );
 
-    let browser_url = active.outcome.browser_url().to_owned();
     let actions = row()
         .key("mod-actions")
         .w_full()
@@ -588,7 +587,7 @@ fn modifiers_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
                 .label("Open search in Browser")
                 .tone(ButtonTone::Neutral)
                 .size(ButtonSize::Small)
-                .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &browser_url))
+                .on_press_tx(OverlayState::open_in_browser)
                 .build(p),
         );
 
@@ -891,19 +890,19 @@ fn outcome_card(state: &OverlayState, active: &ActiveCheck, has_poesessid: bool,
             has_poesessid,
             p,
         ),
-        SearchOutcome::CloudflareChallenge { search_url } => banner_panel(
+        SearchOutcome::CloudflareChallenge { search_url: _ } => banner_panel(
             Callout::warning("cf-banner", "Cloudflare verification required (HTTP 403)")
                 .description(
                     "In your browser: F12 → Network → Copy as cURL, then click Paste cURL.",
                 )
                 .build(p),
-            Some(("Open in Browser", search_url.clone())),
+            Some("Open in Browser"),
             BannerMode::ImportCurlOrBrowser,
             p,
         ),
         SearchOutcome::RateLimited {
             retry_after_secs,
-            browser_url,
+            browser_url: _,
         } => banner_panel(
             Callout::warning(
                 "rl-banner",
@@ -911,28 +910,28 @@ fn outcome_card(state: &OverlayState, active: &ActiveCheck, has_poesessid: bool,
             )
             .description("Retry shortly or open this search directly in your browser.")
             .build(p),
-            Some(("Open in Browser", browser_url.clone())),
+            Some("Open in Browser"),
             BannerMode::RetryOrBrowser,
             p,
         ),
-        SearchOutcome::SessionExpired { browser_url } => banner_panel(
+        SearchOutcome::SessionExpired { browser_url: _ } => banner_panel(
             Callout::danger("auth-banner", "Session expired (HTTP 401)")
                 .description(
                     "In your browser: F12 → Network → Copy as cURL, then click Paste cURL.",
                 )
                 .build(p),
-            Some(("Open in Browser", browser_url.clone())),
+            Some("Open in Browser"),
             BannerMode::ImportCurlOrBrowser,
             p,
         ),
         SearchOutcome::Failed {
             message,
-            browser_url,
+            browser_url: _,
         } => banner_panel(
             Callout::danger("err-banner", "Trade search failed")
                 .description(message.clone())
                 .build(p),
-            Some(("Open in Browser", browser_url.clone())),
+            Some("Open in Browser"),
             BannerMode::RetryOrBrowser,
             p,
         ),
@@ -1401,12 +1400,7 @@ enum BannerMode {
     RetryOrBrowser,
 }
 
-fn banner_panel(
-    callout: El,
-    browser_cta: Option<(&'static str, String)>,
-    mode: BannerMode,
-    p: Paint,
-) -> El {
+fn banner_panel(callout: El, browser_cta: Option<&'static str>, mode: BannerMode, p: Paint) -> El {
     let show_import = matches!(mode, BannerMode::ImportCurlOrBrowser);
     let mut actions = row().w_full().gap(8.0).center_y();
     if show_import {
@@ -1419,7 +1413,7 @@ fn banner_panel(
                 .build(p),
         );
     }
-    if let Some((label, url)) = browser_cta {
+    if let Some(label) = browser_cta {
         actions = actions.child(
             Button::new(label)
                 .key("banner-browser")
@@ -1429,7 +1423,7 @@ fn banner_panel(
                     ButtonTone::Primary
                 })
                 .size(ButtonSize::Small)
-                .on_press_tx(move |_: &mut OverlayState, tx| safe_open_url(tx, &url))
+                .on_press_tx(OverlayState::open_in_browser)
                 .build(p),
         );
     }
