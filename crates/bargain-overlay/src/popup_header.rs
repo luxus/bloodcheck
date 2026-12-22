@@ -92,12 +92,7 @@ pub fn header_bar(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         .as_ref()
         .and_then(|e| e.icon_url.as_deref())
         .and_then(|u| state.icons.pixels(u));
-    let text_col = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(5.0)
-        .child(title_row)
-        .child(sub_row);
+    let text_col = col().gap(5.0).child(title_row).child(sub_row);
     let panel = if let Some(img) = crate::icon_cache::icon_el_help(item_icon, 42.0, primary_title) {
         let icon_frame = crate::themes::themed_surface(
             el().size(48.0, 48.0)
@@ -115,9 +110,9 @@ pub fn header_bar(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
             .padding(10.0)
             .center_y()
             .child(icon_frame)
-            .child(text_col)
+            .child(text_col.grow(1.0).min_w(0.0))
     } else {
-        text_col.padding(10.0)
+        text_col.w_full().padding(10.0)
     };
 
     crate::themes::themed_surface(panel, p, SurfaceLevel::Card, p.m.radii.lg)

@@ -535,16 +535,16 @@ fn dispatch_command(
             *auto_dismiss = None;
             *visible = true;
             let demo = sample_demo_active(&settings.league, &settings.listing_status);
-            let rect = placement_rect_for_item(Some(demo.mods.len()), false, false);
+            let rect = placement_rect_for_item(Some(demo.mods.len()), false, false, true);
             overlay.set_placement(Some(to_placement(rect)));
             let seq = *next_seq;
             overlay.update(move |state, _| {
                 state.request_seq = seq;
                 state.hold_active = false;
                 state.hold_pinned = false;
-                state.popup_height = rect.height;
+                state.set_popup_rect(rect);
                 state.phase = PriceCheckPhase::Active(Box::new(demo));
-                state.enable_outside(OVERLAY_WIDTH, rect.height);
+                state.enable_outside(rect.width, rect.height);
             });
             overlay.show();
         }
@@ -656,13 +656,24 @@ fn dispatch_command(
             *pending_search = None;
             *auto_dismiss = None;
             *next_seq = (*next_seq).max(seq);
-            let rect = placement_rect_for_item(Some(0), true, false);
+            let mon_h = crate::economy_worker::current_monitor_logical_height();
             overlay.update(move |state, _| {
-                if state.popup_height < 480.0 {
-                    state.popup_height = rect.height;
-                    if let Some(handle) = &state.overlay {
-                        handle.set_placement(Some(to_placement(rect)));
-                        state.enable_outside(OVERLAY_WIDTH, rect.height);
+                if let PriceCheckPhase::Active(active) = &state.phase {
+                    let target_h = crate::popup_view::popup_height_for_mods(
+                        active.mods.len(),
+                        active.economy.is_some(),
+                        mon_h,
+                    );
+                    let next_rect =
+                        bargain_platform::expand_rect_upward(state.popup_rect, target_h, mon_h);
+                    if (next_rect.height - state.popup_rect.height).abs() > 0.5
+                        || (next_rect.y - state.popup_rect.y).abs() > 0.5
+                    {
+                        state.set_popup_rect(next_rect);
+                        if let Some(handle) = &state.overlay {
+                            handle.set_placement(Some(to_placement(next_rect)));
+                            state.enable_outside(next_rect.width, next_rect.height);
+                        }
                     }
                 }
             });
@@ -829,13 +840,13 @@ fn handle_toggle_overlay(
     *visible = !*visible;
     if *visible {
         let demo = sample_demo_active(&settings.league, &settings.listing_status);
-        let rect = placement_rect_for_item(Some(demo.mods.len()), false, false);
+        let rect = placement_rect_for_item(Some(demo.mods.len()), false, false, true);
         overlay.set_placement(Some(to_placement(rect)));
         overlay.update(move |state, _| {
             if matches!(state.phase, PriceCheckPhase::Hidden) {
-                state.popup_height = rect.height;
+                state.set_popup_rect(rect);
                 state.phase = PriceCheckPhase::Active(Box::new(demo));
-                state.enable_outside(OVERLAY_WIDTH, rect.height);
+                state.enable_outside(rect.width, rect.height);
             }
         });
         overlay.show();
@@ -1061,12 +1072,18 @@ fn handle_price_check(
         economy_entry,
         economy.snapshot(),
     );
-    let sized_rect = placement_rect_for_item(Some(active.mods.len()), has_economy, pure_economy);
+    let with_outcome = !pure_economy && settings.auto_search_mode != "manual";
+    let sized_rect = placement_rect_for_item(
+        Some(active.mods.len()),
+        has_economy,
+        pure_economy,
+        with_outcome,
+    );
     overlay.set_placement(Some(to_placement(sized_rect)));
     dispatch_active_check(
         seq,
         active,
-        sized_rect.height,
+        sized_rect,
         pure_economy,
         settings,
         trade_client,
@@ -1084,7 +1101,7 @@ fn handle_price_check(
 fn dispatch_active_check(
     seq: u64,
     mut active: ActiveCheck,
-    popup_height: f32,
+    popup_rect: OverlayRect,
     pure_economy: bool,
     settings: &AppSettings,
     trade_client: Option<&TradeClient>,
@@ -1098,11 +1115,11 @@ fn dispatch_active_check(
 
     if pure_economy || settings.auto_search_mode == "manual" {
         active.outcome = SearchOutcome::ManualReady { browser_url };
-        show_phase_for_seq_with_height(
+        show_phase_for_seq_with_rect(
             overlay,
             seq,
             PriceCheckPhase::Active(Box::new(active)),
-            Some(popup_height),
+            Some(popup_rect),
         );
         return;
     }
@@ -1113,19 +1130,19 @@ fn dispatch_active_check(
             delay_ms,
             browser_url,
         };
-        show_phase_for_seq_with_height(
+        show_phase_for_seq_with_rect(
             overlay,
             seq,
             PriceCheckPhase::Active(Box::new(active)),
-            Some(popup_height),
+            Some(popup_rect),
         );
         *pending_search = Some((Instant::now() + Duration::from_millis(delay_ms), seq));
     } else {
-        show_phase_for_seq_with_height(
+        show_phase_for_seq_with_rect(
             overlay,
             seq,
             PriceCheckPhase::Active(Box::new(active)),
-            Some(popup_height),
+            Some(popup_rect),
         );
         execute_search_update(
             seq,
@@ -1152,19 +1169,19 @@ fn read_item_from_clipboard() -> Result<String, PlatformError> {
 }
 
 fn show_phase_for_seq(overlay: &OverlayHandle<OverlayState>, seq: u64, phase: PriceCheckPhase) {
-    show_phase_for_seq_with_height(overlay, seq, phase, None);
+    show_phase_for_seq_with_rect(overlay, seq, phase, None);
 }
 
-fn show_phase_for_seq_with_height(
+fn show_phase_for_seq_with_rect(
     overlay: &OverlayHandle<OverlayState>,
     seq: u64,
     phase: PriceCheckPhase,
-    popup_height: Option<f32>,
+    popup_rect: Option<OverlayRect>,
 ) {
     overlay.update(move |state, _| {
         if state.request_seq == seq {
-            if let Some(height) = popup_height {
-                state.popup_height = height;
+            if let Some(rect) = popup_rect {
+                state.set_popup_rect(rect);
             }
             let is_active = matches!(phase, PriceCheckPhase::Active(_));
             let request_keys = is_active && !state.hold_active;

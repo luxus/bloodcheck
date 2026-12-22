@@ -18,7 +18,7 @@ use bargain_trade::{
 };
 use rune::{AppHandle, OverlayHandle};
 
-use crate::popup_view::popup_height_for_mods;
+use crate::popup_view::{compact_popup_height, popup_height_for_mods};
 use crate::state::{AppState, OverlayState};
 use crate::worker::{OVERLAY_HEIGHT, OVERLAY_WIDTH, WorkerCommand};
 
@@ -329,37 +329,19 @@ pub fn placement_rect_with_size(width: f32, height: f32) -> OverlayRect {
     }
 }
 
-/// Computes a clamped monitor-local rectangle sized dynamically for modifier count and optional economy card.
+/// Returns the logical pixel height of the monitor under the cursor (or focused/first monitor).
 #[must_use]
-pub fn placement_rect_for_item(
-    mod_count: Option<usize>,
-    has_economy: bool,
-    pure_economy: bool,
-) -> OverlayRect {
-    if pure_economy {
-        return placement_rect_with_size(OVERLAY_WIDTH, 285.0);
-    }
-    if mod_count == Some(0) {
-        let height = if has_economy { 520.0 } else { 430.0 };
-        return placement_rect_with_size(OVERLAY_WIDTH, height);
-    }
-    let fallback_h = mod_count.map_or(OVERLAY_HEIGHT, |n| {
-        let base = popup_height_for_mods(n, None);
-        if has_economy { base + 108.0 } else { base }
-    });
-    let default_rect = OverlayRect {
-        x: 120.0,
-        y: 80.0,
-        width: OVERLAY_WIDTH,
-        height: fallback_h,
-    };
-    let Ok(client) = HyprlandClient::from_env() else {
-        return default_rect;
-    };
-    let (Ok(cursor), Ok(monitors)) = (client.cursor_pos(), client.monitors()) else {
-        return default_rect;
-    };
-    let mon_logical_h = monitors
+pub fn current_monitor_logical_height() -> Option<f32> {
+    let client = HyprlandClient::from_env().ok()?;
+    let (cursor, monitors) = (client.cursor_pos().ok()?, client.monitors().ok()?);
+    monitor_logical_height_for(cursor, &monitors)
+}
+
+fn monitor_logical_height_for(
+    cursor: bargain_platform::CursorPos,
+    monitors: &[bargain_platform::MonitorInfo],
+) -> Option<f32> {
+    monitors
         .iter()
         .find(|m| {
             #[allow(
@@ -386,23 +368,36 @@ pub fn placement_rect_for_item(
             {
                 m.height as f32 / scale
             }
-        });
-    let height = mod_count.map_or(OVERLAY_HEIGHT, |n| {
-        let base = popup_height_for_mods(n, mon_logical_h);
-        if has_economy {
-            let desired = base + 108.0;
-            if let Some(mon_h) = mon_logical_h
-                && mon_h.is_finite()
-                && mon_h > 0.0
-            {
-                desired.min((mon_h - 48.0).max(480.0))
-            } else {
-                desired
-            }
-        } else {
-            base
-        }
-    });
+        })
+}
+
+/// Computes a clamped monitor-local rectangle sized dynamically for modifier count, economy card, and results panel.
+#[must_use]
+pub fn placement_rect_for_item(
+    mod_count: Option<usize>,
+    has_economy: bool,
+    pure_economy: bool,
+    with_outcome: bool,
+) -> OverlayRect {
+    let height_for = |mon_h: Option<f32>| match mod_count {
+        None => OVERLAY_HEIGHT,
+        Some(n) if with_outcome && !pure_economy => popup_height_for_mods(n, has_economy, mon_h),
+        Some(n) => compact_popup_height(n, has_economy, pure_economy, mon_h),
+    };
+    let default_rect = OverlayRect {
+        x: 120.0,
+        y: 80.0,
+        width: OVERLAY_WIDTH,
+        height: height_for(None),
+    };
+    let Ok(client) = HyprlandClient::from_env() else {
+        return default_rect;
+    };
+    let (Ok(cursor), Ok(monitors)) = (client.cursor_pos(), client.monitors()) else {
+        return default_rect;
+    };
+    let mon_logical_h = monitor_logical_height_for(cursor, &monitors);
+    let height = height_for(mon_logical_h);
     placement_for_cursor(cursor, &monitors, OVERLAY_WIDTH, height).1
 }
 

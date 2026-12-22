@@ -269,7 +269,7 @@ fn show_macro_toast(
         state.request_seq = seq;
         state.hold_active = false;
         state.hold_pinned = false;
-        state.popup_height = rect.height;
+        state.set_popup_rect(rect);
         state.phase = PriceCheckPhase::NoItem { detail };
         state.disable_outside();
     });

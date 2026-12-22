@@ -967,6 +967,7 @@ pub struct OverlayState {
     pub dark: bool,
     pub theme: String,
     pub popup_height: f32,
+    pub popup_rect: bargain_platform::OverlayRect,
     pub worker_tx: Sender<WorkerCommand>,
     pub app: Option<AppHandle<AppState>>,
     pub overlay: Option<OverlayHandle<Self>>,
@@ -992,6 +993,12 @@ impl OverlayState {
             dark: true,
             theme: String::new(),
             popup_height: crate::worker::OVERLAY_HEIGHT,
+            popup_rect: bargain_platform::OverlayRect {
+                x: 120.0,
+                y: 80.0,
+                width: crate::worker::OVERLAY_WIDTH,
+                height: crate::worker::OVERLAY_HEIGHT,
+            },
             worker_tx,
             app,
             overlay: None,
@@ -999,6 +1006,12 @@ impl OverlayState {
             economy_snapshot: None,
             icons: crate::icon_cache::IconStore::new(),
         }
+    }
+
+    /// Updates the tracked overlay rectangle and cached logical height together.
+    pub fn set_popup_rect(&mut self, rect: bargain_platform::OverlayRect) {
+        self.popup_rect = rect;
+        self.popup_height = rect.height;
     }
 
     /// Returns a mutable reference to the quick Item Search query input when open.

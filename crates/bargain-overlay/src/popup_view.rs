@@ -43,15 +43,48 @@ pub fn desired_mods_height(mod_count: usize) -> f32 {
     raw.clamp(64.0, 320.0)
 }
 
-/// Computes popup logical height for `mod_count` modifiers, clamped to the active monitor height.
+/// Computes a compact pre-search popup logical height before search results are opened.
 #[must_use]
-pub fn popup_height_for_mods(mod_count: usize, monitor_logical_height: Option<f32>) -> f32 {
-    let desired = (470.0 + desired_mods_height(mod_count)).clamp(580.0, 860.0);
+pub fn compact_popup_height(
+    mod_count: usize,
+    has_economy: bool,
+    pure_economy: bool,
+    monitor_logical_height: Option<f32>,
+) -> f32 {
+    if pure_economy {
+        return 285.0;
+    }
+    if mod_count == 0 {
+        return if has_economy { 310.0 } else { 220.0 };
+    }
+    let econ_h = if has_economy { 96.0 } else { 0.0 };
+    let desired = (290.0 + desired_mods_height(mod_count) + econ_h).clamp(360.0, 680.0);
+    clamp_to_monitor(desired, monitor_logical_height, 360.0)
+}
+
+/// Computes expanded popup logical height (with search results) clamped to the active monitor.
+#[must_use]
+pub fn popup_height_for_mods(
+    mod_count: usize,
+    has_economy: bool,
+    monitor_logical_height: Option<f32>,
+) -> f32 {
+    let mods_h = if mod_count == 0 {
+        0.0
+    } else {
+        desired_mods_height(mod_count)
+    };
+    let econ_h = if has_economy { 96.0 } else { 0.0 };
+    let desired = (580.0 + mods_h + econ_h).clamp(620.0, 1040.0);
+    clamp_to_monitor(desired, monitor_logical_height, 520.0)
+}
+
+fn clamp_to_monitor(desired: f32, monitor_logical_height: Option<f32>, min_floor: f32) -> f32 {
     if let Some(mon_h) = monitor_logical_height
         && mon_h.is_finite()
         && mon_h > 0.0
     {
-        return desired.min((mon_h - 48.0).max(480.0));
+        return desired.min((mon_h - 48.0).max(min_floor));
     }
     desired
 }
@@ -544,8 +577,11 @@ fn modifiers_card(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         }
     }
 
-    let economy_reserve = if active.economy.is_some() { 110.0 } else { 0.0 };
-    let max_mods_h = (state.popup_height - 440.0 - economy_reserve).clamp(110.0, 360.0);
+    let economy_reserve = if active.economy.is_some() { 96.0 } else { 0.0 };
+    let show_outcome =
+        !matches!(active.outcome, SearchOutcome::ManualReady { .. }) || is_pure_currency(active);
+    let chrome_reserve = if show_outcome { 450.0 } else { 270.0 } + economy_reserve;
+    let max_mods_h = (state.popup_height - chrome_reserve).clamp(110.0, 340.0);
     let mods_h = desired_mods_height(total_count).min(max_mods_h);
     let scroll_style = ScrollBarStyle::from_kit(p.k).always_visible();
     let scroll_list = scroll_style.fill_viewport(

@@ -322,6 +322,44 @@ pub fn placement_for_cursor(
     (Some(mon.name.clone()), rect)
 }
 
+/// Expands `current` upward toward `target_height`, anchoring its bottom edge and clamping to screen.
+#[must_use]
+pub fn expand_rect_upward(
+    current: OverlayRect,
+    target_height: f32,
+    monitor_logical_height: Option<f32>,
+) -> OverlayRect {
+    const SCREEN_MARGIN: f32 = 24.0;
+    const MAX_EXPANDED_HEIGHT: f32 = 1040.0;
+
+    let max_h = match monitor_logical_height {
+        Some(mon_h) if mon_h.is_finite() && mon_h > 0.0 => {
+            (mon_h - 2.0 * SCREEN_MARGIN).clamp(480.0, MAX_EXPANDED_HEIGHT)
+        }
+        _ => MAX_EXPANDED_HEIGHT,
+    };
+    let next_h = target_height.clamp(current.height, max_h);
+    if next_h <= current.height + 0.5 {
+        return current;
+    }
+
+    let bottom = current.y + current.height;
+    let mut next_y = (bottom - next_h).max(SCREEN_MARGIN);
+    if let Some(mon_h) = monitor_logical_height
+        && mon_h.is_finite()
+        && mon_h > 0.0
+    {
+        next_y = next_y.clamp(0.0, (mon_h - next_h - SCREEN_MARGIN).max(0.0));
+    }
+
+    OverlayRect {
+        x: current.x,
+        y: next_y,
+        width: current.width,
+        height: next_h,
+    }
+}
+
 /// Converts a canonical `rune::Shortcut` string into Hyprland `(mods, key)` syntax.
 #[must_use]
 pub fn format_hyprland_shortcut(spec: &str) -> Option<(String, String)> {
@@ -798,6 +836,42 @@ mod tests {
         );
         assert_eq!(rect.x, 1520.0);
         assert_eq!(rect.y, 780.0);
+    }
+
+    #[test]
+    fn expand_rect_upward_anchors_bottom_and_clamps_to_screen() {
+        let base = OverlayRect {
+            x: 600.0,
+            y: 520.0,
+            width: 640.0,
+            height: 440.0,
+        };
+        let grown = expand_rect_upward(base, 820.0, Some(1080.0));
+        assert_eq!(grown.x, 600.0);
+        assert_eq!(grown.width, 640.0);
+        assert_eq!(grown.height, 820.0);
+        assert_eq!(grown.y, 140.0);
+        assert_eq!(grown.y + grown.height, base.y + base.height);
+
+        let clamped_top = expand_rect_upward(
+            OverlayRect {
+                x: 600.0,
+                y: 100.0,
+                width: 640.0,
+                height: 440.0,
+            },
+            860.0,
+            Some(1080.0),
+        );
+        assert_eq!(clamped_top.y, 24.0);
+        assert_eq!(clamped_top.height, 860.0);
+
+        let short_mon = expand_rect_upward(base, 1000.0, Some(720.0));
+        assert_eq!(short_mon.height, 672.0);
+        assert_eq!(short_mon.y, 24.0);
+
+        let noop = expand_rect_upward(grown, 600.0, Some(1080.0));
+        assert_eq!(noop, grown);
     }
 
     #[test]

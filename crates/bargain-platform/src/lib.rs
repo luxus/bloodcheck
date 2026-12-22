@@ -28,7 +28,8 @@ pub use linux::hotkeys::{
 #[cfg(target_os = "linux")]
 pub use linux::hyprland::{
     ActiveWindow, CursorPos, HyprlandClient, HyprlandHotkeyManager, MonitorInfo,
-    format_hyprland_shortcut, is_poe2_window, placement_for_cursor, translate_to_output,
+    expand_rect_upward, format_hyprland_shortcut, is_poe2_window, placement_for_cursor,
+    translate_to_output,
 };
 #[cfg(target_os = "linux")]
 pub use linux::ipc::{

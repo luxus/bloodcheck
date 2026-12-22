@@ -153,7 +153,7 @@ pub fn handle_open_item_search(
         state.request_seq = seq;
         state.hold_active = false;
         state.hold_pinned = false;
-        state.popup_height = rect.height;
+        state.set_popup_rect(rect);
         if snapshot.is_some() {
             state.economy_snapshot = snapshot;
         }
