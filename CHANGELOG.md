@@ -2,6 +2,19 @@
 
 All notable changes to `bargain_poe2` will be documented in this file.
 
+## [0.2.3] - 2026-12-22
+
+### Added
+
+- **Blood Workspace, Formal Verification & Native Repo Tooling (`blood/`):** Added Blood `v0.0.19` workspace (`bargain_tool`, `bargain_core`, `bargain_chrome_sync`, `promo_video`), retired the Python `scripts/*.py` helpers in favor of `blood/bargain_tool` (`guards`, `dep-budget`, `sync-stats`), wired opt-in Linux `--features blood-engine` staticlib FFI in `bargain-parser` and `bargain-trade`, and added Blood checks/tests/guards/FFI/Chrome-sync builds to Linux GitHub Actions CI.
+- **Exhaustive `pkg/verify` Proofs & Property Tests (`blood/bargain_core/`):** Added BFS state-machine models, `verify.breaks` mutation gates, and shrinking property tests for `RateLimiter`, the `OverlayState` + worker concurrency lifecycle, and Smart Preselect v2.
+
+### Fixed
+
+- **Overlay Hold/Dismiss Concurrency & Focus Races (`bargain-overlay`):** Unified UI and worker request sequence IDs behind a shared monotonic `AtomicU64` (`next_request_seq()`), bumped `request_seq` on `dismiss()`, scoped `CancelPendingSearch(seq)` so releasing Hold on a pinned popup no longer cancels its delayed auto-search, moved `handle.show()` inside the `request_seq` guard to stop stale copies from resurrecting or showing a hidden surface, and released `keys_active` when re-triggering or showing toasts.
+- **Smart Preselect v2 Override Consistency (`bargain-parser`):** Enforced `always_ignore` precedence over `always_include` on Waystones and applied `always_ignore` / `always_include` overrides consistently on Unique items in Smart mode.
+- **Over-Capacity Sliding-Window Rate Limiter Wait (`bargain-trade`):** Fixed `RateLimiter::wait_duration` to wait until the excess hits expire (`timestamps[len - max_hits]`) instead of only the oldest hit when a bucket exceeds `max_hits`.
+
 ## [0.2.2] - 2026-12-22
 
 ### Added
