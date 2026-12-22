@@ -623,6 +623,7 @@ fn parse_ansi_c_quoted(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     #[test]
@@ -643,10 +644,13 @@ mod tests {
 
         CredentialsStore::save_to(&path, &creds).unwrap();
 
-        let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-        let file_mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(dir_mode, 0o700);
-        assert_eq!(file_mode, 0o600);
+        #[cfg(unix)]
+        {
+            let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            let file_mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(file_mode, 0o600);
+        }
 
         let loaded = CredentialsStore::load_from(&path).unwrap().unwrap();
         assert_eq!(loaded, creds);
@@ -658,14 +662,17 @@ mod tests {
 
     #[test]
     fn rejects_symlinks_and_crlf_injection() {
-        let tmp = tempfile::tempdir().unwrap();
-        let real = tmp.path().join("real.json");
-        let link = tmp.path().join("link.json");
-        fs::write(&real, "{}").unwrap();
-        symlink(&real, &link).unwrap();
+        #[cfg(unix)]
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let real = tmp.path().join("real.json");
+            let link = tmp.path().join("link.json");
+            fs::write(&real, "{}").unwrap();
+            symlink(&real, &link).unwrap();
 
-        let err = CredentialsStore::load_from(&link).unwrap_err();
-        assert!(matches!(err, TradeError::CredentialsIo(_)));
+            let err = CredentialsStore::load_from(&link).unwrap_err();
+            assert!(matches!(err, TradeError::CredentialsIo(_)));
+        }
 
         let bad = TradeCredentials {
             poesessid: Some("abc\r\nInjected: 1".into()),
