@@ -227,28 +227,6 @@ fn economy_card(
         Tone::Danger
     });
 
-    let mut badges = row().gap(4.0).center_y().child(
-        StatusPill::new(clip_line(&entry.category, 24))
-            .key("econ-category")
-            .tone(Tone::Muted)
-            .compact(true)
-            .build(p),
-    );
-    if let Some(vol) = entry.volume {
-        let vol_label = if entry.source == EconomySource::Poe2Scout {
-            format!("{} listed", format_compact_count(vol))
-        } else if let Some(cur) = entry.volume_currency.as_deref() {
-            format!(
-                "{} {}/h traded",
-                format_compact_count(vol),
-                short_currency(cur)
-            )
-        } else {
-            format!("{} traded/h", format_compact_count(vol))
-        };
-        badges = badges.child(text(vol_label).font(p.tabular(p.meta())).color(p.faint()));
-    }
-
     let mut price_line = row().gap(8.0).center_y().child(currency_amount_el(
         state,
         primary_cur,
@@ -278,7 +256,21 @@ fn economy_card(
         price_line = price_line.child(eq_row);
     }
 
-    let left = col().gap(5.0).child(price_line).child(badges);
+    let mut left = col().gap(4.0).child(price_line);
+    if let Some(vol) = entry.volume {
+        let vol_label = if entry.source == EconomySource::Poe2Scout {
+            format!("{} listed", format_compact_count(vol))
+        } else if let Some(cur) = entry.volume_currency.as_deref() {
+            format!(
+                "{} {}/h traded",
+                format_compact_count(vol),
+                short_currency(cur)
+            )
+        } else {
+            format!("{} traded/h", format_compact_count(vol))
+        };
+        left = left.child(text(vol_label).font(p.tabular(p.meta())).color(p.faint()));
+    }
 
     let mut right = row().gap(8.0).center_y();
     if entry.sparkline.len() >= 2 {
