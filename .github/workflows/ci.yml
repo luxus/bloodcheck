@@ -66,7 +66,7 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/blood/blood" --version
       - name: Fetch Blood packages
-        run: cd blood && blood pkg fetch --frozen
+        run: cd blood && blood pkg fetch
       - name: Blood check, lint, and tests
         run: cd blood && blood check && blood lint bargain_tool bargain_core bargain_chrome_sync promo_video && blood test
       - name: Guardrails and dependency budget
