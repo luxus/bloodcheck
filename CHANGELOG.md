@@ -2,6 +2,22 @@
 
 All notable changes to `bargain_poe2` will be documented in this file.
 
+## [0.2.1] - 2026-12-22
+
+### Added
+
+- **First-Run Setup Guide & Chrome Sync Links (`onboarding_view.rs`, #14):** Added an interactive **Setup Guide** modal popup with live step status badges (`POESESSID`, League, Shortcuts), a prominent close button, a `Setup Guide` reopen button in the Settings footer, Chrome Sync extension `.zip` download / setup guide / local folder buttons, and upgraded **Settings → Account** Chrome Sync controls.
+- **Standalone Chrome Sync Release Artifact:** Added `bargain_poe2-chrome-sync.zip` + `.sha256` sidecar to the Windows job in `.github/workflows/release.yml`.
+- **Windows `--console` Debug Flag:** Added an opt-in `--console` flag on Windows for daemon logging while keeping normal release launches silent.
+
+### Fixed
+
+- **No Windows CMD Window on Launch (#10):** Enabled `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` (enforced by `check_windows_gui_subsystem` in `scripts/check_guards.py`), attached to the parent console for CLI subcommands, and kept double-click launches silent.
+- **Windows Economy & Stats Cache Paths (#11):** Resolved Windows cache directories via `LOCALAPPDATA` → `APPDATA` → `USERPROFILE\.cache` instead of requiring `XDG_CACHE_HOME`/`HOME`.
+- **Windows Chrome Native Messaging Discovery (#12):** Auto-registered the `io.bargain_poe2.sync` native messaging manifest directly via Win32 `HKCU` Registry APIs (Chrome/Chromium/Edge/Brave/Vivaldi, zero `reg.exe` flash), stripped `\\?\` verbatim path prefixes, preserved existing `allowed_origins`, and accepted `--parent-window=<hwnd>` before `chrome-extension://.../`.
+- **Hold `Ctrl+D` Flickering & Stuck Modifiers (#13):** Suppressed OS key-repeat events across bindings via `held_keys` and `WindowsHookTracker`, never consuming modifier presses/releases.
+- **Quick Item Search (`Ctrl+Space`) Typing & Layout:** Fixed Windows text input focus with `rune_kit::TextInput` + `.preserve_focus_on_press(true)` + `tx.focus(...)`, widened the popup to `700×580` so full item names fit, replaced price text with aligned currency orb icons (prefetching common currency icons first), hid the `Trade` button for non-unique items (bought via Ange's exchange), and moved the active league into the footer to match the Price Checker popup.
+
 ## [0.2.0] - 2026-12-22
 
 ### Added
