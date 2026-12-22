@@ -14,7 +14,7 @@ Profile: **`docs/engineering-core.md` (`Strict`)**.
 
 | Crate | Tier | Responsibility |
 |---|---|---|
-| `bargain-parser` | First-Party (`strict` lints) | Pure Rust PoE 2 clipboard item parser, stat matcher, and `Client.txt` line parser. Zero OS/network/UI dependencies. |
+| `bargain-parser` | First-Party (`strict` lints) | Rust FFI shell around Blood `bargain_core` PoE 2 clipboard item parser, stat matcher, pseudo-stat aggregator, Smart Preselect v2, anointment decoder, waystone classifier, and `Client.txt` line parser. |
 | `bargain-trade` | First-Party (`strict` lints) | GGG `trade2` API client, rate limiter, `poe2scout`, manual cookie/header store, Cloudflare detection. |
 | `bargain-platform` | First-Party (`strict` lints) | Linux OS layer: Hyprland IPC, global hotkeys, `/dev/uinput` injection, clipboard & Gamescope bridge, Steam discovery. |
 | `bargain-overlay` | First-Party (`strict` lints, no UI tests) | `bargain_poe2` binary (`anomalyco/rune` Wayland layer-shell overlay, tray, settings, workflow state machine). |
@@ -28,7 +28,7 @@ Dependency direction: `bargain-overlay` -> `bargain-parser`, `bargain-trade`,
 | Package | Responsibility |
 |---|---|
 | `bargain_tool` | Native repository guardrails (`guards`), dependency budget (`dep-budget`), and stat alias sync (`sync-stats`). Replaces the retired Python `scripts/*.py` helpers. |
-| `bargain_core` | Exhaustive `pkg/verify` BFS models, mutation gates, and shrinking property tests for `RateLimiter`, `OverlayState`, and Smart Preselect v2, plus opt-in Linux `staticlib` FFI (`--features blood-engine`). |
+| `bargain_core` | Linux `staticlib` engine backing `bargain-parser` and `bargain-trade`'s rate-limit helpers, plus exhaustive `pkg/verify` BFS models, mutation gates, and shrinking property tests for `RateLimiter`, `OverlayState`, and Smart Preselect v2. |
 | `bargain_chrome_sync` | Standalone Linux Chrome Native Messaging host (`io.bargain_poe2.sync`). |
 | `promo_video` | Deterministic 10s 1080p60 showcase video generator. |
 

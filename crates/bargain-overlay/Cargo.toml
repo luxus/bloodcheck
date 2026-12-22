@@ -9,9 +9,6 @@ repository.workspace = true
 name = "bargain_poe2"
 path = "src/main.rs"
 
-[features]
-blood-engine = ["bargain-parser/blood-engine", "bargain-trade/blood-engine"]
-
 [dependencies]
 bargain-parser = { path = "../bargain-parser" }
 bargain-trade = { path = "../bargain-trade" }

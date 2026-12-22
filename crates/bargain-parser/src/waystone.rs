@@ -37,18 +37,6 @@ pub fn analyze_waystone_dangers(item: &ParsedItem) -> Vec<WaystoneWarning> {
 }
 
 fn classify_waystone_mod(lower: &str) -> Option<(WaystoneDanger, &'static str)> {
-    #[cfg(all(target_os = "linux", feature = "blood-engine"))]
-    {
-        classify_waystone_mod_blood(lower)
-    }
-    #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
-    {
-        classify_waystone_mod_rust(lower)
-    }
-}
-
-#[cfg(all(target_os = "linux", feature = "blood-engine"))]
-fn classify_waystone_mod_blood(lower: &str) -> Option<(WaystoneDanger, &'static str)> {
     unsafe extern "C" {
         fn bargain_blood_waystone_classify(text_ptr: *const u8, text_len: usize) -> i32;
     }
@@ -95,54 +83,6 @@ fn classify_waystone_mod_blood(lower: &str) -> Option<(WaystoneDanger, &'static 
     if (101..=119).contains(&code) {
         let idx = usize::try_from(code - 101).ok()?;
         return Some((WaystoneDanger::Medium, *MEDIUM_TAGS.get(idx)?));
-    }
-    None
-}
-
-#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
-fn classify_waystone_mod_rust(lower: &str) -> Option<(WaystoneDanger, &'static str)> {
-    const HIGH: &[(&str, &str)] = &[
-        ("reflects ", "Reflect"),
-        ("reflect ", "Reflect"),
-        ("cannot regenerate", "No Regen"),
-        ("less recovery rate", "Less Recov"),
-        ("maximum player resistances", "-Max Res"),
-        ("maximum resistances", "-Max Res"),
-        ("temporal chains", "Temp Chains"),
-        ("monsters penetrate", "Pen"),
-        ("penetrate ", "Pen"),
-    ];
-    const MEDIUM: &[(&str, &str)] = &[
-        ("elemental weakness", "Ele Weak"),
-        ("enfeeble", "Enfeeble"),
-        ("vulnerability", "Vuln"),
-        ("despair", "Despair"),
-        ("burning ground", "Ground"),
-        ("chilled ground", "Ground"),
-        ("shocked ground", "Ground"),
-        ("desecrated ground", "Ground"),
-        ("as extra fire damage", "Extra Dmg"),
-        ("as extra cold damage", "Extra Dmg"),
-        ("as extra lightning damage", "Extra Dmg"),
-        ("as extra chaos damage", "Extra Dmg"),
-        ("critical hit chance", "Crit"),
-        ("critical damage bonus", "Crit"),
-        ("reduced flask charges", "Flasks"),
-        ("reduced armour", "-Armour"),
-        ("reduced energy shield", "-ES"),
-        ("reduced evasion", "-Evasion"),
-        ("cursed with", "Curse"),
-    ];
-
-    for &(needle, tag) in HIGH {
-        if lower.contains(needle) {
-            return Some((WaystoneDanger::High, tag));
-        }
-    }
-    for &(needle, tag) in MEDIUM {
-        if lower.contains(needle) {
-            return Some((WaystoneDanger::Medium, tag));
-        }
     }
     None
 }

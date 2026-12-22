@@ -18,6 +18,11 @@ fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+if [[ ! -f "$root/blood/target/libbargain_core.a" ]]; then
+  mkdir -p "$root/blood/target"
+  (cd "$root/blood" && blood build bargain_core --emit staticlib --emit-header target/bargain_core.h -o target/libbargain_core.a)
+fi
+
 cargo build --release --locked -p bargain-overlay --manifest-path "$root/Cargo.toml"
 
 mkdir -p "$root/dist"

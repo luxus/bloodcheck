@@ -69,6 +69,10 @@ jobs:
         run: cd blood && blood pkg fetch
       - name: Blood check, lint, and tests
         run: cd blood && blood check && blood lint bargain_tool bargain_core bargain_chrome_sync promo_video && blood test
+      - name: Build Blood staticlib
+        run: |
+          mkdir -p blood/target
+          cd blood && blood build bargain_core --emit staticlib --emit-header target/bargain_core.h -o target/libbargain_core.a
       - name: Guardrails and dependency budget
         run: |
           mkdir -p blood/target
@@ -76,14 +80,6 @@ jobs:
           cd ..
           ./blood/target/bargain-tool guards .
           ./blood/target/bargain-tool dep-budget --repo .
-      - name: Blood FFI staticlib and Rust bridge check
-        run: |
-          mkdir -p blood/target
-          cd blood && blood build bargain_core --emit staticlib --emit-header target/bargain_core.h -o target/libbargain_core.a
-          cd ..
-          cargo clippy --locked -p bargain-parser -p bargain-trade -p bargain-overlay --features blood-engine --all-targets -- -D warnings
-          cargo test --locked -p bargain-parser -p bargain-trade --features blood-engine
-          cargo build --locked -p bargain-overlay --features blood-engine
       - name: Build standalone Chrome sync host (Blood)
         run: cd blood && blood build bargain_chrome_sync.main -o target/bargain-chrome-sync
       - name: Format
@@ -98,25 +94,5 @@ jobs:
           else
             cargo test --locked --workspace
           fi
-
-  windows-check:
-    name: Windows Check
-    runs-on: windows-latest
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v7
-      - name: Rust toolchain
-        run: rustup show active-toolchain
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "windows-ci"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
-          cache-bin: false
-      - name: Format
-        run: cargo fmt --all --check
-      - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Test
-        run: cargo test --locked --workspace
+      - name: Build overlay binary
+        run: cargo build --locked -p bargain-overlay

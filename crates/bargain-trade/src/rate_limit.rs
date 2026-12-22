@@ -50,18 +50,6 @@ pub fn parse_rate_limit_header(
 }
 
 fn parse_triple(raw: &str) -> Option<(u32, u64, u64)> {
-    #[cfg(all(target_os = "linux", feature = "blood-engine"))]
-    {
-        parse_triple_blood(raw)
-    }
-    #[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
-    {
-        parse_triple_rust(raw)
-    }
-}
-
-#[cfg(all(target_os = "linux", feature = "blood-engine"))]
-fn parse_triple_blood(raw: &str) -> Option<(u32, u64, u64)> {
     unsafe extern "C" {
         fn bargain_blood_parse_rate_triple(
             raw_ptr: *const u8,
@@ -82,15 +70,6 @@ fn parse_triple_blood(raw: &str) -> Option<(u32, u64, u64)> {
     }
     let max_hits = u32::try_from(out[0]).ok()?;
     Some((max_hits, out[1], out[2]))
-}
-
-#[cfg(not(all(target_os = "linux", feature = "blood-engine")))]
-fn parse_triple_rust(raw: &str) -> Option<(u32, u64, u64)> {
-    let mut parts = raw.trim().split(':');
-    let a = parts.next()?.trim().parse::<u32>().ok()?;
-    let b = parts.next()?.trim().parse::<u64>().ok()?;
-    let c = parts.next()?.trim().parse::<u64>().ok()?;
-    Some((a, b, c))
 }
 
 #[derive(Clone, Debug)]
@@ -327,7 +306,6 @@ mod tests {
         assert_eq!(limiter.wait_duration("search", t1 + wait), Duration::ZERO);
     }
 
-    #[cfg(all(target_os = "linux", feature = "blood-engine"))]
     #[test]
     fn blood_rate_wait_matches_sliding_window_contract() {
         unsafe extern "C" {

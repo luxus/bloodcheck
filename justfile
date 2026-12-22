@@ -4,8 +4,8 @@ set positional-arguments := true
 # Run all local CI checks
 ci: scripts fmt clippy test
 
-# Run Blood workspace checks, tests (including pkg/verify proofs), dependency budget, and repo guards
-scripts: blood-check blood-test blood-guards
+# Run Blood workspace checks, tests (including pkg/verify proofs), dependency budget, repo guards, and staticlib build
+scripts: blood-check blood-test blood-guards blood-staticlib
 
 # Sync stat aliases using Blood bargain-tool
 sync-stats *args:
@@ -28,13 +28,15 @@ blood-guards:
     ./blood/target/bargain-tool guards .
     ./blood/target/bargain-tool dep-budget --repo .
 
-# Build Blood bargain_core staticlib and verify Rust --features blood-engine FFI
-blood-ffi-test:
+# Build the Blood bargain_core staticlib and C header
+blood-staticlib:
     mkdir -p blood/target
     cd blood && blood build bargain_core --emit staticlib --emit-header target/bargain_core.h -o target/libbargain_core.a
-    cargo clippy --locked -p bargain-parser -p bargain-trade -p bargain-overlay --features blood-engine --all-targets -- -D warnings
-    cargo test --locked -p bargain-parser -p bargain-trade --features blood-engine
-    cargo build --locked -p bargain-overlay --features blood-engine
+
+# Build Blood bargain_core staticlib and verify Rust linking
+blood-ffi-test: blood-staticlib
+    cargo clippy --locked --workspace --all-targets -- -D warnings
+    cargo build --locked -p bargain-overlay
 
 # Build the standalone Blood Chrome Native Messaging host
 blood-chrome-sync:

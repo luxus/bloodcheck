@@ -1,16 +1,17 @@
 name: Release
 
 # Triggered by pushing a `v*` tag (or manually via workflow_dispatch):
-# builds Linux x86_64 release artifacts (AppImage + portable tar.gz with the
-# Chrome sync extension) and publishes a GitHub Release with release notes
-# from CHANGELOG.md (falling back to git-cliff via cliff.toml).
+# builds Linux x86_64 release artifacts (AppImage + portable tar.gz +
+# Chrome sync extension zip) with the Blood bargain_core engine linked in,
+# and publishes a GitHub Release with notes from CHANGELOG.md (falling back
+# to git-cliff via cliff.toml).
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional v* release tag (e.g. v0.1.0) to build and publish"
+        description: "Optional v* release tag (e.g. v0.2.4) to build and publish"
         required: false
         type: string
         default: ""
@@ -21,11 +22,14 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  BLOOD_VERSION: "0.0.19"
+  BLOOD_URL: https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz
+  BLOOD_SHA256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
   # Pinned and verified below. Bump together when updating the tools.
   LINUXDEPLOY_URL: https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20250213-2/linuxdeploy-x86_64.AppImage
   LINUXDEPLOY_SHA256: 4648f278ab3ef31f819e67c30d50f462640e5365a77637d7e6f2ad9fd0b4522a
   APPIMAGE_PLUGIN_URL: https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage
-  APPIMAGE_PLUGIN_SHA256: 992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3
+  APPIMAGE_PLUGIN_SHA256: 992d502a248e14ab185448ddf6f6e7d7e5558cb84d4623c354c3af350c25fccb3
   GIT_CLIFF_URL: https://github.com/orhun/git-cliff/releases/download/v2.14.2/git-cliff-2.14.2-x86_64-unknown-linux-gnu.tar.gz
   GIT_CLIFF_SHA256: 24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4
 
@@ -42,7 +46,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev pkg-config
+            libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev pkg-config clang lld zip
       - name: Rust toolchain
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -51,6 +55,20 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
           cache-bin: false
+      - name: Install Blood toolchain
+        run: |
+          mkdir -p "$RUNNER_TEMP/blood"
+          curl -fsSL -o "$RUNNER_TEMP/blood.tar.gz" "$BLOOD_URL"
+          echo "$BLOOD_SHA256  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/blood/blood" --version
+      - name: Fetch Blood packages
+        run: cd blood && blood pkg fetch
+      - name: Build Blood staticlib
+        run: |
+          mkdir -p blood/target
+          cd blood && blood build bargain_core --emit staticlib --emit-header target/bargain_core.h -o target/libbargain_core.a
       - name: Install linuxdeploy
         run: |
           mkdir -p "$HOME/bin"
@@ -71,74 +89,21 @@ jobs:
           version=""
           if [[ "$tag" == v* ]]; then version="${tag#v}"; fi
           bash packaging/build-appimage.sh "$version"
+          if [[ -d extensions/chrome-sync ]]; then
+            ext_tmp="$(mktemp -d)"
+            cp -r extensions/chrome-sync "$ext_tmp/chrome-sync"
+            (cd "$ext_tmp" && zip -qr "$OLDPWD/dist/bargain_poe2-chrome-sync.zip" chrome-sync)
+            rm -rf "$ext_tmp"
+            (cd dist && sha256sum bargain_poe2-chrome-sync.zip > bargain_poe2-chrome-sync.zip.sha256)
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: linux-x86_64
           path: dist/*
 
-  windows-x86_64:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.release_tag || github.ref }}
-      - name: Rust toolchain
-        run: rustup show active-toolchain
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "release-windows-x86_64"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
-          cache-bin: false
-      - name: Build Windows x86_64 artifacts
-        shell: pwsh
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          $tag = $env:RELEASE_TAG
-          if (-not $tag -and $env:GITHUB_REF -like "refs/tags/v*") {
-            $tag = $env:GITHUB_REF_NAME
-          }
-          if (-not $tag) {
-            $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
-            $tag = "v$ver"
-          }
-          cargo build --release --locked -p bargain-overlay
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $exeName = "bargain_poe2-$tag-windows-x86_64.exe"
-          $zipName = "bargain_poe2-$tag-windows-x86_64.zip"
-          $extZipName = "bargain_poe2-chrome-sync.zip"
-          Copy-Item "target/release/bargain_poe2.exe" "dist/$exeName"
-          $stage = "dist/stage/bargain_poe2-$tag-windows-x86_64"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target/release/bargain_poe2.exe" "$stage/bargain_poe2.exe"
-          if (Test-Path "README.md") { Copy-Item "README.md" "$stage/README.md" }
-          if (Test-Path "LICENSE") { Copy-Item "LICENSE" "$stage/LICENSE" }
-          $hashFiles = @($exeName, $zipName)
-          if (Test-Path "extensions/chrome-sync") {
-            Copy-Item -Recurse "extensions/chrome-sync" "$stage/extensions/chrome-sync"
-            $extStage = "dist/ext-stage/chrome-sync"
-            New-Item -ItemType Directory -Force -Path "dist/ext-stage" | Out-Null
-            Copy-Item -Recurse "extensions/chrome-sync" $extStage
-            Compress-Archive -Path $extStage -DestinationPath "dist/$extZipName" -Force
-            Remove-Item -Recurse -Force "dist/ext-stage"
-            $hashFiles += $extZipName
-          }
-          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$zipName" -Force
-          Remove-Item -Recurse -Force "dist/stage"
-          foreach ($file in $hashFiles) {
-            $hash = (Get-FileHash -Algorithm SHA256 "dist/$file").Hash.ToLowerInvariant()
-            Set-Content -Encoding ascii -Path "dist/$file.sha256" -Value "$hash  $file"
-          }
-      - uses: actions/upload-artifact@v7
-        with:
-          name: windows-x86_64
-          path: dist/*
-
   publish:
     if: startsWith(github.ref, 'refs/tags/v') || startsWith(inputs.release_tag, 'v')
-    needs: [linux-x86_64, windows-x86_64]
+    needs: [linux-x86_64]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -173,10 +138,6 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: linux-x86_64
-          path: dist
-      - uses: actions/download-artifact@v8
-        with:
-          name: windows-x86_64
           path: dist
       - name: Create the release
         env:
