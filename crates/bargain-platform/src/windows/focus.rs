@@ -104,11 +104,11 @@ pub fn query_foreground_window() -> WindowsForeground {
             if ok != 0 && size > 0 {
                 let len = usize::try_from(size).unwrap_or(0).min(path_buf.len());
                 let full_path = String::from_utf16_lossy(&path_buf[..len]);
-                process_name = full_path
+                full_path
                     .rsplit(['\\', '/'])
                     .next()
                     .unwrap_or(&full_path)
-                    .to_owned();
+                    .clone_into(&mut process_name);
             }
             // SAFETY: Closes the handle obtained from `OpenProcess` above.
             unsafe {
