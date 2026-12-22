@@ -383,15 +383,14 @@ pub fn resolve_context(
     default_w: f32,
     default_h: f32,
 ) -> (String, ClipboardTarget, OverlayRect, bool, String) {
-    let default_rect = OverlayRect {
-        x: 120.0,
-        y: 80.0,
-        width: default_w,
-        height: default_h,
-    };
-
     #[cfg(target_os = "linux")]
     {
+        let default_rect = OverlayRect {
+            x: 120.0,
+            y: 80.0,
+            width: default_w,
+            height: default_h,
+        };
         if matches!(detect_compositor(), CompositorKind::LayerShellGeneric) {
             let focused = poe2_log_focused.unwrap_or(true);
             let active_label = if focused {
