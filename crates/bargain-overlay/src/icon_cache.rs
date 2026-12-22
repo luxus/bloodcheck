@@ -42,6 +42,12 @@ pub fn currency_name_for_id(id: &str) -> Option<&'static str> {
     }
 }
 
+/// Returns a human-readable full currency name for hover tooltips.
+#[must_use]
+pub fn currency_display_name(id: &str) -> &str {
+    currency_name_for_id(id).unwrap_or(id)
+}
+
 /// Looks up the validated CDN icon URL for a GGG `trade2` currency ID in `snapshot`.
 #[must_use]
 pub fn currency_icon_url<'a>(
@@ -156,16 +162,50 @@ fn icon_limits() -> ImageLimits {
         .with_first_frame_only(true)
 }
 
-/// Renders an aspect-ratio-preserving icon element when `pixels` is loaded.
+/// Renders an aspect-ratio-preserving icon element with a hover tooltip when `pixels` is loaded.
 #[must_use]
-pub fn icon_el(pixels: Option<&Pixels>, size: f32) -> Option<El> {
+pub fn icon_el_help(pixels: Option<&Pixels>, size: f32, help: &str) -> Option<El> {
     let px = pixels?;
     Some(
         el().size(size, size)
             .min_w(size)
             .min_h(size)
+            .hit()
+            .help(help.to_owned())
             .pixels_fit(px, SurfaceFit::Fit),
     )
+}
+
+/// Renders an icon + amount pair (`28 [orb]`) with a full currency name hover tooltip.
+/// Falls back to compact text (`28 ex`) until the icon finishes decoding.
+#[must_use]
+pub fn currency_amount_el(
+    state: &OverlayState,
+    currency_id: &str,
+    amount: &str,
+    icon_size: f32,
+    font: rune::TextStyle,
+    color: rune::Color,
+) -> El {
+    let icon_pixels = currency_icon_url(state.economy_snapshot.as_deref(), currency_id)
+        .and_then(|u| state.icons.pixels(u));
+    let full_name = currency_display_name(currency_id);
+    if let Some(img) = icon_el_help(icon_pixels, icon_size, full_name) {
+        rune::row()
+            .gap(4.0)
+            .center_y()
+            .hit()
+            .help(full_name.to_owned())
+            .child(rune::text(amount.to_owned()).font(font).color(color))
+            .child(img)
+    } else {
+        rune::text(format!(
+            "{amount} {}",
+            crate::theme::short_currency(currency_id)
+        ))
+        .font(font)
+        .color(color)
+    }
 }
 
 /// Claims uncached icon URLs from `urls` and spawns a background fetch using `state.overlay`.
@@ -188,6 +228,11 @@ pub fn active_check_icon_urls(
     let mut urls = Vec::new();
     if let Some(url) = active.economy.as_ref().and_then(|e| e.icon_url.clone()) {
         urls.push(url);
+        for cur in ["exalted", "chaos", "divine"] {
+            if let Some(cur_url) = currency_icon_url(snapshot, cur) {
+                urls.push(cur_url.to_owned());
+            }
+        }
     }
     if let crate::state::SearchOutcome::Results(result) = &active.outcome {
         if let Some(dist) = &result.distribution

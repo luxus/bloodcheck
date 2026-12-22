@@ -31,7 +31,7 @@ use crate::state::{
 };
 use crate::tray::build_tray_menu;
 
-pub const OVERLAY_WIDTH: f32 = 520.0;
+pub const OVERLAY_WIDTH: f32 = 640.0;
 pub const OVERLAY_HEIGHT: f32 = 684.0;
 
 const HOTKEY_POLL_INTERVAL: Duration = Duration::from_millis(12);

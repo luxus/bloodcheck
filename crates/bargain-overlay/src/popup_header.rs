@@ -87,12 +87,38 @@ pub fn header_bar(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         p,
     );
 
-    let panel = col()
-        .w_full()
+    let item_icon = active
+        .economy
+        .as_ref()
+        .and_then(|e| e.icon_url.as_deref())
+        .and_then(|u| state.icons.pixels(u));
+    let text_col = col()
+        .grow(1.0)
+        .min_w(0.0)
         .gap(5.0)
-        .padding(10.0)
         .child(title_row)
         .child(sub_row);
+    let panel = if let Some(img) = crate::icon_cache::icon_el_help(item_icon, 42.0, primary_title) {
+        let icon_frame = crate::themes::themed_surface(
+            el().size(48.0, 48.0)
+                .min_w(48.0)
+                .min_h(48.0)
+                .center()
+                .child(img),
+            p,
+            SurfaceLevel::Panel,
+            p.m.radii.md,
+        );
+        row()
+            .w_full()
+            .gap(10.0)
+            .padding(10.0)
+            .center_y()
+            .child(icon_frame)
+            .child(text_col)
+    } else {
+        text_col.padding(10.0)
+    };
 
     crate::themes::themed_surface(panel, p, SurfaceLevel::Card, p.m.radii.lg)
 }
@@ -148,7 +174,7 @@ fn header_sub_row(
             .on_press(OverlayState::toggle_base_type),
         );
     }
-    sub_row = sub_row.child(text(clip_line(subtitle, 22)).font(p.description()).color(
+    sub_row = sub_row.child(text(clip_line(subtitle, 34)).font(p.description()).color(
         if !pure_currency && item.base_type.is_some() && f.match_base_type {
             p.text()
         } else {
@@ -229,7 +255,7 @@ fn header_title_row(
         );
     }
     title_row = title_row.child(
-        text(clip_line(primary_title, 22))
+        text(clip_line(primary_title, 34))
             .font(p.strong())
             .color(title_color),
     );
@@ -353,7 +379,7 @@ pub fn properties_and_toggles_bar(active: &ActiveCheck, p: Paint) -> Option<El> 
             waystone_chips_row(item, f, p)
         } else if has_any {
             row().gap(4.0).center_y().child(
-                text(clip_line(&format_item_summary(item), 36))
+                text(clip_line(&format_item_summary(item), 52))
                     .font(p.tabular(p.description()))
                     .color(p.muted()),
             )

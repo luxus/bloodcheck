@@ -17,6 +17,7 @@ use rune_kit::ScrollBarStyle;
 pub const TOAST_WIDTH: f32 = 216.0;
 pub const TOAST_HEIGHT: f32 = 38.0;
 
+use crate::icon_cache::currency_amount_el;
 use crate::popup_footer::footer_bar;
 use crate::popup_header::{close_button, header_bar, is_pure_currency, properties_and_toggles_bar};
 use crate::state::{
@@ -191,11 +192,7 @@ fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
         card = card.child(bar);
     }
     if let Some(entry) = &active.economy {
-        let econ_icon = entry
-            .icon_url
-            .as_deref()
-            .and_then(|u| state.icons.pixels(u));
-        card = card.child(economy_card(entry, &active.primary_currency, econ_icon, p));
+        card = card.child(economy_card(state, entry, &active.primary_currency, p));
     }
     if !active.mods.is_empty() {
         card = card.child(modifiers_card(state, active, p));
@@ -217,41 +214,26 @@ fn active_popup(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
 }
 
 fn economy_card(
+    state: &OverlayState,
     entry: &EconomyEntry,
     primary_currency: &str,
-    icon_pixels: Option<&rune::Pixels>,
     p: Paint,
 ) -> El {
-    let (primary_text, secondary_text) = format_economy_price(entry, primary_currency);
+    let ((primary_cur, primary_amount), equivalents) = economy_price_parts(entry, primary_currency);
     let trend_positive = entry.change_pct.unwrap_or(0.0) >= 0.0;
-    let trend_tone = if trend_positive {
+    let trend_color = p.tone(if trend_positive {
         Tone::Success
     } else {
         Tone::Danger
-    };
-    let trend_color = p.tone(trend_tone);
-    let source_tone = match entry.source {
-        EconomySource::PoeNinja => Tone::Accent,
-        EconomySource::Poe2Scout => Tone::Success,
-    };
+    });
 
-    let mut badges = row()
-        .gap(4.0)
-        .center_y()
-        .child(
-            StatusPill::new(entry.source.label())
-                .key("econ-source")
-                .tone(source_tone)
-                .compact(true)
-                .build(p),
-        )
-        .child(
-            StatusPill::new(clip_line(&entry.category, 16))
-                .key("econ-category")
-                .tone(Tone::Muted)
-                .compact(true)
-                .build(p),
-        );
+    let mut badges = row().gap(4.0).center_y().child(
+        StatusPill::new(clip_line(&entry.category, 24))
+            .key("econ-category")
+            .tone(Tone::Muted)
+            .compact(true)
+            .build(p),
+    );
     if let Some(vol) = entry.volume {
         let vol_label = if entry.source == EconomySource::Poe2Scout {
             format!("{} listed", format_compact_count(vol))
@@ -267,29 +249,41 @@ fn economy_card(
         badges = badges.child(text(vol_label).font(p.tabular(p.meta())).color(p.faint()));
     }
 
-    let left = col()
-        .gap(5.0)
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    text(primary_text)
-                        .font(p.tabular(p.headline()))
-                        .color(p.text()),
-                )
-                .child(
-                    text(secondary_text)
-                        .font(p.tabular(p.meta()))
-                        .color(p.muted()),
-                ),
-        )
-        .child(badges);
+    let mut price_line = row().gap(8.0).center_y().child(currency_amount_el(
+        state,
+        primary_cur,
+        &primary_amount,
+        24.0,
+        p.tabular(p.headline()),
+        p.text(),
+    ));
+    if !equivalents.is_empty() {
+        let mut eq_row = row()
+            .gap(4.0)
+            .center_y()
+            .child(text("≈").font(p.meta()).color(p.faint()));
+        for (idx, (cur_id, amt)) in equivalents.iter().enumerate() {
+            if idx > 0 {
+                eq_row = eq_row.child(text("·").font(p.meta()).color(p.faint()));
+            }
+            eq_row = eq_row.child(currency_amount_el(
+                state,
+                cur_id,
+                amt,
+                15.0,
+                p.tabular(p.meta()),
+                p.muted(),
+            ));
+        }
+        price_line = price_line.child(eq_row);
+    }
+
+    let left = col().gap(5.0).child(price_line).child(badges);
 
     let mut right = row().gap(8.0).center_y();
     if entry.sparkline.len() >= 2 {
-        let shape = build_sparkline_shape(&entry.sparkline, 86.0, 26.0, trend_color);
-        right = right.child(el().size(86.0, 26.0).child(canvas(shape)));
+        let shape = build_sparkline_shape(&entry.sparkline, 110.0, 26.0, trend_color);
+        right = right.child(el().size(110.0, 26.0).child(canvas(shape)));
     }
     if let Some(pct) = entry.change_pct {
         let sign = if pct >= 0.0 { "+" } else { "" };
@@ -310,17 +304,53 @@ fn economy_card(
         );
     }
 
-    let mut inner = row()
+    let inner = row()
         .key("economy-card")
         .w_full()
         .gap(10.0)
         .padding(10.0)
-        .center_y();
-    if let Some(img) = crate::icon_cache::icon_el(icon_pixels, 30.0) {
-        inner = inner.child(img);
-    }
-    inner = inner.child(left).child(spacer()).child(right);
+        .center_y()
+        .child(left)
+        .child(spacer())
+        .child(right);
     crate::themes::themed_surface(inner, p, SurfaceLevel::Card, p.m.radii.lg)
+}
+
+fn economy_price_parts(
+    entry: &EconomyEntry,
+    primary_currency: &str,
+) -> ((&'static str, String), Vec<(&'static str, String)>) {
+    if entry.divine_value >= 0.8 {
+        let eq = if entry.chaos_value > 0.0 && entry.exalted_value > 0.0 {
+            vec![
+                ("chaos", format_compact_count(entry.chaos_value)),
+                ("exalted", format_compact_count(entry.exalted_value)),
+            ]
+        } else {
+            Vec::new()
+        };
+        (("divine", format_amount(entry.divine_value)), eq)
+    } else if primary_currency == "chaos" && entry.chaos_value > 0.0 {
+        let eq = if entry.exalted_value > 0.0 {
+            vec![
+                ("exalted", format_amount(entry.exalted_value)),
+                ("divine", format_small_div(entry.divine_value)),
+            ]
+        } else {
+            Vec::new()
+        };
+        (("chaos", format_amount(entry.chaos_value)), eq)
+    } else {
+        let eq = if entry.chaos_value > 0.0 {
+            vec![
+                ("chaos", format_amount(entry.chaos_value)),
+                ("divine", format_small_div(entry.divine_value)),
+            ]
+        } else {
+            Vec::new()
+        };
+        (("exalted", format_amount(entry.exalted_value)), eq)
+    }
 }
 
 pub(crate) fn format_economy_price(
@@ -480,7 +510,7 @@ fn whisper_strip(whisper: &WhisperNotice, p: Paint) -> El {
                 ),
         )
         .child(
-            text(clip_line(&whisper.message, 58))
+            text(clip_line(&whisper.message, 74))
                 .font(p.description())
                 .color(p.muted()),
         )
@@ -696,11 +726,15 @@ fn mod_filter_row(idx: usize, mod_row: &ModFilterRow, p: Paint) -> El {
 
     let badge = mod_badge_pill(idx, mod_row, badge_label, badge_tone, p);
 
-    let mut text_col = col().w_full().gap(1.0).child(
-        text(clip_line(&mod_row.text, 38))
-            .font(p.description())
-            .color(text_color),
-    );
+    let mod_text_el = text(clip_line(&mod_row.text, 54))
+        .font(p.description())
+        .color(text_color);
+    let mod_text_el = if mod_row.text.chars().count() > 54 {
+        mod_text_el.hit().help(mod_row.text.clone())
+    } else {
+        mod_text_el
+    };
+    let mut text_col = col().w_full().gap(1.0).child(mod_text_el);
     if let Some(anoint) = &mod_row.anoint_summary {
         text_col = text_col.child(
             text(format!("↳ {anoint}"))
@@ -1017,15 +1051,10 @@ fn results_panel(
         );
     } else {
         for (idx, listing) in result.listings.iter().enumerate() {
-            let cur_icon = crate::icon_cache::currency_icon_url(
-                state.economy_snapshot.as_deref(),
-                &listing.currency,
-            )
-            .and_then(|u| state.icons.pixels(u));
             rows = rows.child(listing_row(
+                state,
                 idx,
                 listing,
-                cur_icon,
                 travel_status,
                 has_any_hideout,
                 p,
@@ -1051,12 +1080,9 @@ fn results_panel(
 
     let mut panel = col().w_full().grow(1.0).min_h(0.0).gap(6.0);
     if let Some(dist) = &result.distribution {
-        let dist_icon =
-            crate::icon_cache::currency_icon_url(state.economy_snapshot.as_deref(), &dist.currency)
-                .and_then(|u| state.icons.pixels(u));
         panel = panel.child(distribution_strip(
+            state,
             dist,
-            dist_icon,
             result.total,
             filter_chips,
             p,
@@ -1188,23 +1214,24 @@ fn travel_status_banner(
 }
 
 fn distribution_strip(
+    state: &OverlayState,
     dist: &PriceDistribution,
-    icon_pixels: Option<&rune::Pixels>,
     total: usize,
     filter_chips: El,
     p: Paint,
 ) -> El {
-    let cur = short_currency(&dist.currency);
-    let mut headline_row = row().w_full().gap(6.0).center_y();
-    if let Some(img) = crate::icon_cache::icon_el(icon_pixels, 18.0) {
-        headline_row = headline_row.child(img);
-    }
-    let headline_row = headline_row
-        .child(
-            text(format!("{} {cur}", format_amount(dist.median)))
-                .font(p.tabular(p.headline()))
-                .color(p.text()),
-        )
+    let headline_row = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(currency_amount_el(
+            state,
+            &dist.currency,
+            &format_amount(dist.median),
+            22.0,
+            p.tabular(p.headline()),
+            p.text(),
+        ))
         .child(text("median").font(p.meta()).color(p.muted()))
         .child(spacer())
         .child(filter_chips)
@@ -1225,47 +1252,74 @@ fn distribution_strip(
             row()
                 .w_full()
                 .gap(12.0)
-                .child(stat_chip("min", &format_amount(dist.min), cur, p))
-                .child(stat_chip("p25", &format_amount(dist.p25), cur, p))
-                .child(stat_chip("p75", &format_amount(dist.p75), cur, p))
-                .child(stat_chip("max", &format_amount(dist.max), cur, p)),
+                .child(stat_chip(
+                    state,
+                    "min",
+                    &format_amount(dist.min),
+                    &dist.currency,
+                    p,
+                ))
+                .child(stat_chip(
+                    state,
+                    "p25",
+                    &format_amount(dist.p25),
+                    &dist.currency,
+                    p,
+                ))
+                .child(stat_chip(
+                    state,
+                    "p75",
+                    &format_amount(dist.p75),
+                    &dist.currency,
+                    p,
+                ))
+                .child(stat_chip(
+                    state,
+                    "max",
+                    &format_amount(dist.max),
+                    &dist.currency,
+                    p,
+                )),
         );
 
     crate::themes::themed_surface(inner, p, SurfaceLevel::Panel, p.m.radii.md)
 }
 
-fn stat_chip(label: &str, value: &str, cur: &str, p: Paint) -> El {
+fn stat_chip(state: &OverlayState, label: &str, value: &str, cur_id: &str, p: Paint) -> El {
     row()
         .gap(3.0)
         .center_y()
         .child(text(label).font(p.meta()).color(p.faint()))
-        .child(
-            text(format!("{value} {cur}"))
-                .font(p.tabular(p.meta()))
-                .color(p.text()),
-        )
+        .child(currency_amount_el(
+            state,
+            cur_id,
+            value,
+            14.0,
+            p.tabular(p.meta()),
+            p.text(),
+        ))
 }
 
 fn listing_row(
+    state: &OverlayState,
     idx: usize,
     listing: &TradeListing,
-    icon_pixels: Option<&rune::Pixels>,
     travel_status: Option<&TravelStatus>,
     has_any_travel: bool,
     p: Paint,
 ) -> El {
-    let cur = short_currency(&listing.currency);
-    let price_str = format!("{} {cur}", format_amount(listing.amount));
-
-    let mut price_cell = row().gap(4.0).center_y();
-    if let Some(img) = crate::icon_cache::icon_el(icon_pixels, 15.0) {
-        price_cell = price_cell.child(img);
-    }
-    price_cell = price_cell.child(text(price_str).font(p.tabular(p.strong())).color(p.text()));
+    let price_cell = currency_amount_el(
+        state,
+        &listing.currency,
+        &format_amount(listing.amount),
+        20.0,
+        p.tabular(p.strong()),
+        p.text(),
+    );
     let mut left = row()
         .gap(6.0)
         .center_y()
-        .child(el().w(74.0).child(price_cell));
+        .child(el().w(68.0).child(price_cell));
     if listing.listed_times > 1 {
         left = left.child(
             StatusPill::new(format!("×{}", listing.listed_times))
@@ -1288,7 +1342,7 @@ fn listing_row(
         .child(left)
         .child(
             el().grow(1.0).min_w(0.0).child(
-                text(clip_line(&listing.account_name, 18))
+                text(clip_line(&listing.account_name, 28))
                     .font(p.description())
                     .color(p.muted()),
             ),

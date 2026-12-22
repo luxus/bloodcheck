@@ -468,6 +468,7 @@ fn render_unique_icons_preview(width: f32, height: f32, scale: f32) -> Result<Ve
     let unique_url = "https://web.poecdn.com/gen/image/preview/byrnabas.png".to_owned();
     let exalted_url =
         "https://assets.poe.ninja/poe2/items/stackablecurrency/exalted.webp".to_owned();
+    let chaos_url = "https://assets.poe.ninja/poe2/items/stackablecurrency/chaos.webp".to_owned();
     let divine_url = "https://assets.poe.ninja/poe2/items/stackablecurrency/divine.webp".to_owned();
     if let Some(econ) = &mut active.economy {
         econ.icon_url = Some(unique_url.clone());
@@ -477,7 +478,7 @@ fn render_unique_icons_preview(width: f32, height: f32, scale: f32) -> Result<Ve
         updated_at_unix: bargain_trade::now_unix_secs(),
         divine_to_exalted: 180.0,
         divine_to_chaos: 24.0,
-        ninja_count: 2,
+        ninja_count: 3,
         scout_count: 1,
         entries: vec![
             EconomyEntry {
@@ -495,6 +496,22 @@ fn render_unique_icons_preview(width: f32, height: f32, scale: f32) -> Result<Ve
                 volume_currency: None,
                 details_url: None,
                 icon_url: Some(exalted_url.clone()),
+            },
+            EconomyEntry {
+                name: "Chaos Orb".into(),
+                base_type: None,
+                category: "Currency".into(),
+                source: EconomySource::PoeNinja,
+                chaos_value: 1.0,
+                exalted_value: 7.5,
+                divine_value: 0.04,
+                sparkline: vec![1.0, 1.0],
+                sparkline_days: Some(7),
+                change_pct: Some(0.0),
+                volume: None,
+                volume_currency: None,
+                details_url: None,
+                icon_url: Some(chaos_url.clone()),
             },
             EconomyEntry {
                 name: "Divine Orb".into(),
@@ -524,6 +541,9 @@ fn render_unique_icons_preview(width: f32, height: f32, scale: f32) -> Result<Ve
     state
         .icons
         .insert_pixels(exalted_url, sample_orb_pixels([200, 175, 120]));
+    state
+        .icons
+        .insert_pixels(chaos_url, sample_orb_pixels([150, 130, 195]));
     state
         .icons
         .insert_pixels(divine_url, sample_orb_pixels([235, 200, 95]));

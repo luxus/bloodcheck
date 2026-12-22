@@ -414,7 +414,7 @@ fn search_result_row(
         .py(4.0)
         .radius(p.m.radii.sm)
         .center_y();
-    if let Some(img) = crate::icon_cache::icon_el(icon_pixels, 24.0) {
+    if let Some(img) = crate::icon_cache::icon_el_help(icon_pixels, 24.0, &entry.name) {
         line = line.child(img);
     }
     line = line

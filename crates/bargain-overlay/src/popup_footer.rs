@@ -14,9 +14,17 @@ pub fn footer_bar(state: &OverlayState, active: &ActiveCheck, p: Paint) -> El {
     let pure_currency = is_pure_currency(active);
     let hide_status = pure_currency && matches!(active.outcome, SearchOutcome::ManualReady { .. });
     let no_mod_card = active.mods.is_empty();
+    let source_prefix = active
+        .economy
+        .as_ref()
+        .map(|entry| format!("{} · ", entry.source.label()))
+        .unwrap_or_default();
     let timing = match active.search_ms {
-        Some(ms) => format!("{} · {}ms+{ms}ms", active.league, active.copy_ms),
-        None => format!("{} · {}ms", active.league, active.copy_ms),
+        Some(ms) => format!(
+            "{source_prefix}{} · {}ms+{ms}ms",
+            active.league, active.copy_ms
+        ),
+        None => format!("{source_prefix}{} · {}ms", active.league, active.copy_ms),
     };
 
     let mut bar = row().w_full().gap(6.0).center_y();
