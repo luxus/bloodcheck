@@ -86,6 +86,8 @@ pub use windows::input::WindowsInputInjector;
 #[cfg(windows)]
 pub use windows::ipc::{PIPE_NAME, TriggerServer, send_trigger};
 #[cfg(windows)]
+pub use windows::outside::WindowsOutsideWatcher;
+#[cfg(windows)]
 pub use windows::registry::{
     BROWSER_NATIVE_HOST_KEYS, native_messaging_host_registered_path, normalize_windows_path,
     register_native_messaging_host,

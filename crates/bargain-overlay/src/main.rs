@@ -151,9 +151,11 @@ fn load_startup_config() -> (AppSettings, TradeCredentials, Option<String>, bool
     (settings, credentials, detected_client_txt, is_first_run)
 }
 
+const OVERLAY_WINDOW_NAME: &str = "bargain_poe2-overlay";
+
 fn build_overlay_spec() -> OverlaySpec<OverlayState> {
     let spec = OverlaySpec::new(
-        "bargain_poe2-overlay",
+        OVERLAY_WINDOW_NAME,
         (OVERLAY_WIDTH, OVERLAY_HEIGHT),
         overlay_view,
     );
@@ -324,8 +326,25 @@ fn acquire_daemon_instance() -> InstanceAcquire {
 fn attach_overlay_handles(overlay: &rune::OverlayHandle<OverlayState>) {
     let overlay_for_state = overlay.clone();
     let overlay_for_waker = overlay.clone();
+    #[cfg(windows)]
+    let windows_outside = {
+        let overlay_for_outside = overlay.clone();
+        match bargain_platform::WindowsOutsideWatcher::spawn(OVERLAY_WINDOW_NAME, move || {
+            overlay_for_outside.update(|state, _| state.dismiss());
+        }) {
+            Ok(watcher) => Some(watcher),
+            Err(err) => {
+                eprintln!("bargain_poe2 outside watcher warning: {err}");
+                None
+            }
+        }
+    };
     overlay.update(move |state, _| {
         state.overlay = Some(overlay_for_state);
+        #[cfg(windows)]
+        {
+            state.windows_outside = windows_outside;
+        }
         state.icons.attach_waker(std::sync::Arc::new(move || {
             overlay_for_waker.update(|_, _| {});
         }));

@@ -1022,6 +1022,8 @@ pub struct OverlayState {
     pub worker_tx: Sender<WorkerCommand>,
     pub app: Option<AppHandle<AppState>>,
     pub overlay: Option<OverlayHandle<Self>>,
+    #[cfg(windows)]
+    pub windows_outside: Option<bargain_platform::WindowsOutsideWatcher>,
     pub recent_whisper: Option<WhisperNotice>,
     pub economy_snapshot: Option<Arc<EconomySnapshot>>,
     pub icons: crate::icon_cache::IconStore,
@@ -1053,6 +1055,8 @@ impl OverlayState {
             worker_tx,
             app,
             overlay: None,
+            #[cfg(windows)]
+            windows_outside: None,
             recent_whisper: None,
             economy_snapshot: None,
             icons: crate::icon_cache::IconStore::new(),
@@ -1164,6 +1168,10 @@ impl OverlayState {
                 bands: [0.0; 4],
             }));
         }
+        #[cfg(windows)]
+        if let Some(watcher) = &self.windows_outside {
+            watcher.set_active(true);
+        }
     }
 
     /// Disables the fullscreen outside-press catcher (used for auto-dismissing mini-toasts).
@@ -1171,13 +1179,17 @@ impl OverlayState {
         if let Some(handle) = &self.overlay {
             handle.set_outside(None);
         }
+        #[cfg(windows)]
+        if let Some(watcher) = &self.windows_outside {
+            watcher.set_active(false);
+        }
     }
 
     /// Releases keyboard focus if held, cancels any pending delayed search, and hides the overlay.
     pub fn dismiss(&mut self) {
         let _ = self.worker_tx.send(WorkerCommand::CancelPendingSearch);
+        self.disable_outside();
         if let Some(handle) = &self.overlay {
-            handle.set_outside(None);
             if self.keys_active {
                 handle.release_keys();
                 self.keys_active = false;

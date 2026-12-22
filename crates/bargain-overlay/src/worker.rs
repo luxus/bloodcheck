@@ -1018,8 +1018,8 @@ fn handle_price_check(
         state.hold_active = is_hold;
         state.hold_pinned = false;
         state.phase = PriceCheckPhase::Hidden;
+        state.disable_outside();
         if let Some(handle) = &state.overlay {
-            handle.set_outside(None);
             handle.hide();
         }
     });
@@ -1216,8 +1216,8 @@ fn show_phase_for_seq_with_rect(
                     );
                     crate::icon_cache::request_icons(state, urls);
                 }
-            } else if let Some(handle) = &state.overlay {
-                handle.set_outside(None);
+            } else {
+                state.disable_outside();
             }
             if request_keys && let Some(handle) = &state.overlay {
                 handle.request_keys();
