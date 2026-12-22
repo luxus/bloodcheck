@@ -181,10 +181,14 @@ mod tests {
         fs::write(&path, "short\n").unwrap();
         assert_eq!(tailer.poll_lines().unwrap(), vec!["short"]);
 
-        let rotated = dir.path().join("Client.new.txt");
-        fs::write(&rotated, "after rename\n").unwrap();
-        fs::rename(&rotated, &path).unwrap();
-        assert_eq!(tailer.poll_lines().unwrap(), vec!["after rename"]);
+        // Same-or-larger file replacement is detected via `(dev, ino)` identity on Unix.
+        #[cfg(unix)]
+        {
+            let rotated = dir.path().join("Client.new.txt");
+            fs::write(&rotated, "after rename\n").unwrap();
+            fs::rename(&rotated, &path).unwrap();
+            assert_eq!(tailer.poll_lines().unwrap(), vec!["after rename"]);
+        }
     }
 
     #[cfg(unix)]
