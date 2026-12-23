@@ -58,6 +58,11 @@ just run
 wl-paste | ./blood/target/bloodcheck --headless
 ./blood/target/bloodcheck --json --demo
 ./blood/target/bloodcheck --headless --item item.txt
+
+# rune-headless-style UI snapshots (offscreen inside pkg/ui, no OS window):
+./blood/target/bloodcheck --headless-shot /tmp/settings.png --settings
+./blood/target/bloodcheck --headless-shot /tmp/search.png --search --tab 2
+./blood/target/bloodcheck --headless-all /tmp/shots   # price/search/settings/guide/themes PNGs
 ```
 
 `blood/scripts/ui-cc.sh` wraps the host compiler: it expands Blood's response

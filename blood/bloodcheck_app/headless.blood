@@ -1,0 +1,102 @@
+namespace bloodcheck_app
+
+/// `ui.App` adapter for offscreen frames; the model lives in the same hot box as live runs.
+@derive(Copy)
+pub struct OverlayApp {
+    pub model: u64
+}
+
+impl ui.App<Msg> for OverlayApp {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let model = std.hot.try_box_take<Model>(s.model) ?? Model {}
+        let next = render(move model, mut v)
+        let _ = std.hot.try_box_put<Model>(s.model, next)
+    }
+
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        let model = std.hot.try_box_take<Model>(s.model) ?? Model {}
+        let next = apply(model, msg.clone())
+        let pending = next.pending
+        let _ = std.hot.try_box_put<Model>(s.model, next)
+        if !(pending is .Idle) {
+            cmds.quit()
+        }
+    }
+}
+
+/// Renders one screen offscreen and writes `path` as a PNG (no OS window).
+pub fn headless_shot(path: str) -> u8 needs { std.sys.Clock, std.sys.Host, ui.WindowHost, http.Client, bloodcheck_platform.NativeFs } {
+    headless_shot_screen(path, initial_screen(), headless_tab())
+}
+
+pub fn headless_shot_screen(path: str, screen: Screen, tab: u64) -> u8 needs { std.sys.Clock, std.sys.Host, ui.WindowHost, http.Client, bloodcheck_platform.NativeFs } {
+    let settings = match bloodcheck_platform.SettingsStore.load_default() {
+        .Ok(.Some(loaded)) => loaded
+        _ => bloodcheck_platform.AppSettings {}
+    }
+    let session = check(item_text(), settings.league.clone())
+    let model = Model {
+        screen: screen
+        tab: tab
+        settings: settings
+        session: session
+        theme_index: theme_index_for(settings.theme.clone())
+    }
+    let handle = match std.hot.try_box_new<Model>(move model) {
+        .Ok(h) => h
+        .Err(_) => return 1u8
+    }
+    let sh = ui.Window.open(760.0, 600.0, "bloodcheck", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+    if !sh.is_open() {
+        return 2u8
+    }
+    let scene = ui.Scene.open<Msg>(320u64, 760.0, 600.0)
+    scene.prefer(ui.MotionPref.Instant)
+    let app = OverlayApp { model: handle }
+    let kind = scene.step_host(app, mut sh)
+    let _ = sh.flush_offscreen(scene.slab.v.decl.bytes.view_of(), kind, false)
+    let ok = sh.screenshot(path)
+    sh.close()
+    if ok { 0u8 } else { 3u8 }
+}
+
+pub fn shot_path() -> Option<str> needs { std.sys.Env } {
+    arg_after("--headless-shot")
+}
+
+pub fn all_path() -> Option<str> needs { std.sys.Env } {
+    arg_after("--headless-all")
+}
+
+priv fn arg_after(flag: str) -> Option<str> needs { std.sys.Env } {
+    let args = std.os.args()
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1 < args.len() {
+            return .Some(args[i + 1].clone())
+        }
+    }
+    .None
+}
+
+priv fn headless_tab() -> u64 needs { std.sys.Env } {
+    let .Some(raw) = arg_after("--tab") else { return 0u64 }
+    (try std.num.parse_u64(raw.trim())).ok() ?? 0u64
+}
+
+/// Renders Price, Search, Settings, Guide, and Themes into `dir` as PNGs.
+pub fn headless_all(dir: str) -> u8 needs { std.sys.Clock, std.sys.Host, ui.WindowHost, http.Client, bloodcheck_platform.NativeFs, std.sys.Fs } {
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => () }
+    let screens: Vec<(Screen, str)> = [
+        (.Popup, "price")
+        (.Search, "search")
+        (.Settings, "settings")
+        (.Guide, "guide")
+        (.Themes, "themes")
+    ]
+    let code: u8 = 0
+    for i in 0..screens.len() {
+        let (screen, name) = screens[i]
+        code = headless_shot_screen(std.path.join(dir, "${name}.png"), screen, 0u64)
+    }
+    code
+}

@@ -20,7 +20,11 @@ fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
 pub fn main() -> u8 {
     let cfg = http.ClientFetchConfig { allow_http: false, allow_private_ips: false }
     provide { std.sys.Host, ui.WindowHost, http.DnsLookup, http.ClientFetch(cfg), bloodcheck_platform.NativeFs } {
-        if wants_headless() {
+        if all_path() is .Some(dir) {
+            headless_all(dir)
+        } else if shot_path() is .Some(path) {
+            headless_shot(path)
+        } else if wants_headless() {
             headless()
         } else {
             run()
