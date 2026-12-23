@@ -1,0 +1,382 @@
+namespace bloodcheck_core
+
+// HTTP/1.1 + TLS 1.3 client bridge backed by Blood pkg/http and pkg/tls.
+
+pub struct BloodHttpReply {
+    pub meta_json: str,
+    pub body: Vec<u8>,
+}
+
+pub struct HttpReqSpec {
+    method: str = "GET",
+    url: str = "",
+    headers: Vec<(str, str)> = [],
+    body: str = "",
+    has_body: bool = false,
+    is_json_body: bool = false,
+    connect_ms: u64 = 10_000,
+    headers_ms: u64 = 15_000,
+    total_ms: u64 = 30_000,
+    idle_ms: u64 = 15_000,
+    max_bytes: u64 = 4_194_304,
+    max_redirects: u64 = 0,
+    allowed_hosts: Vec<str> = [],
+    allow_loopback_http: bool = false,
+}
+
+priv fn is_loopback_host(host: str) -> bool {
+    host == "127.0.0.1" || host == "::1" || host == "[::1]" || host == "localhost"
+}
+
+priv fn host_in_allowlist(host: str, allowed_hosts: Vec<str>) -> bool {
+    for i in 0..allowed_hosts.len() {
+        if host.eq_ignore_ascii_case(allowed_hosts[i]) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn raw_authority_has_userinfo(raw: str) -> bool {
+    let pos = raw.find("://") ?? return false
+    let i: u64 = pos + 3
+    while i < raw.len {
+        let b = raw.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            return false
+        }
+        if b == '@' {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+pub fn validate_url_blood(
+    raw: str,
+    allowed_hosts: Vec<str>,
+    allow_loopback_http: bool,
+) -> Result<str, str> {
+    if raw_authority_has_userinfo(raw) {
+        return .Err("userinfo is forbidden")
+    }
+    let parsed: http.Url = match (try http.parse_url(raw)) {
+        .Ok(u) => u
+        .Err(bad) => return .Err("bad url: ${bad.url}")
+    }
+    let is_loopback = is_loopback_host(parsed.host)
+    match parsed.scheme {
+        http.Scheme.Https => ()
+        http.Scheme.Http => {
+            if !(allow_loopback_http && is_loopback) {
+                return .Err("unsupported scheme `http`")
+            }
+        }
+    }
+    let allowed = host_in_allowlist(parsed.host, allowed_hosts)
+        || (allow_loopback_http && is_loopback)
+    if !allowed {
+        return .Err("host `${parsed.host}` is not in allowlist")
+    }
+    .Ok(http.url_text(parsed))
+}
+
+priv fn parse_allowed_hosts_lines(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..raw.len {
+        if raw.byte(i) == '\n' {
+            if i > start {
+                let s = raw[start..i].trim()
+                if s.len > 0 { out.push(s.clone()) }
+            }
+            start = i + 1
+        }
+    }
+    if raw.len > start {
+        let s = raw[start..raw.len].trim()
+        if s.len > 0 { out.push(s.clone()) }
+    }
+    out
+}
+
+pub fn encode_http_reply_error_json(kind: str, message: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(64 + kind.len + message.len)
+    out.push_str("{\"ok\":false,\"kind\":")
+    json_push_str_val(mut out, kind)
+    out.push_str(",\"message\":")
+    json_push_str_val(mut out, message)
+    out.push_byte('}')
+    (try out.to_str()).ok() ?? "{\"ok\":false,\"kind\":\"network\",\"message\":\"encode error\"}"
+}
+
+pub fn encode_http_reply_meta_json(
+    status: u16,
+    headers: Vec<(str, str)>,
+    final_url: str,
+) -> str {
+    let out = std.bytes.Bytes.with_capacity(128 + final_url.len)
+    out.push_str("{\"ok\":true,\"status\":${status},\"headers\":[")
+    for i in 0..headers.len() {
+        if i > 0 { out.push_byte(',') }
+        let (k, v) = headers[i]
+        out.push_byte('[')
+        json_push_str_val(mut out, k)
+        out.push_byte(',')
+        json_push_str_val(mut out, v)
+        out.push_byte(']')
+    }
+    out.push_str("],\"final_url\":")
+    json_push_str_val(mut out, final_url)
+    out.push_byte('}')
+    (try out.to_str()).ok() ?? "{\"ok\":false,\"kind\":\"network\",\"message\":\"encode error\"}"
+}
+
+pub fn make_error_reply(kind: str, message: str) -> BloodHttpReply {
+    BloodHttpReply {
+        meta_json: encode_http_reply_error_json(kind, message),
+        body: [],
+    }
+}
+
+priv fn cur_u64_or(c: std.json.Cursor, fallback: u64) -> u64 {
+    match (try c.as_u64()) {
+        .Ok(v) => v
+        .Err(_) => fallback
+    }
+}
+
+priv fn cur_str_or(c: std.json.Cursor, fallback: str) -> str {
+    match (try c.as_str()) {
+        .Ok(s) => s
+        .Err(_) => fallback
+    }
+}
+
+priv fn cur_bool_or(c: std.json.Cursor, fallback: bool) -> bool {
+    match (try c.as_bool()) {
+        .Ok(b) => b
+        .Err(_) => fallback
+    }
+}
+
+pub fn decode_http_req_spec(raw: [u8]) -> Option<HttpReqSpec> {
+    let root = std.json.Cursor.new(raw)
+    if !((try root.kind()) is .Ok(.Object)) {
+        return .None
+    }
+    let spec = HttpReqSpec {}
+    let it = root
+    while (try it.next_field()) is .Ok(.Some(f)) {
+        if f.key_eq("method") {
+            spec.method = cur_str_or(f.value, "GET")
+        } else if f.key_eq("url") {
+            spec.url = cur_str_or(f.value, "")
+        } else if f.key_eq("headers") {
+            let hit = f.value
+            while (try hit.next_elem()) is .Ok(.Some(pair)) {
+                let pit = pair
+                let .Ok(.Some(k_el)) = (try pit.next_elem()) else { continue }
+                let .Ok(k) = (try k_el.as_str()) else { continue }
+                let .Ok(.Some(v_el)) = (try pit.next_elem()) else { continue }
+                let .Ok(v) = (try v_el.as_str()) else { continue }
+                spec.headers.push((k, v))
+            }
+        } else if f.key_eq("body") {
+            if !((try f.value.kind()) is .Ok(.Null)) {
+                if (try f.value.as_str()) is .Ok(s) {
+                    spec.body = s
+                    spec.has_body = true
+                }
+            }
+        } else if f.key_eq("is_json_body") {
+            spec.is_json_body = cur_bool_or(f.value, false)
+        } else if f.key_eq("connect_ms") {
+            spec.connect_ms = cur_u64_or(f.value, 10_000)
+        } else if f.key_eq("headers_ms") {
+            spec.headers_ms = cur_u64_or(f.value, 15_000)
+        } else if f.key_eq("total_ms") {
+            spec.total_ms = cur_u64_or(f.value, 30_000)
+        } else if f.key_eq("idle_ms") {
+            spec.idle_ms = cur_u64_or(f.value, 15_000)
+        } else if f.key_eq("max_bytes") {
+            spec.max_bytes = cur_u64_or(f.value, 4_194_304)
+        } else if f.key_eq("max_redirects") {
+            spec.max_redirects = cur_u64_or(f.value, 0)
+        } else if f.key_eq("allowed_hosts") {
+            let ait = f.value
+            while (try ait.next_elem()) is .Ok(.Some(el)) {
+                if (try el.as_str()) is .Ok(s) {
+                    spec.allowed_hosts.push(s)
+                }
+            }
+        } else if f.key_eq("allow_loopback_http") {
+            spec.allow_loopback_http = cur_bool_or(f.value, false)
+        }
+    }
+    .Some(spec)
+}
+
+priv fn parse_http_method(name: str) -> http.Method {
+    if name.eq_ignore_ascii_case("POST") {
+        http.Method.Post
+    } else if name.eq_ignore_ascii_case("PUT") {
+        http.Method.Put
+    } else if name.eq_ignore_ascii_case("PATCH") {
+        http.Method.Patch
+    } else if name.eq_ignore_ascii_case("DELETE") {
+        http.Method.Delete
+    } else if name.eq_ignore_ascii_case("HEAD") {
+        http.Method.Head
+    } else {
+        http.Method.Get
+    }
+}
+
+priv fn build_client_request(
+    method: http.Method,
+    url: str,
+    spec: HttpReqSpec,
+) -> Result<http.ClientRequest, str> {
+    let timeout = http.ClientTimeout {
+        connect_ms: spec.connect_ms,
+        headers_ms: spec.headers_ms,
+        total_ms: spec.total_ms,
+        idle_ms: spec.idle_ms,
+    }
+    let req = http.ClientRequest.new(method, url)
+        .with_timeout(timeout)
+        .with_max_response_bytes(spec.max_bytes)
+
+    let has_accept_encoding = false
+    for i in 0..spec.headers.len() {
+        let (k, v) = spec.headers[i]
+        if k.eq_ignore_ascii_case("accept-encoding") {
+            has_accept_encoding = true
+        }
+        req = match (try req.with_header(k, v)) {
+            .Ok(next) => next
+            .Err(err) => return .Err("invalid header `$k`: ${std.text.show(err)}")
+        }
+    }
+    if !has_accept_encoding {
+        req = match (try req.with_header("Accept-Encoding", "identity")) {
+            .Ok(next) => next
+            .Err(err) => return .Err("invalid Accept-Encoding header: ${std.text.show(err)}")
+        }
+    }
+    if spec.has_body {
+        if spec.is_json_body {
+            req = req.with_json_body(spec.body)
+        } else {
+            req = req.with_text_body(spec.body)
+        }
+    }
+    .Ok(move req)
+}
+
+priv fn collect_resp_headers(headers: http.ClientHeaders) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let entries = headers.entries()
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        if (try std.text.from_utf8_slice(entry.value.view_of())) is .Ok(val) {
+            out.push((entry.name.clone(), val))
+        }
+    }
+    out
+}
+
+priv fn classify_client_error(err: http.ClientError) -> (str, str) {
+    match err {
+        http.ClientError.Response { kind: http.ResponseError.BodyTooLarge { max, .. }, .. } => {
+            ("too_large", "response exceeded $max byte limit")
+        }
+        http.ClientError.Request { kind: http.RequestError.InvalidUrl { detail }, .. } => {
+            ("invalid_url", detail.clone())
+        }
+        http.ClientError.Request { kind: http.RequestError.Insecure, .. } => {
+            ("invalid_url", "http is not allowed")
+        }
+        http.ClientError.Request { kind: http.RequestError.Downgrade { target }, .. } => {
+            ("invalid_url", "https redirect to http: $target")
+        }
+        http.ClientError.Request { kind: http.RequestError.BadRedirect { detail }, .. } => {
+            ("invalid_url", "bad redirect: $detail")
+        }
+        _ => ("network", http.ClientError.describe(err))
+    }
+}
+
+pub fn http_execute_request_spec(spec: HttpReqSpec, initial_url: str) -> BloodHttpReply needs { http.Client } {
+    let current_url = initial_url.clone()
+    let initial_method = parse_http_method(spec.method)
+    let redirects_done: u64 = 0
+    let active_method = initial_method
+    let send_body = spec.has_body
+
+    loop {
+        let iter_spec = HttpReqSpec {
+            method: spec.method.clone(),
+            url: current_url.clone(),
+            headers: spec.headers.clone(),
+            body: if send_body { spec.body.clone() } else { "" },
+            has_body: send_body,
+            is_json_body: send_body && spec.is_json_body,
+            connect_ms: spec.connect_ms,
+            headers_ms: spec.headers_ms,
+            total_ms: spec.total_ms,
+            idle_ms: spec.idle_ms,
+            max_bytes: spec.max_bytes,
+            max_redirects: spec.max_redirects,
+            allowed_hosts: spec.allowed_hosts.clone(),
+            allow_loopback_http: spec.allow_loopback_http,
+        }
+        let req = match build_client_request(active_method, current_url, iter_spec) {
+            .Ok(r) => move r
+            .Err(msg) => return make_error_reply("network", msg)
+        }
+        let resp = match (try http.Client.execute(req)) {
+            .Ok(r) => move r
+            .Err(err) => {
+                let (kind, msg) = classify_client_error(err)
+                return make_error_reply(kind, msg)
+            }
+        }
+        if spec.max_redirects > 0 && http.is_redirect(resp.status) {
+            if resp.headers.get("location") is .Some(location) {
+                if redirects_done >= spec.max_redirects {
+                    return make_error_reply("network", "too many redirects")
+                }
+                let base_u = match (try http.parse_url(current_url)) {
+                    .Ok(u) => u
+                    .Err(_) => return make_error_reply("invalid_url", "invalid base URL during redirect")
+                }
+                let next_u = match (try http.resolve_location(base_u, location)) {
+                    .Ok(u) => u
+                    .Err(err) => return make_error_reply("invalid_url", "bad redirect: ${std.text.show(err)}")
+                }
+                let next_text = http.url_text(next_u)
+                match validate_url_blood(next_text, spec.allowed_hosts, spec.allow_loopback_http) {
+                    .Ok(valid_next) => {
+                        if http.redirects_to_get(resp.status, active_method) {
+                            active_method = http.Method.Get
+                            send_body = false
+                        }
+                        current_url = valid_next
+                        redirects_done += 1
+                        continue
+                    }
+                    .Err(msg) => return make_error_reply("invalid_url", "redirect rejected: $msg")
+                }
+            }
+        }
+        let header_pairs = collect_resp_headers(resp.headers)
+        let meta = encode_http_reply_meta_json(resp.status, header_pairs, current_url)
+        return BloodHttpReply {
+            meta_json: meta,
+            body: move resp.body,
+        }
+    }
+}

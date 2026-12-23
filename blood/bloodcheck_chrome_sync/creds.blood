@@ -1,0 +1,157 @@
+namespace bloodcheck_chrome_sync
+
+pub const MAX_CREDENTIALS_BYTES: u64 = 16384
+pub const DEFAULT_USER_AGENT: str = "bloodcheck/0.1 (+https://github.com/luxus/bloodcheck)"
+
+extern service NativeFs {
+    fn mkdir_private(path: std.ffi.CStr) -> i32 = "bloodcheck_fs_mkdir_private"
+    fn read_private(path: std.ffi.CStr, mut out_buf: [u8]) -> i32 = "bloodcheck_fs_read_private"
+    fn write_atomic_private(dir_path: std.ffi.CStr, file_path: std.ffi.CStr, data: [u8]) -> i32 = "bloodcheck_fs_write_atomic_private"
+}
+
+pub struct Credentials {
+    pub poesessid: Option<str> = .None
+    pub cf_clearance: Option<str> = .None
+    pub user_agent: str = DEFAULT_USER_AGENT
+}
+
+pub fn has_forbidden_ctl(s: str) -> bool {
+    let b: [u8] = s
+    for i in 0..b.len() {
+        let c = b[i]
+        if c == '\r' || c == '\n' || c == 0 {
+            return true
+        }
+    }
+    false
+}
+
+pub fn validate_credentials(c: Credentials) -> Result<(), str> {
+    if c.poesessid is .Some(s) {
+        if has_forbidden_ctl(s) {
+            return .Err("POESESSID contains forbidden control characters")
+        }
+    }
+    if c.cf_clearance is .Some(cf) {
+        if has_forbidden_ctl(cf) {
+            return .Err("cf_clearance contains forbidden control characters")
+        }
+    }
+    if has_forbidden_ctl(c.user_agent) {
+        return .Err("User-Agent contains forbidden control characters")
+    }
+    .Ok(())
+}
+
+pub fn non_empty_opt(raw: Option<str>) -> Option<str> {
+    let .Some(s) = raw else { return .None }
+    let t = s.trim()
+    if t == "" { .None } else { .Some(t) }
+}
+
+pub fn merge_credentials(
+    existing: Credentials,
+    poesessid: Option<str>,
+    cf_clearance: Option<str>,
+    user_agent: Option<str>,
+) -> Credentials {
+    let merged_sess = match non_empty_opt(poesessid) {
+        .Some(v) => Option<str>.Some(v)
+        .None => existing.poesessid.clone()
+    }
+    let merged_cf = match non_empty_opt(cf_clearance) {
+        .Some(v) => Option<str>.Some(v)
+        .None => existing.cf_clearance.clone()
+    }
+    let merged_ua = match non_empty_opt(user_agent) {
+        .Some(v) => v
+        .None => {
+            if existing.user_agent.trim() == "" { DEFAULT_USER_AGENT } else { existing.user_agent.clone() }
+        }
+    }
+    Credentials { poesessid: merged_sess, cf_clearance: merged_cf, user_agent: merged_ua }
+}
+
+pub fn encode_credentials_json(c: Credentials) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\n  \"poesessid\": ")
+    match c.poesessid {
+        .Some(v) => std.json.push_str_with(mut b, v, std.json.PutStrOptions {})
+        .None => b.push_str("null")
+    }
+    b.push_str(",\n  \"cf_clearance\": ")
+    match c.cf_clearance {
+        .Some(v) => std.json.push_str_with(mut b, v, std.json.PutStrOptions {})
+        .None => b.push_str("null")
+    }
+    b.push_str(",\n  \"user_agent\": ")
+    std.json.push_str_with(mut b, c.user_agent, std.json.PutStrOptions {})
+    b.push_str("\n}\n")
+    (try b.to_str()).ok() ?? "{}\n"
+}
+
+priv fn json_str_field(v: view std.json.Value, key: str) -> Option<str> {
+    let .Some(fv) = v.get_view(key) else { return .None }
+    match fv {
+        std.json.Value.Str { value } => .Some(value.clone())
+        _ => .None
+    }
+}
+
+pub fn parse_credentials_json(raw: str) -> Result<Credentials, str> {
+    let doc = match (try std.json.decode_value_bytes(raw, 16)) {
+        .Ok(d) => d
+        .Err(_) => return .Err("invalid credentials JSON")
+    }
+    let creds = Credentials {
+        poesessid: non_empty_opt(json_str_field(doc, "poesessid")),
+        cf_clearance: non_empty_opt(json_str_field(doc, "cf_clearance")),
+        user_agent: non_empty_opt(json_str_field(doc, "user_agent")) ?? DEFAULT_USER_AGENT,
+    }
+    validate_credentials(creds)?
+    .Ok(creds)
+}
+
+pub fn resolve_state_dir() -> Result<str, str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_STATE_HOME") is .Some(xdg) {
+        if xdg.trim() != "" {
+            return .Ok(std.path.join(xdg, "bloodcheck"))
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if home.trim() != "" {
+            return .Ok(std.path.join(home, ".local/state/bloodcheck"))
+        }
+    }
+    .Err("neither XDG_STATE_HOME nor HOME is set")
+}
+
+pub fn load_credentials_private(file_path: str) -> Result<Credentials, str> needs { NativeFs } {
+    let buf: Vec<u8> = Vec.with_capacity(MAX_CREDENTIALS_BYTES)
+    for _ in 0..MAX_CREDENTIALS_BYTES { buf.push(0u8) }
+    let rc: i32 = provide { std.mem.Arena } {
+        let cpath = (try std.ffi.CStr.from_str(file_path)).ok() ?? return .Err("invalid credentials path")
+        NativeFs.read_private(cpath, mut buf.items.slice_mut(0, MAX_CREDENTIALS_BYTES))
+    }
+    if rc == 0 { return .Ok(Credentials {}) }
+    if rc == -2 { return .Err("credentials file exceeded 16384 bytes") }
+    if rc < 0 { return .Err("failed reading credentials file") }
+    let slice = buf.view_of()[0..rc.to_u64()]
+    let text = match (try std.text.from_utf8_slice(slice)) {
+        .Ok(s) => s
+        .Err(_) => return .Err("credentials file is not valid UTF-8")
+    }
+    parse_credentials_json(text)
+}
+
+pub fn save_credentials_private(dir_path: str, file_path: str, creds: Credentials) -> Result<(), str> needs { NativeFs } {
+    validate_credentials(creds)?
+    let body = encode_credentials_json(creds)
+    let rc: i32 = provide { std.mem.Arena } {
+        let cdir = (try std.ffi.CStr.from_str(dir_path)).ok() ?? return .Err("invalid state dir path")
+        let cfile = (try std.ffi.CStr.from_str(file_path)).ok() ?? return .Err("invalid credentials path")
+        NativeFs.write_atomic_private(cdir, cfile, body)
+    }
+    if rc != 0 { return .Err("failed to write credentials atomically") }
+    .Ok(())
+}

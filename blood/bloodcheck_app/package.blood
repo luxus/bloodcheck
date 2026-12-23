@@ -1,0 +1,34 @@
+Package {
+    name: "bloodcheck_app"
+    entry: "bloodcheck_app.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
+    deps: [
+        Dep {
+            name: "bloodcheck_core"
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+        Dep {
+            name: "bloodcheck_trade"
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+        Dep {
+            name: "bloodcheck_platform"
+            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random]
+        }
+        Dep {
+            name: "bloodcheck_overlay"
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+        Dep { name: "ui", allow_ffi: true }
+        Dep {
+            name: "http"
+            source: .Git {
+                url: "https://github.com/anomalyco/blood.git"
+                rev: "28cf1fb0a1b4e1d68d63a56fdfe5940a277268ca"
+                path: "pkg/http"
+            }
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+    ]
+    ffi: Ffi { symbols: ["blood_ui_*", "bloodcheck_platform_fs_*"] }
+}

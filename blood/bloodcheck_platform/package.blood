@@ -1,0 +1,14 @@
+Package {
+    name: "bloodcheck_platform"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random]
+    ffi: Ffi {
+        symbols: [
+            "bloodcheck_platform_fs_mkdir_private",
+            "bloodcheck_platform_fs_write_atomic_private",
+            "bloodcheck_platform_fs_append",
+        ]
+        linux: Link {
+            c_sources: ["fs_private.c"]
+        }
+    }
+}

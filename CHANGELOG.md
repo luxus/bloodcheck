@@ -1,26 +1,26 @@
 # Changelog
 
-All notable changes to `bargain_poe2` will be documented in this file.
+All notable changes to `bloodcheck` will be documented in this file.
 
 ## [0.2.4] - 2026-12-23
 
 ### Changed
 
-- **Blood `bargain_core` Is Now the Sole Parser & Rate-Limit Engine (Linux-Only):** Ported the remaining PoE 2 parser pipeline (`item`, `stats`, `pseudo`, `preselect`, `anointments`, `client_txt`, `waystone`) to Blood in `blood/bargain_core`, deleted ~2,900 lines of duplicated pure-Rust fallback code from `bargain-parser` and `bargain-trade`, and linked `libbargain_core.a` directly by default (removing the opt-in `blood-engine` feature flag).
-- **Linux-Only Releases & CI:** Archived the last Windows-supported state on branch `windows-legacy` (`4af659a`), dropped Windows CI/release jobs on `main`, and updated the Linux release workflow to build and link `libbargain_core.a` directly plus publish `bargain_poe2-chrome-sync.zip`.
+- **Blood `bloodcheck_core` Is Now the Sole Parser & Rate-Limit Engine (Linux-Only):** Ported the remaining PoE 2 parser pipeline (`item`, `stats`, `pseudo`, `preselect`, `anointments`, `client_txt`, `waystone`) to Blood in `blood/bloodcheck_core`, deleted ~2,900 lines of duplicated pure-Rust fallback code from `bloodcheck-parser` and `bloodcheck-trade`, and linked `libbloodcheck_core.a` directly by default (removing the opt-in `blood-engine` feature flag).
+- **Linux-Only Releases & CI:** Archived the last Windows-supported state on branch `windows-legacy` (`4af659a`), dropped Windows CI/release jobs on `main`, and updated the Linux release workflow to build and link `libbloodcheck_core.a` directly plus publish `bloodcheck-chrome-sync.zip`.
 
 ## [0.2.3] - 2026-12-22
 
 ### Added
 
-- **Blood Workspace, Formal Verification & Native Repo Tooling (`blood/`):** Added Blood `v0.0.19` workspace (`bargain_tool`, `bargain_core`, `bargain_chrome_sync`, `promo_video`), retired the Python `scripts/*.py` helpers in favor of `blood/bargain_tool` (`guards`, `dep-budget`, `sync-stats`), wired opt-in Linux `--features blood-engine` staticlib FFI in `bargain-parser` and `bargain-trade`, and added Blood checks/tests/guards/FFI/Chrome-sync builds to Linux GitHub Actions CI.
-- **Exhaustive `pkg/verify` Proofs & Property Tests (`blood/bargain_core/`):** Added BFS state-machine models, `verify.breaks` mutation gates, and shrinking property tests for `RateLimiter`, the `OverlayState` + worker concurrency lifecycle, and Smart Preselect v2.
+- **Blood Workspace, Formal Verification & Native Repo Tooling (`blood/`):** Added Blood `v0.0.19` workspace (`bloodcheck_tool`, `bloodcheck_core`, `bloodcheck_chrome_sync`, `promo_video`), retired the Python `scripts/*.py` helpers in favor of `blood/bloodcheck_tool` (`guards`, `dep-budget`, `sync-stats`), wired opt-in Linux `--features blood-engine` staticlib FFI in `bloodcheck-parser` and `bloodcheck-trade`, and added Blood checks/tests/guards/FFI/Chrome-sync builds to Linux GitHub Actions CI.
+- **Exhaustive `pkg/verify` Proofs & Property Tests (`blood/bloodcheck_core/`):** Added BFS state-machine models, `verify.breaks` mutation gates, and shrinking property tests for `RateLimiter`, the `OverlayState` + worker concurrency lifecycle, and Smart Preselect v2.
 
 ### Fixed
 
-- **Overlay Hold/Dismiss Concurrency & Focus Races (`bargain-overlay`):** Unified UI and worker request sequence IDs behind a shared monotonic `AtomicU64` (`next_request_seq()`), bumped `request_seq` on `dismiss()`, scoped `CancelPendingSearch(seq)` so releasing Hold on a pinned popup no longer cancels its delayed auto-search, moved `handle.show()` inside the `request_seq` guard to stop stale copies from resurrecting or showing a hidden surface, and released `keys_active` when re-triggering or showing toasts.
-- **Smart Preselect v2 Override Consistency (`bargain-parser`):** Enforced `always_ignore` precedence over `always_include` on Waystones and applied `always_ignore` / `always_include` overrides consistently on Unique items in Smart mode.
-- **Over-Capacity Sliding-Window Rate Limiter Wait (`bargain-trade`):** Fixed `RateLimiter::wait_duration` to wait until the excess hits expire (`timestamps[len - max_hits]`) instead of only the oldest hit when a bucket exceeds `max_hits`.
+- **Overlay Hold/Dismiss Concurrency & Focus Races (`bloodcheck-overlay`):** Unified UI and worker request sequence IDs behind a shared monotonic `AtomicU64` (`next_request_seq()`), bumped `request_seq` on `dismiss()`, scoped `CancelPendingSearch(seq)` so releasing Hold on a pinned popup no longer cancels its delayed auto-search, moved `handle.show()` inside the `request_seq` guard to stop stale copies from resurrecting or showing a hidden surface, and released `keys_active` when re-triggering or showing toasts.
+- **Smart Preselect v2 Override Consistency (`bloodcheck-parser`):** Enforced `always_ignore` precedence over `always_include` on Waystones and applied `always_ignore` / `always_include` overrides consistently on Unique items in Smart mode.
+- **Over-Capacity Sliding-Window Rate Limiter Wait (`bloodcheck-trade`):** Fixed `RateLimiter::wait_duration` to wait until the excess hits expire (`timestamps[len - max_hits]`) instead of only the oldest hit when a bucket exceeds `max_hits`.
 
 ## [0.2.2] - 2026-12-22
 
@@ -35,7 +35,7 @@ All notable changes to `bargain_poe2` will be documented in this file.
 - **Setup Guide Layout & Flow (`onboarding_view.rs`):** Fixed text wrapping and modal height fitting, replaced the 6-button Step 1 layout with clear `Chrome Sync (recommended)` and `Manual cURL` option cards + `PoE 2 Account →` link, kept the guide open on `Load Leagues` with an inline league picker, and clarified Step 3 default shortcuts with `Customize in Shortcuts →`.
 - **`PoE 2 Account` Tab Freeze with Long `cf_clearance` (`settings_view.rs`):** Replaced eager single-line `secret_input` rendering for stored secrets with constant-length masked summaries (`••••••••••••`) + click-to-edit / `Replace` draft flow so 1,100+ character Cloudflare cookies no longer stall tab switching.
 - **Windows Outside-Click Dismiss (`WH_MOUSE_LL`):** Dismissed overlay popups when clicking outside on Windows via on-demand mouse hook watcher.
-- **Superior / Exceptional Base Prefixes & Split Elemental Damage (#16):** Normalized `Superior` / `Exceptional` prefixes and parsed split `Fire` / `Cold` / `Lightning Damage:` weapon lines in `bargain-parser`.
+- **Superior / Exceptional Base Prefixes & Split Elemental Damage (#16):** Normalized `Superior` / `Exceptional` prefixes and parsed split `Fire` / `Cold` / `Lightning Damage:` weapon lines in `bloodcheck-parser`.
 - **Rust `1.100.1` Toolchain & Clippy:** Updated `rust-toolchain.toml` to `1.100.1` and resolved Linux/1.100 clippy lints.
 
 ## [0.2.1] - 2026-12-22
@@ -43,14 +43,14 @@ All notable changes to `bargain_poe2` will be documented in this file.
 ### Added
 
 - **First-Run Setup Guide & Chrome Sync Links (`onboarding_view.rs`, #14):** Added an interactive **Setup Guide** modal popup with live step status badges (`POESESSID`, League, Shortcuts), a prominent close button, a `Setup Guide` reopen button in the Settings footer, Chrome Sync extension `.zip` download / setup guide / local folder buttons, and upgraded **Settings → Account** Chrome Sync controls.
-- **Standalone Chrome Sync Release Artifact:** Added `bargain_poe2-chrome-sync.zip` + `.sha256` sidecar to the Windows job in `.github/workflows/release.yml`.
+- **Standalone Chrome Sync Release Artifact:** Added `bloodcheck-chrome-sync.zip` + `.sha256` sidecar to the Windows job in `.github/workflows/release.yml`.
 - **Windows `--console` Debug Flag:** Added an opt-in `--console` flag on Windows for daemon logging while keeping normal release launches silent.
 
 ### Fixed
 
 - **No Windows CMD Window on Launch (#10):** Enabled `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` (enforced by `check_windows_gui_subsystem` in `scripts/check_guards.py`), attached to the parent console for CLI subcommands, and kept double-click launches silent.
 - **Windows Economy & Stats Cache Paths (#11):** Resolved Windows cache directories via `LOCALAPPDATA` → `APPDATA` → `USERPROFILE\.cache` instead of requiring `XDG_CACHE_HOME`/`HOME`.
-- **Windows Chrome Native Messaging Discovery (#12):** Auto-registered the `io.bargain_poe2.sync` native messaging manifest directly via Win32 `HKCU` Registry APIs (Chrome/Chromium/Edge/Brave/Vivaldi, zero `reg.exe` flash), stripped `\\?\` verbatim path prefixes, preserved existing `allowed_origins`, and accepted `--parent-window=<hwnd>` before `chrome-extension://.../`.
+- **Windows Chrome Native Messaging Discovery (#12):** Auto-registered the `io.bloodcheck.sync` native messaging manifest directly via Win32 `HKCU` Registry APIs (Chrome/Chromium/Edge/Brave/Vivaldi, zero `reg.exe` flash), stripped `\\?\` verbatim path prefixes, preserved existing `allowed_origins`, and accepted `--parent-window=<hwnd>` before `chrome-extension://.../`.
 - **Hold `Ctrl+D` Flickering & Stuck Modifiers (#13):** Suppressed OS key-repeat events across bindings via `held_keys` and `WindowsHookTracker`, never consuming modifier presses/releases.
 - **Quick Item Search (`Ctrl+Space`) Typing & Layout:** Fixed Windows text input focus with `rune_kit::TextInput` + `.preserve_focus_on_press(true)` + `tx.focus(...)`, widened the popup to `700×580` so full item names fit, replaced price text with aligned currency orb icons (prefetching common currency icons first), hid the `Trade` button for non-unique items (bought via Ange's exchange), and moved the active league into the footer to match the Price Checker popup.
 
@@ -58,9 +58,9 @@ All notable changes to `bargain_poe2` will be documented in this file.
 
 ### Added
 
-- **Native Windows Support (`bargain-platform/src/windows/`, `bargain-overlay/src/platform_bridge.rs`):** Win32 `SendInput` copy/paste/chat injector with held-modifier hygiene, dedicated `WH_KEYBOARD_LL` global hotkey hook (PoE 2 focus-gated, key consumption, hold-to-peek release, live reload), `GetForegroundWindow` + UIPI Administrator detection, per-monitor DPI-aware cursor placement, local Named Pipe IPC (`\\.\pipe\bargain_poe2_ipc`), Windows Steam/standalone `Client.txt` discovery, Windows Chrome/Edge/Brave Native Messaging registration, and `.exe` self-update detection.
-- **Windows CI & Release Packaging:** Added `windows-check` job (`clippy -D warnings` + `cargo test`) in `.github/workflows/ci.yml` and `windows-x86_64` release build producing `bargain_poe2-v0.2.0-windows-x86_64.exe` and portable `.zip` (with Chrome sync extension) + `.sha256` sidecars in `.github/workflows/release.yml`.
-- **Smart Preselect v2 (`bargain-parser`):** Tier-aware modifier scoring (`T1`/`T2` prioritized, `T4+` penalized), practical pseudo-stat auto-select thresholds (e.g. Ele Res `>= 45%`, Life `>= 60`, Mana `>= 70`, Chaos Res `>= 15%`, MS `>= 20%`), fractured Amulet/base focus, Waystone explicit skip, expanded caster/quiver/jewel priorities, `max_picks = 3`, and `NegativeRoll` / lower-is-better `max` bound filling.
+- **Native Windows Support (`bloodcheck-platform/src/windows/`, `bloodcheck-overlay/src/platform_bridge.rs`):** Win32 `SendInput` copy/paste/chat injector with held-modifier hygiene, dedicated `WH_KEYBOARD_LL` global hotkey hook (PoE 2 focus-gated, key consumption, hold-to-peek release, live reload), `GetForegroundWindow` + UIPI Administrator detection, per-monitor DPI-aware cursor placement, local Named Pipe IPC (`\\.\pipe\bloodcheck_ipc`), Windows Steam/standalone `Client.txt` discovery, Windows Chrome/Edge/Brave Native Messaging registration, and `.exe` self-update detection.
+- **Windows CI & Release Packaging:** Added `windows-check` job (`clippy -D warnings` + `cargo test`) in `.github/workflows/ci.yml` and `windows-x86_64` release build producing `bloodcheck-v0.2.0-windows-x86_64.exe` and portable `.zip` (with Chrome sync extension) + `.sha256` sidecars in `.github/workflows/release.yml`.
+- **Smart Preselect v2 (`bloodcheck-parser`):** Tier-aware modifier scoring (`T1`/`T2` prioritized, `T4+` penalized), practical pseudo-stat auto-select thresholds (e.g. Ele Res `>= 45%`, Life `>= 60`, Mana `>= 70`, Chaos Res `>= 15%`, MS `>= 20%`), fractured Amulet/base focus, Waystone explicit skip, expanded caster/quiver/jewel priorities, `max_picks = 3`, and `NegativeRoll` / lower-is-better `max` bound filling.
 - **Item Search, Icons, Themes & Extended Price-Check Controls:** Quick Item Search (`Ctrl+Space`), lazy cached `web.poecdn.com` / `assets.poe.ninja` WebP/PNG icons, 47 OpenCode color themes with searchable keyboard selector, Q20 normalization, unique delta rolls, waystone danger badges, anointment oil costs, duplicate stat-ID `count(min: 1)` groups, min-max `AR`/`EV`/`ES`/`ilvl`/`Req` ranges, rarity chips, dynamic browser URL sync, tabbed Settings with chat commands & regex hotkeys, and GitHub release auto-updater.
 
 ### Fixed
@@ -77,15 +77,15 @@ All notable changes to `bargain_poe2` will be documented in this file.
 
 ## [0.1.0] - 2026-12-20
 
-First release of `bargain_poe2`, a native Linux/Wayland Path of Exile 2 price checker written in Rust with [`anomalyco/rune`](https://github.com/anomalyco/rune) and [`anomalyco/anomaly-rune-ui`](https://github.com/anomalyco/anomaly-rune-ui).
+First release of `bloodcheck`, a native Linux/Wayland Path of Exile 2 price checker written in Rust with [`anomalyco/rune`](https://github.com/anomalyco/rune) and [`anomalyco/anomaly-rune-ui`](https://github.com/anomalyco/anomaly-rune-ui).
 
 ### Added
 
-- **Wayland Layer-Shell Overlay (`bargain-overlay`):** Cursor-anchored popup on Hyprland (with generic `zwlr_layer_shell_v1` fallback), mini toast for missing items, Hold-to-Peek and Keep-Open modes, dynamic scrolling modifier list, scrollbars in Settings, wheel/keyboard navigation, and headless `preview` renderer (`cpu_boot`) for offscreen PNG inspection.
-- **Safe Item Copy & Gamescope Bridge (`bargain-platform`):** `/dev/uinput` copy injection (`Ctrl+Alt+C` / `Ctrl+C` with modifier hygiene), host Wayland + nested Gamescope XWayland clipboard bridge, sentinel polling, and optional clipboard restore.
-- **PoE 2 Parser & Smart Pre-Selection (`bargain-parser`):** Pure Rust parser with embedded `trade2_stats.json` (plus 24h sync from GGG), modifier origin badges (`ENCH`, `IMP`, `RUNE`, `FRAC`, `DESC`, `EXP`), multiline & `Local`/`Global`/slot qualifiers, `reduced`/`increased` sign flip, `-ies`/`-es` singularization, prefix/suffix sorting with empty slot pseudo filters, and configurable Smart/All/None mod pre-selection.
+- **Wayland Layer-Shell Overlay (`bloodcheck-overlay`):** Cursor-anchored popup on Hyprland (with generic `zwlr_layer_shell_v1` fallback), mini toast for missing items, Hold-to-Peek and Keep-Open modes, dynamic scrolling modifier list, scrollbars in Settings, wheel/keyboard navigation, and headless `preview` renderer (`cpu_boot`) for offscreen PNG inspection.
+- **Safe Item Copy & Gamescope Bridge (`bloodcheck-platform`):** `/dev/uinput` copy injection (`Ctrl+Alt+C` / `Ctrl+C` with modifier hygiene), host Wayland + nested Gamescope XWayland clipboard bridge, sentinel polling, and optional clipboard restore.
+- **PoE 2 Parser & Smart Pre-Selection (`bloodcheck-parser`):** Pure Rust parser with embedded `trade2_stats.json` (plus 24h sync from GGG), modifier origin badges (`ENCH`, `IMP`, `RUNE`, `FRAC`, `DESC`, `EXP`), multiline & `Local`/`Global`/slot qualifiers, `reduced`/`increased` sign flip, `-ies`/`-es` singularization, prefix/suffix sorting with empty slot pseudo filters, and configurable Smart/All/None mod pre-selection.
 - **Filter Controls & Instant Buyout:** Compact 3-state Include/Exclude (`+`/`−` / `NOT` group) modifier toggles, searchable fixed unique mods, inline `Base`/`ilvl`/`Req`/`Corrupted`/`AR`/`EV`/`ES` chips (editable when active), `Search` and `Browser` buttons below modifiers, `Instant` status toggle and **Craft of Exile (PoE 2)** (`CoE`) button in footer, delayed or manual search modes, relative listing ages, and **Hideout** instant-buyout travel button with buyout detection (`fee` / `method: "securable"`).
-- **Economy Cache (`bargain-trade`):** Combined `poe.ninja` + `poe2scout` cache synced on startup and every 24h with sparkline trend labels, volume descriptions, and Ange's Currency Exchange hint for pure currency items.
+- **Economy Cache (`bloodcheck-trade`):** Combined `poe.ninja` + `poe2scout` cache synced on startup and every 24h with sparkline trend labels, volume descriptions, and Ange's Currency Exchange hint for pure currency items.
 - **Trade API Client & Auth:** Rate-limited `reqwest` (`rustls-tls`) client for GGG `trade2`, Cloudflare challenge detection (`403` → `Open in Browser` with pre-filled `?q=` URL), passive `X-Rate-Limit-Rules` session auth detection, `0700`/`0600` credential store, and 1-click **Paste cURL** import.
-- **Chrome Native Messaging Sync Extension (`extensions/chrome-sync/`):** Local-only Manifest V3 extension (`io.bargain_poe2.sync`, pinned ID `njojiklbnfmncafiljlmjdgdamanbmhf`) that auto-syncs `POESESSID`, `cf_clearance`, and `User-Agent` from Chrome/Chromium/Brave via stdio framing with zero open ports or external servers, plus `bargain_poe2 install-chrome-host`.
+- **Chrome Native Messaging Sync Extension (`extensions/chrome-sync/`):** Local-only Manifest V3 extension (`io.bloodcheck.sync`, pinned ID `njojiklbnfmncafiljlmjdgdamanbmhf`) that auto-syncs `POESESSID`, `cf_clearance`, and `User-Agent` from Chrome/Chromium/Brave via stdio framing with zero open ports or external servers, plus `bloodcheck install-chrome-host`.
 - **Global Shortcuts & Tray:** 3 configurable global shortcuts (Hold, Keep Open, Settings) via Hyprland IPC dynamic binds (consuming PoE 2 chords so the game doesn't act on them), passive `evdev`, XDG Desktop Portal, or manual CLI triggers; StatusNotifierItem (SNI) tray with clipboard price check and live league display; opt-in `Client.txt` watcher.

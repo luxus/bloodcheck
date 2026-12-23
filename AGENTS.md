@@ -1,7 +1,7 @@
-# AGENTS.md — `bargain_poe2`
+# AGENTS.md — `bloodcheck`
 
-Native Path of Exile 2 price checker for Linux (Hyprland/Wayland) in Rust +
-`anomalyco/rune`.
+Native Path of Exile 2 price checker for Linux (Hyprland/Wayland) and Windows,
+written entirely in Blood (`.blood`) with the vendored `pkg/ui` toolkit.
 
 Profile: **`docs/engineering-core.md` (`Strict`)**.
 
@@ -9,48 +9,45 @@ Profile: **`docs/engineering-core.md` (`Strict`)**.
 
 1. `docs/engineering-core.md` — rule core (`Strict` profile).
 2. `docs/code-quality.md` — bug-to-enforcer registry and trust boundaries.
+3. `docs/blood-ui-gaps.md` — live migration ledger and remaining `pkg/ui` platform gaps.
 
-## Workspace Crates
+## Workspace
 
-| Crate | Tier | Responsibility |
+| Package | Tier | Responsibility |
 |---|---|---|
-| `bargain-parser` | First-Party (`strict` lints) | Rust FFI shell around Blood `bargain_core` PoE 2 clipboard item parser, stat matcher, pseudo-stat aggregator, Smart Preselect v2, anointment decoder, waystone classifier, and `Client.txt` line parser. |
-| `bargain-trade` | First-Party (`strict` lints) | GGG `trade2` API client, rate limiter, `poe2scout`, manual cookie/header store, Cloudflare detection. |
-| `bargain-platform` | First-Party (`strict` lints) | Linux OS layer: Hyprland IPC, global hotkeys, `/dev/uinput` injection, clipboard & Gamescope bridge, Steam discovery. |
-| `bargain-overlay` | First-Party (`strict` lints, no UI tests) | `bargain_poe2` binary (`anomalyco/rune` Wayland layer-shell overlay, tray, settings, workflow state machine). |
+| `bloodcheck_app` | First-Party (`strict`) | Native overlay binary: `Window.open(OverlayHud)`, clipboard price check, listings, hotkeys. |
+| `bloodcheck_overlay` | First-Party (`strict`) | Pure overlay logic: `ParsedItem` → `TradeSearchRequest` (rarity/corruption, gear filters, stat groups). |
+| `bloodcheck_trade` | First-Party (`strict`) | GGG `trade2` client, models, cookie/header store, `poe2scout`, Cloudflare/rate-limit handling. |
+| `bloodcheck_platform` | First-Party (`strict`) | Settings, hotkey parsing/matching, geometry, Steam discovery, `Client.txt` tailing, private atomic writes. |
+| `bloodcheck_core` | First-Party (`strict`) | PoE 2 clipboard parser, stat matcher, pseudo stats, Smart Preselect v2, anointments, waystones. |
+| `bloodcheck_tool` | First-Party (`strict`) | Repository guardrails, dependency budget, stat alias sync. |
+| `bloodcheck_chrome_sync` | First-Party (`strict`) | Standalone Chrome Native Messaging host (`io.bloodcheck.sync`). |
+| `promo_video` | First-Party (`strict`) | Deterministic 10s 1080p60 showcase video generator. |
+| `vendor/ui`, `vendor/abi` | Vendored | `pkg/ui` and its `abi` dependency, pinned for the vendored native host. Do not edit unless patching an upstream manifest. |
 
-Dependency direction: `bargain-overlay` -> `bargain-parser`, `bargain-trade`,
-`bargain-platform`. The three library crates never depend on each other or on
-`rune*`.
+Dependency direction: `bloodcheck_app` → overlay, trade, platform, core.
+Library packages never depend on the app.
 
-## Blood Workspace (`blood/`)
-
-| Package | Responsibility |
-|---|---|
-| `bargain_tool` | Native repository guardrails (`guards`), dependency budget (`dep-budget`), and stat alias sync (`sync-stats`). Replaces the retired Python `scripts/*.py` helpers. |
-| `bargain_core` | Linux `staticlib` engine backing `bargain-parser` and `bargain-trade`'s rate-limit helpers, plus exhaustive `pkg/verify` BFS models, mutation gates, and shrinking property tests for `RateLimiter`, `OverlayState`, and Smart Preselect v2. |
-| `bargain_chrome_sync` | Standalone Linux Chrome Native Messaging host (`io.bargain_poe2.sync`). |
-| `promo_video` | Deterministic 10s 1080p60 showcase video generator. |
-
-## Key Rules and What Enforces Them
+## Rules
 
 | Rule | Enforcer |
 |---|---|
-| No `unwrap`/`expect`/`dbg!` and `clippy::pedantic` clean | Crate-root & workspace lints + `just clippy` |
-| Strict crate boundaries & single `anomalyco/rune` rev pin | `blood/bargain_tool/guards.blood` (`bargain-tool guards`) |
-| No blocking I/O / `sleep` on the `bargain-overlay` event loop | `blood/bargain_tool/guards.blood` (`/// Worker body` / `std::thread::spawn`) |
-| Zero UI tests inside `crates/bargain-overlay/` | `blood/bargain_tool/guards.blood` |
-| No WebView/Electron/forbidden crates in binary dependency graph | `blood/bargain_tool/dep_budget.blood` (`bargain-tool dep-budget`) |
-| File size (`<= 1500` lines), folder shape (`<= 40` `.rs`), no private paths/hosts | `blood/bargain_tool/guards.blood` |
-| Concurrency/state-machine & preselect invariants | `blood/bargain_core/*_verify_tests.blood` (`blood test`) |
+| No `unwrap`-style secrets, no `dbg` in shipped paths | Blood lints + review |
+| Strict package boundaries; one pinned Blood dev revision for fetched packages | `blood pkg lock` + `bloodcheck_tool guards` |
+| No blocking I/O or `sleep` inside UI callbacks | review (`main` does network between UI passes) |
+| No Rust, no Cargo | repository layout (only `.blood`, C shims, and vendored UI C) |
+| File size, folder shape, no private paths/hosts | `bloodcheck_tool guards` |
+| Parser/spec/concurrency invariants | `blood test` (`pkg/verify`, property tests) |
 
-## Non-Negotiable Verification
+## Verification
 
-Run `just ci` before reporting any change complete:
+Run before reporting a change complete:
 
-- `just scripts` (`blood-check`, `blood-test` including `pkg/verify` proofs, and `blood-guards`)
-- `just fmt` (`cargo fmt --all --check`)
-- `just clippy` (`cargo clippy --locked --workspace --all-targets -- -D warnings`)
-- `just test` (`cargo nextest` or `cargo test --locked --workspace`)
+- `just blood-check` (`blood check` + `blood lint`)
+- `just blood-test` (`blood test`, including `pkg/verify` proofs)
+- `just blood-guards` (guardrails + dependency budget)
+- `just blood-app` when touching the UI host or `pkg/ui` (requires wgpu-native)
 
-Overlay UI changes must additionally be verified live on Hyprland.
+UI host changes must additionally be verified live on a real Wayland (Hyprland)
+or Windows desktop; the current build environment is headless and cannot open a
+GPU window.

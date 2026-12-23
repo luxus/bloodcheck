@@ -1,22 +1,22 @@
-# Bargain PoE 2 Sync (Chrome Extension)
+# Bloodcheck Sync (Chrome Extension)
 
-Local-only Chrome Manifest V3 extension that syncs `POESESSID`, `cf_clearance`, and your browser `User-Agent` to `bargain_poe2` via Chrome Native Messaging (`io.bargain_poe2.sync`).
+Local-only Chrome Manifest V3 extension that syncs `POESESSID`, `cf_clearance`, and your browser `User-Agent` to `bloodcheck` via Chrome Native Messaging (`io.bloodcheck.sync`).
 
 - Zero external servers
 - Zero open TCP ports
-- Cookies are stored privately under your OS state/config directory (`$XDG_STATE_HOME/bargain_poe2/credentials.json` with mode `0600` on Unix, `%APPDATA%\bargain_poe2\credentials.json` on Windows)
+- Cookies are stored privately under your OS state/config directory (`$XDG_STATE_HOME/bloodcheck/credentials.json` with mode `0600` on Unix, `%APPDATA%\bloodcheck\credentials.json` on Windows)
 - Auto-syncs on cookie changes and supports 1-click manual sync
 
 ## Setup
 
-1. Starting `bargain_poe2` automatically registers the Native Messaging host manifest:
-   - **Windows:** writes `%APPDATA%\bargain_poe2\io.bargain_poe2.sync.json` and registers per-user `HKCU\Software\...\NativeMessagingHosts\io.bargain_poe2.sync` keys for Chrome, Chromium, Edge, Brave, and Vivaldi (no admin required).
-   - **Linux:** writes `io.bargain_poe2.sync.json` into `~/.config/<browser>/NativeMessagingHosts/` for installed browsers.
+1. Starting `bloodcheck` automatically registers the Native Messaging host manifest:
+   - **Windows:** writes `%APPDATA%\bloodcheck\io.bloodcheck.sync.json` and registers per-user `HKCU\Software\...\NativeMessagingHosts\io.bloodcheck.sync` keys for Chrome, Chromium, Edge, Brave, and Vivaldi (no admin required).
+   - **Linux:** writes `io.bloodcheck.sync.json` into `~/.config/<browser>/NativeMessagingHosts/` for installed browsers.
 
    You can also register or refresh it manually via **Settings → Account → Register Chrome Host** or:
 
    ```bash
-   bargain_poe2 install-chrome-host
+   bloodcheck install-chrome-host
    ```
 
 2. Open `chrome://extensions` in Chrome.

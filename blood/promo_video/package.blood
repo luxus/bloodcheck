@@ -1,5 +1,5 @@
 Package {
     name: "promo_video"
     entry: "promo_video.main"
-    deps: [Dep { name: "image", source: .Blood }, Dep { name: "motion", source: .Blood }, Dep { name: "timeline", source: .Blood }, Dep { name: "svg", source: .Blood }, Dep { name: "audio", source: .Blood, caps: [.Fs] }, Dep { name: "audio.sfx", source: .Blood, caps: [.Fs] }]
+    deps: [Dep { name: "image", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "28cf1fb0a1b4e1d68d63a56fdfe5940a277268ca", path: "pkg/image" } }, Dep { name: "motion", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "28cf1fb0a1b4e1d68d63a56fdfe5940a277268ca", path: "pkg/motion" } }, Dep { name: "timeline", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "28cf1fb0a1b4e1d68d63a56fdfe5940a277268ca", path: "pkg/timeline" } }, Dep { name: "svg", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "28cf1fb0a1b4e1d68d63a56fdfe5940a277268ca", path: "pkg/svg" } }, Dep { name: "audio", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "28cf1fb0a1b4e1d68d63a56fdfe5940a277268ca", path: "pkg/audio" }, caps: [.Fs] }, Dep { name: "audio.sfx", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "28cf1fb0a1b4e1d68d63a56fdfe5940a277268ca", path: "pkg/audio/sfx" }, caps: [.Fs] }]
 }

@@ -1,0 +1,106 @@
+namespace bloodcheck_platform
+
+/// Steam app id for Path of Exile 2.
+pub const POE2_APP_ID: str = "2694490"
+priv const MAX_VDF_BYTES: u64 = 1024 * 1024
+
+/// Parses Steam `libraryfolders.vdf` and extracts library root paths.
+pub fn parse_library_folders_vdf(vdf: str) -> Vec<str> {
+    let libraries: Vec<str> = []
+    for line in vdf.lines() {
+        let tokens = line.split("\"")
+        if tokens.len() < 4 {
+            continue
+        }
+        if tokens[1] != "path" {
+            continue
+        }
+        let raw = tokens[3].replace("\\\\", "\\")
+        if raw.is_empty() {
+            continue
+        }
+        if !libraries.contains(raw) {
+            libraries.push(raw)
+        }
+    }
+    libraries
+}
+
+/// Derives candidate PoE 2 `Client.txt` paths for each Steam library root.
+pub fn poe2_client_txt_candidates(libraries: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..libraries.len() {
+        let library = libraries[i]
+        out.push("$library/steamapps/compatdata/$POE2_APP_ID/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2/logs/Client.txt")
+        out.push("$library/steamapps/common/Path of Exile 2/logs/Client.txt")
+    }
+    out
+}
+
+/// Derives candidate Windows PoE 2 `Client.txt` paths from Steam roots, GGG installs, and profile.
+pub fn poe2_windows_client_txt_candidates(libraries: [str], user_profile: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..libraries.len() {
+        let candidate = "${libraries[i]}\\steamapps\\common\\Path of Exile 2\\logs\\Client.txt"
+        if !out.contains(candidate) {
+            out.push(candidate)
+        }
+    }
+    let roots: Vec<str> = [
+        "C:\\Program Files (x86)\\Grinding Gear Games\\Path of Exile 2\\logs\\Client.txt",
+        "C:\\Program Files\\Grinding Gear Games\\Path of Exile 2\\logs\\Client.txt",
+    ]
+    for i in 0..roots.len() {
+        if !out.contains(roots[i]) {
+            out.push(roots[i].clone())
+        }
+    }
+    if user_profile is .Some(profile) {
+        let docs = "$profile\\Documents\\My Games\\Path of Exile 2\\logs\\Client.txt"
+        if !out.contains(docs) {
+            out.push(docs)
+        }
+    }
+    out
+}
+
+/// Discovers candidate PoE 2 `Client.txt` paths from standard OS Steam/standalone locations.
+pub fn discover_poe2_client_txt() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.os.target_os() == 2u8 {
+        let vdf_paths: Vec<str> = [
+            "C:\\Program Files (x86)\\Steam\\steamapps\\libraryfolders.vdf",
+            "C:\\Program Files\\Steam\\steamapps\\libraryfolders.vdf",
+        ]
+        let libraries = read_vdf_libraries(vdf_paths)
+        return poe2_windows_client_txt_candidates(libraries.view_of(), std.sys.Env.var("USERPROFILE"))
+    }
+    let .Some(home) = std.sys.Env.var("HOME") else { return [] }
+    let vdf_paths: Vec<str> = [
+        "$home/.local/share/Steam/steamapps/libraryfolders.vdf",
+        "$home/.steam/steam/steamapps/libraryfolders.vdf",
+    ]
+    let libraries = read_vdf_libraries(vdf_paths)
+    poe2_client_txt_candidates(libraries.view_of())
+}
+
+priv fn read_vdf_libraries(vdf_paths: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let libraries: Vec<str> = []
+    for i in 0..vdf_paths.len() {
+        let text = try {
+            std.sys.Fs.read_text(vdf_paths[i])?
+        } catch {
+            std.sys.IoError { .. } => continue
+            std.Malformed { .. } => continue
+        }
+        if text.len() > MAX_VDF_BYTES {
+            continue
+        }
+        let parsed = parse_library_folders_vdf(text)
+        for j in 0..parsed.len() {
+            if !libraries.contains(parsed[j]) {
+                libraries.push(parsed[j].clone())
+            }
+        }
+    }
+    libraries
+}

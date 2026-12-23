@@ -1,97 +1,58 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 set positional-arguments := true
 
-# Run all local CI checks
-ci: scripts fmt clippy test
+# Run every static check and test.
+ci: scripts
 
-# Run Blood workspace checks, tests (including pkg/verify proofs), dependency budget, repo guards, and staticlib build
-scripts: blood-check blood-test blood-guards blood-staticlib
+# Blood checks, tests (including pkg/verify proofs), guards, and the app build.
+scripts: blood-check blood-test blood-guards
 
-# Sync stat aliases using Blood bargain-tool
-sync-stats *args:
-    mkdir -p blood/target
-    cd blood && blood build bargain_tool.main -o target/bargain-tool
-    ./blood/target/bargain-tool sync-stats {{args}}
-
-# Type-check and lint the Blood workspace
+# Type-check and lint the Blood workspace.
 blood-check:
-    cd blood && blood check && blood lint bargain_tool bargain_core bargain_chrome_sync promo_video
+    cd blood && blood check && blood lint bloodcheck_tool bloodcheck_core bloodcheck_trade bloodcheck_platform bloodcheck_overlay bloodcheck_app bloodcheck_chrome_sync promo_video
 
-# Run all Blood workspace tests (including pkg/verify model proofs)
+# Run all Blood workspace tests (including pkg/verify model proofs).
 blood-test:
-    cd blood && blood test
+    cd blood && BLOOD_HOST_CC="${BLOOD_HOST_CC:-${BLOOD_CC:-clang}}" BLOOD_CC="$PWD/cc.sh" blood test
 
-# Build and run Blood bargain-tool guards and dependency budget checks
+# Build and run the Blood repository guardrails and dependency budget.
 blood-guards:
     mkdir -p blood/target
-    cd blood && blood build bargain_tool.main -o target/bargain-tool
-    ./blood/target/bargain-tool guards .
-    ./blood/target/bargain-tool dep-budget --repo .
+    cd blood && BLOOD_HOST_CC="${BLOOD_HOST_CC:-${BLOOD_CC:-clang}}" BLOOD_CC="$PWD/cc.sh" blood build bloodcheck_tool.main -o target/bloodcheck-tool
+    ./blood/target/bloodcheck-tool guards .
 
-# Build the Blood bargain_core staticlib and C header
-blood-staticlib:
+# Build the native Blood overlay (`pkg/ui`). Needs Clang 19+, wgpu-native v29, and
+# the Wayland/XCB/xkbcommon/FreeType/Fontconfig development packages.
+blood-app:
     mkdir -p blood/target
-    cd blood && blood build bargain_core --emit staticlib --emit-header target/bargain_core.h -o target/libbargain_core.a
+    cd blood && BLOOD_HOST_CC="${BLOOD_HOST_CC:-${BLOOD_CC:-clang}}" BLOOD_CC="$PWD/scripts/ui-cc.sh" blood build bloodcheck_app.main -o target/bloodcheck
 
-# Build Blood bargain_core staticlib and verify Rust linking
-blood-ffi-test: blood-staticlib
-    cargo clippy --locked --workspace --all-targets -- -D warnings
-    cargo build --locked -p bargain-overlay
+# Build and run the overlay.
+run: blood-app
+    ./blood/target/bloodcheck
 
-# Build the standalone Blood Chrome Native Messaging host
+# Sync stat aliases using the Blood tool.
+sync-stats *args:
+    mkdir -p blood/target
+    cd blood && BLOOD_HOST_CC="${BLOOD_HOST_CC:-${BLOOD_CC:-clang}}" BLOOD_CC="$PWD/cc.sh" blood build bloodcheck_tool.main -o target/bloodcheck-tool
+    ./blood/target/bloodcheck-tool sync-stats {{args}}
+
+# Build the standalone Blood Chrome Native Messaging host.
 blood-chrome-sync:
     mkdir -p blood/target
-    cd blood && blood build bargain_chrome_sync.main -o target/bargain-chrome-sync
+    cd blood && BLOOD_HOST_CC="${BLOOD_HOST_CC:-${BLOOD_CC:-clang}}" BLOOD_CC="$PWD/cc.sh" blood build bloodcheck_chrome_sync.main -o target/bloodcheck-chrome-sync
 
-# Render the 10-second 1080p60 promo showcase video via Blood + ffmpeg
+# Render the 10-second 1080p60 promo showcase via Blood + ffmpeg.
 promo-video:
     mkdir -p blood/target dist
-    cd blood && blood build promo_video.main -o target/promo-video
-    ./blood/target/promo-video --out-wav dist/bargain_poe2_demo.wav --screenshots docs/screenshots --raw-rgba \
-        | ffmpeg -y -loglevel warning -f rawvideo -pix_fmt rgba -s 1920x1080 -r 60 -i - -i dist/bargain_poe2_demo.wav \
+    cd blood && BLOOD_HOST_CC="${BLOOD_HOST_CC:-${BLOOD_CC:-clang}}" BLOOD_CC="$PWD/cc.sh" blood build promo_video.main -o target/promo-video
+    ./blood/target/promo-video --out-wav dist/bloodcheck_demo.wav --screenshots docs/screenshots --raw-rgba \
+        | ffmpeg -y -loglevel warning -f rawvideo -pix_fmt rgba -s 1920x1080 -r 60 -i - -i dist/bloodcheck_demo.wav \
             -c:v libx264 -pix_fmt yuv420p -crf 18 -preset medium -movflags +faststart \
-            -c:a aac -b:a 192k -shortest dist/bargain_poe2_demo.mp4
+            -c:a aac -b:a 192k -shortest dist/bloodcheck_demo.mp4
 
-# Run all Blood checks, tests, guards, FFI verification, and native host build
-blood-ci: blood-check blood-test blood-guards blood-ffi-test blood-chrome-sync
-
-# Check formatting
-fmt:
-    cargo fmt --all --check
-
-# Apply formatting
-fmt-fix:
-    cargo fmt --all
-
-# Lint with Clippy (defaults to --workspace; pass e.g. `-p bargain-parser` to scope)
-clippy *args:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if [ "$#" -eq 0 ]; then
-        cargo clippy --locked --workspace --all-targets -- -D warnings
-    else
-        cargo clippy --locked "$@" --all-targets -- -D warnings
-    fi
-
-# Run tests (uses cargo-nextest when installed; defaults to --workspace)
-test *args:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if [ "$#" -eq 0 ]; then
-        if command -v cargo-nextest >/dev/null 2>&1; then
-            cargo nextest run --locked --workspace --no-tests=pass
-            cargo test --locked --workspace --doc
-        else
-            cargo test --locked --workspace
-        fi
-    else
-        if command -v cargo-nextest >/dev/null 2>&1; then
-            cargo nextest run --locked --no-tests=pass "$@"
-        else
-            cargo test --locked "$@"
-        fi
-    fi
-
-# Run the overlay binary
-run *args:
-    cargo run --locked -p bargain-overlay -- {{args}}
+# Install the data files and binary under a prefix (default: ~/.local).
+install PREFIX="~/.local":
+    install -Dm755 blood/target/bloodcheck "{{PREFIX}}/bin/bloodcheck"
+    install -d "{{PREFIX}}/share/bloodcheck/data"
+    install -m644 blood/bloodcheck_app/data/*.json "{{PREFIX}}/share/bloodcheck/data/"

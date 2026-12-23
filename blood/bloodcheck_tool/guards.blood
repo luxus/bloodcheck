@@ -1,0 +1,629 @@
+namespace bloodcheck_tool
+
+priv const FILE_SIZE_LIMIT: u64 = 1500
+priv const MAX_DIR_RS_FILES: u64 = 40
+priv const RUNE_REPO_MARKER: str = "anomalyco/rune"
+priv const ALLOWED_HOME_USERS: [str; 5] = ["player", "user", "runner", "builder", "example"]
+pub const LIBRARY_CRATES: [str; 3] = ["bloodcheck-parser", "bloodcheck-trade", "bloodcheck-platform"]
+pub const ALL_CRATES: [str; 4] = ["bloodcheck-parser", "bloodcheck-trade", "bloodcheck-platform", "bloodcheck-overlay"]
+priv const BLOOD_PACKAGES: [str; 4] = ["bloodcheck_tool", "bloodcheck_core", "bloodcheck_chrome_sync", "promo_video"]
+
+priv const BLOCKING_NEEDLES: [str; 8] = [
+    "File::open(",
+    "File::create(",
+    "OpenOptions::new(",
+    "fs::read",
+    "fs::write",
+    "TcpStream::connect(",
+    "Command::new(",
+    "thread::sleep(",
+]
+
+priv const BLOCKING_REASONS: [str; 8] = [
+    "blocking file open on the event loop; move to a worker",
+    "blocking file create on the event loop; move to a worker",
+    "blocking file open on the event loop; move to a worker",
+    "blocking fs read on the event loop; move to a worker",
+    "blocking fs write on the event loop; move to a worker",
+    "blocking network call on the event loop; move to a worker",
+    "blocking process spawn on the event loop; move to a worker",
+    "blocking sleep on the event loop; move to a worker",
+]
+
+priv fn join_path(base: str, rel: str) -> str {
+    if base == "" || base == "." { return rel.clone() }
+    if rel == "" { return base.clone() }
+    std.path.join(base, rel)
+}
+
+priv fn read_text_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    (try std.sys.Fs.read_text(path)).ok()
+}
+
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat(path)) {
+        .Ok(st) => st.kind is .Dir
+        .Err(_) => false
+    }
+}
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat(path)) {
+        .Ok(st) => st.kind is .File
+        .Err(_) => false
+    }
+}
+
+priv fn exists_quiet(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.exists(path)).ok() ?? false
+}
+
+priv fn ends_with_ext(name: str, ext: str) -> bool {
+    name.ends_with(ext)
+}
+
+priv fn collect_files_rec(dir: str, ext: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let entries = (try std.sys.Fs.list(dir)).ok() ?? return
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    for entry in entries {
+        let child = join_path(dir, entry.name)
+        match entry.kind {
+            .Dir => collect_files_rec(child, ext, mut out)
+            .File => {
+                if ext == "" || ends_with_ext(entry.name, ext) {
+                    out.push(child)
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+priv fn collect_dirs_rec(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    if !is_dir(dir) { return }
+    out.push(dir.clone())
+    let entries = (try std.sys.Fs.list(dir)).ok() ?? return
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    for entry in entries {
+        if entry.kind is .Dir {
+            collect_dirs_rec(join_path(dir, entry.name), mut out)
+        }
+    }
+}
+
+priv fn count_lines(text: str) -> u64 {
+    if text.len() == 0 { return 0 }
+    let lines: u64 = 1
+    let b: [u8] = text
+    for i in 0..b.len() {
+        if b[i] == '\n' {
+            lines += 1
+        }
+    }
+    if b[b.len() - 1] == '\n' {
+        lines -= 1
+    }
+    lines
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    let raw: [u8] = s
+    for i in 0..raw.len() {
+        let ch = raw[i]
+        if ch >= 'A' && ch <= 'Z' {
+            b.push_byte(ch + 32)
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    (try b.to_str()).ok() ?? s.clone()
+}
+
+priv fn is_hex40(s: str) -> bool {
+    let raw: [u8] = s
+    if raw.len() != 40 { return false }
+    for i in 0..raw.len() {
+        let ch = raw[i]
+        let ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn strip_comments_and_strings(line: str) -> str {
+    let raw: [u8] = line
+    let limit: u64 = raw.len()
+    let i: u64 = 0
+    while i + 1 < raw.len() {
+        if raw[i] == '/' && raw[i + 1] == '/' {
+            limit = i
+            break
+        }
+        i += 1
+    }
+    let out = std.bytes.Bytes.with_capacity(limit)
+    let j: u64 = 0
+    while j < limit {
+        if raw[j] == '"' {
+            out.push_str("\"\"")
+            j += 1
+            while j < limit {
+                if raw[j] == '\\' && j + 1 < limit {
+                    j += 2
+                    continue
+                }
+                if raw[j] == '"' {
+                    j += 1
+                    break
+                }
+                j += 1
+            }
+        } else {
+            out.push_byte(raw[j])
+            j += 1
+        }
+    }
+    (try out.to_str()).ok() ?? ""
+}
+
+priv fn count_byte(s: str, needle: u8) -> u64 {
+    let raw: [u8] = s
+    let n: u64 = 0
+    for i in 0..raw.len() {
+        if raw[i] == needle { n += 1 }
+    }
+    n
+}
+
+priv fn collect_rune_git_revs(val: view toml.Value, rel: str, mut revs: Map<str, Vec<str>>, mut errors: Vec<str>) {
+    match val {
+        toml.Value.Table { entries } => {
+            let has_rune_git: bool = false
+            let rev_val: Option<str> = .None
+            for i in 0..entries.len() {
+                if entries[i].key == "git" {
+                    if entries[i].value is toml.Value.Str { v } {
+                        if v.contains(RUNE_REPO_MARKER) {
+                            has_rune_git = true
+                        }
+                    }
+                } else if entries[i].key == "rev" {
+                    if entries[i].value is toml.Value.Str { v } {
+                        rev_val = .Some(v.clone())
+                    }
+                }
+            }
+            if has_rune_git {
+                match rev_val {
+                    .Some(r) if is_hex40(r) => {
+                        let list: Vec<str> = revs.get_cloned(r) ?? []
+                        if !list.contains(rel) {
+                            list.push(rel.clone())
+                        }
+                        revs.insert(r, move list)
+                    }
+                    .Some(r) => {
+                        errors.push("$rel: anomalyco/rune dependency must pin a 40-char hex rev, got '$r'")
+                    }
+                    .None => {
+                        errors.push("$rel: anomalyco/rune dependency must pin a 40-char hex rev, got None")
+                    }
+                }
+            }
+            for i in 0..entries.len() {
+                collect_rune_git_revs(entries[i].value, rel, mut revs, mut errors)
+            }
+        }
+        toml.Value.Array { items } => {
+            for i in 0..items.len() {
+                collect_rune_git_revs(items[i], rel, mut revs, mut errors)
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn manifest_paths(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = ["Cargo.toml"]
+    let crates_dir = join_path(root, "crates")
+    if is_dir(crates_dir) {
+        let entries = (try std.sys.Fs.list(crates_dir)).ok() ?? []
+        entries.sort_by { a, b => a.name.cmp(b.name) }
+        for entry in entries {
+            if entry.kind is .Dir {
+                out.push("crates/${entry.name}/Cargo.toml")
+            }
+        }
+    }
+    out
+}
+
+pub fn check_rune_rev_pin(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    let revs: Map<str, Vec<str>> = Map.new()
+    let rels = manifest_paths(root)
+    for rel in rels {
+        let full = join_path(root, rel)
+        if !is_file(full) { continue }
+        let text = match read_text_opt(full) {
+            .Some(t) => t
+            .None => {
+                errors.push("$rel: failed to read manifest")
+                continue
+            }
+        }
+        let doc = match (try toml.parse(text)) {
+            .Ok(d) => d
+            .Err(err) => {
+                errors.push("$rel: failed to parse TOML: ${err.msg}")
+                continue
+            }
+        }
+        collect_rune_git_revs(doc, rel, mut revs, mut errors)
+    }
+    if revs.len() == 0 && errors.len() == 0 {
+        errors.push("no anomalyco/rune git dependencies found to verify rev pin")
+    } else if revs.len() > 1 {
+        let parts: Vec<str> = []
+        revs.for_each { rev, files =>
+            let short_rev: view str = rev[0..10]
+            let sorted = files.clone()
+            sorted.sort()
+            let file_list = std.text.join(sorted, ", ")
+            parts.push("$short_rev ($file_list)")
+        }
+        parts.sort()
+        let summary = std.text.join(parts, ", ")
+        errors.push("multiple anomalyco/rune revisions pinned: $summary")
+    }
+    errors
+}
+
+priv fn check_dep_table(table: view toml.Value, rel: str, crate_name: str, mut errors: Vec<str>) {
+    let toml.Value.Table { entries } = table else { return }
+    for i in 0..entries.len() {
+        let dep = entries[i].key
+        if dep.starts_with("bloodcheck-") || dep == "rune" || dep.starts_with("rune-") {
+            errors.push("$rel: library crate `$crate_name` must not depend on `$dep`")
+        }
+    }
+}
+
+pub fn check_crate_boundaries(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    for i in 0..LIBRARY_CRATES.len() {
+        let crate_name = LIBRARY_CRATES[i]
+        let rel = "crates/$crate_name/Cargo.toml"
+        let full = join_path(root, rel)
+        if !is_file(full) {
+            errors.push("$rel: missing crate manifest")
+            continue
+        }
+        let text = match read_text_opt(full) {
+            .Some(t) => t
+            .None => {
+                errors.push("$rel: failed to read manifest")
+                continue
+            }
+        }
+        let doc = match (try toml.parse(text)) {
+            .Ok(d) => d
+            .Err(err) => {
+                errors.push("$rel: failed to parse TOML: ${err.msg}")
+                continue
+            }
+        }
+        let toml.Value.Table { entries } = doc else { continue }
+        for j in 0..entries.len() {
+            if entries[j].key == "dependencies" {
+                check_dep_table(entries[j].value, rel, crate_name, mut errors)
+            } else if entries[j].key == "target" {
+                if entries[j].value is toml.Value.Table { entries: t_entries } {
+                    for k in 0..t_entries.len() {
+                        if t_entries[k].value is toml.Value.Table { entries: cfg_entries } {
+                            for m in 0..cfg_entries.len() {
+                                if cfg_entries[m].key == "dependencies" {
+                                    check_dep_table(cfg_entries[m].value, rel, crate_name, mut errors)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    errors
+}
+
+pub fn check_no_ui_tests(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let overlay_dir = join_path(root, "crates/bloodcheck-overlay")
+    if !is_dir(overlay_dir) { return [] }
+    let errors: Vec<str> = []
+    let tests_dir = join_path(overlay_dir, "tests")
+    if exists_quiet(tests_dir) {
+        errors.push("crates/bloodcheck-overlay/tests: automated UI tests are forbidden in bloodcheck-overlay")
+    }
+    let src_dir = join_path(overlay_dir, "src")
+    if is_dir(src_dir) {
+        let re_opt = (try regex.Matcher.compile("#\\[\\s*(test|cfg\\s*\\(\\s*test\\s*\\))", regex.CompileOptions {})).ok()
+        let files: Vec<str> = []
+        collect_files_rec(src_dir, ".rs", mut files)
+        for path in files {
+            let rel = std.path.relative(root, path)
+            let text = read_text_opt(path) ?? continue
+            let lines = text.lines()
+            for idx in 0..lines.len() {
+                let code = strip_comments_and_strings(lines[idx])
+                let matched = match re_opt {
+                    .Some(re) => regex.is_match(re, code)
+                    .None => code.contains("#[test]") || code.contains("#[cfg(test)]")
+                }
+                if matched {
+                    let lineno = idx + 1
+                    errors.push("$rel:$lineno: automated tests are forbidden in bloodcheck-overlay")
+                }
+            }
+        }
+    }
+    errors
+}
+
+pub fn check_event_loop_guards(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let src_dir = join_path(root, "crates/bloodcheck-overlay/src")
+    if !is_dir(src_dir) { return [] }
+    let errors: Vec<str> = []
+    let fn_re_opt = (try regex.Matcher.compile("\\bfn\\s+\\w+", regex.CompileOptions {})).ok()
+    let files: Vec<str> = []
+    collect_files_rec(src_dir, ".rs", mut files)
+    for path in files {
+        let rel = std.path.relative(root, path)
+        let text = read_text_opt(path) ?? continue
+        let lines = text.lines()
+        let brace_depth: i64 = 0
+        let pending_worker_doc = false
+        let pending_worker_block = false
+        let worker_depths: Vec<i64> = []
+        for idx in 0..lines.len() {
+            let raw_line = lines[idx]
+            let stripped = raw_line.trim()
+            if stripped.starts_with("///") && stripped.contains("Worker body") {
+                pending_worker_doc = true
+            }
+            let code = strip_comments_and_strings(raw_line)
+            if code.contains("thread::spawn(") || code.contains("spawn_worker(") {
+                pending_worker_block = true
+            }
+            let has_fn = match fn_re_opt {
+                .Some(re) => regex.is_match(re, code)
+                .None => code.contains("fn ")
+            }
+            if ((pending_worker_doc && has_fn) || pending_worker_block) && code.contains("{") {
+                worker_depths.push(brace_depth + 1)
+                pending_worker_doc = false
+                pending_worker_block = false
+            }
+            if worker_depths.len() == 0 {
+                for n in 0..BLOCKING_NEEDLES.len() {
+                    if code.contains(BLOCKING_NEEDLES[n]) {
+                        let lineno = idx + 1
+                        let needle = BLOCKING_NEEDLES[n]
+                        let reason = BLOCKING_REASONS[n]
+                        errors.push("$rel:$lineno: `$needle` — $reason")
+                    }
+                }
+            }
+            let opens = count_byte(code, '{').to_i64()
+            let closes = count_byte(code, '}').to_i64()
+            brace_depth = brace_depth + opens - closes
+            while worker_depths.len() > 0 && brace_depth < worker_depths[worker_depths.len() - 1] {
+                worker_depths.truncate(worker_depths.len() - 1)
+            }
+        }
+    }
+    errors
+}
+
+priv fn is_allowed_home_user(user: str) -> bool {
+    let low = ascii_lower(user)
+    for i in 0..ALLOWED_HOME_USERS.len() {
+        if low == ALLOWED_HOME_USERS[i] { return true }
+    }
+    false
+}
+
+priv fn check_tailnet_line(line: str, rel: str, lineno: u64, re: regex.Matcher, mut errors: Vec<str>) {
+    let low = ascii_lower(line)
+    let spans = regex.find_all(re, low)
+    for i in 0..spans.len() {
+        let sp = spans.get(i)
+        let host: view str = low[sp.lo..sp.hi]
+        let is_example = host == "example.ts.net" || host.ends_with(".example.ts.net")
+        if !is_example {
+            errors.push("$rel:$lineno: private tailnet hostname `$host`")
+        }
+    }
+}
+
+priv fn check_home_line(line: str, rel: str, lineno: u64, re: regex.Matcher, mut errors: Vec<str>) {
+    let spans = regex.find_all(re, line)
+    for i in 0..spans.len() {
+        let sp = spans.get(i)
+        let matched: view str = line[sp.lo..sp.hi]
+        let user: view str = matched[6..matched.len()]
+        if !is_allowed_home_user(user.to_owned()) {
+            errors.push("$rel:$lineno: personal home path `$matched` (use a generic placeholder such as `/home/player`)")
+        }
+    }
+}
+
+pub fn private_strings_in_text(rel: str, raw: str, strip_cfg_test: bool) -> Vec<str> {
+    let text: str = if strip_cfg_test {
+        match (try raw.find("#[cfg(test)]")) {
+            .Ok(pos) => {
+                let prefix: view str = raw[0..pos]
+                prefix.to_owned()
+            }
+            .Err(_) => raw.clone()
+        }
+    } else {
+        raw.clone()
+    }
+    let errors: Vec<str> = []
+    let tailnet_re = try regex.Matcher.compile("[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9-]+)*\\.ts\\.net\\b", regex.CompileOptions {})
+    let cgnat_re = try regex.Matcher.compile("\\b100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.[0-9]{1,3}\\.[0-9]{1,3}\\b", regex.CompileOptions {})
+    let home_re = try regex.Matcher.compile("/home/[A-Za-z0-9._-]+", regex.CompileOptions {})
+    let lines = text.lines()
+    for idx in 0..lines.len() {
+        let line = lines[idx]
+        let lineno = idx + 1
+        if tailnet_re is .Ok(re) {
+            check_tailnet_line(line, rel, lineno, re, mut errors)
+        }
+        if cgnat_re is .Ok(re) {
+            let spans = regex.find_all(re, line)
+            for i in 0..spans.len() {
+                let sp = spans.get(i)
+                let ip: view str = line[sp.lo..sp.hi]
+                errors.push("$rel:$lineno: private CGNAT/Tailscale IP `$ip`")
+            }
+        }
+        if home_re is .Ok(re) {
+            check_home_line(line, rel, lineno, re, mut errors)
+        }
+    }
+    errors
+}
+
+priv fn is_scannable_script(name: str) -> bool {
+    if name.starts_with("test_") { return false }
+    if name.ends_with(".py") || name.ends_with(".sh") || name.ends_with(".ps1") || name.ends_with(".mjs") || name.ends_with(".js") || name.ends_with(".ts") || name.ends_with(".json") {
+        return true
+    }
+    !name.contains(".")
+}
+
+pub fn check_private_strings(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    for i in 0..ALL_CRATES.len() {
+        let src_dir = join_path(root, "crates/${ALL_CRATES[i]}/src")
+        if !is_dir(src_dir) { continue }
+        let files: Vec<str> = []
+        collect_files_rec(src_dir, ".rs", mut files)
+        for path in files {
+            let rel = std.path.relative(root, path)
+            let text = read_text_opt(path) ?? continue
+            let found = private_strings_in_text(rel, text, true)
+            for err in move found { errors.push(move err) }
+        }
+    }
+    let scripts_dir = join_path(root, "scripts")
+    if is_dir(scripts_dir) {
+        let files: Vec<str> = []
+        collect_files_rec(scripts_dir, "", mut files)
+        for path in files {
+            let rel = std.path.relative(root, path)
+            let parts = rel.split("/")
+            let name = parts[parts.len() - 1]
+            if !is_scannable_script(name) { continue }
+            let text = read_text_opt(path) ?? continue
+            let found = private_strings_in_text(rel, text, false)
+            for err in move found { errors.push(move err) }
+        }
+    }
+    for i in 0..BLOOD_PACKAGES.len() {
+        let pkg_dir = join_path(root, "blood/${BLOOD_PACKAGES[i]}")
+        if !is_dir(pkg_dir) { continue }
+        let files: Vec<str> = []
+        collect_files_rec(pkg_dir, ".blood", mut files)
+        collect_files_rec(pkg_dir, ".c", mut files)
+        files.sort()
+        for path in files {
+            let rel = std.path.relative(root, path)
+            if rel.ends_with("_tests.blood") { continue }
+            let text = read_text_opt(path) ?? continue
+            let found = private_strings_in_text(rel, text, false)
+            for err in move found { errors.push(move err) }
+        }
+    }
+    errors
+}
+
+pub fn check_file_sizes(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    for i in 0..ALL_CRATES.len() {
+        let src_dir = join_path(root, "crates/${ALL_CRATES[i]}/src")
+        if !is_dir(src_dir) { continue }
+        let files: Vec<str> = []
+        collect_files_rec(src_dir, ".rs", mut files)
+        for path in files {
+            let text = read_text_opt(path) ?? continue
+            let line_count = count_lines(text)
+            if line_count > FILE_SIZE_LIMIT {
+                let rel = std.path.relative(root, path)
+                errors.push("$rel: $line_count lines exceeds limit $FILE_SIZE_LIMIT")
+            }
+        }
+    }
+    errors
+}
+
+pub fn check_folder_shapes(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    for i in 0..ALL_CRATES.len() {
+        let src_dir = join_path(root, "crates/${ALL_CRATES[i]}/src")
+        if !is_dir(src_dir) { continue }
+        let dirs: Vec<str> = []
+        collect_dirs_rec(src_dir, mut dirs)
+        for dir in dirs {
+            let entries = (try std.sys.Fs.list(dir)).ok() ?? continue
+            let count: u64 = 0
+            for entry in entries {
+                if entry.kind is .File && entry.name.ends_with(".rs") {
+                    count += 1
+                }
+            }
+            if count > MAX_DIR_RS_FILES {
+                let rel = std.path.relative(root, dir)
+                errors.push("$rel: $count `.rs` files exceeds limit $MAX_DIR_RS_FILES")
+            }
+        }
+    }
+    errors
+}
+
+pub fn check_windows_gui_subsystem(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let full = join_path(root, "crates/bloodcheck-overlay/src/main.rs")
+    if !is_file(full) { return [] }
+    let text = read_text_opt(full) ?? return ["crates/bloodcheck-overlay/src/main.rs: failed to read file"]
+    if !text.contains("windows_subsystem = \"windows\"") {
+        return ["crates/bloodcheck-overlay/src/main.rs: must set `windows_subsystem = \"windows\"` for release builds so Windows does not spawn a console window (issue #10)"]
+    }
+    []
+}
+
+pub fn run_all_checks(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    if is_file(join_path(root, "Cargo.toml")) {
+        errors.push("Cargo.toml must not exist: bloodcheck is Blood-only")
+    }
+    if is_dir(join_path(root, "crates")) {
+        errors.push("crates/ must not exist: bloodcheck is Blood-only")
+    }
+    let packages: Vec<str> = [
+        "bloodcheck_tool", "bloodcheck_core", "bloodcheck_trade",
+        "bloodcheck_platform", "bloodcheck_overlay", "bloodcheck_app",
+        "bloodcheck_chrome_sync", "promo_video",
+    ]
+    for i in 0..packages.len() {
+        let rel = "blood/${packages[i]}/package.blood"
+        if !is_file(join_path(root, rel)) {
+            errors.push("$rel: missing Blood package manifest")
+        }
+    }
+    if !is_file(join_path(root, "blood/vendor/ui/package.blood")) {
+        errors.push("blood/vendor/ui/package.blood: missing vendored pkg/ui")
+    }
+    Vec.append_move(mut errors, move check_private_strings(root))
+    errors
+}

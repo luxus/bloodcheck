@@ -1,0 +1,132 @@
+namespace bloodcheck_platform
+
+/// Physical modifier keys that must be released before injecting `Ctrl+C` / `Ctrl+V`.
+@derive(Copy, Eq)
+pub enum ModifierKey {
+    LeftCtrl
+    RightCtrl
+    LeftShift
+    RightShift
+    LeftAlt
+    RightAlt
+    LeftMeta
+    RightMeta
+}
+
+/// Keys emitted in a synthetic copy/paste/chat sequence.
+@derive(Copy, Eq)
+pub enum InputKey {
+    Modifier(ModifierKey)
+    C
+    V
+    Enter
+}
+
+/// Single key press or release step in a synthetic sequence.
+@derive(Copy, Eq)
+pub struct KeyAction {
+    pub key: InputKey
+    pub pressed: bool
+}
+
+/// Configurable press/release timings (in milliseconds) for synthetic key injection.
+@derive(Copy, Eq)
+pub struct CopyTiming {
+    pub pre_release_ms: u64 = 15
+    pub modifier_settle_ms: u64 = 12
+    pub key_hold_ms: u64 = 20
+    pub post_key_ms: u64 = 6
+    pub post_release_ms: u64 = 15
+}
+
+/// Picks a `Control` key that avoids colliding with the user's held `Ctrl`.
+pub fn choose_copy_ctrl_key(held_modifiers: [ModifierKey]) -> ModifierKey {
+    let has_right = false
+    let has_left = false
+    for i in 0..held_modifiers.len() {
+        if held_modifiers[i] == .RightCtrl { has_right = true }
+        if held_modifiers[i] == .LeftCtrl { has_left = true }
+    }
+    if has_right && !has_left {
+        .LeftCtrl
+    } else {
+        .RightCtrl
+    }
+}
+
+/// Builds a modifier-clean copy sequence (`Ctrl+C`) and optionally restores held modifiers.
+pub fn build_copy_sequence(held_modifiers: [ModifierKey], restore_modifiers: bool) -> Vec<KeyAction> {
+    let ctrl = choose_copy_ctrl_key(held_modifiers)
+    let actions: Vec<KeyAction> = []
+    release_held(held_modifiers, mut actions)
+    actions.push(KeyAction { key: .Modifier(ctrl), pressed: true })
+    actions.push(KeyAction { key: .C, pressed: true })
+    actions.push(KeyAction { key: .C, pressed: false })
+    actions.push(KeyAction { key: .Modifier(ctrl), pressed: false })
+    if restore_modifiers {
+        restore_held(held_modifiers, mut actions)
+    }
+    actions
+}
+
+/// Builds a modifier-clean `Ctrl+Alt+C` sequence so PoE 2 copies advanced mod roll ranges.
+pub fn build_advanced_copy_sequence(held_modifiers: [ModifierKey], restore_modifiers: bool) -> Vec<KeyAction> {
+    let ctrl = choose_copy_ctrl_key(held_modifiers)
+    let actions: Vec<KeyAction> = []
+    release_held(held_modifiers, mut actions)
+    actions.push(KeyAction { key: .Modifier(ctrl), pressed: true })
+    actions.push(KeyAction { key: .Modifier(.LeftAlt), pressed: true })
+    actions.push(KeyAction { key: .C, pressed: true })
+    actions.push(KeyAction { key: .C, pressed: false })
+    actions.push(KeyAction { key: .Modifier(.LeftAlt), pressed: false })
+    actions.push(KeyAction { key: .Modifier(ctrl), pressed: false })
+    if restore_modifiers {
+        restore_held(held_modifiers, mut actions)
+    }
+    actions
+}
+
+/// Builds a modifier-clean `Ctrl+V` sequence for pasting regex or chat text.
+pub fn build_paste_sequence(held_modifiers: [ModifierKey], restore_modifiers: bool) -> Vec<KeyAction> {
+    let ctrl = choose_copy_ctrl_key(held_modifiers)
+    let actions: Vec<KeyAction> = []
+    release_held(held_modifiers, mut actions)
+    actions.push(KeyAction { key: .Modifier(ctrl), pressed: true })
+    actions.push(KeyAction { key: .V, pressed: true })
+    actions.push(KeyAction { key: .V, pressed: false })
+    actions.push(KeyAction { key: .Modifier(ctrl), pressed: false })
+    if restore_modifiers {
+        restore_held(held_modifiers, mut actions)
+    }
+    actions
+}
+
+/// Builds a modifier-clean chat macro sequence: `Enter`, `Ctrl+V`, and optionally `Enter`.
+pub fn build_chat_sequence(held_modifiers: [ModifierKey], submit: bool) -> Vec<KeyAction> {
+    let ctrl = choose_copy_ctrl_key(held_modifiers)
+    let actions: Vec<KeyAction> = []
+    release_held(held_modifiers, mut actions)
+    actions.push(KeyAction { key: .Enter, pressed: true })
+    actions.push(KeyAction { key: .Enter, pressed: false })
+    actions.push(KeyAction { key: .Modifier(ctrl), pressed: true })
+    actions.push(KeyAction { key: .V, pressed: true })
+    actions.push(KeyAction { key: .V, pressed: false })
+    actions.push(KeyAction { key: .Modifier(ctrl), pressed: false })
+    if submit {
+        actions.push(KeyAction { key: .Enter, pressed: true })
+        actions.push(KeyAction { key: .Enter, pressed: false })
+    }
+    actions
+}
+
+priv fn release_held(held_modifiers: [ModifierKey], mut actions: Vec<KeyAction>) {
+    for i in 0..held_modifiers.len() {
+        actions.push(KeyAction { key: .Modifier(held_modifiers[i]), pressed: false })
+    }
+}
+
+priv fn restore_held(held_modifiers: [ModifierKey], mut actions: Vec<KeyAction>) {
+    for i in 0..held_modifiers.len() {
+        actions.push(KeyAction { key: .Modifier(held_modifiers[i]), pressed: true })
+    }
+}

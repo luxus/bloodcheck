@@ -1,0 +1,339 @@
+namespace bloodcheck_platform
+
+test "platform errors keep causes distinct" {
+    let uinput = std.text.show(PlatformError.UinputPermissionDenied)
+    assert uinput.contains("/dev/uinput") && uinput.contains("test -w /dev/uinput")
+    let hypr = std.text.show(PlatformError.HyprlandUnavailable("missing env"))
+    let gamescope = std.text.show(PlatformError.GamescopeBridge("bad display"))
+    let timeout = std.text.show(PlatformError.Timeout)
+    assert hypr.contains("Hyprland") && !hypr.contains("Gamescope")
+    assert gamescope.contains("Gamescope") && !gamescope.contains("Hyprland")
+    assert timeout.contains("timed out")
+}
+
+test "copy sequence releases held modifiers and picks a non-colliding ctrl" {
+    let held: Vec<ModifierKey> = [.LeftCtrl, .LeftShift]
+    let actions = build_copy_sequence(held.view_of(), true)
+    // two releases, ctrl down, C down, C up, ctrl up, two restores
+    assert actions.len() == 8
+    assert actions[0].key == .Modifier(.LeftCtrl) && !actions[0].pressed
+    assert actions[1].key == .Modifier(.LeftShift) && !actions[1].pressed
+    assert actions[2].key == .Modifier(.RightCtrl) && actions[2].pressed
+    assert actions[3].key == .C && actions[3].pressed
+    assert actions[4].key == .C && !actions[4].pressed
+    assert actions[5].key == .Modifier(.RightCtrl) && !actions[5].pressed
+    assert actions[6].key == .Modifier(.LeftCtrl) && actions[6].pressed
+    assert actions[7].key == .Modifier(.LeftShift) && actions[7].pressed
+
+    assert choose_copy_ctrl_key([]) == .RightCtrl
+    assert choose_copy_ctrl_key([.RightCtrl]) == .LeftCtrl
+    assert choose_copy_ctrl_key([.LeftCtrl]) == .RightCtrl
+    assert choose_copy_ctrl_key([.RightCtrl, .LeftCtrl]) == .RightCtrl
+}
+
+test "advanced copy, paste, and chat sequences keep their shape" {
+    let advanced = build_advanced_copy_sequence([], false)
+    assert advanced.len() == 6
+    assert advanced[1].key == .Modifier(.LeftAlt)
+    assert advanced[3].key == .C && !advanced[3].pressed
+
+    let paste = build_paste_sequence([], false)
+    assert paste.len() == 4
+    assert paste[2].key == .V && !paste[2].pressed
+
+    let chat = build_chat_sequence([], true)
+    assert chat.len() == 8
+    assert chat[0].key == .Enter
+    assert chat[5].key == .Modifier(.RightCtrl) && !chat[5].pressed
+    assert chat[7].key == .Enter && !chat[7].pressed
+}
+
+test "trigger commands parse and round-trip on the wire" {
+    assert TriggerCommand.parse("price-check") is .Some(.PriceCheck)
+    assert TriggerCommand.parse("  toggle  ") is .Some(.ToggleOverlay)
+    assert TriggerCommand.parse("chat:hideout") is .Some(.ChatCommand("hideout"))
+    assert TriggerCommand.parse("regex:map_regex") is .Some(.RegexHotkey("map_regex"))
+    assert TriggerCommand.parse("chat:bad id") is .None
+    assert TriggerCommand.parse("chat:") is .None
+    assert TriggerCommand.parse("nope") is .None
+
+    let commands: Vec<TriggerCommand> = [
+        .PriceCheck, .PriceCheckHold, .PriceCheckHoldRelease, .PriceCheckLocked,
+        .ChatCommand("hideout"), .RegexHotkey("r1"), .ToggleOverlay, .ItemSearch,
+        .Settings, .ReloadCredentials, .Ping, .Quit,
+    ]
+    for i in 0..commands.len() {
+        let wire = commands[i].as_wire()
+        assert TriggerCommand.parse(wire) == Option.Some(commands[i].clone())
+    }
+}
+
+test "compositor classification from environment variables" {
+    assert detect_compositor_from_vars(.Some("abc123"), .Some("wayland-1")) is .Hyprland
+    assert detect_compositor_from_vars(.Some("abc123"), .None) is .Hyprland
+    assert detect_compositor_from_vars(.None, .Some("wayland-1")) is .LayerShellGeneric
+    assert detect_compositor_from_vars(.Some("  "), .Some("wayland-0")) is .LayerShellGeneric
+    assert detect_compositor_from_vars(.None, .None) is .Unknown
+    assert detect_compositor_from_vars(.Some(""), .Some("")) is .Unknown
+}
+
+test "windows placement scales cursor and handles a negative secondary monitor" {
+    let monitors: Vec<MonitorInfo> = [
+        MonitorInfo { id: 0, name: "DISPLAY1", x: 0, y: 0, width: 3840, height: 2160, scale: 2.0, focused: true },
+        MonitorInfo { id: 1, name: "DISPLAY2", x: -1920, y: 0, width: 1920, height: 1080, scale: 1.5, focused: false },
+    ]
+    let (name, rect) = windows_placement_for_cursor(
+        CursorPos { x: 1000.0, y: 1800.0 },
+        monitors.view_of(),
+        640.0,
+        500.0,
+    )
+    assert name is .Some("DISPLAY1")
+    assert std.f32.abs(rect.x - 500.0) < 0.01
+    assert std.f32.abs(rect.y - 580.0) < 0.01
+
+    let (name2, rect2) = windows_placement_for_cursor(
+        CursorPos { x: -1620.0, y: 300.0 },
+        monitors.view_of(),
+        640.0,
+        500.0,
+    )
+    assert name2 is .Some("DISPLAY2")
+    assert std.f32.abs(rect2.x - 200.0) < 0.01
+    assert std.f32.abs(rect2.y - 200.0) < 0.01
+    let .Some(height) = windows_monitor_logical_height_for(CursorPos { x: -1620.0, y: 300.0 }, monitors.view_of()) else {
+        assert false
+    }
+    assert std.f32.abs(height - 720.0) < 0.01
+}
+
+test "logical placement clamps to the monitor and expand keeps the bottom edge" {
+    let monitors: Vec<MonitorInfo> = [
+        MonitorInfo { id: 0, name: "eDP-1", x: 0, y: 0, width: 1920, height: 1080, scale: 1.0, focused: true },
+    ]
+    let (name, rect) = placement_for_cursor(CursorPos { x: 1900.0, y: 1000.0 }, monitors.view_of(), 640.0, 500.0)
+    assert name is .Some("eDP-1")
+    assert rect.x == 1280.0
+    assert rect.y == 580.0
+
+    let grown = expand_rect_upward(rect, 900.0, .Some(1080.0))
+    assert grown.height == 900.0
+    assert grown.y == 156.0
+    assert grown.x == rect.x
+}
+
+test "hotkey specs parse modifiers and one key only" {
+    let .Some(hold) = parse_hotkey_spec("Ctrl+D") else { assert false }
+    assert hold.ctrl && !hold.alt && !hold.shift && !hold.super_key
+    assert hold.key == .D
+
+    let .Some(locked) = parse_hotkey_spec("ctrl + alt + keyd") else { assert false }
+    assert locked.ctrl && locked.alt && locked.key == .D
+
+    let .Some(super_k) = parse_hotkey_spec("Meta+K") else { assert false }
+    assert super_k.super_key && !super_k.ctrl && super_k.key == .K
+
+    let .Some(f5) = parse_hotkey_spec("f5") else { assert false }
+    assert !f5.ctrl && f5.key == .F5
+
+    assert parse_hotkey_spec("") is .None
+    assert parse_hotkey_spec("ctrl+a+b") is .None
+    assert parse_hotkey_spec("ctrl++a") is .None
+    assert parse_hotkey_spec("ctrl+nonsense") is .None
+    assert parse_key_name("digit7") is .Some(.Digit7)
+    assert parse_key_name("esc") is .Some(.Escape)
+    assert parse_key_name("`") is .Some(.Grave)
+}
+
+test "hotkey matcher ignores repeats and emits hold, locked, and macro events" {
+    let .Some(hold) = parse_hotkey_spec("ctrl+d") else { assert false }
+    let .Some(locked) = parse_hotkey_spec("ctrl+alt+d") else { assert false }
+    let .Some(settings) = parse_hotkey_spec("ctrl+o") else { assert false }
+    let .Some(search) = parse_hotkey_spec("ctrl+f") else { assert false }
+    let .Some(f5) = parse_hotkey_spec("f5") else { assert false }
+    let .Some(f6) = parse_hotkey_spec("f6") else { assert false }
+    let config = HotkeyConfig {
+        price_check_hold: .Some(hold)
+        price_check_locked: .Some(locked)
+        open_settings: .Some(settings)
+        item_search: .Some(search)
+        macros: [(f5, .ChatCommand("hideout")), (f6, .RegexHotkey("rx1"))]
+    }
+    let matcher = HotkeyMatcher.new(move config)
+
+    assert matcher.handle_input(.Modifier(.LeftCtrl), true) is .None
+    assert matcher.handle_input(.Key(.D), true) is .Some(.PriceCheckHoldPressed { .. })
+    assert matcher.is_key_held(.D)
+    for _ in 0..5 {
+        assert matcher.handle_input(.Key(.D), true) is .None
+    }
+    assert matcher.handle_input(.Key(.D), false) is .Some(.PriceCheckHoldReleased)
+    assert !matcher.is_key_held(.D)
+
+    assert matcher.handle_input(.Modifier(.LeftAlt), true) is .None
+    let locked_event = matcher.handle_input(.Key(.D), true)
+    assert locked_event is .Some(.PriceCheckLocked { .. })
+    match locked_event {
+        .Some(.PriceCheckLocked { held_modifiers }) => {
+            assert held_modifiers.len() == 2
+            assert held_modifiers[0] == .LeftCtrl
+            assert held_modifiers[1] == .LeftAlt
+        }
+        _ => assert false
+    }
+    assert matcher.handle_input(.Key(.D), true) is .None
+    assert matcher.handle_input(.Key(.D), false) is .None
+    assert matcher.handle_input(.Modifier(.LeftAlt), false) is .None
+    assert matcher.handle_input(.Modifier(.LeftCtrl), false) is .None
+
+    assert matcher.handle_input(.Key(.F5), true) is .Some(.ChatCommand("hideout"))
+    assert matcher.handle_input(.Key(.F5), true) is .None
+    assert matcher.handle_input(.Key(.F5), false) is .None
+    assert matcher.handle_input(.Key(.F5), true) is .Some(.ChatCommand("hideout"))
+    assert matcher.handle_input(.Key(.F5), false) is .None
+
+    assert matcher.handle_input(.Key(.F6), true) is .Some(.RegexHotkey("rx1"))
+    assert matcher.handle_input(.Key(.F6), false) is .None
+    assert matcher.handle_input(.Modifier(.LeftCtrl), true) is .None
+    assert matcher.handle_input(.Key(.F), true) is .Some(.ItemSearch)
+    assert matcher.handle_input(.Key(.F), false) is .None
+    assert matcher.handle_input(.Key(.O), true) is .Some(.OpenSettings)
+    assert matcher.handle_input(.Key(.O), false) is .None
+}
+
+test "cancel_hold suppresses the following release" {
+    let .Some(hold) = parse_hotkey_spec("ctrl+d") else { assert false }
+    let config = HotkeyConfig { price_check_hold: .Some(hold) }
+    let matcher = HotkeyMatcher.new(move config)
+    assert matcher.handle_input(.Modifier(.LeftCtrl), true) is .None
+    assert matcher.handle_input(.Key(.D), true) is .Some(.PriceCheckHoldPressed { .. })
+    matcher.cancel_hold()
+    assert !matcher.is_hold_active()
+    assert matcher.handle_input(.Key(.D), false) is .None
+}
+
+test "settings decode legacy hotkey alias and explicit nulls" {
+    let legacy = std.json.decode<AppSettings>("{\"hotkey\": \"ALT+F\"}")?
+    let sanitized = legacy.sanitized()
+    assert sanitized.hotkey_hold is .Some("alt+f")
+    assert sanitized.hotkey_locked is .Some("ctrl+alt+d")
+    assert sanitized.hotkey_settings is .Some("ctrl+alt+s")
+    assert sanitized.hotkey_backend == "auto"
+
+    let nulls = std.json.decode<AppSettings>("{\"hotkey_hold\": null, \"hotkey_locked\": \"   \", \"hotkey_settings\": null}")?
+    let cleared = nulls.sanitized()
+    assert cleared.hotkey_hold is .None
+    assert cleared.hotkey_locked is .None
+    assert cleared.hotkey_settings is .None
+}
+
+test "settings sanitize clamps bounds and normalizes identifiers" {
+    let out = AppSettings {
+        league: "   "
+        hotkey_hold: .Some("")
+        hotkey_locked: .Some("  CTRL+ALT+D  ")
+        hotkey_item_search: .Some("  CTRL+SPACE ")
+        hotkey_backend: "bogus"
+        client_txt_path: .Some("  ")
+        min_roll_tolerance: 0.2
+        max_fetch_listings: 1
+        listing_status: "BOGUS"
+        stat_fill_mode: "exact"
+        stat_fill_percent: 99
+        primary_currency: "garbage"
+        preselect_mode: "nonsense"
+        always_select_mods: " a\r\n "
+        theme: "bad theme!"
+        chat_commands: [
+            ChatCommand { id: "dup", command: " /hideout\r\n ", hotkey: .Some(" F5 "), submit: true }
+            ChatCommand { id: "dup", command: "/leave", hotkey: .None, submit: false }
+            ChatCommand { id: "bad id!", command: "/exit", hotkey: .None, submit: true }
+        ]
+        regex_hotkeys: [
+            RegexHotkey { id: "", label: " a\nb ", pattern: " x ", hotkey: .Some("CTRL+F1"), paste: true }
+        ]
+    }.sanitized()
+    assert out.league == "Standard"
+    assert out.hotkey_hold is .None
+    assert out.hotkey_locked is .Some("ctrl+alt+d")
+    assert out.hotkey_item_search is .Some("ctrl+space")
+    assert out.hotkey_backend == "auto"
+    assert out.client_txt_path is .None
+    assert out.min_roll_tolerance == 0.5
+    assert out.max_fetch_listings == 5
+    assert out.listing_status == "securable"
+    assert out.stat_fill_percent == 50
+    assert out.primary_currency == "exalted"
+    assert out.preselect_mode == "smart"
+    assert out.always_select_mods == "a"
+    assert out.theme == "oc-2"
+    assert out.chat_commands.len() == 3
+    assert out.chat_commands[0].id == "dup"
+    assert out.chat_commands[1].id == "dup_2"
+    assert out.chat_commands[2].id == "badid"
+    assert out.chat_commands[0].command == "/hideout"
+    assert out.chat_commands[0].hotkey is .Some("f5")
+    assert out.regex_hotkeys[0].id == "rx_1"
+    assert out.regex_hotkeys[0].label == "ab"
+    assert out.regex_hotkeys[0].hotkey is .Some("ctrl+f1")
+    assert out.effective_min_tolerance() == 1.0
+}
+
+test "hotkey config from settings reads defaults and macro ids" {
+    let config = HotkeyConfig.from_settings(AppSettings {})
+    assert config.price_check_hold == Option.Some(parse_hotkey_spec("ctrl+d") ?? return)
+    assert config.price_check_locked == Option.Some(parse_hotkey_spec("ctrl+alt+d") ?? return)
+    assert config.open_settings == Option.Some(parse_hotkey_spec("ctrl+alt+s") ?? return)
+    assert config.item_search == Option.Some(parse_hotkey_spec("ctrl+space") ?? return)
+    assert config.macros.len() == 2
+    assert config.macros[0].0 == (parse_hotkey_spec("f5") ?? return)
+    assert config.macros[0].1 is .ChatCommand("hideout")
+    assert config.macros[1].0 == (parse_hotkey_spec("f4") ?? return)
+    assert config.macros[1].1 is .ChatCommand("leave")
+}
+
+test "steam vdf parsing and candidate paths" {
+    let sample = "\n\"libraryfolders\"\n{\n    \"0\"\n    {\n        \"path\"\t\t\"/home/player/.local/share/Steam\"\n    }\n    \"1\"\n    {\n        \"path\"\t\t\"/mnt/games/SteamLibrary\"\n    }\n}\n"
+    let libs = parse_library_folders_vdf(sample)
+    assert libs.len() == 2
+    assert libs[0] == "/home/player/.local/share/Steam"
+    assert libs[1] == "/mnt/games/SteamLibrary"
+    let candidates = poe2_client_txt_candidates(libs.view_of())
+    assert candidates.len() == 4
+    assert candidates[0].ends_with("compatdata/2694490/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2/logs/Client.txt")
+    assert candidates[1].ends_with("steamapps/common/Path of Exile 2/logs/Client.txt")
+
+    let windows_libs: Vec<str> = ["D:\\SteamLibrary"]
+    let windows = poe2_windows_client_txt_candidates(windows_libs.view_of(), .Some("C:\\Users\\Player"))
+    assert windows.len() >= 4
+    let saw_steam = false
+    let saw_ggg = false
+    let saw_docs = false
+    for i in 0..windows.len() {
+        if windows[i].contains("SteamLibrary") { saw_steam = true }
+        if windows[i].contains("Grinding Gear Games") { saw_ggg = true }
+        if windows[i].contains("My Games") { saw_docs = true }
+    }
+    assert saw_steam && saw_ggg && saw_docs
+}
+
+test "log tailer starts at EOF and follows rewrites, rotation, and truncation" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("bloodcheck-log")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "Client.txt")
+        std.sys.write_text(path.clone(), "old line 1\nold line 2\n")?
+        let tailer = ClientLogTailer.open_at_end(path.clone())?
+        assert tailer.poll_lines()?.is_empty()
+
+        std.sys.write_text(path.clone(), "old line 1\nold line 2\nfirst new\npartial ")?
+        let first = tailer.poll_lines()?
+        assert first.len() == 3
+        assert first[2] == "first new"
+
+        std.sys.write_text(path.clone(), "short\n")?
+        let second = tailer.poll_lines()?
+        assert second.len() == 1
+        assert second[0] == "short"
+    }
+}

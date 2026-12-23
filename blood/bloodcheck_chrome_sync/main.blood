@@ -1,0 +1,70 @@
+namespace bloodcheck_chrome_sync
+
+priv fn json_err(msg: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"ok\":false,\"error\":")
+    std.json.push_str_with(mut b, msg, std.json.PutStrOptions {})
+    b.push_byte('}')
+    (try b.to_str()).ok() ?? "{\"ok\":false,\"error\":\"internal error\"}"
+}
+
+priv fn msg_str(doc: view std.json.Value, key: str) -> Option<str> {
+    let .Some(fv) = doc.get_view(key) else { return .None }
+    match fv {
+        std.json.Value.Str { value } => non_empty_opt(.Some(value.clone()))
+        _ => .None
+    }
+}
+
+priv fn handle_sync(doc: view std.json.Value) -> str needs { std.sys.Env, NativeFs, UnixIpc } {
+    let poesessid = msg_str(doc, "poesessid")
+    let cf_clearance = msg_str(doc, "cf_clearance")
+    let user_agent = msg_str(doc, "user_agent")
+    if poesessid is .None && cf_clearance is .None {
+        return json_err("no POESESSID or cf_clearance cookie found")
+    }
+    let dir_path = match resolve_state_dir() {
+        .Ok(d) => d
+        .Err(e) => return json_err(e)
+    }
+    let file_path = std.path.join(dir_path, "credentials.json")
+    let existing = load_credentials_private(file_path).ok() ?? Credentials {}
+    let merged = merge_credentials(existing, poesessid, cf_clearance, user_agent)
+    if save_credentials_private(dir_path, file_path, merged) is .Err(e) {
+        return json_err(e)
+    }
+    let notified = send_daemon_command("reload-credentials")
+    let has_sess = if merged.poesessid is .Some(_) { "true" } else { "false" }
+    let has_cf = if merged.cf_clearance is .Some(_) { "true" } else { "false" }
+    let dn = if notified { "true" } else { "false" }
+    "{\"ok\":true,\"daemon_notified\":$dn,\"has_poesessid\":$has_sess,\"has_cf_clearance\":$has_cf}"
+}
+
+pub fn handle_message_json(raw: str) -> str needs { std.sys.Env, NativeFs, UnixIpc } {
+    let doc = match (try std.json.decode_value_bytes(raw, 16)) {
+        .Ok(d) => d
+        .Err(_) => return json_err("invalid JSON payload")
+    }
+    match msg_str(doc, "type") {
+        .Some("ping") => {
+            let alive = if send_daemon_command("ping") { "true" } else { "false" }
+            "{\"ok\":true,\"version\":\"0.2.4\",\"engine\":\"blood\",\"daemon_running\":$alive}"
+        }
+        .Some("sync") => handle_sync(doc)
+        _ => json_err("unsupported message type")
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let response = match read_native_message() {
+        .Ok(msg) => provide { NativeFs, UnixIpc } { handle_message_json(msg) }
+        .Err(err) => json_err(err)
+    }
+    match write_native_response(response) {
+        .Ok(_) => 0
+        .Err(err) => {
+            std.sys.Stdio.eprintln("native-host write failed: $err")
+            1
+        }
+    }
+}

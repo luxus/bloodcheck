@@ -1,0 +1,454 @@
+namespace bloodcheck_platform
+
+/// Platform-neutral physical key identifiers matching canonical shortcut names.
+@derive(Copy, Eq, Hash)
+pub enum HotkeyKey {
+    A
+    B
+    C
+    D
+    E
+    F
+    G
+    H
+    I
+    J
+    K
+    L
+    M
+    N
+    O
+    P
+    Q
+    R
+    S
+    T
+    U
+    V
+    W
+    X
+    Y
+    Z
+    Digit0
+    Digit1
+    Digit2
+    Digit3
+    Digit4
+    Digit5
+    Digit6
+    Digit7
+    Digit8
+    Digit9
+    F1
+    F2
+    F3
+    F4
+    F5
+    F6
+    F7
+    F8
+    F9
+    F10
+    F11
+    F12
+    F13
+    F14
+    F15
+    F16
+    F17
+    F18
+    F19
+    F20
+    F21
+    F22
+    F23
+    F24
+    Escape
+    Enter
+    Space
+    Tab
+    Backspace
+    Delete
+    Insert
+    Home
+    End
+    PageUp
+    PageDown
+    Left
+    Right
+    Up
+    Down
+    PrintScreen
+    Minus
+    Equal
+    Comma
+    Period
+    Slash
+    Semicolon
+    Apostrophe
+    LeftBracket
+    RightBracket
+    Backslash
+    Grave
+}
+
+/// Parsed physical keyboard chord matching canonical shortcut strings.
+@derive(Copy, Eq)
+pub struct HotkeyBinding {
+    pub ctrl: bool = false
+    pub alt: bool = false
+    pub shift: bool = false
+    pub super_key: bool = false
+    pub key: HotkeyKey
+}
+
+/// Action bound to a custom chat command or regex hotkey.
+@derive(Eq, Show)
+pub enum MacroAction {
+    ChatCommand(str)
+    RegexHotkey(str)
+}
+
+/// Active global shortcut bindings loaded from `AppSettings`.
+pub struct HotkeyConfig {
+    pub price_check_hold: Option<HotkeyBinding> = .None
+    pub price_check_locked: Option<HotkeyBinding> = .None
+    pub open_settings: Option<HotkeyBinding> = .None
+    pub item_search: Option<HotkeyBinding> = .None
+    pub macros: Vec<(HotkeyBinding, MacroAction)> = []
+}
+
+/// Semantic hotkey events emitted by the matcher and OS hotkey listeners.
+@derive(Eq)
+pub enum HotkeyEvent {
+    PriceCheckHoldPressed { held_modifiers: Vec<ModifierKey> }
+    PriceCheckHoldReleased
+    PriceCheckLocked { held_modifiers: Vec<ModifierKey> }
+    OpenSettings
+    ItemSearch
+    ChatCommand(str)
+    RegexHotkey(str)
+}
+
+/// Parses a canonical shortcut spec (e.g. `"ctrl+alt+d"`) into a `HotkeyBinding`.
+pub fn parse_hotkey_spec(raw: str) -> Option<HotkeyBinding> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let ctrl = false
+    let alt = false
+    let shift = false
+    let super_key = false
+    let key: Option<HotkeyKey> = .None
+    for token in trimmed.split("+") {
+        let part = std.text.ascii_lower_str(token.trim())
+        if part.is_empty() {
+            return .None
+        }
+        match part {
+            "ctrl" | "control" => ctrl = true
+            "alt" | "option" => alt = true
+            "shift" => shift = true
+            "super" | "meta" | "logo" | "cmd" => super_key = true
+            other => {
+                if key.is_some() {
+                    return .None
+                }
+                key = parse_key_name(other)
+                if key.is_none() {
+                    return .None
+                }
+            }
+        }
+    }
+    let .Some(parsed_key) = key else { return .None }
+    .Some(HotkeyBinding { ctrl: ctrl, alt: alt, shift: shift, super_key: super_key, key: parsed_key })
+}
+
+/// Parses a single canonical key token into a `HotkeyKey`.
+pub fn parse_key_name(name: str) -> Option<HotkeyKey> {
+    match name {
+        "a" | "keya" => .Some(.A)
+        "b" | "keyb" => .Some(.B)
+        "c" | "keyc" => .Some(.C)
+        "d" | "keyd" => .Some(.D)
+        "e" | "keye" => .Some(.E)
+        "f" | "keyf" => .Some(.F)
+        "g" | "keyg" => .Some(.G)
+        "h" | "keyh" => .Some(.H)
+        "i" | "keyi" => .Some(.I)
+        "j" | "keyj" => .Some(.J)
+        "k" | "keyk" => .Some(.K)
+        "l" | "keyl" => .Some(.L)
+        "m" | "keym" => .Some(.M)
+        "n" | "keyn" => .Some(.N)
+        "o" | "keyo" => .Some(.O)
+        "p" | "keyp" => .Some(.P)
+        "q" | "keyq" => .Some(.Q)
+        "r" | "keyr" => .Some(.R)
+        "s" | "keys" => .Some(.S)
+        "t" | "keyt" => .Some(.T)
+        "u" | "keyu" => .Some(.U)
+        "v" | "keyv" => .Some(.V)
+        "w" | "keyw" => .Some(.W)
+        "x" | "keyx" => .Some(.X)
+        "y" | "keyy" => .Some(.Y)
+        "z" | "keyz" => .Some(.Z)
+        "0" | "digit0" => .Some(.Digit0)
+        "1" | "digit1" => .Some(.Digit1)
+        "2" | "digit2" => .Some(.Digit2)
+        "3" | "digit3" => .Some(.Digit3)
+        "4" | "digit4" => .Some(.Digit4)
+        "5" | "digit5" => .Some(.Digit5)
+        "6" | "digit6" => .Some(.Digit6)
+        "7" | "digit7" => .Some(.Digit7)
+        "8" | "digit8" => .Some(.Digit8)
+        "9" | "digit9" => .Some(.Digit9)
+        "f1" => .Some(.F1)
+        "f2" => .Some(.F2)
+        "f3" => .Some(.F3)
+        "f4" => .Some(.F4)
+        "f5" => .Some(.F5)
+        "f6" => .Some(.F6)
+        "f7" => .Some(.F7)
+        "f8" => .Some(.F8)
+        "f9" => .Some(.F9)
+        "f10" => .Some(.F10)
+        "f11" => .Some(.F11)
+        "f12" => .Some(.F12)
+        "f13" => .Some(.F13)
+        "f14" => .Some(.F14)
+        "f15" => .Some(.F15)
+        "f16" => .Some(.F16)
+        "f17" => .Some(.F17)
+        "f18" => .Some(.F18)
+        "f19" => .Some(.F19)
+        "f20" => .Some(.F20)
+        "f21" => .Some(.F21)
+        "f22" => .Some(.F22)
+        "f23" => .Some(.F23)
+        "f24" => .Some(.F24)
+        "escape" | "esc" => .Some(.Escape)
+        "enter" | "return" => .Some(.Enter)
+        "space" => .Some(.Space)
+        "tab" => .Some(.Tab)
+        "backspace" => .Some(.Backspace)
+        "delete" => .Some(.Delete)
+        "insert" => .Some(.Insert)
+        "home" => .Some(.Home)
+        "end" => .Some(.End)
+        "pageup" => .Some(.PageUp)
+        "pagedown" => .Some(.PageDown)
+        "left" | "arrowleft" => .Some(.Left)
+        "right" | "arrowright" => .Some(.Right)
+        "up" | "arrowup" => .Some(.Up)
+        "down" | "arrowdown" => .Some(.Down)
+        "printscreen" | "print" | "prtsc" => .Some(.PrintScreen)
+        "minus" | "-" => .Some(.Minus)
+        "equal" | "=" => .Some(.Equal)
+        "comma" | "," => .Some(.Comma)
+        "period" | "." => .Some(.Period)
+        "slash" | "/" => .Some(.Slash)
+        "semicolon" | ";" => .Some(.Semicolon)
+        "quote" | "'" => .Some(.Apostrophe)
+        "bracketleft" | "[" => .Some(.LeftBracket)
+        "bracketright" | "]" => .Some(.RightBracket)
+        "backslash" | "\\" => .Some(.Backslash)
+        "backquote" | "`" => .Some(.Grave)
+        _ => .None
+    }
+}
+
+/// Platform-neutral key event passed into `HotkeyMatcher`.
+@derive(Copy, Eq)
+pub enum HotkeyInput {
+    Modifier(ModifierKey)
+    Key(HotkeyKey)
+}
+
+priv fn ordered_modifier(index: u64) -> ModifierKey {
+    match index {
+        0 => .LeftCtrl
+        1 => .RightCtrl
+        2 => .LeftAlt
+        3 => .RightAlt
+        4 => .LeftShift
+        5 => .RightShift
+        6 => .LeftMeta
+        _ => .RightMeta
+    }
+}
+
+priv fn modifier_index(modifier: ModifierKey) -> u64 {
+    match modifier {
+        .LeftCtrl => 0
+        .RightCtrl => 1
+        .LeftAlt => 2
+        .RightAlt => 3
+        .LeftShift => 4
+        .RightShift => 5
+        .LeftMeta => 6
+        .RightMeta => 7
+    }
+}
+
+/// Pure, testable state machine matching raw key press/release events against `HotkeyConfig`.
+pub struct HotkeyMatcher {
+    priv config: HotkeyConfig
+    priv held_mods: [bool; 8] = [false, false, false, false, false, false, false, false]
+    priv held_keys: Set<HotkeyKey> = Set.new()
+    priv hold_active: bool = false
+    priv hold_key: Option<HotkeyKey> = .None
+}
+
+pub fn HotkeyMatcher.new(move config: HotkeyConfig) -> HotkeyMatcher {
+    HotkeyMatcher { config: config }
+}
+
+/// Replaces the active shortcut configuration, releasing any active hold session.
+pub fn HotkeyMatcher.set_config(mut matcher: HotkeyMatcher, move config: HotkeyConfig) -> Option<HotkeyEvent> {
+    matcher.config = config
+    if matcher.hold_active {
+        matcher.hold_active = false
+        matcher.hold_key = .None
+        return .Some(.PriceCheckHoldReleased)
+    }
+    .None
+}
+
+/// Clears an active hold session without emitting a release event.
+pub fn HotkeyMatcher.cancel_hold(mut matcher: HotkeyMatcher) {
+    matcher.hold_active = false
+    matcher.hold_key = .None
+}
+
+/// Whether `key` is currently tracked as held down.
+pub fn HotkeyMatcher.is_key_held(matcher: HotkeyMatcher, key: HotkeyKey) -> bool {
+    matcher.held_keys.contains(key)
+}
+
+/// Whether a hold-to-peek session is currently active.
+pub fn HotkeyMatcher.is_hold_active(matcher: HotkeyMatcher) -> bool {
+    matcher.hold_active
+}
+
+/// Currently held physical modifier keys in deterministic order.
+pub fn HotkeyMatcher.held_modifiers(matcher: HotkeyMatcher) -> Vec<ModifierKey> {
+    let out: Vec<ModifierKey> = []
+    for i in 0..8 {
+        if matcher.held_mods[i] {
+            out.push(ordered_modifier(i))
+        }
+    }
+    out
+}
+
+/// Feeds one key press (`pressed = true`) or release (`pressed = false`) event.
+pub fn HotkeyMatcher.handle_input(mut matcher: HotkeyMatcher, input: HotkeyInput, pressed: bool) -> Option<HotkeyEvent> {
+    match input {
+        .Modifier(modifier) => {
+            matcher.held_mods[modifier_index(modifier)] = pressed
+            if !pressed && matcher.hold_active {
+                if matcher.config.price_check_hold is .Some(binding) {
+                    if !modifiers_match(matcher, binding) {
+                        matcher.hold_active = false
+                        matcher.hold_key = .None
+                        return .Some(.PriceCheckHoldReleased)
+                    }
+                }
+            }
+            .None
+        }
+        .Key(key) => {
+            if !pressed {
+                matcher.held_keys.remove(key)
+                if matcher.hold_active {
+                    if matcher.hold_key is .Some(held) && held == key {
+                        matcher.hold_active = false
+                        matcher.hold_key = .None
+                        return .Some(.PriceCheckHoldReleased)
+                    }
+                }
+                return .None
+            }
+            if matcher.held_keys.contains(key) {
+                return .None
+            }
+            matcher.held_keys.insert(key)
+
+            if matcher.config.price_check_hold is .Some(binding) {
+                if key == binding.key && modifiers_match(matcher, binding) {
+                    matcher.hold_active = true
+                    matcher.hold_key = .Some(key)
+                    return .Some(.PriceCheckHoldPressed { held_modifiers: matcher.held_modifiers() })
+                }
+            }
+            if matcher.config.price_check_locked is .Some(binding) {
+                if key == binding.key && modifiers_match(matcher, binding) {
+                    return .Some(.PriceCheckLocked { held_modifiers: matcher.held_modifiers() })
+                }
+            }
+            if matcher.config.open_settings is .Some(binding) {
+                if key == binding.key && modifiers_match(matcher, binding) {
+                    return .Some(.OpenSettings)
+                }
+            }
+            if matcher.config.item_search is .Some(binding) {
+                if key == binding.key && modifiers_match(matcher, binding) {
+                    return .Some(.ItemSearch)
+                }
+            }
+            for i in 0..matcher.config.macros.len() {
+                let (binding, action) = matcher.config.macros[i]
+                if key == binding.key && modifiers_match(matcher, binding) {
+                    return match action {
+                        .ChatCommand(id) => .Some(.ChatCommand(id.clone()))
+                        .RegexHotkey(id) => .Some(.RegexHotkey(id.clone()))
+                    }
+                }
+            }
+            .None
+        }
+    }
+}
+
+priv fn modifiers_match(matcher: HotkeyMatcher, binding: HotkeyBinding) -> bool {
+    let ctrl = matcher.held_mods[0] || matcher.held_mods[1]
+    let alt = matcher.held_mods[2] || matcher.held_mods[3]
+    let shift = matcher.held_mods[4] || matcher.held_mods[5]
+    let super_key = matcher.held_mods[6] || matcher.held_mods[7]
+    ctrl == binding.ctrl
+        && alt == binding.alt
+        && shift == binding.shift
+        && super_key == binding.super_key
+}
+
+/// Parses all core and custom macro hotkey specs from `AppSettings`.
+pub fn HotkeyConfig.from_settings(settings: AppSettings) -> HotkeyConfig {
+    let macros: Vec<(HotkeyBinding, MacroAction)> = []
+    for i in 0..settings.chat_commands.len() {
+        let command = settings.chat_commands[i]
+        if optional_binding(command.hotkey.clone()) is .Some(binding) {
+            macros.push((binding, .ChatCommand(command.id.clone())))
+        }
+    }
+    for i in 0..settings.regex_hotkeys.len() {
+        let entry = settings.regex_hotkeys[i]
+        if optional_binding(entry.hotkey.clone()) is .Some(binding) {
+            macros.push((binding, .RegexHotkey(entry.id.clone())))
+        }
+    }
+    HotkeyConfig {
+        price_check_hold: optional_binding(settings.hotkey_hold.clone())
+        price_check_locked: optional_binding(settings.hotkey_locked.clone())
+        open_settings: optional_binding(settings.hotkey_settings.clone())
+        item_search: optional_binding(settings.hotkey_item_search.clone())
+        macros: macros
+    }
+}
+
+priv fn optional_binding(spec: Option<str>) -> Option<HotkeyBinding> {
+    let .Some(raw) = spec else { return .None }
+    parse_hotkey_spec(raw)
+}

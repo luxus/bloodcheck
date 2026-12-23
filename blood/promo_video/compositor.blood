@@ -256,7 +256,7 @@ pub fn render_frame_into(
     // Left hero branding (persistent across all 5 shots).
     let brand_alpha = timeline.ease_window(t_ns, 0, timeline.ms(350))
     blit_rgba_alpha(mut fb, WIDTH, HEIGHT, assets.emblem.pixels.view_of(), assets.emblem.width, assets.emblem.height, 118, 128, brand_alpha)
-    draw_text_rgba(mut fb, WIDTH, HEIGHT, "BARGAIN POE2", 210, 144, 6, 244, 214, 142, brand_alpha)
+    draw_text_rgba(mut fb, WIDTH, HEIGHT, "BLOODCHECK", 210, 144, 6, 244, 214, 142, brand_alpha)
     fill_rect_alpha(mut fb, WIDTH, HEIGHT, 120, 226, 540, 2, 212, 162, 74, brand_alpha * 0.65)
 
     // Scene pill + keycap / tag via SVG surface.

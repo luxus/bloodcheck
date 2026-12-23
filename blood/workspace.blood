@@ -1,9 +1,20 @@
 Workspace {
     members: [
-        "bargain_tool",
-        "bargain_core",
-        "bargain_chrome_sync",
+        "bloodcheck_tool",
+        "bloodcheck_core",
+        "bloodcheck_trade",
+        "bloodcheck_platform",
+        "bloodcheck_overlay",
+        "bloodcheck_app",
+        "bloodcheck_chrome_sync",
         "promo_video",
+        "vendor/ui",
+        "vendor/abi",
+        "vendor/ui/authority",
+        "vendor/ui/doc",
+        "vendor/ui/handoff",
+        "vendor/ui/render_plan",
+        "vendor/ui/tokens",
     ]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }

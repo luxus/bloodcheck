@@ -1,0 +1,122 @@
+namespace bloodcheck_app
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Reload
+    CopyUrl
+    Close
+}
+
+fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let panel = v.style(ui.Style {
+        bg: .Some(t.bg)
+        pad: ui.Insets.all(16.0)
+        radius: 14.0
+        color: .Some(t.text)
+    })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let accent = v.style(ui.Style { color: .Some(t.accent) })
+    v.col("root", ui.Box { h: .Fill, gap: 8.0, style: panel }) { mut v =>
+        v.row("head", ui.Box { gap: 8.0 }) { mut v =>
+            v.text("title", s.title, v.style(ui.Style { color: .Some(t.text), font: ui.Font { scale: 1.2, face: ui.FACE_USER } }))
+            v.text("rarity", s.rarity, accent)
+        }
+        if !s.base.is_empty() {
+            v.text("base", s.base, muted)
+        }
+        v.row("meta", ui.Box { gap: 12.0 }) { mut v =>
+            v.text("league", "League: ${s.league}", muted)
+            v.text("status", s.status, muted)
+        }
+        if !s.error.is_empty() {
+            v.text("error", s.error, v.style(ui.Style { color: .Some(t.accent) }))
+        }
+        if s.median is .Some(median) {
+            v.text("median", "Median ${fmt_f64(median)} ${s.currency} · ${s.count} listings", accent)
+        }
+        v.rect("divider", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.border) }) })
+        if s.rows.is_empty() {
+            v.text("empty", "No listings to show", muted)
+        } else {
+            for i in 0..s.rows.len() {
+                let row = s.rows[i]
+                v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+                    v.text("seller", row.account, muted)
+                    v.text("price", row.price, accent)
+                    v.text("age", row.age, muted)
+                }
+            }
+        }
+        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+            v.button("reload", "Refresh (F5)", .Reload)
+            v.button("copy", "Copy URL (F6)", .CopyUrl)
+            v.button("close", "Close", .Close)
+        }
+        if !s.url.is_empty() {
+            v.text("url", s.url, muted)
+        }
+    }
+    v.key(ui.KeyIn.F { n: 5 }, ui.Mods {}, .Reload)
+    v.key(ui.KeyIn.F { n: 6 }, ui.Mods {}, .CopyUrl)
+    v.key(ui.KeyIn.Hotkey { id: 1 }, ui.Mods {}, .Reload)
+    v.key(ui.KeyIn.Hotkey { id: 2 }, ui.Mods {}, .CopyUrl)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Close)
+}
+
+fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let action = match msg {
+        .Reload => Action.Reload
+        .CopyUrl => Action.CopyUrl
+        .Close => Action.Close
+    }
+    let _ = std.hot.try_box_put<Control>(s.control, Control { action: action })
+    cmds.quit()
+    move cmds
+}
+
+pub fn main() -> u8 {
+    let cfg = http.ClientFetchConfig { allow_http: false, allow_private_ips: false }
+    provide { std.sys.Host, ui.WindowHost, http.DnsLookup, http.ClientFetch(cfg) } {
+        run()
+    }
+}
+
+priv fn run() -> u8 needs { std.sys.Clock, std.sys.Host, ui.WindowHost, http.Client } {
+    let sh = ui.Window.open(520.0, 440.0, "bloodcheck", ui.tokens.Theme.Dark, ui.SurfaceMode.OverlayHud { start_hidden: false })
+    if !sh.is_open() {
+        return 2u8
+    }
+    let _ = sh.set_window_level(ui.WindowLevel.Status)
+    let _ = sh.register_hotkey(1, 0x74, ui.Mods {})
+    let _ = sh.register_hotkey(2, 0x75, ui.Mods {})
+    let control = match std.hot.try_box_new<Control>(Control {}) {
+        .Ok(handle) => handle
+        .Err(_) => return 1u8
+    }
+    let league = saved_league()
+    let clipboard = sh.clipboard_read() ?? ""
+    let session = check(clipboard, league)
+    let scene = ui.Scene.new<Msg>(520.0, 440.0)
+    loop {
+        let _ = std.hot.try_box_put<Control>(control, Control {})
+        let state = view_state(control, session.clone())
+        sh.run_with(mut scene, mut state, 16u64, draw, on)
+        let next = std.hot.try_box_take<Control>(control) ?? Control {}
+        match next.action {
+            .Close => break
+            .Reload => {
+                let text = sh.clipboard_read() ?? ""
+                session = check(text, session.league.clone())
+            }
+            .CopyUrl => {
+                if !session.url.is_empty() {
+                    let _ = sh.clipboard_write(session.url.clone())
+                }
+            }
+            .Idle => {}
+        }
+    }
+    sh.close()
+    0u8
+}

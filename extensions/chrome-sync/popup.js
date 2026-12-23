@@ -74,8 +74,8 @@ document.getElementById("sync-btn").addEventListener("click", async () => {
     const result = await chrome.runtime.sendMessage({ type: "sync-now" });
     if (result && result.ok) {
       msgEl.textContent = result.daemon_notified
-        ? "Synced and reloaded in bargain_poe2."
-        : "Saved locally (start bargain_poe2 to use).";
+        ? "Synced and reloaded in bloodcheck."
+        : "Saved locally (start bloodcheck to use).";
       msgEl.className = "msg";
     } else {
       msgEl.textContent = (result && result.error) || "Sync failed";

@@ -1,0 +1,88 @@
+namespace bloodcheck_trade
+
+/// Distinct failure modes for Path of Exile 2 trade requests, economy caches, and credentials.
+@derive(Eq)
+pub enum TradeError {
+    /// Upstream answered `403` with a Cloudflare challenge; fall back to the browser search URL.
+    CloudflareChallenge { search_url: Option<str> }
+    /// Upstream answered `429`; wait at least `retry_after_secs` before retrying the rule.
+    RateLimited { retry_after_secs: u64, rule: Option<str> }
+    /// Session cookies (`POESESSID` / `cf_clearance`) were rejected or expired (`401`).
+    SessionExpired
+    /// Target URL violated scheme, authority, userinfo, or host allowlist rules.
+    InvalidUrl(str)
+    /// Upstream response exceeded the hard streaming byte cap.
+    ResponseTooLarge { max_bytes: u64 }
+    /// Structured or unexpected non-2xx API error response.
+    ApiError { status: u16, code: Option<i64>, message: str }
+    /// Local credential store read, write, or permission failure.
+    CredentialsIo(str)
+    /// Local economy cache read, write, or serialization failure.
+    CacheIo(str)
+    /// Transport-level failure: DNS, TLS, connection reset, or timeout.
+    Network(str)
+}
+
+impl std.Show for TradeError {
+    fn show(err: Self, mut s: str) {
+        match err {
+            .CloudflareChallenge { search_url: .Some(url) } => {
+                s.push("Cloudflare challenge received (HTTP 403); open search in browser: ")
+                s.push(url)
+            }
+            .CloudflareChallenge { search_url: .None } => {
+                s.push("Cloudflare challenge received (HTTP 403); open search in browser")
+            }
+            .RateLimited { retry_after_secs, rule: .Some(rule) } => {
+                s.push("trade API rate limit hit (HTTP 429, rule=")
+                s.push(rule)
+                s.push("); retry after ")
+                s.push_u64(retry_after_secs)
+                s.push("s")
+            }
+            .RateLimited { retry_after_secs, rule: .None } => {
+                s.push("trade API rate limit hit (HTTP 429); retry after ")
+                s.push_u64(retry_after_secs)
+                s.push("s")
+            }
+            .SessionExpired => {
+                s.push("trade session expired (HTTP 401); update POESESSID, cf_clearance, and User-Agent")
+            }
+            .InvalidUrl(detail) => {
+                s.push("invalid URL rejected: ")
+                s.push(detail)
+            }
+            .ResponseTooLarge { max_bytes } => {
+                s.push("response exceeded ")
+                s.push_u64(max_bytes)
+                s.push(" byte limit")
+            }
+            .ApiError { status, code: .Some(code), message } => {
+                s.push("trade API error (HTTP ")
+                s.push_u64(status.to_u64())
+                s.push(", code ")
+                s.push_i64(code)
+                s.push("): ")
+                s.push(message)
+            }
+            .ApiError { status, code: .None, message } => {
+                s.push("trade API error (HTTP ")
+                s.push_u64(status.to_u64())
+                s.push("): ")
+                s.push(message)
+            }
+            .CredentialsIo(detail) => {
+                s.push("credentials store error: ")
+                s.push(detail)
+            }
+            .CacheIo(detail) => {
+                s.push("economy cache error: ")
+                s.push(detail)
+            }
+            .Network(detail) => {
+                s.push("network error: ")
+                s.push(detail)
+            }
+        }
+    }
+}

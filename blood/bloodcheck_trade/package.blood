@@ -1,0 +1,20 @@
+Package {
+    name: "bloodcheck_trade"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep {
+            name: "bloodcheck_core"
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "bloodcheck_trade_fs_mkdir_private",
+            "bloodcheck_trade_fs_read_private",
+            "bloodcheck_trade_fs_write_atomic_private",
+        ]
+        linux: Link {
+            c_sources: ["fs_private.c"]
+        }
+    }
+}

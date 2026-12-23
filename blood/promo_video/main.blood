@@ -2,7 +2,7 @@ namespace promo_video
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    let out_wav = "dist/bargain_poe2_demo.wav"
+    let out_wav = "dist/bloodcheck_demo.wav"
     let screenshots = "docs/screenshots"
     let raw_rgba = false
     let i: u64 = 0

@@ -1,0 +1,123 @@
+namespace bloodcheck_tool
+
+priv const FORBIDDEN_CRATES: [str; 13] = [
+    "webkit2gtk",
+    "webkit2gtk-sys",
+    "wry",
+    "tao",
+    "tauri",
+    "cef",
+    "cef-sys",
+    "openssl-sys",
+    "native-tls",
+    "symphonia",
+    "symphonia-core",
+    "rquickjs",
+    "zstd-sys",
+]
+
+pub fn strip_ansi(raw: str) -> str {
+    let bytes: [u8] = raw
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == 27 && i + 1 < bytes.len() && bytes[i + 1] == '[' {
+            i += 2
+            while i < bytes.len() {
+                let c = bytes[i]
+                i += 1
+                if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
+                    break
+                }
+            }
+        } else {
+            out.push_byte(bytes[i])
+            i += 1
+        }
+    }
+    (try out.to_str()).ok() ?? ""
+}
+
+priv fn is_forbidden_crate(name: str) -> bool {
+    for i in 0..FORBIDDEN_CRATES.len() {
+        if name == FORBIDDEN_CRATES[i] { return true }
+    }
+    false
+}
+
+priv fn parse_package_name(line: str) -> Option<str> {
+    let bytes: [u8] = line
+    let i: u64 = 0
+    while i < bytes.len() && bytes[i] != ' ' && bytes[i] != '\t' {
+        i += 1
+    }
+    if i == 0 { return .None }
+    let name: view str = line[0..i]
+    while i < bytes.len() && (bytes[i] == ' ' || bytes[i] == '\t') {
+        i += 1
+    }
+    if i + 1 >= bytes.len() || bytes[i] != 'v' || bytes[i + 1] == ' ' || bytes[i + 1] == '\t' {
+        return .None
+    }
+    .Some(name.to_owned())
+}
+
+pub fn check_tree_lines(lines: [str]) -> Result<Vec<str>, str> {
+    let seen_packages: u64 = 0
+    let problems: Vec<str> = []
+    for i in 0..lines.len() {
+        let line = strip_ansi(lines[i]).trim()
+        if line.ends_with(" (*)") {
+            let trimmed: view str = line[0..(line.len() - 4)]
+            line = trimmed.trim()
+        }
+        if line == "" { continue }
+        let .Some(name) = parse_package_name(line) else { continue }
+        seen_packages += 1
+        if is_forbidden_crate(name) {
+            problems.push("forbidden crate in bloodcheck-overlay dependency graph: $name")
+        }
+    }
+    if seen_packages == 0 {
+        return .Err("dep-budget check: cargo tree produced no packages")
+    }
+    .Ok(move problems)
+}
+
+pub fn run_dep_budget_file(path: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
+    let text_opt: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(text) = text_opt else { return .Err("dep-budget check: failed to read tree file: $path") }
+    let lines = text.lines()
+    check_tree_lines(lines.view_of())
+}
+
+pub fn run_dep_budget_repo(repo_root: str) -> Result<Vec<str>, str> needs { std.sys.Process } {
+    let cmd = std.sys.command("cargo")
+    std.sys.arg(mut cmd, "tree")
+    std.sys.arg(mut cmd, "--locked")
+    std.sys.arg(mut cmd, "--color")
+    std.sys.arg(mut cmd, "never")
+    std.sys.arg(mut cmd, "-p")
+    std.sys.arg(mut cmd, "bloodcheck-overlay")
+    std.sys.arg(mut cmd, "--edges")
+    std.sys.arg(mut cmd, "normal")
+    std.sys.arg(mut cmd, "--prefix")
+    std.sys.arg(mut cmd, "none")
+    std.sys.arg(mut cmd, "--format")
+    std.sys.arg(mut cmd, "{p} {f}")
+    std.sys.in_dir(mut cmd, repo_root)
+    let out = match (try std.sys.run_bytes(cmd, 8_388_608)) {
+        .Ok(o) => o
+        .Err(_) => return .Err("dep-budget check: failed to execute cargo tree")
+    }
+    if !(out.status is .Code(0)) {
+        let err_text = (try std.text.from_utf8_slice(out.stderr.view_of())).ok() ?? "cargo tree failed"
+        return .Err(err_text.trim())
+    }
+    let text = match (try std.text.from_utf8_slice(out.stdout.view_of())) {
+        .Ok(t) => t
+        .Err(_) => return .Err("dep-budget check: cargo tree emitted invalid UTF-8")
+    }
+    let lines = text.lines()
+    check_tree_lines(lines.view_of())
+}

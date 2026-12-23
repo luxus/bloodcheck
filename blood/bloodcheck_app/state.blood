@@ -1,0 +1,226 @@
+namespace bloodcheck_app
+
+/// UI actions; service work happens in the main loop after the window yields.
+@derive(Copy, Eq)
+pub enum Action {
+    /// Nothing pending.
+    Idle
+    /// Re-read the clipboard and refresh prices.
+    Reload
+    /// Copy the current browser URL to the clipboard.
+    CopyUrl
+    /// Leave the event loop and close the window.
+    Close
+}
+
+/// Shared control cell: UI callbacks write intent, the main loop performs it.
+pub struct Control {
+    pub action: Action = .Idle
+}
+
+/// One preformatted listing row.
+@derive(Eq)
+pub struct ListingRow {
+    pub account: str
+    pub price: str
+    pub age: str
+    pub buyout: bool
+}
+
+/// Everything the popup draws for one price check.
+pub struct AppState {
+    pub control: u64
+    pub title: str
+    pub base: str
+    pub rarity: str
+    pub league: str
+    pub status: str
+    pub error: str
+    pub url: str
+    pub rows: Vec<ListingRow>
+    pub median: Option<f64>
+    pub currency: str
+    pub count: u64
+}
+
+/// Mutable session data that survives UI restarts.
+pub struct Session {
+    pub item_text: str = ""
+    pub league: str = ""
+    pub title: str = ""
+    pub base: str = ""
+    pub rarity: str = ""
+    pub status: str = ""
+    pub error: str = ""
+    pub url: str = ""
+    pub rows: Vec<ListingRow> = []
+    pub median: Option<f64> = .None
+    pub currency: str = ""
+    pub count: u64 = 0
+}
+
+/// Demo item used when the clipboard has no PoE 2 item.
+pub const DEMO_ITEM: str = "Item Class: Body Armours\nRarity: Rare\nBrood Coat\nSlipstrike Vest\n--------\nQuality: +20% (augmented)\nEvasion Rating: 412 (augmented)\nEnergy Shield: 164 (augmented)\n--------\nRequires: Level 65, 86 Dex, 54 Int\n--------\nItem Level: 79\n--------\n+38(36-40)% to Cold Resistance\n+84(74-91)% increased Evasion and Energy Shield\n+29(26-30)% to Chaos Resistance\n+112(100-119) to maximum Life"
+
+/// Loads the bundled trade2 stat database when the data directory is present.
+priv fn load_stats() -> Option<bloodcheck_core.StatDatabase> needs { std.sys.Fs, std.sys.Env } {
+    let roots: Vec<str> = [
+        std.sys.Env.var("BLOODCHECK_DATA") ?? "",
+        "blood/bloodcheck_app/data",
+        "bloodcheck_app/data",
+        "data",
+    ]
+    for i in 0..roots.len() {
+        if roots[i].is_empty() {
+            continue
+        }
+        let stats = try {
+            std.sys.Fs.read_regular_bounded("${roots[i]}/trade2_stats.json", 16 * 1024 * 1024)?
+        } catch {
+            _ => continue
+        }
+        let aliases = try {
+            std.sys.Fs.read_regular_bounded("${roots[i]}/stat_aliases.json", 4 * 1024 * 1024)?
+        } catch {
+            _ => continue
+        }
+        if bloodcheck_core.load_stat_database(stats.view_of(), aliases.view_of()) is .Some(database) {
+            return .Some(database)
+        }
+    }
+    .None
+}
+
+priv fn empty_stats() -> Option<bloodcheck_core.StatDatabase> {
+    let stats = std.bytes.of_str("{\"result\":[]}")
+    let aliases = std.bytes.of_str("{}")
+    bloodcheck_core.load_stat_database(stats.view_of(), aliases.view_of())
+}
+
+/// Reads the persisted league, defaulting to `Standard`.
+pub fn saved_league() -> str needs { std.sys.Env, std.sys.Fs } {
+    let loaded = try {
+        bloodcheck_platform.SettingsStore.load_default()?
+    } catch {
+        _ => .None
+    }
+    if loaded is .Some(settings) {
+        return settings.league
+    }
+    "Standard"
+}
+
+/// Parses `text`, builds a trade query, and fetches listings.
+pub fn check(text: str, move league: str) -> Session needs { std.sys.Clock, std.sys.Fs, std.sys.Env, http.Client } {
+    let source = if text.trim().is_empty() { DEMO_ITEM } else { text }
+    let database = if load_stats() is .Some(found) {
+        found
+    } else {
+        let .Some(fallback) = empty_stats() else {
+            return Session {
+                item_text: source.clone()
+                league: league.clone()
+                title: "No stat database"
+                status: "Missing data/trade2_stats.json"
+                error: "stat database unavailable"
+            }
+        }
+        fallback
+    }
+    let item = match bloodcheck_core.parse_item(source, database) {
+        .Ok(parsed) => parsed
+        .Err(_) => return Session {
+            item_text: source.clone()
+            league: league.clone()
+            title: "Parse failed"
+            status: "Clipboard did not contain a readable PoE 2 item"
+            error: "Parse failed"
+        }
+    }
+    let title = item.name.clone() ?? (item.base_type.clone() ?? "Unknown item")
+    let base = item.base_type.clone() ?? ""
+    let rarity = if item.rarity is .Some(r) { bloodcheck_core.rarity_serde_name(r) } else { "" }
+    let request = bloodcheck_overlay.build_search_request(item.clone())
+    let client = try {
+        bloodcheck_trade.TradeClient.new(bloodcheck_trade.TradeCredentials {})?
+    } catch {
+        _ => {
+            return Session {
+                item_text: source.clone()
+                league: league.clone()
+                title: title.clone()
+                base: base.clone()
+                rarity: rarity.clone()
+                status: "Client error"
+                error: "Could not build trade client"
+            }
+        }
+    }
+    let result = try {
+        client.search_and_fetch(league.clone(), request, 20)?
+    } catch {
+        err => {
+            return Session {
+                item_text: source.clone()
+                league: league.clone()
+                title: title.clone()
+                base: base.clone()
+                rarity: rarity.clone()
+                status: "Price check failed"
+                error: std.text.show(err)
+            }
+        }
+    }
+    let rows: Vec<ListingRow> = []
+    let now = std.sys.Clock.wall().ns.to_u64() / 1_000_000_000
+    for i in 0..result.listings.len() {
+        let listing = result.listings[i]
+        rows.push(ListingRow {
+            account: listing.account_name.clone()
+            price: "${fmt_f64(listing.amount)} ${listing.currency}"
+            age: bloodcheck_trade.format_relative_age(listing.indexed.clone(), now)
+            buyout: listing.has_buyout
+        })
+    }
+    let (median, currency, count): (Option<f64>, str, u64) = if result.distribution is .Some(dist) {
+        (.Some(dist.median), dist.currency.clone(), dist.count)
+    } else {
+        (.None, "", 0u64)
+    }
+    Session {
+        item_text: source.clone()
+        league: league
+        title: title
+        base: base
+        rarity: rarity
+        status: if count > 0 { "Ready" } else { "No listings" }
+        error: ""
+        url: result.browser_url
+        rows: rows
+        median: median
+        currency: currency
+        count: count
+    }
+}
+
+priv fn fmt_f64(value: f64) -> str {
+    std.text.show(value)
+}
+
+/// Builds the draw state for one UI pass.
+pub fn view_state(control: u64, move session: Session) -> AppState {
+    AppState {
+        control: control
+        title: session.title
+        base: session.base
+        rarity: session.rarity
+        league: session.league
+        status: session.status
+        error: session.error
+        url: session.url
+        rows: session.rows
+        median: session.median
+        currency: session.currency
+        count: session.count
+    }
+}

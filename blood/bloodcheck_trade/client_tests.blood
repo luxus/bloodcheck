@@ -1,0 +1,95 @@
+namespace bloodcheck_trade
+
+test "detects cloudflare challenge pages" {
+    assert detect_cloudflare_challenge(403, .Some("challenge"), "")
+    assert !detect_cloudflare_challenge(403, .Some("managed"), "ok")
+    assert detect_cloudflare_challenge(403, .None, "please wait: cf-challenge")
+    assert detect_cloudflare_challenge(403, .None, "Just a moment...")
+    assert !detect_cloudflare_challenge(200, .Some("challenge"), "cf-challenge")
+}
+
+test "merges extra headers case-insensitively" {
+    let base: Vec<(str, str)> = [("User-Agent", "a"), ("Cookie", "b")]
+    let merged = merge_headers(base.view_of(), [("user-agent", "c")])
+    assert merged.len() == 2
+    assert merged[0].1 == "c"
+    assert merged[1].0 == "Cookie"
+
+    let added = merge_headers(base.view_of(), [("Referer", "r")])
+    assert added.len() == 3
+    assert added[2].0 == "Referer"
+}
+
+test "detects account rate limit rule" {
+    assert has_account_rate_limit_rule([("x-rate-limit-rules", "Account")])
+    assert has_account_rate_limit_rule([("X-Rate-Limit-Rules", "Ip, Account")])
+    assert !has_account_rate_limit_rule([("x-rate-limit-rules", "Ip")])
+    assert !has_account_rate_limit_rule([])
+}
+
+test "parses api error envelopes" {
+    let err = parse_api_error(400, "{\"error\":{\"code\":2,\"message\":\"bad query\"}}")
+    match err {
+        .ApiError { status, code, message } => {
+            assert status == 400
+            assert code is .Some(2)
+            assert message == "bad query"
+        }
+        _ => assert false
+    }
+    let plain = parse_api_error(500, "upstream exploded")
+    match plain {
+        .ApiError { status, code, message } => {
+            assert status == 500
+            assert code is .None
+            assert message == "upstream exploded"
+        }
+        _ => assert false
+    }
+}
+
+test "credential header building rejects control characters" {
+    let creds = TradeCredentials {
+        poesessid: .Some(" sess ")
+        cf_clearance: .Some("cf")
+        user_agent: DEFAULT_USER_AGENT
+    }
+    let .Ok(.Some(cookie)) = creds.cookie_header() else { assert false }
+    assert cookie == "POESESSID=sess; cf_clearance=cf"
+
+    let injected = TradeCredentials {
+        poesessid: .Some("a\r\nb")
+        cf_clearance: .None
+        user_agent: DEFAULT_USER_AGENT
+    }
+    assert injected.cookie_header() is .Err(_)
+
+    let blank = TradeCredentials { poesessid: .None, cf_clearance: .None, user_agent: "  " }
+    assert blank.cookie_header() is .Ok(.None)
+    let .Ok(ua) = blank.validated_user_agent() else { assert false }
+    assert ua == DEFAULT_USER_AGENT
+}
+
+test "credential json round trips and redacts secrets" {
+    let creds = TradeCredentials {
+        poesessid: .Some("secret")
+        cf_clearance: .None
+        user_agent: "custom-agent"
+    }
+    let encoded = encode_credentials_json(creds)
+    assert encoded.contains("\"poesessid\": \"secret\"")
+    assert encoded.contains("\"cf_clearance\": null")
+    let .Ok(parsed) = parse_credentials_json(encoded) else { assert false }
+    assert parsed.poesessid is .Some("secret")
+    assert parsed.cf_clearance is .None
+    assert parsed.user_agent == "custom-agent"
+
+    let rendered = std.text.show(creds)
+    assert !rendered.contains("secret")
+    assert rendered.contains("<redacted>")
+}
+
+test "credential json rejects malformed and control characters" {
+    assert parse_credentials_json("{") is .Err(_)
+    assert parse_credentials_json("{\"poesessid\":\"a\\nb\"}") is .Err(_)
+}

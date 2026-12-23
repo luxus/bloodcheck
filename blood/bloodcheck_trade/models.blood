@@ -1,0 +1,592 @@
+namespace bloodcheck_trade
+
+/// Top-level `POST /api/trade2/search/{league}` request payload.
+@derive(std.Json)
+pub struct TradeSearchRequest {
+    pub query: TradeQuery
+    pub sort: Map<str, str> = Map.new<str, str>()
+}
+
+/// Core `query` block of a `trade2` search request.
+@derive(std.Json, std.Default)
+pub struct TradeQuery {
+    pub status: TradeStatusFilter
+    @std.Json(omit_empty: true) pub name: Option<str> = .None
+    @std.Json(rename: "type", omit_empty: true) pub item_type: Option<str> = .None
+    pub stats: Vec<TradeStatGroup> = []
+    pub filters: TradeFilters = TradeFilters {}
+}
+
+/// Online / buyout status filter.
+@derive(std.Json, Eq)
+pub struct TradeStatusFilter {
+    pub option: str
+}
+
+impl std.Default for TradeStatusFilter {
+    fn default() -> Self {
+        TradeStatusFilter { option: "securable" }
+    }
+}
+
+/// Group of stat filters (`and`, `count`, `if`, `not`).
+@derive(std.Json)
+pub struct TradeStatGroup {
+    @std.Json(rename: "type") pub group_type: str
+    @std.Json(omit_empty: true) pub value: Option<FilterRange> = .None
+    pub filters: Vec<TradeStatFilter> = []
+    pub disabled: bool = false
+}
+
+/// Single stat constraint referencing a `trade2/data/stats` ID.
+@derive(std.Json)
+pub struct TradeStatFilter {
+    pub id: str
+    @std.Json(omit_empty: true) pub value: Option<FilterRange> = .None
+    pub disabled: bool = false
+}
+
+/// Numeric min/max filter bound.
+@derive(std.Json, Copy)
+pub struct FilterRange {
+    @std.Json(omit_empty: true) pub min: Option<f64> = .None
+    @std.Json(omit_empty: true) pub max: Option<f64> = .None
+}
+
+/// String option wrapper used by GGG boolean/enum filters.
+@derive(std.Json, Eq)
+pub struct FilterOption {
+    pub option: str
+}
+
+/// Filter groups supported by GGG `trade2`.
+@derive(std.Json, std.Default)
+pub struct TradeFilters {
+    @std.Json(omit_empty: true) pub type_filters: Option<FilterSection<TypeFilters>> = .None
+    @std.Json(omit_empty: true) pub equipment_filters: Option<FilterSection<EquipmentFilters>> = .None
+    @std.Json(omit_empty: true) pub req_filters: Option<FilterSection<ReqFilters>> = .None
+    @std.Json(omit_empty: true) pub map_filters: Option<FilterSection<MapFilters>> = .None
+    @std.Json(omit_empty: true) pub misc_filters: Option<FilterSection<MiscFilters>> = .None
+    @std.Json(omit_empty: true) pub trade_filters: Option<FilterSection<TradeQueryFilters>> = .None
+}
+
+/// Listing-level filters (`filters.trade_filters`).
+@derive(std.Json, std.Default)
+pub struct TradeQueryFilters {
+    @std.Json(omit_empty: true) pub collapse: Option<FilterOption> = .None
+    @std.Json(omit_empty: true) pub indexed: Option<FilterOption> = .None
+}
+
+/// Wrapper for `{ "filters": T }`.
+@derive(std.Json)
+pub struct FilterSection<T: std.Json> {
+    pub filters: T
+}
+
+/// Item category, rarity, ilvl, and quality filters.
+@derive(std.Json, std.Default)
+pub struct TypeFilters {
+    @std.Json(omit_empty: true) pub category: Option<FilterOption> = .None
+    @std.Json(omit_empty: true) pub rarity: Option<FilterOption> = .None
+    @std.Json(omit_empty: true) pub ilvl: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub quality: Option<FilterRange> = .None
+}
+
+/// Weapon and armour numeric filters.
+@derive(std.Json, std.Default)
+pub struct EquipmentFilters {
+    @std.Json(omit_empty: true) pub dps: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub pdps: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub edps: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub aps: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub crit: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub reload_time: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub ar: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub ev: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub es: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub block: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub spirit: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub rune_sockets: Option<FilterRange> = .None
+}
+
+/// Requirement filters.
+@derive(std.Json, std.Default)
+pub struct ReqFilters {
+    @std.Json(omit_empty: true) pub lvl: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub str: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub dex: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub int: Option<FilterRange> = .None
+}
+
+/// Waystone / map filters.
+@derive(std.Json, std.Default)
+pub struct MapFilters {
+    @std.Json(omit_empty: true) pub map_tier: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub map_packsize: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub map_iir: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub map_revives: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub map_bonus: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub map_magic_monsters: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub map_rare_monsters: Option<FilterRange> = .None
+}
+
+/// Miscellaneous item state filters.
+@derive(std.Json, std.Default)
+pub struct MiscFilters {
+    @std.Json(omit_empty: true) pub corrupted: Option<FilterOption> = .None
+    @std.Json(omit_empty: true) pub twice_corrupted: Option<FilterOption> = .None
+    @std.Json(omit_empty: true) pub mirrored: Option<FilterOption> = .None
+    @std.Json(omit_empty: true) pub sanctified: Option<FilterOption> = .None
+    @std.Json(omit_empty: true) pub identified: Option<FilterOption> = .None
+    @std.Json(omit_empty: true) pub fractured_item: Option<FilterOption> = .None
+    @std.Json(omit_empty: true) pub gem_level: Option<FilterRange> = .None
+}
+
+/// Response from `POST /api/trade2/search/{league}`.
+@derive(std.Json, Eq)
+pub struct TradeSearchResponse {
+    pub id: str
+    pub result: Vec<str> = []
+    pub total: u64 = 0
+}
+
+/// Response from `GET /api/trade2/fetch/{ids}?query={id}`.
+@derive(std.Json)
+pub struct TradeFetchResponse {
+    pub result: Vec<Option<TradeFetchEntry>> = []
+}
+
+/// Single fetched listing wrapper.
+@derive(std.Json)
+pub struct TradeFetchEntry {
+    pub id: str
+    pub listing: TradeListingDetails
+}
+
+/// Listing metadata returned inside a fetch entry.
+@derive(std.Json)
+pub struct TradeListingDetails {
+    pub indexed: Option<str>
+    pub account: ListingAccount
+    pub price: Option<ListingPrice>
+    @std.Json(omit_empty: true) pub hideout_token: Option<str> = .None
+    @std.Json(omit_empty: true) pub fee: Option<u64> = .None
+    @std.Json(omit_empty: true) pub method: Option<str> = .None
+}
+
+/// Seller account metadata.
+@derive(std.Json, Eq)
+pub struct ListingAccount {
+    pub name: str
+    @std.Json(rename: "lastCharacterName") pub last_character_name: Option<str>
+}
+
+/// Asking price attached to a listing.
+@derive(std.Json)
+pub struct ListingPrice {
+    @std.Json(rename: "type") pub kind: Option<str>
+    pub amount: f64
+    pub currency: str
+}
+
+/// Flattened listing summary ready for overlay display.
+@derive(std.Json)
+pub struct TradeListing {
+    pub id: str
+    pub account_name: str
+    pub amount: f64
+    pub currency: str
+    pub indexed: Option<str>
+    pub listed_times: u64
+    @std.Json(omit_empty: true) pub hideout_token: Option<str> = .None
+    pub has_buyout: bool = false
+}
+
+/// Response from `GET /api/trade2/data/leagues`.
+@derive(std.Json, Eq)
+pub struct LeaguesResponse {
+    pub result: Vec<LeagueInfo> = []
+}
+
+/// Single PoE 2 league descriptor.
+@derive(std.Json, Eq)
+pub struct LeagueInfo {
+    pub id: str
+    pub text: str
+    pub realm: Option<str> = .None
+}
+
+/// Bulk exchange request payload for `POST /api/trade2/exchange/{league}`.
+@derive(std.Json, Eq)
+pub struct ExchangeRequest {
+    pub query: ExchangeQuery
+    pub sort: Map<str, str>
+}
+
+/// Bulk exchange query block.
+@derive(std.Json, Eq)
+pub struct ExchangeQuery {
+    pub status: TradeStatusFilter
+    pub have: Vec<str>
+    pub want: Vec<str>
+}
+
+/// Response from `POST /api/trade2/exchange/{league}`.
+@derive(std.Json)
+pub struct ExchangeResponse {
+    pub id: str
+    pub total: u64 = 0
+}
+
+/// Price distribution summary computed from grouped listings in the dominant currency.
+@derive(std.Json)
+pub struct PriceDistribution {
+    pub currency: str
+    pub count: u64
+    pub min: f64
+    pub p25: f64
+    pub median: f64
+    pub p75: f64
+    pub max: f64
+}
+
+/// Combined outcome of a `search` + `fetch` price check.
+@derive(std.Json)
+pub struct PriceCheckResult {
+    pub query_id: str
+    pub total: u64
+    pub browser_url: str
+    pub listings: Vec<TradeListing>
+    pub distribution: Option<PriceDistribution>
+    pub session_authenticated: bool = false
+}
+
+pub fn TradeSearchRequest.by_price_asc(move query: TradeQuery) -> TradeSearchRequest {
+    let sort = Map.new<str, str>()
+    sort.insert("price", "asc")
+    TradeSearchRequest { query, sort }
+}
+
+/// Builds the browser fallback URL for a `trade2` search.
+pub fn trade2_browser_url(league: str, query_id: Option<str>) -> str {
+    trade2_browser_url_with_query(league, query_id, .None)
+}
+
+/// Builds the browser fallback URL for a `trade2` search, optionally appending a `?q=` payload.
+pub fn trade2_browser_url_with_query(
+    league: str,
+    query_id: Option<str>,
+    request: Option<TradeSearchRequest>,
+) -> str {
+    let encoded_league = encode_path_segment(league)
+    if query_id is .Some(id) {
+        if !id.is_empty() {
+            return "https://www.pathofexile.com/trade2/search/poe2/$encoded_league/${encode_path_segment(id)}"
+        }
+    }
+    let base = "https://www.pathofexile.com/trade2/search/poe2/$encoded_league"
+    if request is .Some(req) {
+        let json = std.json.encode(req)
+        if json.len() <= 4096 {
+            return "$base?q=${encode_path_segment(json)}"
+        }
+    }
+    base
+}
+
+/// Builds the `poe2wiki.net` lookup URL for an item name or base type.
+pub fn poe2wiki_url(name: str) -> str {
+    let normalized = name.trim().replace(" ", "_")
+    "https://www.poe2wiki.net/wiki/${encode_path_segment(normalized)}"
+}
+
+/// Builds the `poe2db.tw` search URL for an item name or base type.
+pub fn poe2db_url(name: str) -> str {
+    "https://poe2db.tw/us/search?q=${encode_path_segment(name.trim())}"
+}
+
+/// Builds the Craft of Exile (PoE 2 beta) import URL for a raw clipboard item text.
+pub fn craft_of_exile_poe2_url(raw_item_text: str) -> str {
+    let base = "https://beta.craftofexile.com/?game=poe2"
+    let trimmed = raw_item_text.trim()
+    if trimmed.is_empty() {
+        return base
+    }
+    let normalized = trimmed.replace("\r\n", "\n")
+    let encoded = encode_path_segment(normalized)
+    if encoded.len() > 6144 {
+        return base
+    }
+    "$base&eimport=$encoded"
+}
+
+priv fn hex_digit(nibble: u8) -> str {
+    match nibble {
+        0 => "0"
+        1 => "1"
+        2 => "2"
+        3 => "3"
+        4 => "4"
+        5 => "5"
+        6 => "6"
+        7 => "7"
+        8 => "8"
+        9 => "9"
+        10 => "A"
+        11 => "B"
+        12 => "C"
+        13 => "D"
+        14 => "E"
+        _ => "F"
+    }
+}
+
+priv fn is_unreserved(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        || b == 45 || b == 95 || b == 46 || b == 126
+}
+
+pub fn encode_path_segment(raw: str) -> str {
+    let out = ""
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if is_unreserved(b) {
+            out.push((try std.text.from_utf8_slice([b])).ok() ?? "")
+        } else {
+            out.push("%")
+            out.push(hex_digit(b >> 4))
+            out.push(hex_digit(b & 15))
+        }
+    }
+    out
+}
+
+/// Deduplicates repeated identical listings by the same account.
+pub fn group_listings(entries: [TradeFetchEntry]) -> Vec<TradeListing> {
+    let out: Vec<TradeListing> = []
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        let .Some(price) = entry.listing.price else { continue }
+        let merged = false
+        for j in 0..out.len() {
+            if out[j].account_name == entry.listing.account.name
+                && out[j].currency == price.currency
+                && std.f64.abs(out[j].amount - price.amount) < std.f64.EPSILON
+            {
+                out[j].listed_times += 1
+                merged = true
+                break
+            }
+        }
+        if merged {
+            continue
+        }
+        let has_buyout = entry.listing.hideout_token.is_some()
+            || entry.listing.fee.is_some()
+            || entry.listing.method is .Some(m) && m == "securable"
+        out.push(TradeListing {
+            id: entry.id.clone()
+            account_name: entry.listing.account.name.clone()
+            amount: price.amount
+            currency: price.currency.clone()
+            indexed: entry.listing.indexed.clone()
+            listed_times: 1
+            hideout_token: entry.listing.hideout_token.clone()
+            has_buyout
+        })
+    }
+    out
+}
+
+/// Summarises listings using the most common asking currency.
+pub fn summarize_listings(listings: [TradeListing]) -> Option<PriceDistribution> {
+    summarize_listings_preferred(listings, .None)
+}
+
+/// Summarises listings, preferring `preferred_currency` when it is meaningfully represented
+/// (at least two listings or 30% of all listings); otherwise uses the dominant currency.
+pub fn summarize_listings_preferred(
+    listings: [TradeListing],
+    preferred_currency: Option<str>,
+) -> Option<PriceDistribution> {
+    if listings.is_empty() {
+        return .None
+    }
+    let chosen: Option<str> = .None
+    if preferred_currency is .Some(pref) {
+        let trimmed = pref.trim()
+        if !trimmed.is_empty() {
+            let count = count_currency(listings, trimmed)
+            if count >= 2 || (count > 0 && count * 10 >= listings.len() * 3) {
+                chosen = .Some(trimmed)
+            }
+        }
+    }
+    let dominant = if chosen is .Some(pref) {
+        pref
+    } else {
+        dominant_currency(listings) ?? return .None
+    }
+    let prices: Vec<f64> = []
+    for i in 0..listings.len() {
+        if listings[i].currency == dominant {
+            prices.push(listings[i].amount)
+        }
+    }
+    sort_f64(mut prices)
+    if prices.is_empty() {
+        return .None
+    }
+    let n = prices.len()
+    .Some(PriceDistribution {
+        currency: dominant
+        count: n
+        min: prices[0]
+        p25: percentile(prices, 0.25)
+        median: percentile(prices, 0.50)
+        p75: percentile(prices, 0.75)
+        max: prices[n - 1]
+    })
+}
+
+priv fn count_currency(listings: [TradeListing], currency: str) -> u64 {
+    let count: u64 = 0
+    for i in 0..listings.len() {
+        if listings[i].currency == currency {
+            count += 1
+        }
+    }
+    count
+}
+
+priv fn dominant_currency(listings: [TradeListing]) -> Option<str> {
+    let counts = Map.new<str, u64>()
+    for i in 0..listings.len() {
+        let currency = listings[i].currency.clone()
+        let next = (counts.lookup(currency) ?? 0) + 1
+        counts.insert(currency, next)
+    }
+    let best: Option<str> = .None
+    let best_count: u64 = 0
+    for i in 0..counts.keys_view().len() {
+        let key = counts.keys_view()[i].clone()
+        let count = counts.get(key) ?? 0
+        if best is .Some(current) {
+            if count > best_count || (count == best_count && key < current) {
+                best = .Some(key)
+                best_count = count
+            }
+        } else {
+            best = .Some(key)
+            best_count = count
+        }
+    }
+    best
+}
+
+priv fn sort_f64(mut xs: Vec<f64>) {
+    if xs.len() < 2 {
+        return
+    }
+    for i in 1..xs.len() {
+        let value = xs[i]
+        let j: u64 = i
+        while j > 0 && xs[j - 1] > value {
+            xs[j] = xs[j - 1]
+            j -= 1
+        }
+        xs[j] = value
+    }
+}
+
+/// Formats an ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) as a compact relative age.
+pub fn format_relative_age(indexed: Option<str>, now_unix_secs: u64) -> str {
+    let .Some(raw) = indexed else { return "—" }
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return "—"
+    }
+    let .Some(ts_secs) = parse_iso8601_utc_unix(trimmed) else {
+        let plain = trimmed.replace("T", " ")
+        while plain.ends_with("Z") {
+            plain = plain[0..plain.len() - 1].clone()
+        }
+        if plain.len() > 16 {
+            return plain[0..16].clone()
+        }
+        return plain.clone()
+    }
+    let diff = if now_unix_secs > ts_secs { now_unix_secs - ts_secs } else { 0 }
+    if diff < 5 {
+        return "just now"
+    }
+    if diff < 60 {
+        return "${diff}s ago"
+    }
+    if diff < 3600 {
+        return "${diff / 60}m ago"
+    }
+    if diff < 86_400 {
+        return "${diff / 3600}h ago"
+    }
+    "${diff / 86_400}d ago"
+}
+
+pub fn parse_iso8601_utc_unix(raw: str) -> Option<u64> {
+    if raw.len() < 19 {
+        return .None
+    }
+    if raw.byte(4) != 45 || raw.byte(7) != 45
+        || (raw.byte(10) != 84 && raw.byte(10) != 32)
+        || raw.byte(13) != 58 || raw.byte(16) != 58
+    {
+        return .None
+    }
+    let year = parse_i64_slice(raw, 0, 4) ?? return .None
+    let month = parse_u64_slice(raw, 5, 7) ?? return .None
+    let day = parse_u64_slice(raw, 8, 10) ?? return .None
+    let hour = parse_u64_slice(raw, 11, 13) ?? return .None
+    let minute = parse_u64_slice(raw, 14, 16) ?? return .None
+    let second = parse_u64_slice(raw, 17, 19) ?? return .None
+    if month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60 {
+        return .None
+    }
+    let days = days_from_civil(year, month, day)
+    if days < 0 {
+        return .None
+    }
+    .Some(days.to_u64() * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
+priv fn parse_u64_slice(raw: str, start: u64, end: u64) -> Option<u64> {
+    (try raw[start..end].parse_u64()).ok()
+}
+
+priv fn parse_i64_slice(raw: str, start: u64, end: u64) -> Option<i64> {
+    (try raw[start..end].parse_i64()).ok()
+}
+
+/// Howard Hinnant's civil-from-days inverse: days since Unix epoch (`1970-01-01`).
+pub fn days_from_civil(year: i64, month: u64, day: u64) -> i64 {
+    let m = month.to_i64()
+    let d = day.to_i64()
+    let y = year - (if m <= 2 { 1 } else { 0 })
+    let era = y / 400
+    let yoe = y - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146_097 + doe - 719_468
+}
+
+priv fn percentile(sorted: [f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0
+    }
+    if sorted.len() == 1 {
+        return sorted[0]
+    }
+    let clamped = if p < 0.0 { 0.0 } else if p > 1.0 { 1.0 } else { p }
+    let idx = std.f64.round((sorted.len() - 1).to_f64() * clamped).to_u64()
+    sorted[if idx < sorted.len() { idx } else { sorted.len() - 1 }]
+}

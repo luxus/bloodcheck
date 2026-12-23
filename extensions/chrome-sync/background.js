@@ -1,4 +1,4 @@
-const HOST_NAME = "io.bargain_poe2.sync";
+const HOST_NAME = "io.bloodcheck.sync";
 const WATCHED_COOKIES = new Set(["POESESSID", "cf_clearance"]);
 const WATCHED_DOMAINS = ["pathofexile.com", "pathofexile2.com"];
 const SYNC_URLS = ["https://www.pathofexile.com", "https://pathofexile2.com"];
