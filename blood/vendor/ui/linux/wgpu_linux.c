@@ -480,6 +480,11 @@ static WGPUInstance acquire_instance(void) {
     pthread_mutex_lock(&g_instance_mu);
     if (!g_instance) {
         WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
+        WGPUInstanceExtras extras;
+        memset(&extras, 0, sizeof(extras));
+        extras.chain.sType = WGPUSType_InstanceExtras;
+        extras.backends = WGPUInstanceBackend_Vulkan | WGPUInstanceBackend_GL;
+        idesc.nextInChain = &extras.chain;
         g_instance = wgpuCreateInstance(&idesc);
     }
     WGPUInstance instance = g_instance;
