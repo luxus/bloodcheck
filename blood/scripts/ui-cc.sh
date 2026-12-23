@@ -14,6 +14,15 @@ libs=""
 for dir in /nix/store/*-libxcb-*-dev/include; do
     [ -f "$dir/xcb/xcb.h" ] && flags="$flags -isystem $dir" && break
 done
+for dir in /nix/store/*-harfbuzz-*-dev/include/harfbuzz; do
+    [ -f "$dir/hb.h" ] && flags="$flags -isystem $dir" && break
+done
+for dir in /nix/store/*-harfbuzz-*/lib; do
+    if [ -f "$dir/libharfbuzz.so" ] && file -L "$dir/libharfbuzz.so" | grep -q "64-bit"; then
+        libs="$libs -L$dir -Wl,-rpath,$dir"
+        break
+    fi
+done
 for dir in /nix/store/*-libxcb-1.*/lib; do
     if [ -f "$dir/libxcb.so" ] && [ -f "$dir/libxcb-randr.so" ] \
         && file -L "$dir/libxcb.so" | grep -q "64-bit"; then
