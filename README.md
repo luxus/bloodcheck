@@ -49,6 +49,10 @@ Requirements:
 ```sh
 just blood-app      # -> blood/target/bloodcheck
 just run
+./blood/target/bloodcheck --settings   # open a screen directly
+./blood/target/bloodcheck --search
+./blood/target/bloodcheck --guide
+./blood/target/bloodcheck --themes
 ```
 
 `blood/scripts/ui-cc.sh` wraps the host compiler: it expands Blood's response

@@ -487,7 +487,7 @@ static WGPUInstance acquire_instance(void) {
     pthread_mutex_lock(&g_instance_mu);
     if (!g_instance) {
         wgpuSetLogCallback(ui_wgpu_log, NULL);
-        wgpuSetLogLevel(getenv("BLOODCHECK_WGPU_LOG") ? WGPULogLevel_Debug : WGPULogLevel_Warn);
+        wgpuSetLogLevel(getenv("BLOODCHECK_WGPU_LOG") ? WGPULogLevel_Debug : WGPULogLevel_Off);
         WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
         WGPUInstanceExtras extras;
         memset(&extras, 0, sizeof(extras));

@@ -158,6 +158,7 @@ priv fn settings(model: Model, mut v: ui.View<Msg>) {
 
 priv fn general(model: Model, mut v: ui.View<Msg>) {
     let s = model.settings
+    v.text("league_label", "League", muted(mut v))
     v.field("league", "League", s.league, field_spec(), |move text| .SetLeague(move text))
     v.row("listing", ui.Box { gap: 6.0 }) { mut v =>
         v.text("label", "Listing", muted(mut v))
@@ -171,6 +172,7 @@ priv fn general(model: Model, mut v: ui.View<Msg>) {
         v.button("ex", "Exalted", .SetCurrency("exalted"))
         v.button("chaos", "Chaos", .SetCurrency("chaos"))
     }
+    v.text("tolerance_label", "Minimum roll tolerance (0.5–1.0)", muted(mut v))
     v.field("tolerance", "Minimum roll tolerance (0.5–1.0)", std.text.show(s.min_roll_tolerance), field_spec(), |move text| .SetTolerance(move text))
     toggle(mut v, "restore", "Restore clipboard after check", s.restore_clipboard, .ToggleRestore(!s.restore_clipboard))
     toggle(mut v, "dark", "Dark mode", s.dark_mode, .ToggleDark(!s.dark_mode))
@@ -182,9 +184,13 @@ priv fn general(model: Model, mut v: ui.View<Msg>) {
 
 priv fn shortcuts(model: Model, mut v: ui.View<Msg>) {
     let s = model.settings
+    v.text("hold_label", "Price check (hold)", muted(mut v))
     v.field("hold", "Price check (hold)", s.hotkey_hold ?? "", field_spec(), |move text| .SetHold(move text))
+    v.text("locked_label", "Price check (locked)", muted(mut v))
     v.field("locked", "Price check (locked)", s.hotkey_locked ?? "", field_spec(), |move text| .SetLocked(move text))
+    v.text("settings_label", "Open settings", muted(mut v))
     v.field("settings_key", "Open settings", s.hotkey_settings ?? "", field_spec(), |move text| .SetSettingsKey(move text))
+    v.text("search_label", "Item search", muted(mut v))
     v.field("search_key", "Item search", s.hotkey_item_search ?? "", field_spec(), |move text| .SetSearchKey(move text))
     v.row("backend", ui.Box { gap: 6.0 }) { mut v =>
         v.text("label", "Backend", muted(mut v))
@@ -205,10 +211,10 @@ priv fn chat(model: Model, mut v: ui.View<Msg>) {
                 v.spacer("grow", .Fill, .Fill)
                 v.button("remove", "Remove", .RemoveChat(i))
             }
-            v.row("fields", ui.Box { gap: 6.0 }) { mut v =>
-                v.field("command", "Command", command.command, field_spec(), |move text| .ChatCommand(i, move text))
-                v.field("hotkey", "Hotkey", command.hotkey ?? "", field_spec(), |move text| .ChatHotkey(i, move text))
-            }
+            v.text("command_label", "Command", muted(mut v))
+            v.field("command", "Command", command.command, field_spec(), |move text| .ChatCommand(i, move text))
+            v.text("hotkey_label", "Hotkey", muted(mut v))
+            v.field("hotkey", "Hotkey", command.hotkey ?? "", field_spec(), |move text| .ChatHotkey(i, move text))
             toggle(mut v, "submit", "Submit with Enter", command.submit, .ChatSubmit(i, !command.submit))
         }
     }
@@ -225,8 +231,11 @@ priv fn regex(model: Model, mut v: ui.View<Msg>) {
                 v.spacer("grow", .Fill, .Fill)
                 v.button("remove", "Remove", .RemoveRegex(i))
             }
+            v.text("label_label", "Label", muted(mut v))
             v.field("label", "Label", entry.label, field_spec(), |move text| .RegexLabel(i, move text))
+            v.text("pattern_label", "Pattern", muted(mut v))
             v.field("pattern", "Pattern", entry.pattern, field_spec(), |move text| .RegexPattern(i, move text))
+            v.text("hotkey_label", "Hotkey", muted(mut v))
             v.field("hotkey", "Hotkey", entry.hotkey ?? "", field_spec(), |move text| .RegexHotkey(i, move text))
             toggle(mut v, "paste", "Paste after copy", entry.paste, .RegexPaste(i, !entry.paste))
         }
@@ -236,12 +245,14 @@ priv fn regex(model: Model, mut v: ui.View<Msg>) {
 
 priv fn account(model: Model, mut v: ui.View<Msg>) {
     let s = model.settings
+    v.text("client_label", "Client.txt path", muted(mut v))
     v.field("client_path", "Client.txt path", s.client_txt_path ?? "", field_spec(), |move text| .SetClientPath(move text))
     v.text("credentials", "Session cookies are read from the private credentials store; reload them by restarting after saving POESESSID/cf_clearance.", muted(mut v))
     v.text("data", "Settings: ~/.config/bloodcheck/settings.json", muted(mut v))
 }
 
 priv fn search(model: Model, mut v: ui.View<Msg>) {
+    v.text("query_label", "Item name or base type", muted(mut v))
     v.row("query_row", ui.Box { gap: 6.0 }) { mut v =>
         v.field("query", "Item name or base type", model.search_query, field_spec(), |move text| .SetSearchQuery(move text))
         v.button("run", "Search", .RunSearch)

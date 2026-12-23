@@ -50,6 +50,7 @@ priv fn run() -> u8 needs { std.sys.Clock, std.sys.Host, ui.WindowHost, http.Cli
     let session = check(clipboard, settings.league.clone())
     let theme_index = theme_index_for(settings.theme.clone())
     let model = Model {
+        screen: initial_screen()
         settings: settings
         session: session
         theme_index: theme_index
@@ -112,6 +113,19 @@ priv fn run() -> u8 needs { std.sys.Clock, std.sys.Host, ui.WindowHost, http.Cli
     }
     sh.close()
     0u8
+}
+
+priv fn initial_screen() -> Screen needs { std.sys.Env } {
+    for arg in std.os.args() {
+        match arg {
+            "--settings" => return .Settings
+            "--search" => return .Search
+            "--guide" => return .Guide
+            "--themes" => return .Themes
+            _ => {}
+        }
+    }
+    .Popup
 }
 
 priv fn theme_index_for(name: str) -> u64 {
