@@ -20,8 +20,119 @@ fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
 pub fn main() -> u8 {
     let cfg = http.ClientFetchConfig { allow_http: false, allow_private_ips: false }
     provide { std.sys.Host, ui.WindowHost, http.DnsLookup, http.ClientFetch(cfg), bloodcheck_platform.NativeFs } {
-        run()
+        if wants_headless() {
+            headless()
+        } else {
+            run()
+        }
     }
+}
+
+priv fn wants_headless() -> bool needs { std.sys.Env } {
+    for arg in std.os.args() {
+        if arg == "--headless" || arg == "--json" {
+            return true
+        }
+    }
+    false
+}
+
+priv fn headless() -> u8 needs { std.sys.Clock, std.sys.Host, std.sys.Stdio, http.Client, bloodcheck_platform.NativeFs } {
+    let json = has_arg("--json")
+    let text = item_text()
+    let settings = match bloodcheck_platform.SettingsStore.load_default() {
+        .Ok(.Some(loaded)) => loaded
+        _ => bloodcheck_platform.AppSettings {}
+    }
+    let session = check(text, settings.league.clone())
+    let out = std.bytes.Bytes.new()
+    if json {
+        out.push_str("{\"ok\":")
+        out.push_str(if session.error.is_empty() { "true" } else { "false" })
+        out.push_str(",\"title\":")
+        json_str(mut out, session.title.clone())
+        out.push_str(",\"base\":")
+        json_str(mut out, session.base.clone())
+        out.push_str(",\"rarity\":")
+        json_str(mut out, session.rarity.clone())
+        out.push_str(",\"league\":")
+        json_str(mut out, session.league.clone())
+        out.push_str(",\"status\":")
+        json_str(mut out, session.status.clone())
+        out.push_str(",\"error\":")
+        json_str(mut out, session.error.clone())
+        out.push_str(",\"url\":")
+        json_str(mut out, session.url.clone())
+        out.push_str(",\"count\":${session.count},\"listings\":[")
+        for i in 0..session.rows.len() {
+            if i > 0 { out.push_byte(',') }
+            let row = session.rows[i]
+            out.push_str("{\"account\":")
+            json_str(mut out, row.account.clone())
+            out.push_str(",\"price\":")
+            json_str(mut out, row.price.clone())
+            out.push_str(",\"age\":")
+            json_str(mut out, row.age.clone())
+            out.push_str(",\"buyout\":")
+            out.push_str(if row.buyout { "true" } else { "false" })
+            out.push_byte('}')
+        }
+        out.push_str("]}\n")
+    } else {
+        out.push_str("${session.title} (${session.rarity})\n")
+        out.push_str("${session.base} · ${session.league} · ${session.status}\n")
+        if !session.error.is_empty() {
+            out.push_str("error: ${session.error}\n")
+        }
+        if session.median is .Some(median) {
+            out.push_str("median ${fmt_amount(median)} ${session.currency} · ${session.count} listings\n")
+        }
+        for i in 0..session.mods.len() {
+            out.push_str("  mod: ${session.mods[i]}\n")
+        }
+        for i in 0..session.rows.len() {
+            let row = session.rows[i]
+            out.push_str("  ${row.account}: ${row.price} (${row.age})\n")
+        }
+        if !session.url.is_empty() {
+            out.push_str("url: ${session.url}\n")
+        }
+    }
+    let written = (try out.to_str()).ok() ?? ""
+    let _ = try { std.sys.Stdio.write_out(written)? } catch { std.sys.IoError { .. } => () }
+    if session.error.is_empty() { 0u8 } else { 1u8 }
+}
+
+priv fn has_arg(flag: str) -> bool needs { std.sys.Env } {
+    for arg in std.os.args() {
+        if arg == flag { return true }
+    }
+    false
+}
+
+priv fn item_text() -> str needs { std.sys.Host, std.sys.Stdio, std.sys.Fs } {
+    for arg in std.os.args() {
+        if arg == "--demo" { return DEMO_ITEM.clone() }
+    }
+    let args = std.os.args()
+    for i in 0..args.len() {
+        if args[i] == "--item" && i + 1 < args.len() {
+            let bytes = try {
+                std.sys.Fs.read(args[i + 1])?
+            } catch {
+                _ => return DEMO_ITEM.clone()
+            }
+            return std.text.from_utf8_lossy(bytes)
+        }
+    }
+    let buf = std.bytes.Bytes.new()
+    (try std.sys.Stdio.read_in(mut buf)).ok() ?? 0u64
+    let text = (try buf.to_str()).ok() ?? ""
+    if text.trim().is_empty() { DEMO_ITEM.clone() } else { text }
+}
+
+priv fn json_str(mut out: std.bytes.Bytes, value: str) {
+    std.json.push_str_with(mut out, value, std.json.PutStrOptions {})
 }
 
 priv fn run() -> u8 needs { std.sys.Clock, std.sys.Host, ui.WindowHost, http.Client, bloodcheck_platform.NativeFs } {

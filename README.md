@@ -53,6 +53,11 @@ just run
 ./blood/target/bloodcheck --search
 ./blood/target/bloodcheck --guide
 ./blood/target/bloodcheck --themes
+
+# no display/GPU required:
+wl-paste | ./blood/target/bloodcheck --headless
+./blood/target/bloodcheck --json --demo
+./blood/target/bloodcheck --headless --item item.txt
 ```
 
 `blood/scripts/ui-cc.sh` wraps the host compiler: it expands Blood's response
