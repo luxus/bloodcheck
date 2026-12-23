@@ -94,6 +94,7 @@ just ci             # all of the above
 | `blood/bloodcheck_core` | item parser, stat matcher, pseudo stats, Smart Preselect v2, anointments, waystones |
 | `blood/vendor/ui` | vendored `pkg/ui` (retained UI, Wayland/X11/Win32 host, wgpu) |
 | `docs/blood-ui-gaps.md` | migration ledger and remaining `pkg/ui` platform gaps |
+| `docs/button-logic.md` | every original button/handler mapped to its Blood destination |
 
 ## License
 

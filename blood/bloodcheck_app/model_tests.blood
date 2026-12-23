@@ -67,3 +67,20 @@ test "theme picks and pending actions" {
     let model = apply(model, .Close)
     assert model.pending is .Close
 }
+
+test "external actions set pending work" {
+    let model = apply(Model { session: Session { title: "Brood Coat", url: "https://example.test/x" } }, .OpenWiki)
+    assert model.open_url.contains("poe2wiki.net") && model.pending is .OpenUrl
+    let model = apply(model, .OpenDb)
+    assert model.open_url.contains("poe2db.tw")
+    let model = apply(model, .OpenBrowser)
+    assert model.open_url == "https://example.test/x"
+    let model = apply(model, .OpenCoE)
+    assert model.open_url.contains("craftofexile.com")
+    let model = apply(model, .ResetChat)
+    assert model.settings.chat_commands.len() == 6
+    let model = apply(model, .CopyRegex(0))
+    assert model.clipboard_text.is_empty()
+    let model = apply(model, .ResetRegex)
+    assert model.settings.regex_hotkeys.is_empty()
+}

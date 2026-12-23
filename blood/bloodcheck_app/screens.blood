@@ -68,6 +68,9 @@ priv fn popup(model: Model, mut v: ui.View<Msg>) {
             v.text("quality", "Q+${s.quality}%", accent(mut v))
         }
         v.spacer("grow", .Fill, .Fill)
+        v.button("wiki", "Wiki", .OpenWiki)
+        v.button("db", "db", .OpenDb)
+        v.button("coe", "CoE", .OpenCoE)
         v.button("settings", "Settings", .Go(.Settings))
         v.button("close_x", "x", .Close)
     }
@@ -117,7 +120,7 @@ priv fn popup(model: Model, mut v: ui.View<Msg>) {
         }
         v.row("popup_actions", ui.Box { gap: 8.0 }) { mut v =>
             v.button("search_item", "Search", .SearchItem)
-            v.button("copy", "Browser", .CopyUrl)
+            v.button("copy", "Browser", .OpenBrowser)
             v.button("reload", "Refresh", .Refresh)
         }
     }
@@ -208,6 +211,23 @@ priv fn general(model: Model, mut v: ui.View<Msg>) {
     }
     v.text("tolerance_label", "Minimum roll tolerance (0.5–1.0)", muted(mut v))
     v.field("tolerance", "Minimum roll tolerance (0.5–1.0)", std.text.show(s.min_roll_tolerance), field_spec(), |move text| .SetTolerance(move text))
+    v.row("autosearch", ui.Box { gap: 6.0 }) { mut v =>
+        v.text("label", "Auto search", muted(mut v))
+        v.button("instant", "Instant", .SetAutoSearch("instant"))
+        v.button("delay", "Delay", .SetAutoSearch("delay"))
+        v.button("manual", "Manual", .SetAutoSearch("manual"))
+    }
+    v.row("statfill", ui.Box { gap: 6.0 }) { mut v =>
+        v.text("label", "Fill stats", muted(mut v))
+        v.button("percent", "± %", .SetStatFill("percent"))
+        v.button("exact", "Exact", .SetStatFill("exact"))
+    }
+    v.row("preselect", ui.Box { gap: 6.0 }) { mut v =>
+        v.text("label", "Preselect", muted(mut v))
+        v.button("smart", "Smart", .SetPreselect("smart"))
+        v.button("all", "All", .SetPreselect("all"))
+        v.button("none", "None", .SetPreselect("none"))
+    }
     toggle(mut v, "restore", "Restore clipboard after check", s.restore_clipboard, .ToggleRestore(!s.restore_clipboard))
     toggle(mut v, "dark", "Dark mode", s.dark_mode, .ToggleDark(!s.dark_mode))
     toggle(mut v, "wiki", "Show poe2wiki link", s.show_wiki_link, .ToggleWiki(!s.show_wiki_link))
@@ -263,6 +283,7 @@ priv fn regex(model: Model, mut v: ui.View<Msg>) {
             v.row("head", ui.Box { gap: 8.0 }) { mut v =>
                 v.text("id", entry.id, muted(mut v))
                 v.spacer("grow", .Fill, .Fill)
+                    v.button("copy_regex", "Copy", .CopyRegex(i))
                 v.button("remove", "Remove", .RemoveRegex(i))
             }
             v.text("label_label", "Label", muted(mut v))
@@ -274,7 +295,10 @@ priv fn regex(model: Model, mut v: ui.View<Msg>) {
             toggle(mut v, "paste", "Paste after copy", entry.paste, .RegexPaste(i, !entry.paste))
         }
     }
-    v.button("add_regex", "Add regex hotkey", .AddRegex)
+    v.row("regex_actions", ui.Box { gap: 8.0 }) { mut v =>
+        v.button("add_regex", "Add regex hotkey", .AddRegex)
+        v.button("reset_regex", "Reset regex list", .ResetRegex)
+    }
 }
 
 priv fn account(model: Model, mut v: ui.View<Msg>) {

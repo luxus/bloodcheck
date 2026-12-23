@@ -19,6 +19,8 @@ pub enum Pending {
     Search
     Save
     Hideout
+    OpenUrl
+    CopyText
     Close
 }
 
@@ -38,6 +40,8 @@ pub struct Model {
     pub toast: str = ""
     pub pending: Pending = .Idle
     pub hideout_token: str = ""
+    pub open_url: str = ""
+    pub clipboard_text: str = ""
 }
 
 /// One UI pass; the model lives in a hot box keyed by `model`.
@@ -62,6 +66,9 @@ pub enum Msg {
     SetListing(str)
     SetCurrency(str)
     SetTolerance(str)
+    SetAutoSearch(str)
+    SetStatFill(str)
+    SetPreselect(str)
     ToggleRestore(bool)
     ToggleDark(bool)
     ToggleWiki(bool)
@@ -85,6 +92,13 @@ pub enum Msg {
     RegexPaste(u64, bool)
     Hideout(u64)
     SearchItem
+    OpenWiki
+    OpenDb
+    OpenCoE
+    OpenBrowser
+    CopyRegex(u64)
+    ResetChat
+    ResetRegex
 }
 
 /// Applies one UI message and returns the updated model.
@@ -98,6 +112,30 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
         .Refresh => model.pending = .Reload
         .CopyUrl => model.pending = .CopyUrl
         .Close => model.pending = .Close
+        .OpenWiki => {
+            model.open_url = bloodcheck_trade.poe2wiki_url(model.session.title.clone())
+            model.pending = .OpenUrl
+        }
+        .OpenDb => {
+            model.open_url = bloodcheck_trade.poe2db_url(model.session.title.clone())
+            model.pending = .OpenUrl
+        }
+        .OpenCoE => {
+            model.open_url = bloodcheck_trade.craft_of_exile_poe2_url(model.session.item_text.clone())
+            model.pending = .OpenUrl
+        }
+        .OpenBrowser => {
+            model.open_url = model.session.url.clone()
+            model.pending = .OpenUrl
+        }
+        .CopyRegex(index) => {
+            if index < model.settings.regex_hotkeys.len() {
+                model.clipboard_text = model.settings.regex_hotkeys[index].pattern.clone()
+                model.pending = .CopyText
+            }
+        }
+        .ResetChat => model.settings.chat_commands = bloodcheck_platform.default_chat_commands(),
+        .ResetRegex => model.settings.regex_hotkeys = [],
         .SearchItem => {
             model.search_query = model.session.title.clone()
             model.screen = .Search
@@ -122,6 +160,9 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
         .SetListing(value) => model.settings.listing_status = value
         .SetCurrency(value) => model.settings.primary_currency = value
         .SetTolerance(text) => model.settings.min_roll_tolerance = parse_tolerance(text)
+        .SetAutoSearch(value) => model.settings.auto_search_mode = value
+        .SetStatFill(value) => model.settings.stat_fill_mode = value
+        .SetPreselect(value) => model.settings.preselect_mode = value
         .ToggleRestore(on) => model.settings.restore_clipboard = on
         .ToggleDark(on) => model.settings.dark_mode = on
         .ToggleWiki(on) => model.settings.show_wiki_link = on

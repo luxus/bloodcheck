@@ -139,7 +139,7 @@ priv fn json_str(mut out: std.bytes.Bytes, value: str) {
     std.json.push_str_with(mut out, value, std.json.PutStrOptions {})
 }
 
-priv fn run() -> u8 needs { std.sys.Clock, std.sys.Host, std.sys.Env, std.sys.Fs, ui.WindowHost, http.Client, bloodcheck_platform.NativeFs } {
+priv fn run() -> u8 needs { std.sys.Clock, std.sys.Host, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost, http.Client, bloodcheck_platform.NativeFs } {
     let mode = ui.SurfaceMode.FloatingPanel {
         start_hidden: false
         focus: .NonActivating
@@ -214,6 +214,19 @@ priv fn run() -> u8 needs { std.sys.Clock, std.sys.Host, std.sys.Env, std.sys.Fs
             .Save => {
                 let saved = bloodcheck_platform.SettingsStore.save_default(current.settings.clone())
                 current.toast = if saved is .Ok(_) { "Settings saved" } else { "Settings save failed" }
+            }
+            .OpenUrl => {
+                if !current.open_url.is_empty() {
+                    let cmd = std.sys.command("xdg-open")
+                    cmd.args.push(current.open_url.clone())
+                    let _ = (try std.sys.Process.run(cmd)).ok()
+                }
+            }
+            .CopyText => {
+                if !current.clipboard_text.is_empty() {
+                    let _ = sh.clipboard_write(current.clipboard_text.clone())
+                    current.toast = "Copied"
+                }
             }
             .Hideout => {
                 let client = match bloodcheck_trade.TradeClient.new(bloodcheck_trade.TradeCredentials {}) {
