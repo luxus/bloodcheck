@@ -48,7 +48,7 @@ priv fn headless() -> u8 needs { std.sys.Clock, std.sys.Host, std.sys.Stdio, htt
         .Ok(.Some(loaded)) => loaded
         _ => bloodcheck_platform.AppSettings {}
     }
-    let session = check(text, settings.league.clone())
+    let session = check(text, settings.clone())
     let out = std.bytes.Bytes.new()
     if json {
         out.push_str("{\"ok\":")
@@ -162,7 +162,7 @@ priv fn run() -> u8 needs { std.sys.Clock, std.sys.Host, std.sys.Env, std.sys.Fs
         _ => bloodcheck_platform.AppSettings {}
     }
     let clipboard = sh.clipboard_read() ?? ""
-    let session = check(clipboard, settings.league.clone())
+    let session = check(clipboard, settings.clone())
     let theme_index = theme_index_for(settings.theme.clone())
     let model = Model {
         screen: initial_screen()
@@ -189,7 +189,7 @@ priv fn run() -> u8 needs { std.sys.Clock, std.sys.Host, std.sys.Env, std.sys.Fs
         match pending {
             .Reload => {
                 let text = sh.clipboard_read() ?? ""
-                current.session = check(text, current.settings.league.clone())
+                current.session = check(text, current.settings.clone())
                 current.toast = "Price check refreshed"
             }
             .CopyUrl => {

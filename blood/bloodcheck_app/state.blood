@@ -25,6 +25,7 @@ pub struct ModRow {
     pub tier: str
     pub text: str
     pub min: str
+    pub selected: bool = false
 }
 
 /// One preformatted listing row.
@@ -119,7 +120,8 @@ pub fn saved_league() -> str needs { std.sys.Env, std.sys.Fs } {
 }
 
 /// Parses `text`, builds a trade query, and fetches listings.
-pub fn check(text: str, move league: str) -> Session needs { std.sys.Clock, std.sys.Fs, std.sys.Env, http.Client } {
+pub fn check(text: str, move settings: bloodcheck_platform.AppSettings) -> Session needs { std.sys.Clock, std.sys.Fs, std.sys.Env, http.Client } {
+    let league = settings.league.clone()
     let source = if text.trim().is_empty() { DEMO_ITEM } else { text }
     let database = if load_stats() is .Some(found) {
         found
@@ -148,20 +150,51 @@ pub fn check(text: str, move league: str) -> Session needs { std.sys.Clock, std.
     let title = item.name.clone() ?? (item.base_type.clone() ?? "Unknown item")
     let base = item.base_type.clone() ?? ""
     let rarity = if item.rarity is .Some(r) { bloodcheck_core.rarity_serde_name(r) } else { "" }
+    let mode = match settings.preselect_mode.clone() {
+        "all" => bloodcheck_core.PreselectMode.All
+        "none" => bloodcheck_core.PreselectMode.None
+        _ => bloodcheck_core.PreselectMode.Smart
+    }
+    let overrides = bloodcheck_core.PreselectOverrides {
+        always_include: csv_list(settings.always_select_mods.clone())
+        always_ignore: csv_list(settings.always_ignore_mods.clone())
+    }
+    let tolerance = settings.min_roll_tolerance
+    let plan = bloodcheck_core.build_preselect_plan_full(item.clone(), mode, overrides.clone())
     let mods: Vec<ModRow> = []
+    for i in 0..plan.pseudo_mods.len() {
+        let pseudo = plan.pseudo_mods[i]
+        if !pseudo.preselected {
+            continue
+        }
+        mods.push(ModRow {
+            tag: "PSDO"
+            tier: ""
+            text: pseudo.text.clone()
+            min: if pseudo.exact_value { std.text.show(pseudo.value) } else { std.text.show(bloodcheck_core.suggest_min_value(pseudo.value, tolerance)) }
+            selected: true
+        })
+    }
     for i in 0..item.modifiers.len() {
         let modifier = item.modifiers[i]
         if modifier.text.is_empty() {
             continue
         }
-        let tag = origin_tag(modifier.origin)
+        let selected = i < plan.selected_indices.len() && plan.selected_indices[i]
+        let tag = if modifier.affix_slot is .Some(.Prefix) {
+            "PRE"
+        } else if modifier.affix_slot is .Some(.Suffix) {
+            "SUF"
+        } else {
+            origin_tag(modifier.origin)
+        }
         let tier = if modifier.tier is .Some(t) { "T${t}" } else { "" }
-        let min = if modifier.values.len() > 0 {
-            std.text.show(bloodcheck_core.suggest_min_value(modifier.values[0].value, 0.9))
+        let min = if selected && modifier.values.len() > 0 {
+            std.text.show(bloodcheck_core.suggest_min_value(modifier.values[0].value, tolerance))
         } else {
             ""
         }
-        mods.push(ModRow { tag: tag, tier: tier, text: modifier.text.clone(), min: min })
+        mods.push(ModRow { tag: tag, tier: tier, text: modifier.text.clone(), min: min, selected: selected })
     }
     let item_level = item.item_level ?? 0
     let quality = item.quality ?? 0
@@ -171,7 +204,7 @@ pub fn check(text: str, move league: str) -> Session needs { std.sys.Clock, std.
     let evasion = item.armour.evasion ?? 0
     let energy_shield = item.armour.energy_shield ?? 0
     let sockets = item.augment_sockets ?? 0
-    let request = bloodcheck_overlay.build_search_request(item.clone())
+    let request = bloodcheck_overlay.build_search_request_preselect(item.clone(), mode, overrides, tolerance)
     let client = try {
         bloodcheck_trade.TradeClient.new(bloodcheck_trade.TradeCredentials {})?
     } catch {
@@ -252,6 +285,17 @@ pub fn check(text: str, move league: str) -> Session needs { std.sys.Clock, std.
         highest: highest
         search_total: result.total
     }
+}
+
+priv fn csv_list(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in raw.split(",") {
+        let trimmed = part.trim()
+        if !trimmed.is_empty() {
+            out.push(trimmed.clone())
+        }
+    }
+    out
 }
 
 priv fn origin_tag(origin: bloodcheck_core.ModOrigin) -> str {

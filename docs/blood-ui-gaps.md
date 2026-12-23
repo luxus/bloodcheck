@@ -107,7 +107,7 @@ Shared native shims (`fs_private`, Unix sockets) should move to one
 
 | Group | Files | Status |
 |---|---|---|
-| Pure logic | `query_builder` 558 | `done` (+ 6 tests) |
+| Pure logic | `query_builder` 558 | `done` (+ 6 tests), now exposes `build_search_request_preselect` driven by `bloodcheck_core.build_preselect_plan_full` |
 | Shell screens | `price`, `search`, `settings` (5 tabs), `guide`, `themes` | `done` in `bloodcheck_app` (`screens.blood`, `model.blood`, + 4 tests) |
 | Pure logic | `state` 1497, `filter_state` 1423, `item_search` 850, `macros` 308, `theme` 239, `themes` 356, `themes_data` 808, `icons` 108, `demo_fixtures` 353 | `pending` |
 | IO/orchestration | `native_host` 593, `main` 601, `platform_bridge` 746, `worker` 1380, `economy_worker` 404, `macro_worker` 276, `updater_worker` 165, `icon_cache` 507, `tray` 133 | `pending` (needs trade/platform) |

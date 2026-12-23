@@ -16,7 +16,7 @@ This is the Blood rewrite of `bloodcheck`. The app is a native overlay HUD with:
 - clipboard price check on start (`Ctrl+C` the item in game, then open the overlay),
 - `search` + `fetch` against the official `trade2` API, with Cloudflare/401/429
   detection and the GGG rate-limit policy,
-- a five-screen `pkg/ui` shell: **Price** (header/chips, defence row, modifier rows with tier/min, price range, hideout requests, listings, URL),
+- a five-screen `pkg/ui` shell: **Price** (header/chips, defence row, Smart Preselect v2 modifier/pseudo rows with tier/min, price range, hideout requests, listings, URL),
   **Search** (name/base lookup with results), **Settings** (General, Shortcuts,
   Chat, Regex, Account), **Guide**, and **Themes**,
 - `F5` refresh from the clipboard, `F6` copy the browser URL, `Esc` close,

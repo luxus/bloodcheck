@@ -97,9 +97,28 @@ pub struct ModFilterSpec {
 /// Builds a conservative `trade2` search request from a parsed PoE 2 item.
 pub fn build_search_request(item: bloodcheck_core.ParsedItem) -> bloodcheck_trade.TradeSearchRequest {
     let tolerance = 0.9
+    let filters = default_item_filters(item, tolerance)
+    let mods = all_mod_filters(item, tolerance)
+    build_search_request_with_filters(item, filters, mods)
+}
+
+/// Builds a request using Smart Preselect v2 exactly like the overlay popup.
+pub fn build_search_request_preselect(
+    item: bloodcheck_core.ParsedItem,
+    mode: bloodcheck_core.PreselectMode,
+    overrides: bloodcheck_core.PreselectOverrides,
+    tolerance: f64,
+) -> bloodcheck_trade.TradeSearchRequest {
+    let plan = bloodcheck_core.build_preselect_plan_full(item.clone(), mode, overrides)
+    let filters = default_item_filters(item, tolerance)
+    let mods = plan_mod_filters(item, plan, tolerance)
+    build_search_request_with_filters(item, filters, mods)
+}
+
+priv fn default_item_filters(item: bloodcheck_core.ParsedItem, tolerance: f64) -> ItemFilterSpec {
     let modifiable = item.is_modifiable()
     let rarity = item.rarity
-    let item_filters = ItemFilterSpec {
+    ItemFilterSpec {
         rarity_filter: RarityFilter.default_for_rarity(rarity)
         match_base_type: rarity_matches(rarity, [.Unique, .Normal, .Currency, .Gem])
         ilvl_filter: match rarity {
@@ -124,34 +143,73 @@ pub fn build_search_request(item: bloodcheck_core.ParsedItem) -> bloodcheck_trad
         collapse_sellers: true
         min_roll_tolerance: tolerance
     }
+}
 
+priv fn all_mod_filters(item: bloodcheck_core.ParsedItem, tolerance: f64) -> Vec<ModFilterSpec> {
     let mod_filters: Vec<ModFilterSpec> = []
     for i in 0..item.modifiers.len() {
         let modifier = item.modifiers[i]
         let .Some(raw_id) = modifier.stat_id else { continue }
-        let stat_id = normalize_explicit(raw_id)
-        let alt_stat_ids: Vec<str> = []
-        for j in 0..modifier.alt_stat_ids.len() {
-            let normalized = normalize_explicit(modifier.alt_stat_ids[j])
-            if !normalized.is_empty() && normalized != stat_id && !alt_stat_ids.contains(normalized) {
-                alt_stat_ids.push(normalized)
-            }
+        mod_filters.push(one_mod_filter(raw_id, modifier.alt_stat_ids.clone(), modifier.values, tolerance))
+    }
+    mod_filters
+}
+
+priv fn plan_mod_filters(
+    item: bloodcheck_core.ParsedItem,
+    plan: bloodcheck_core.PreselectPlan,
+    tolerance: f64,
+) -> Vec<ModFilterSpec> {
+    let mod_filters: Vec<ModFilterSpec> = []
+    for i in 0..plan.pseudo_mods.len() {
+        let pseudo = plan.pseudo_mods[i]
+        if !pseudo.preselected || pseudo.stat_id.is_empty() {
+            continue
         }
-        let min: Option<f64> = if modifier.values.len() > 0 {
-            .Some(bloodcheck_core.suggest_min_value(modifier.values[0].value, tolerance))
+        let min: Option<f64> = if pseudo.exact_value {
+            .Some(pseudo.value)
         } else {
-            .None
+            .Some(bloodcheck_core.suggest_min_value(pseudo.value, tolerance))
         }
         mod_filters.push(ModFilterSpec {
-            stat_id: stat_id
-            alt_stat_ids: alt_stat_ids
+            stat_id: pseudo.stat_id.clone()
+            alt_stat_ids: []
             mode: .Include
             min: min
             max: .None
         })
     }
+    for i in 0..item.modifiers.len() {
+        if i >= plan.selected_indices.len() || !plan.selected_indices[i] {
+            continue
+        }
+        let modifier = item.modifiers[i]
+        let .Some(raw_id) = modifier.stat_id else { continue }
+        mod_filters.push(one_mod_filter(raw_id, modifier.alt_stat_ids.clone(), modifier.values, tolerance))
+    }
+    mod_filters
+}
 
-    build_search_request_with_filters(item, item_filters, mod_filters)
+priv fn one_mod_filter(
+    raw_id: str,
+    alt_source: Vec<str>,
+    values: Vec<bloodcheck_core.ModValue>,
+    tolerance: f64,
+) -> ModFilterSpec {
+    let stat_id = normalize_explicit(raw_id)
+    let alt_stat_ids: Vec<str> = []
+    for j in 0..alt_source.len() {
+        let normalized = normalize_explicit(alt_source[j])
+        if !normalized.is_empty() && normalized != stat_id && !alt_stat_ids.contains(normalized) {
+            alt_stat_ids.push(normalized)
+        }
+    }
+    let min: Option<f64> = if values.len() > 0 {
+        .Some(bloodcheck_core.suggest_min_value(values[0].value, tolerance))
+    } else {
+        .None
+    }
+    ModFilterSpec { stat_id: stat_id, alt_stat_ids: alt_stat_ids, mode: .Include, min: min, max: .None }
 }
 
 priv fn range_min_only(min: f64) -> bloodcheck_trade.FilterRange {

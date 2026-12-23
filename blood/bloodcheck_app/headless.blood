@@ -34,7 +34,7 @@ pub fn headless_shot_screen(path: str, screen: Screen, tab: u64) -> u8 needs { s
         .Ok(.Some(loaded)) => loaded
         _ => bloodcheck_platform.AppSettings {}
     }
-    let session = check(item_text(), settings.league.clone())
+    let session = check(item_text(), settings.clone())
     let model = Model {
         screen: screen
         tab: tab

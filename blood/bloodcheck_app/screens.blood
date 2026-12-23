@@ -107,6 +107,7 @@ priv fn popup(model: Model, mut v: ui.View<Msg>) {
             for i in 0..s.mods.len() {
                 let row = s.mods[i]
                 v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+                    v.text("check", if row.selected { "+" } else { " " }, accent(mut v))
                     v.text("tag", row.tag, accent(mut v))
                     if !row.tier.is_empty() { v.text("tier", row.tier, muted(mut v)) }
                     v.text_box("text", row.text, .Fill, .Hug, muted(mut v))
