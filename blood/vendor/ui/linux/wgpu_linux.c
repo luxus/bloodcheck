@@ -472,6 +472,13 @@ static bool make_resources(UiGpu *g) {
 
 // Every window shares one instance, released with the last of them: NVIDIA's Vulkan driver (620.73.04)
 // calls a null pointer when a window presents after another window's instance is gone.
+static void ui_wgpu_log(WGPULogLevel level, WGPUStringView message, void *userdata) {
+    (void)level; (void)userdata;
+    if (message.data && message.length > 0) {
+        fprintf(stderr, "wgpu-native: %.*s\n", (int)message.length, message.data);
+    }
+}
+
 static pthread_mutex_t g_instance_mu = PTHREAD_MUTEX_INITIALIZER;
 static WGPUInstance    g_instance;
 static uint32_t        g_instance_refs;
@@ -479,6 +486,8 @@ static uint32_t        g_instance_refs;
 static WGPUInstance acquire_instance(void) {
     pthread_mutex_lock(&g_instance_mu);
     if (!g_instance) {
+        wgpuSetLogCallback(ui_wgpu_log, NULL);
+        wgpuSetLogLevel(getenv("BLOODCHECK_WGPU_LOG") ? WGPULogLevel_Debug : WGPULogLevel_Warn);
         WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
         WGPUInstanceExtras extras;
         memset(&extras, 0, sizeof(extras));

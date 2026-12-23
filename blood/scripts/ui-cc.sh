@@ -28,7 +28,10 @@ for dir in /nix/store/*-mesa-*/lib; do
     fi
 done
 for dir in /nix/store/*-vulkan-loader-*/lib; do
-    [ -f "$dir/libvulkan.so.1" ] && libs="$libs -L$dir" && break
+    if [ -f "$dir/libvulkan.so.1" ] && file -L "$dir/libvulkan.so.1" | grep -q "64-bit"; then
+        libs="$libs -L$dir -Wl,-rpath,$dir -Wl,--no-as-needed -l:libvulkan.so.1"
+        break
+    fi
 done
 
 if [ -f "$wgpu/include/webgpu/webgpu.h" ]; then
