@@ -1,0 +1,211 @@
+namespace bloodcheck_app
+
+/// Top-level screens in the overlay shell.
+@derive(Copy, Eq)
+pub enum Screen {
+    Popup
+    Search
+    Settings
+    Guide
+    Themes
+}
+
+/// Work the main loop performs after the UI yields.
+@derive(Copy, Eq)
+pub enum Pending {
+    Idle
+    Reload
+    CopyUrl
+    Search
+    Save
+    Close
+}
+
+/// Everything the UI keeps between frames (stored in a hot box).
+pub struct Model {
+    pub screen: Screen = .Popup
+    pub tab: u64 = 0
+    pub settings: bloodcheck_platform.AppSettings = bloodcheck_platform.AppSettings {}
+    pub session: Session = Session {}
+    pub search_query: str = ""
+    pub search_url: str = ""
+    pub search_rows: Vec<ListingRow> = []
+    pub search_error: str = ""
+    pub search_total: u64 = 0
+    pub guide_step: u64 = 0
+    pub theme_index: u64 = 0
+    pub toast: str = ""
+    pub pending: Pending = .Idle
+}
+
+/// One UI pass; the model lives in a hot box keyed by `model`.
+pub struct AppState {
+    pub model: u64
+}
+
+pub enum Msg {
+    Go(Screen)
+    Tab(u64)
+    Refresh
+    CopyUrl
+    Close
+    Save
+    SetLeague(str)
+    SetClientPath(str)
+    SetHold(str)
+    SetLocked(str)
+    SetSettingsKey(str)
+    SetSearchKey(str)
+    SetHotkeyBackend(str)
+    SetListing(str)
+    SetCurrency(str)
+    SetTolerance(str)
+    ToggleRestore(bool)
+    ToggleDark(bool)
+    ToggleWiki(bool)
+    TogglePoe2db(bool)
+    ToggleCoe(bool)
+    ToggleUpdates(bool)
+    SetSearchQuery(str)
+    RunSearch
+    GuideStep(u64)
+    PickTheme(u64)
+    AddChat
+    AddRegex
+    RemoveChat(u64)
+    RemoveRegex(u64)
+    ChatCommand(u64, str)
+    ChatHotkey(u64, str)
+    ChatSubmit(u64, bool)
+    RegexLabel(u64, str)
+    RegexPattern(u64, str)
+    RegexHotkey(u64, str)
+    RegexPaste(u64, bool)
+}
+
+/// Applies one UI message and returns the updated model.
+pub fn apply(move model: Model, move msg: Msg) -> Model {
+    match msg {
+        .Go(screen) => {
+            model.screen = screen
+            model.toast = ""
+        }
+        .Tab(tab) => model.tab = tab
+        .Refresh => model.pending = .Reload
+        .CopyUrl => model.pending = .CopyUrl
+        .Close => model.pending = .Close
+        .Save => model.pending = .Save
+        .SetLeague(text) => model.settings.league = text
+        .SetClientPath(text) => model.settings.client_txt_path = if text.trim().is_empty() { .None } else { .Some(text) }
+        .SetHold(text) => model.settings.hotkey_hold = opt_text(text)
+        .SetLocked(text) => model.settings.hotkey_locked = opt_text(text)
+        .SetSettingsKey(text) => model.settings.hotkey_settings = opt_text(text)
+        .SetSearchKey(text) => model.settings.hotkey_item_search = opt_text(text)
+        .SetHotkeyBackend(value) => model.settings.hotkey_backend = value
+        .SetListing(value) => model.settings.listing_status = value
+        .SetCurrency(value) => model.settings.primary_currency = value
+        .SetTolerance(text) => model.settings.min_roll_tolerance = parse_tolerance(text)
+        .ToggleRestore(on) => model.settings.restore_clipboard = on
+        .ToggleDark(on) => model.settings.dark_mode = on
+        .ToggleWiki(on) => model.settings.show_wiki_link = on
+        .TogglePoe2db(on) => model.settings.show_poe2db_link = on
+        .ToggleCoe(on) => model.settings.show_coe_link = on
+        .ToggleUpdates(on) => model.settings.auto_check_updates = on
+        .SetSearchQuery(text) => model.search_query = text
+        .RunSearch => model.pending = .Search
+        .GuideStep(step) => model.guide_step = step
+        .PickTheme(index) => {
+            model.theme_index = index
+            model.settings.theme = theme_name(index)
+        }
+        .AddChat => {
+            if model.settings.chat_commands.len() < 32 {
+                model.settings.chat_commands.push(bloodcheck_platform.ChatCommand {
+                    id: "custom"
+                    command: "/"
+                    hotkey: .None
+                    submit: true
+                })
+            }
+        }
+        .AddRegex => {
+            if model.settings.regex_hotkeys.len() < 32 {
+                model.settings.regex_hotkeys.push(bloodcheck_platform.RegexHotkey {
+                    id: "regex"
+                    label: "New regex"
+                    pattern: ""
+                    hotkey: .None
+                    paste: false
+                })
+            }
+        }
+        .RemoveChat(index) => {
+            let kept: Vec<bloodcheck_platform.ChatCommand> = []
+            for i in 0..model.settings.chat_commands.len() {
+                if i != index {
+                    kept.push(model.settings.chat_commands[i].clone())
+                }
+            }
+            model.settings.chat_commands = kept
+        }
+        .RemoveRegex(index) => {
+            let kept: Vec<bloodcheck_platform.RegexHotkey> = []
+            for i in 0..model.settings.regex_hotkeys.len() {
+                if i != index {
+                    kept.push(model.settings.regex_hotkeys[i].clone())
+                }
+            }
+            model.settings.regex_hotkeys = kept
+        }
+        .ChatCommand(index, text) => {
+            if index < model.settings.chat_commands.len() {
+                model.settings.chat_commands[index].command = text
+            }
+        }
+        .ChatHotkey(index, text) => {
+            if index < model.settings.chat_commands.len() {
+                model.settings.chat_commands[index].hotkey = opt_text(text)
+            }
+        }
+        .ChatSubmit(index, on) => {
+            if index < model.settings.chat_commands.len() {
+                model.settings.chat_commands[index].submit = on
+            }
+        }
+        .RegexLabel(index, text) => {
+            if index < model.settings.regex_hotkeys.len() {
+                model.settings.regex_hotkeys[index].label = text
+            }
+        }
+        .RegexPattern(index, text) => {
+            if index < model.settings.regex_hotkeys.len() {
+                model.settings.regex_hotkeys[index].pattern = text
+            }
+        }
+        .RegexHotkey(index, text) => {
+            if index < model.settings.regex_hotkeys.len() {
+                model.settings.regex_hotkeys[index].hotkey = opt_text(text)
+            }
+        }
+        .RegexPaste(index, on) => {
+            if index < model.settings.regex_hotkeys.len() {
+                model.settings.regex_hotkeys[index].paste = on
+            }
+        }
+    }
+    model
+}
+
+priv fn opt_text(text: str) -> Option<str> {
+    if text.trim().is_empty() { .None } else { .Some(text.trim().clone()) }
+}
+
+priv fn parse_tolerance(text: str) -> f64 {
+    let parsed = (try std.num.parse_f64(text.trim())).ok() ?? 0.9
+    if parsed < 0.5 { 0.5 } else if parsed > 1.0 { 1.0 } else { parsed }
+}
+
+pub fn theme_name(index: u64) -> str {
+    let names: Vec<str> = ["oc-2", "catppuccin", "nord", "gruvbox", "dracula", "solarized"]
+    if index < names.len() { names[index].clone() } else { "oc-2" }
+}

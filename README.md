@@ -16,11 +16,18 @@ This is the Blood rewrite of `bloodcheck`. The app is a native overlay HUD with:
 - clipboard price check on start (`Ctrl+C` the item in game, then open the overlay),
 - `search` + `fetch` against the official `trade2` API, with Cloudflare/401/429
   detection and the GGG rate-limit policy,
-- a `pkg/ui` popup: item name/base/rarity, median price, listing rows, browser
-  fallback URL,
+- a five-screen `pkg/ui` shell: **Price** (header, modifiers, listings, URL),
+  **Search** (name/base lookup with results), **Settings** (General, Shortcuts,
+  Chat, Regex, Account), **Guide**, and **Themes**,
 - `F5` refresh from the clipboard, `F6` copy the browser URL, `Esc` close,
+- settings persisted to `~/.config/bloodcheck/settings.json` and loaded on start,
 - Windows global hotkeys (`F5` / `F6`) once the host registers them; on Linux the
   same chords work while the HUD is focused until `pkg/ui` lands global hotkeys.
+
+Footprint on the reference Hyprland/NVIDIA host: **3.43 MiB** binary,
+**~138 MiB** RSS with the NVIDIA Vulkan ICD selected. Default Vulkan discovery
+loads every Mesa ICD (llvmpipe/LLVM) and lands around 230 MiB; set
+`VK_ICD_FILENAMES` to the NVIDIA ICD in the launcher if that matters.
 
 The Linux HUD is a transparent, borderless, non-key `SurfaceMode.OverlayHud`
 window. It is **not** a `zwlr_layer_shell_v1` surface yet, so the compositor

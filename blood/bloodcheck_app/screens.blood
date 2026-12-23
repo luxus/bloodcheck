@@ -1,0 +1,313 @@
+namespace bloodcheck_app
+
+priv fn panel(mut v: ui.View<Msg>) -> ui.StyleId {
+    let t = ui.Theme.dark()
+    v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(14.0), radius: 14.0, color: .Some(t.text) })
+}
+
+priv fn muted(mut v: ui.View<Msg>) -> ui.StyleId {
+    let t = ui.Theme.dark()
+    v.style(ui.Style { color: .Some(t.muted) })
+}
+
+priv fn accent(mut v: ui.View<Msg>) -> ui.StyleId {
+    let t = ui.Theme.dark()
+    v.style(ui.Style { color: .Some(t.accent) })
+}
+
+priv fn field_spec() -> ui.FieldSpec {
+    ui.FieldSpec { w: .Fill, h: .Fixed(30.0) }
+}
+
+pub fn render(move model: Model, mut v: ui.View<Msg>) -> Model {
+    v.col("shell", ui.Box { h: .Fill, gap: 8.0, style: panel(mut v) }) { mut v =>
+        nav(model, mut v)
+        match model.screen {
+            .Popup => popup(model, mut v)
+            .Search => search(model, mut v)
+            .Settings => settings(model, mut v)
+            .Guide => guide(model, mut v)
+            .Themes => themes(model, mut v)
+        }
+        if !model.toast.is_empty() {
+            v.text("toast", model.toast, accent(mut v))
+        }
+    }
+    v.key(ui.KeyIn.F { n: 5 }, ui.Mods {}, .Refresh)
+    v.key(ui.KeyIn.F { n: 6 }, ui.Mods {}, .CopyUrl)
+    v.key(ui.KeyIn.Hotkey { id: 1 }, ui.Mods {}, .Refresh)
+    v.key(ui.KeyIn.Hotkey { id: 2 }, ui.Mods {}, .CopyUrl)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Close)
+    model
+}
+
+priv fn nav(model: Model, mut v: ui.View<Msg>) {
+    v.row("nav", ui.Box { gap: 6.0 }) { mut v =>
+        v.button("nav_price", "Price", .Go(.Popup))
+        v.button("nav_search", "Search", .Go(.Search))
+        v.button("nav_settings", "Settings", .Go(.Settings))
+        v.button("nav_guide", "Guide", .Go(.Guide))
+        v.button("nav_theme", "Themes", .Go(.Themes))
+        v.spacer("grow", .Fill, .Fill)
+        match model.screen {
+            .Popup => v.text("where", "price check", muted(mut v))
+            .Search => v.text("where", "item search", muted(mut v))
+            .Settings => v.text("where", "settings", muted(mut v))
+            .Guide => v.text("where", "setup", muted(mut v))
+            .Themes => v.text("where", "themes", muted(mut v))
+        }
+    }
+}
+
+priv fn popup(model: Model, mut v: ui.View<Msg>) {
+    let s = model.session
+    let t = ui.Theme.dark()
+    v.row("head", ui.Box { gap: 8.0 }) { mut v =>
+        v.text("title", if s.title.is_empty() { "Copy an item, then press F5" } else { s.title }, v.style(ui.Style { color: .Some(t.text), font: ui.Font { scale: 1.2, face: ui.FACE_USER } }))
+        if !s.rarity.is_empty() {
+            v.text("rarity", s.rarity, accent(mut v))
+        }
+        if !s.flags.is_empty() {
+            v.text("flags", s.flags, accent(mut v))
+        }
+    }
+    if !s.base.is_empty() {
+        v.text("base", s.base, muted(mut v))
+    }
+    v.row("meta", ui.Box { gap: 12.0 }) { mut v =>
+        v.text("league", "League: ${s.league}", muted(mut v))
+        if s.item_level > 0 {
+            v.text("ilvl", "iLvl ${s.item_level}", muted(mut v))
+        }
+        if s.quality > 0 {
+            v.text("quality", "+${s.quality}%", muted(mut v))
+        }
+        v.text("status", s.status, muted(mut v))
+    }
+    if !s.error.is_empty() {
+        v.text("error", s.error, accent(mut v))
+    }
+    if s.median is .Some(median) {
+        v.text("median", "Median ${fmt_f64(median)} ${s.currency} · ${s.count} listings", accent(mut v))
+    }
+    v.row("popup_actions", ui.Box { gap: 8.0 }) { mut v =>
+        v.button("reload", "Refresh (F5)", .Refresh)
+        v.button("copy", "Copy URL (F6)", .CopyUrl)
+        v.button("save", "Save", .Save)
+        v.button("close", "Close", .Close)
+    }
+    v.row("body", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        v.col("mods_panel", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+            v.text("mods_head", "Modifiers", muted(mut v))
+            v.scroll("mods_scroll", ui.Box.fill()) { mut v =>
+                if s.mods.is_empty() {
+                    v.text("mods_empty", "No modifiers parsed", muted(mut v))
+                }
+                for i in 0..s.mods.len() {
+                    v.text_box("mod_${i}", s.mods[i], .Fill, .Hug, muted(mut v))
+                }
+            }
+        }
+        v.col("list_panel", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+            v.text("list_head", "Listings", muted(mut v))
+            v.scroll("list_scroll", ui.Box.fill()) { mut v =>
+                if s.rows.is_empty() {
+                    v.text("empty", "No listings to show", muted(mut v))
+                }
+                for i in 0..s.rows.len() {
+                    let row = s.rows[i]
+                    v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+                        v.text("seller", row.account, muted(mut v))
+                        v.text("price", row.price, accent(mut v))
+                        v.text("age", row.age, muted(mut v))
+                        if row.buyout {
+                            v.text("buyout", "buyout", muted(mut v))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !s.url.is_empty() {
+        v.text_box("url", s.url, .Fill, .Fixed(30.0), muted(mut v))
+    }
+}
+
+priv fn settings(model: Model, mut v: ui.View<Msg>) {
+    v.row("tabs", ui.Box { gap: 6.0 }) { mut v =>
+        let tabs: Vec<str> = ["General", "Shortcuts", "Chat", "Regex", "Account"]
+        for i in 0..tabs.len() {
+            let label = if model.tab == i { "${tabs[i]} *" } else { tabs[i].clone() }
+            v.button("tab_${i}", label, .Tab(i))
+        }
+    }
+    v.scroll("settings_body", ui.Box.fill()) { mut v =>
+        match model.tab {
+            0 => general(model, mut v)
+            1 => shortcuts(model, mut v)
+            2 => chat(model, mut v)
+            3 => regex(model, mut v)
+            _ => account(model, mut v)
+        }
+    }
+    v.row("settings_actions", ui.Box { gap: 8.0 }) { mut v =>
+        v.button("save_settings", "Save settings", .Save)
+        v.button("back_price", "Back to price", .Go(.Popup))
+    }
+}
+
+priv fn general(model: Model, mut v: ui.View<Msg>) {
+    let s = model.settings
+    v.field("league", "League", s.league, field_spec(), |move text| .SetLeague(move text))
+    v.row("listing", ui.Box { gap: 6.0 }) { mut v =>
+        v.text("label", "Listing", muted(mut v))
+        v.button("avail", "Available", .SetListing("available"))
+        v.button("online", "Online", .SetListing("online"))
+        v.button("any", "Any", .SetListing("any"))
+        v.button("sec", "Instant", .SetListing("securable"))
+    }
+    v.row("currency", ui.Box { gap: 6.0 }) { mut v =>
+        v.text("label", "Currency", muted(mut v))
+        v.button("ex", "Exalted", .SetCurrency("exalted"))
+        v.button("chaos", "Chaos", .SetCurrency("chaos"))
+    }
+    v.field("tolerance", "Minimum roll tolerance (0.5–1.0)", std.text.show(s.min_roll_tolerance), field_spec(), |move text| .SetTolerance(move text))
+    toggle(mut v, "restore", "Restore clipboard after check", s.restore_clipboard, .ToggleRestore(!s.restore_clipboard))
+    toggle(mut v, "dark", "Dark mode", s.dark_mode, .ToggleDark(!s.dark_mode))
+    toggle(mut v, "wiki", "Show poe2wiki link", s.show_wiki_link, .ToggleWiki(!s.show_wiki_link))
+    toggle(mut v, "poe2db", "Show poe2db link", s.show_poe2db_link, .TogglePoe2db(!s.show_poe2db_link))
+    toggle(mut v, "coe", "Show Craft of Exile link", s.show_coe_link, .ToggleCoe(!s.show_coe_link))
+    toggle(mut v, "updates", "Check for updates", s.auto_check_updates, .ToggleUpdates(!s.auto_check_updates))
+}
+
+priv fn shortcuts(model: Model, mut v: ui.View<Msg>) {
+    let s = model.settings
+    v.field("hold", "Price check (hold)", s.hotkey_hold ?? "", field_spec(), |move text| .SetHold(move text))
+    v.field("locked", "Price check (locked)", s.hotkey_locked ?? "", field_spec(), |move text| .SetLocked(move text))
+    v.field("settings_key", "Open settings", s.hotkey_settings ?? "", field_spec(), |move text| .SetSettingsKey(move text))
+    v.field("search_key", "Item search", s.hotkey_item_search ?? "", field_spec(), |move text| .SetSearchKey(move text))
+    v.row("backend", ui.Box { gap: 6.0 }) { mut v =>
+        v.text("label", "Backend", muted(mut v))
+        v.button("auto", "Auto", .SetHotkeyBackend("auto"))
+        v.button("portal", "Portal", .SetHotkeyBackend("portal"))
+        v.button("manual", "Manual", .SetHotkeyBackend("manual"))
+    }
+    v.text("hint", "Windows registers F5/F6 globally. Linux uses these chords while the HUD is focused until evdev lands.", muted(mut v))
+}
+
+priv fn chat(model: Model, mut v: ui.View<Msg>) {
+    let commands = model.settings.chat_commands
+    for i in 0..commands.len() {
+        let command = commands[i]
+        v.col_ix(i, ui.Box { gap: 4.0 }) { mut v =>
+            v.row("head", ui.Box { gap: 8.0 }) { mut v =>
+                v.text("id", command.id, muted(mut v))
+                v.spacer("grow", .Fill, .Fill)
+                v.button("remove", "Remove", .RemoveChat(i))
+            }
+            v.row("fields", ui.Box { gap: 6.0 }) { mut v =>
+                v.field("command", "Command", command.command, field_spec(), |move text| .ChatCommand(i, move text))
+                v.field("hotkey", "Hotkey", command.hotkey ?? "", field_spec(), |move text| .ChatHotkey(i, move text))
+            }
+            toggle(mut v, "submit", "Submit with Enter", command.submit, .ChatSubmit(i, !command.submit))
+        }
+    }
+    v.button("add_chat", "Add chat command", .AddChat)
+}
+
+priv fn regex(model: Model, mut v: ui.View<Msg>) {
+    let entries = model.settings.regex_hotkeys
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        v.col_ix(i, ui.Box { gap: 4.0 }) { mut v =>
+            v.row("head", ui.Box { gap: 8.0 }) { mut v =>
+                v.text("id", entry.id, muted(mut v))
+                v.spacer("grow", .Fill, .Fill)
+                v.button("remove", "Remove", .RemoveRegex(i))
+            }
+            v.field("label", "Label", entry.label, field_spec(), |move text| .RegexLabel(i, move text))
+            v.field("pattern", "Pattern", entry.pattern, field_spec(), |move text| .RegexPattern(i, move text))
+            v.field("hotkey", "Hotkey", entry.hotkey ?? "", field_spec(), |move text| .RegexHotkey(i, move text))
+            toggle(mut v, "paste", "Paste after copy", entry.paste, .RegexPaste(i, !entry.paste))
+        }
+    }
+    v.button("add_regex", "Add regex hotkey", .AddRegex)
+}
+
+priv fn account(model: Model, mut v: ui.View<Msg>) {
+    let s = model.settings
+    v.field("client_path", "Client.txt path", s.client_txt_path ?? "", field_spec(), |move text| .SetClientPath(move text))
+    v.text("credentials", "Session cookies are read from the private credentials store; reload them by restarting after saving POESESSID/cf_clearance.", muted(mut v))
+    v.text("data", "Settings: ~/.config/bloodcheck/settings.json", muted(mut v))
+}
+
+priv fn search(model: Model, mut v: ui.View<Msg>) {
+    v.row("query_row", ui.Box { gap: 6.0 }) { mut v =>
+        v.field("query", "Item name or base type", model.search_query, field_spec(), |move text| .SetSearchQuery(move text))
+        v.button("run", "Search", .RunSearch)
+    }
+    if !model.search_error.is_empty() {
+        v.text("error", model.search_error, accent(mut v))
+    }
+    if model.search_total > 0 {
+        v.text("total", "${model.search_total} results", muted(mut v))
+    }
+    v.scroll("search_results", ui.Box.fill()) { mut v =>
+        for i in 0..model.search_rows.len() {
+            let row = model.search_rows[i]
+            v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+                v.text("seller", row.account, muted(mut v))
+                v.text("price", row.price, accent(mut v))
+                v.text("age", row.age, muted(mut v))
+            }
+        }
+    }
+    if !model.search_url.is_empty() {
+        v.text_box("url", model.search_url, .Fill, .Fixed(30.0), muted(mut v))
+    }
+}
+
+priv fn guide(model: Model, mut v: ui.View<Msg>) {
+    let steps: Vec<str> = [
+        "1. Copy an item in Path of Exile 2 with Ctrl+C.",
+        "2. Bring the HUD up (price check hotkey on Windows; focus here on Linux).",
+        "3. Press F5 to refresh: bloodcheck parses the item, builds a trade2 query, and lists the cheapest sellers.",
+        "4. Use Copy URL to open the same search in your browser when a seller cannot be reached.",
+        "5. Settings hold the league, shortcuts, chat commands, regex hotkeys, and the Client.txt path.",
+    ]
+    let step = if model.guide_step < steps.len() { model.guide_step } else { 0 }
+    v.text("guide_step", steps[step], muted(mut v))
+    v.row("guide_actions", ui.Box { gap: 8.0 }) { mut v =>
+        if step > 0 {
+            v.button("back", "Back", .GuideStep(step - 1))
+        }
+        if step + 1 < steps.len() {
+            v.button("next", "Next", .GuideStep(step + 1))
+        } else {
+            v.button("done", "Done", .Go(.Popup))
+        }
+        v.button("skip", "Skip", .Go(.Popup))
+    }
+}
+
+priv fn themes(model: Model, mut v: ui.View<Msg>) {
+    let names: Vec<str> = ["oc-2", "catppuccin", "nord", "gruvbox", "dracula", "solarized"]
+    v.text("theme_note", "Pick a theme id. The accent/selection is stored in settings.json.", muted(mut v))
+    for i in 0..names.len() {
+        let selected = model.settings.theme == names[i]
+        v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+            v.text("name", names[i], muted(mut v))
+            if selected {
+                v.text("selected", "selected", accent(mut v))
+            }
+            v.button("pick", "Use", .PickTheme(i))
+        }
+    }
+}
+
+priv fn toggle(mut v: ui.View<Msg>, key: str, label: str, checked: bool, move msg: Msg) {
+    v.row(key, ui.Box { gap: 8.0 }) { mut v =>
+        v.text("label", label, muted(mut v))
+        ui.kit.switch(mut v, "switch", "", checked, move msg, ui.tokens.Theme.Dark)
+    }
+}

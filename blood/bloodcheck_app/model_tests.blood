@@ -1,0 +1,69 @@
+namespace bloodcheck_app
+
+test "navigation and tab changes update the model" {
+    let model = apply(Model {}, .Go(.Settings))
+    assert model.screen is .Settings
+    let model2 = apply(model, .Tab(3))
+    assert model2.tab == 3
+    let model3 = apply(model2, .Go(.Search))
+    assert model3.screen is .Search
+}
+
+test "settings text, toggles, and hotkey fields apply" {
+    let model = apply(Model {}, .SetLeague("Dawn of the Hunt"))
+    assert model.settings.league == "Dawn of the Hunt"
+    let model = apply(model, .SetHold("  alt+f  "))
+    assert model.settings.hotkey_hold is .Some("alt+f")
+    let model = apply(model, .SetLocked("   "))
+    assert model.settings.hotkey_locked is .None
+    let model = apply(model, .SetTolerance("0.2"))
+    assert model.settings.min_roll_tolerance == 0.5
+    let model = apply(model, .SetTolerance("2.0"))
+    assert model.settings.min_roll_tolerance == 1.0
+    let model = apply(model, .ToggleRestore(false))
+    assert !model.settings.restore_clipboard
+    let model = apply(model, .SetListing("online"))
+    assert model.settings.listing_status == "online"
+    let model = apply(model, .SetCurrency("chaos"))
+    assert model.settings.primary_currency == "chaos"
+    let model = apply(model, .SetClientPath("  "))
+    assert model.settings.client_txt_path is .None
+}
+
+test "chat and regex rows add, edit, and remove" {
+    let model = apply(Model {}, .AddChat)
+    let model = apply(model, .ChatCommand(6, "/hideout"))
+    assert model.settings.chat_commands[6].command == "/hideout"
+    let model = apply(model, .ChatHotkey(6, "f5"))
+    assert model.settings.chat_commands[6].hotkey is .Some("f5")
+    let model = apply(model, .ChatSubmit(6, false))
+    assert !model.settings.chat_commands[6].submit
+    let before = model.settings.chat_commands.len()
+    let model = apply(model, .RemoveChat(6))
+    assert model.settings.chat_commands.len() == before - 1
+
+    let model = apply(model, .AddRegex)
+    let model = apply(model, .RegexPattern(0, "!no regen"))
+    assert model.settings.regex_hotkeys[0].pattern == "!no regen"
+    let model = apply(model, .RegexPaste(0, true))
+    assert model.settings.regex_hotkeys[0].paste
+    let model = apply(model, .RemoveRegex(0))
+    assert model.settings.regex_hotkeys.is_empty()
+}
+
+test "theme picks and pending actions" {
+    let model = apply(Model {}, .PickTheme(2))
+    assert model.settings.theme == "nord"
+    assert model.theme_index == 2
+    assert theme_name(2) == "nord"
+    let model = apply(model, .Refresh)
+    assert model.pending is .Reload
+    let model = apply(model, .Save)
+    assert model.pending is .Save
+    let model = apply(model, .RunSearch)
+    assert model.pending is .Search
+    let model = apply(model, .CopyUrl)
+    assert model.pending is .CopyUrl
+    let model = apply(model, .Close)
+    assert model.pending is .Close
+}

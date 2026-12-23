@@ -40,7 +40,7 @@ Update this file whenever a file flips status or an upstream gap closes.
 | `bloodcheck-parser` (4443) | `bloodcheck_core` | parser logic mostly in Blood; Rust shell is FFI re-export + model helpers | model helpers `done` (`parser_ext.blood`), shell deleted with overlay |
 | `bloodcheck-trade` (5541) | `blood/bloodcheck_trade` | `wip` — models/error/http/client/credentials/poe2scout done, 13 tests | ~58% |
 | `bloodcheck-platform` (7762) | `blood/bloodcheck_platform` | `wip` — error/IPC/input/geometry/hotkey/compositor/settings/steam/log-tail done, 16 tests; Windows (`1752`) in scope | ~35% |
-| `bloodcheck-overlay` (18214) | `blood/bloodcheck_overlay` | `wip` — package + `query_builder` + 6 tests; no window yet | ~4% |
+| `bloodcheck-overlay` (18214) | `blood/bloodcheck_overlay` + `bloodcheck_app` | `wip` — five-screen shell + `query_builder` + 10 tests; tray/economy/pixel parity pending | ~35% |
 | `bloodcheck_core` | `blood/bloodcheck_core` | `done`; FFI staticlib and `c_abi.blood` deleted | — |
 | `bloodcheck_tool`, `bloodcheck_chrome_sync`, `promo_video` | same | `done` | — |
 
@@ -48,10 +48,11 @@ Update this file whenever a file flips status or an upstream gap closes.
 `clippy.toml`, `.cargo/`, the Rust CI jobs, and the old `build.rs`/FFI staticlib path no
 longer exist. `blood/bloodcheck_app` is the new native entry point.
 
-The shipped app is a focused vertical slice: clipboard → parse → query → `trade2` fetch →
-`pkg/ui` overlay HUD, with refresh/copy/close hotkeys. Feature parity with the retired Rust
-ui (settings pages, item search, tray, economy graphs, updater) is still in the P3/P4 list
-below; the pure logic is ported where it exists and the rest is tracked here.
+The shipped app is a five-screen native shell: Price, Search, Settings (General,
+Shortcuts, Chat, Regex, Account), Guide, and Themes, over the clipboard → parse → query →
+`trade2` fetch pipeline, with refresh/copy/close hotkeys and persisted settings. Still
+pending: pixel parity for the old popup header/footer, tray, economy graphs, and the
+updater.
 
 ## New since the last audit
 
@@ -107,6 +108,7 @@ Shared native shims (`fs_private`, Unix sockets) should move to one
 | Group | Files | Status |
 |---|---|---|
 | Pure logic | `query_builder` 558 | `done` (+ 6 tests) |
+| Shell screens | `price`, `search`, `settings` (5 tabs), `guide`, `themes` | `done` in `bloodcheck_app` (`screens.blood`, `model.blood`, + 4 tests) |
 | Pure logic | `state` 1497, `filter_state` 1423, `item_search` 850, `macros` 308, `theme` 239, `themes` 356, `themes_data` 808, `icons` 108, `demo_fixtures` 353 | `pending` |
 | IO/orchestration | `native_host` 593, `main` 601, `platform_bridge` 746, `worker` 1380, `economy_worker` 404, `macro_worker` 276, `updater_worker` 165, `icon_cache` 507, `tray` 133 | `pending` (needs trade/platform) |
 | Views | `popup_view` 1497, `popup_header` 944, `popup_footer` 78, `settings_view` 1142, `settings_tabs` 434, `settings_shell` 405, `onboarding_view` 628, `theme_selector` 451, `preview` 775 | `pending` — unblocked for Linux/Windows by the scope decision, still a large rewrite |

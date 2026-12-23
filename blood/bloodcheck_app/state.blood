@@ -27,22 +27,6 @@ pub struct ListingRow {
     pub buyout: bool
 }
 
-/// Everything the popup draws for one price check.
-pub struct AppState {
-    pub control: u64
-    pub title: str
-    pub base: str
-    pub rarity: str
-    pub league: str
-    pub status: str
-    pub error: str
-    pub url: str
-    pub rows: Vec<ListingRow>
-    pub median: Option<f64>
-    pub currency: str
-    pub count: u64
-}
-
 /// Mutable session data that survives UI restarts.
 pub struct Session {
     pub item_text: str = ""
@@ -57,6 +41,10 @@ pub struct Session {
     pub median: Option<f64> = .None
     pub currency: str = ""
     pub count: u64 = 0
+    pub mods: Vec<str> = []
+    pub item_level: u32 = 0
+    pub quality: u32 = 0
+    pub flags: str = ""
 }
 
 /// Demo item used when the clipboard has no PoE 2 item.
@@ -140,6 +128,15 @@ pub fn check(text: str, move league: str) -> Session needs { std.sys.Clock, std.
     let title = item.name.clone() ?? (item.base_type.clone() ?? "Unknown item")
     let base = item.base_type.clone() ?? ""
     let rarity = if item.rarity is .Some(r) { bloodcheck_core.rarity_serde_name(r) } else { "" }
+    let mods: Vec<str> = []
+    for i in 0..item.modifiers.len() {
+        if !item.modifiers[i].text.is_empty() {
+            mods.push(item.modifiers[i].text.clone())
+        }
+    }
+    let item_level = item.item_level ?? 0
+    let quality = item.quality ?? 0
+    let flags = if item.flags.corrupted { "Corrupted" } else if item.flags.mirrored { "Mirrored" } else if item.flags.sanctified { "Sanctified" } else { "" }
     let request = bloodcheck_overlay.build_search_request(item.clone())
     let client = try {
         bloodcheck_trade.TradeClient.new(bloodcheck_trade.TradeCredentials {})?
@@ -200,6 +197,10 @@ pub fn check(text: str, move league: str) -> Session needs { std.sys.Clock, std.
         median: median
         currency: currency
         count: count
+        mods: mods
+        item_level: item_level
+        quality: quality
+        flags: flags
     }
 }
 
@@ -207,20 +208,3 @@ priv fn fmt_f64(value: f64) -> str {
     std.text.show(value)
 }
 
-/// Builds the draw state for one UI pass.
-pub fn view_state(control: u64, move session: Session) -> AppState {
-    AppState {
-        control: control
-        title: session.title
-        base: session.base
-        rarity: session.rarity
-        league: session.league
-        status: session.status
-        error: session.error
-        url: session.url
-        rows: session.rows
-        median: session.median
-        currency: session.currency
-        count: session.count
-    }
-}

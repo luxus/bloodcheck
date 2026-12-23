@@ -1,122 +1,163 @@
 namespace bloodcheck_app
 
-@derive(Copy, Eq)
-pub enum Msg {
-    Reload
-    CopyUrl
-    Close
-}
-
 fn draw(s: AppState, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let panel = v.style(ui.Style {
-        bg: .Some(t.bg)
-        pad: ui.Insets.all(16.0)
-        radius: 14.0
-        color: .Some(t.text)
-    })
-    let muted = v.style(ui.Style { color: .Some(t.muted) })
-    let accent = v.style(ui.Style { color: .Some(t.accent) })
-    v.col("root", ui.Box { h: .Fill, gap: 8.0, style: panel }) { mut v =>
-        v.row("head", ui.Box { gap: 8.0 }) { mut v =>
-            v.text("title", s.title, v.style(ui.Style { color: .Some(t.text), font: ui.Font { scale: 1.2, face: ui.FACE_USER } }))
-            v.text("rarity", s.rarity, accent)
-        }
-        if !s.base.is_empty() {
-            v.text("base", s.base, muted)
-        }
-        v.row("meta", ui.Box { gap: 12.0 }) { mut v =>
-            v.text("league", "League: ${s.league}", muted)
-            v.text("status", s.status, muted)
-        }
-        if !s.error.is_empty() {
-            v.text("error", s.error, v.style(ui.Style { color: .Some(t.accent) }))
-        }
-        if s.median is .Some(median) {
-            v.text("median", "Median ${fmt_f64(median)} ${s.currency} · ${s.count} listings", accent)
-        }
-        v.rect("divider", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(t.border) }) })
-        if s.rows.is_empty() {
-            v.text("empty", "No listings to show", muted)
-        } else {
-            for i in 0..s.rows.len() {
-                let row = s.rows[i]
-                v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
-                    v.text("seller", row.account, muted)
-                    v.text("price", row.price, accent)
-                    v.text("age", row.age, muted)
-                }
-            }
-        }
-        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
-            v.button("reload", "Refresh (F5)", .Reload)
-            v.button("copy", "Copy URL (F6)", .CopyUrl)
-            v.button("close", "Close", .Close)
-        }
-        if !s.url.is_empty() {
-            v.text("url", s.url, muted)
-        }
-    }
-    v.key(ui.KeyIn.F { n: 5 }, ui.Mods {}, .Reload)
-    v.key(ui.KeyIn.F { n: 6 }, ui.Mods {}, .CopyUrl)
-    v.key(ui.KeyIn.Hotkey { id: 1 }, ui.Mods {}, .Reload)
-    v.key(ui.KeyIn.Hotkey { id: 2 }, ui.Mods {}, .CopyUrl)
-    v.key(ui.KeyIn.Escape, ui.Mods {}, .Close)
+    let model = std.hot.try_box_take<Model>(s.model) ?? Model {}
+    let next = render(move model, mut v)
+    let _ = std.hot.try_box_put<Model>(s.model, next)
 }
 
 fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    let action = match msg {
-        .Reload => Action.Reload
-        .CopyUrl => Action.CopyUrl
-        .Close => Action.Close
+    let model = std.hot.try_box_take<Model>(s.model) ?? Model {}
+    let next = apply(model, move msg)
+    let pending = next.pending
+    let _ = std.hot.try_box_put<Model>(s.model, next)
+    if !(pending is .Idle) {
+        cmds.quit()
     }
-    let _ = std.hot.try_box_put<Control>(s.control, Control { action: action })
-    cmds.quit()
     move cmds
 }
 
 pub fn main() -> u8 {
     let cfg = http.ClientFetchConfig { allow_http: false, allow_private_ips: false }
-    provide { std.sys.Host, ui.WindowHost, http.DnsLookup, http.ClientFetch(cfg) } {
+    provide { std.sys.Host, ui.WindowHost, http.DnsLookup, http.ClientFetch(cfg), bloodcheck_platform.NativeFs } {
         run()
     }
 }
 
-priv fn run() -> u8 needs { std.sys.Clock, std.sys.Host, ui.WindowHost, http.Client } {
-    let sh = ui.Window.open(520.0, 440.0, "bloodcheck", ui.tokens.Theme.Dark, ui.SurfaceMode.OverlayHud { start_hidden: false })
+priv fn run() -> u8 needs { std.sys.Clock, std.sys.Host, ui.WindowHost, http.Client, bloodcheck_platform.NativeFs } {
+    let mode = ui.SurfaceMode.FloatingPanel {
+        start_hidden: false
+        focus: .NonActivating
+        ignores_mouse: false
+        min_w_pt: 480.0
+        min_h_pt: 360.0
+    }
+    let sh = ui.Window.open(760.0, 600.0, "bloodcheck", ui.tokens.Theme.Dark, mode)
     if !sh.is_open() {
         return 2u8
     }
-    let _ = sh.set_window_level(ui.WindowLevel.Status)
+    let _ = sh.set_window_level(ui.WindowLevel.Floating)
+    let _ = sh.set_min_size(760.0, 600.0)
+    sh.set_logical_size(760u32, 600u32)
     let _ = sh.register_hotkey(1, 0x74, ui.Mods {})
     let _ = sh.register_hotkey(2, 0x75, ui.Mods {})
-    let control = match std.hot.try_box_new<Control>(Control {}) {
-        .Ok(handle) => handle
+
+    let settings = match bloodcheck_platform.SettingsStore.load_default() {
+        .Ok(.Some(loaded)) => loaded
+        _ => bloodcheck_platform.AppSettings {}
+    }
+    let clipboard = sh.clipboard_read() ?? ""
+    let session = check(clipboard, settings.league.clone())
+    let theme_index = theme_index_for(settings.theme.clone())
+    let model = Model {
+        settings: settings
+        session: session
+        theme_index: theme_index
+    }
+    let handle = match std.hot.try_box_new<Model>(move model) {
+        .Ok(h) => h
         .Err(_) => return 1u8
     }
-    let league = saved_league()
-    let clipboard = sh.clipboard_read() ?? ""
-    let session = check(clipboard, league)
-    let scene = ui.Scene.new<Msg>(520.0, 440.0)
+    let scene = ui.Scene.new<Msg>(760.0, 600.0)
+    let done = false
     loop {
-        let _ = std.hot.try_box_put<Control>(control, Control {})
-        let state = view_state(control, session.clone())
+        let state = AppState { model: handle }
         sh.run_with(mut scene, mut state, 16u64, draw, on)
-        let next = std.hot.try_box_take<Control>(control) ?? Control {}
-        match next.action {
-            .Close => break
+        let current = std.hot.try_box_take<Model>(handle) ?? Model {}
+        let pending = current.pending
+        if pending is .Idle {
+            let _ = std.hot.try_box_put<Model>(handle, current)
+            break
+        }
+        current.pending = .Idle
+        match pending {
             .Reload => {
                 let text = sh.clipboard_read() ?? ""
-                session = check(text, session.league.clone())
+                current.session = check(text, current.settings.league.clone())
+                current.toast = "Price check refreshed"
             }
             .CopyUrl => {
-                if !session.url.is_empty() {
-                    let _ = sh.clipboard_write(session.url.clone())
+                if !current.session.url.is_empty() {
+                    let _ = sh.clipboard_write(current.session.url.clone())
+                    current.toast = "Trade URL copied"
+                } else {
+                    current.toast = "No trade URL yet"
                 }
             }
+            .Search => {
+                let (rows, url, error, total) = run_search(
+                    current.search_query.clone(),
+                    current.settings.league.clone(),
+                    current.settings.listing_status.clone(),
+                )
+                current.search_rows = rows
+                current.search_url = url
+                current.search_error = error
+                current.search_total = total
+            }
+            .Save => {
+                let saved = bloodcheck_platform.SettingsStore.save_default(current.settings.clone())
+                current.toast = if saved is .Ok(_) { "Settings saved" } else { "Settings save failed" }
+            }
+            .Close => {
+                let _ = bloodcheck_platform.SettingsStore.save_default(current.settings.clone())
+                done = true
+            }
             .Idle => {}
+        }
+        let _ = std.hot.try_box_put<Model>(handle, current)
+        if done {
+            break
         }
     }
     sh.close()
     0u8
+}
+
+priv fn theme_index_for(name: str) -> u64 {
+    let names: Vec<str> = ["oc-2", "catppuccin", "nord", "gruvbox", "dracula", "solarized"]
+    for i in 0..names.len() {
+        if names[i] == name {
+            return i
+        }
+    }
+    0u64
+}
+
+priv fn run_search(query: str, league: str, status: str) -> (Vec<ListingRow>, str, str, u64) needs { http.Client, std.sys.Clock } {
+    let trimmed = query.trim()
+    if trimmed.is_empty() {
+        return ([], "", "Type an item name or base type", 0u64)
+    }
+    let client = match bloodcheck_trade.TradeClient.new(bloodcheck_trade.TradeCredentials {}) {
+        .Ok(c) => c
+        .Err(_) => return ([], "", "Could not build trade client", 0u64)
+    }
+    let request = bloodcheck_trade.TradeSearchRequest.by_price_asc(bloodcheck_trade.TradeQuery {
+        status: bloodcheck_trade.TradeStatusFilter { option: status.clone() }
+        name: .Some(trimmed.clone())
+        item_type: .None
+        stats: []
+        filters: bloodcheck_trade.TradeFilters {}
+    })
+    let result = match client.search_and_fetch(league, request, 20) {
+        .Ok(r) => r
+        .Err(err) => return ([], "", std.text.show(err), 0u64)
+    }
+    let rows: Vec<ListingRow> = []
+    let now = std.sys.Clock.wall().ns.to_u64() / 1_000_000_000
+    for i in 0..result.listings.len() {
+        let listing = result.listings[i]
+        rows.push(ListingRow {
+            account: listing.account_name.clone()
+            price: "${fmt_amount(listing.amount)} ${listing.currency}"
+            age: bloodcheck_trade.format_relative_age(listing.indexed.clone(), now)
+            buyout: listing.has_buyout
+        })
+    }
+    (rows, result.browser_url, "", result.total)
+}
+
+priv fn fmt_amount(value: f64) -> str {
+    std.text.show(value)
 }
