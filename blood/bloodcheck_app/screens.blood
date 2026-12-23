@@ -62,74 +62,107 @@ priv fn nav(model: Model, mut v: ui.View<Msg>) {
 priv fn popup(model: Model, mut v: ui.View<Msg>) {
     let s = model.session
     let t = ui.Theme.dark()
-    v.row("head", ui.Box { gap: 8.0 }) { mut v =>
-        v.text("title", if s.title.is_empty() { "Copy an item, then press F5" } else { s.title }, v.style(ui.Style { color: .Some(t.text), font: ui.Font { scale: 1.2, face: ui.FACE_USER } }))
-        if !s.rarity.is_empty() {
-            v.text("rarity", s.rarity, accent(mut v))
+    v.row("popup_head", ui.Box { gap: 8.0 }) { mut v =>
+        v.text("title", if s.title.is_empty() { "Copy an item, then press F5" } else { s.title }, v.style(ui.Style { color: .Some(t.text), font: ui.Font { scale: 1.45, face: ui.FACE_USER } }))
+        if s.quality > 0 {
+            v.text("quality", "Q+${s.quality}%", accent(mut v))
+        }
+        v.spacer("grow", .Fill, .Fill)
+        v.button("settings", "Settings", .Go(.Settings))
+        v.button("close_x", "x", .Close)
+    }
+    v.row("base_row", ui.Box { gap: 8.0 }) { mut v =>
+        if !s.base.is_empty() {
+            v.text("base", s.base, muted(mut v))
         }
         if !s.flags.is_empty() {
             v.text("flags", s.flags, accent(mut v))
         }
-    }
-    if !s.base.is_empty() {
-        v.text("base", s.base, muted(mut v))
-    }
-    v.row("meta", ui.Box { gap: 12.0 }) { mut v =>
-        v.text("league", "League: ${s.league}", muted(mut v))
+        v.spacer("grow", .Fill, .Fill)
         if s.item_level > 0 {
             v.text("ilvl", "iLvl ${s.item_level}", muted(mut v))
         }
-        if s.quality > 0 {
-            v.text("quality", "+${s.quality}%", muted(mut v))
+        if s.req_level > 0 {
+            v.text("req", "Req ${s.req_level}", muted(mut v))
         }
-        v.text("status", s.status, muted(mut v))
     }
-    if !s.error.is_empty() {
-        v.text("error", s.error, accent(mut v))
+    v.row("defence", ui.Box { gap: 6.0 }) { mut v =>
+        if s.armour > 0 { v.text("ar", "AR ${s.armour}", muted(mut v)) }
+        if s.evasion > 0 { v.text("ev", "EV ${s.evasion}", muted(mut v)) }
+        if s.energy_shield > 0 { v.text("es", "ES ${s.energy_shield}", muted(mut v)) }
+        if s.sockets > 0 { v.text("sock", "Sock ${s.sockets}", muted(mut v)) }
+        v.spacer("grow", .Fill, .Fill)
+        if !s.rarity.is_empty() { v.text("rarity", s.rarity, accent(mut v)) }
     }
-    if s.median is .Some(median) {
-        v.text("median", "Median ${fmt_f64(median)} ${s.currency} · ${s.count} listings", accent(mut v))
-    }
-    v.row("popup_actions", ui.Box { gap: 8.0 }) { mut v =>
-        v.button("reload", "Refresh (F5)", .Refresh)
-        v.button("copy", "Copy URL (F6)", .CopyUrl)
-        v.button("save", "Save", .Save)
-        v.button("close", "Close", .Close)
-    }
-    v.row("body", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-        v.col("mods_panel", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
-            v.text("mods_head", "Modifiers", muted(mut v))
-            v.scroll("mods_scroll", ui.Box.fill()) { mut v =>
-                if s.mods.is_empty() {
-                    v.text("mods_empty", "No modifiers parsed", muted(mut v))
-                }
-                for i in 0..s.mods.len() {
-                    v.text_box("mod_${i}", s.mods[i], .Fill, .Hug, muted(mut v))
+    v.col("mod_panel", ui.Box { h: .Fill, gap: 4.0, style: v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(10.0), radius: 10.0 }) }) { mut v =>
+        v.row("mod_head", ui.Box { gap: 8.0 }) { mut v =>
+            v.text("mod_title", "Modifiers (${s.mods.len()})", muted(mut v))
+            v.spacer("grow", .Fill, .Fill)
+            v.text("tol", "±10%", muted(mut v))
+        }
+        v.scroll("mod_scroll", ui.Box.fill()) { mut v =>
+            if s.mods.is_empty() {
+                v.text("mods_empty", "No modifiers parsed", muted(mut v))
+            }
+            for i in 0..s.mods.len() {
+                let row = s.mods[i]
+                v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+                    v.text("tag", row.tag, accent(mut v))
+                    if !row.tier.is_empty() { v.text("tier", row.tier, muted(mut v)) }
+                    v.text_box("text", row.text, .Fill, .Hug, muted(mut v))
+                    if !row.min.is_empty() { v.text("min", row.min, muted(mut v)) }
                 }
             }
         }
-        v.col("list_panel", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
-            v.text("list_head", "Listings", muted(mut v))
-            v.scroll("list_scroll", ui.Box.fill()) { mut v =>
+        v.row("popup_actions", ui.Box { gap: 8.0 }) { mut v =>
+            v.button("search_item", "Search", .SearchItem)
+            v.button("copy", "Browser", .CopyUrl)
+            v.button("reload", "Refresh", .Refresh)
+        }
+    }
+    if s.median is .Some(median) {
+        v.col("price_panel", ui.Box { gap: 6.0, style: v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(10.0), radius: 10.0 }) }) { mut v =>
+            v.row("median_row", ui.Box { gap: 8.0 }) { mut v =>
+                v.text("median", "${fmt_f64(median)} ${s.currency}", v.style(ui.Style { color: .Some(t.text), font: ui.Font { scale: 1.8, face: ui.FACE_USER } }))
+                v.text("median_label", "median", muted(mut v))
+                v.spacer("grow", .Fill, .Fill)
+                v.text("count", "${s.count}/${s.search_total}", muted(mut v))
+            }
+            v.row("range", ui.Box { gap: 12.0 }) { mut v =>
+                v.text("min", "min ${fmt_f64(s.lowest)}", muted(mut v))
+                v.text("p25", "p25 ${fmt_f64(s.p25)}", muted(mut v))
+                v.text("p75", "p75 ${fmt_f64(s.p75)}", muted(mut v))
+                v.text("max", "max ${fmt_f64(s.highest)}", muted(mut v))
+            }
+            v.scroll("listings", ui.Box.fill()) { mut v =>
                 if s.rows.is_empty() {
                     v.text("empty", "No listings to show", muted(mut v))
                 }
                 for i in 0..s.rows.len() {
                     let row = s.rows[i]
                     v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
-                        v.text("seller", row.account, muted(mut v))
                         v.text("price", row.price, accent(mut v))
+                        v.text("seller", row.account, muted(mut v))
+                        v.spacer("grow", .Fill, .Fill)
                         v.text("age", row.age, muted(mut v))
-                        if row.buyout {
-                            v.text("buyout", "buyout", muted(mut v))
+                        if !row.token.is_empty() {
+                            v.button("hideout", "Hideout", .Hideout(i))
                         }
                     }
                 }
             }
         }
+    } else {
+        v.text("no_listings", if s.error.is_empty() { "No listings to show" } else { s.error }, muted(mut v))
+    }
+    v.row("popup_footer", ui.Box { gap: 8.0 }) { mut v =>
+        v.text("league", "${s.league}", muted(mut v))
+        v.spacer("grow", .Fill, .Fill)
+        v.text("status", s.status, muted(mut v))
+        v.text("esc", "Esc", muted(mut v))
     }
     if !s.url.is_empty() {
-        v.text_box("url", s.url, .Fill, .Fixed(30.0), muted(mut v))
+        v.text_box("url", s.url, .Fill, .Fixed(24.0), muted(mut v))
     }
 }
 

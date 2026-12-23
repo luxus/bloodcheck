@@ -18,6 +18,15 @@ pub struct Control {
     pub action: Action = .Idle
 }
 
+/// One parsed modifier row ready for the popup.
+@derive(Eq)
+pub struct ModRow {
+    pub tag: str
+    pub tier: str
+    pub text: str
+    pub min: str
+}
+
 /// One preformatted listing row.
 @derive(Eq)
 pub struct ListingRow {
@@ -25,6 +34,7 @@ pub struct ListingRow {
     pub price: str
     pub age: str
     pub buyout: bool
+    pub token: str = ""
 }
 
 /// Mutable session data that survives UI restarts.
@@ -41,10 +51,20 @@ pub struct Session {
     pub median: Option<f64> = .None
     pub currency: str = ""
     pub count: u64 = 0
-    pub mods: Vec<str> = []
+    pub mods: Vec<ModRow> = []
     pub item_level: u32 = 0
     pub quality: u32 = 0
     pub flags: str = ""
+    pub req_level: u32 = 0
+    pub armour: u32 = 0
+    pub evasion: u32 = 0
+    pub energy_shield: u32 = 0
+    pub sockets: u32 = 0
+    pub p25: f64 = 0.0
+    pub p75: f64 = 0.0
+    pub lowest: f64 = 0.0
+    pub highest: f64 = 0.0
+    pub search_total: u64 = 0
 }
 
 /// Demo item used when the clipboard has no PoE 2 item.
@@ -128,15 +148,29 @@ pub fn check(text: str, move league: str) -> Session needs { std.sys.Clock, std.
     let title = item.name.clone() ?? (item.base_type.clone() ?? "Unknown item")
     let base = item.base_type.clone() ?? ""
     let rarity = if item.rarity is .Some(r) { bloodcheck_core.rarity_serde_name(r) } else { "" }
-    let mods: Vec<str> = []
+    let mods: Vec<ModRow> = []
     for i in 0..item.modifiers.len() {
-        if !item.modifiers[i].text.is_empty() {
-            mods.push(item.modifiers[i].text.clone())
+        let modifier = item.modifiers[i]
+        if modifier.text.is_empty() {
+            continue
         }
+        let tag = origin_tag(modifier.origin)
+        let tier = if modifier.tier is .Some(t) { "T${t}" } else { "" }
+        let min = if modifier.values.len() > 0 {
+            std.text.show(bloodcheck_core.suggest_min_value(modifier.values[0].value, 0.9))
+        } else {
+            ""
+        }
+        mods.push(ModRow { tag: tag, tier: tier, text: modifier.text.clone(), min: min })
     }
     let item_level = item.item_level ?? 0
     let quality = item.quality ?? 0
     let flags = if item.flags.corrupted { "Corrupted" } else if item.flags.mirrored { "Mirrored" } else if item.flags.sanctified { "Sanctified" } else { "" }
+    let req_level = item.requirements.level ?? 0
+    let armour = item.armour.armour ?? 0
+    let evasion = item.armour.evasion ?? 0
+    let energy_shield = item.armour.energy_shield ?? 0
+    let sockets = item.augment_sockets ?? 0
     let request = bloodcheck_overlay.build_search_request(item.clone())
     let client = try {
         bloodcheck_trade.TradeClient.new(bloodcheck_trade.TradeCredentials {})?
@@ -177,12 +211,18 @@ pub fn check(text: str, move league: str) -> Session needs { std.sys.Clock, std.
             price: "${fmt_f64(listing.amount)} ${listing.currency}"
             age: bloodcheck_trade.format_relative_age(listing.indexed.clone(), now)
             buyout: listing.has_buyout
+            token: listing.hideout_token.clone() ?? ""
         })
     }
     let (median, currency, count): (Option<f64>, str, u64) = if result.distribution is .Some(dist) {
         (.Some(dist.median), dist.currency.clone(), dist.count)
     } else {
         (.None, "", 0u64)
+    }
+    let (p25, p75, lowest, highest): (f64, f64, f64, f64) = if result.distribution is .Some(dist) {
+        (dist.p25, dist.p75, dist.min, dist.max)
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
     }
     Session {
         item_text: source.clone()
@@ -201,6 +241,33 @@ pub fn check(text: str, move league: str) -> Session needs { std.sys.Clock, std.
         item_level: item_level
         quality: quality
         flags: flags
+        req_level: req_level
+        armour: armour
+        evasion: evasion
+        energy_shield: energy_shield
+        sockets: sockets
+        p25: p25
+        p75: p75
+        lowest: lowest
+        highest: highest
+        search_total: result.total
+    }
+}
+
+priv fn origin_tag(origin: bloodcheck_core.ModOrigin) -> str {
+    match origin {
+        .Implicit => "IMPL"
+        .Explicit => "EXPL"
+        .Prefix => "PRE"
+        .Suffix => "SUF"
+        .Enchant => "ENCH"
+        .Rune => "RUNE"
+        .Fractured => "FRAC"
+        .Desecrated => "DESC"
+        .Crafted => "CRAF"
+        .Mutated => "MUT"
+        .Corrupted => "CORR"
+        .Pseudo => "PSDO"
     }
 }
 

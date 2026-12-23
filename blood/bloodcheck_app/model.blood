@@ -18,6 +18,7 @@ pub enum Pending {
     CopyUrl
     Search
     Save
+    Hideout
     Close
 }
 
@@ -36,6 +37,7 @@ pub struct Model {
     pub theme_index: u64 = 0
     pub toast: str = ""
     pub pending: Pending = .Idle
+    pub hideout_token: str = ""
 }
 
 /// One UI pass; the model lives in a hot box keyed by `model`.
@@ -81,6 +83,8 @@ pub enum Msg {
     RegexPattern(u64, str)
     RegexHotkey(u64, str)
     RegexPaste(u64, bool)
+    Hideout(u64)
+    SearchItem
 }
 
 /// Applies one UI message and returns the updated model.
@@ -94,6 +98,19 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
         .Refresh => model.pending = .Reload
         .CopyUrl => model.pending = .CopyUrl
         .Close => model.pending = .Close
+        .SearchItem => {
+            model.search_query = model.session.title.clone()
+            model.screen = .Search
+            model.pending = .Search
+        }
+        .Hideout(index) => {
+            if index < model.session.rows.len() {
+                model.hideout_token = model.session.rows[index].token.clone()
+                model.pending = .Hideout
+            } else {
+                model.toast = "No hideout token on that listing"
+            }
+        }
         .Save => model.pending = .Save
         .SetLeague(text) => model.settings.league = text
         .SetClientPath(text) => model.settings.client_txt_path = if text.trim().is_empty() { .None } else { .Some(text) }

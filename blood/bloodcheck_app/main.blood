@@ -92,7 +92,7 @@ priv fn headless() -> u8 needs { std.sys.Clock, std.sys.Host, std.sys.Stdio, htt
             out.push_str("median ${fmt_amount(median)} ${session.currency} · ${session.count} listings\n")
         }
         for i in 0..session.mods.len() {
-            out.push_str("  mod: ${session.mods[i]}\n")
+            out.push_str("  ${session.mods[i].tag} ${session.mods[i].text}\n")
         }
         for i in 0..session.rows.len() {
             let row = session.rows[i]
@@ -139,7 +139,7 @@ priv fn json_str(mut out: std.bytes.Bytes, value: str) {
     std.json.push_str_with(mut out, value, std.json.PutStrOptions {})
 }
 
-priv fn run() -> u8 needs { std.sys.Clock, std.sys.Host, ui.WindowHost, http.Client, bloodcheck_platform.NativeFs } {
+priv fn run() -> u8 needs { std.sys.Clock, std.sys.Host, std.sys.Env, std.sys.Fs, ui.WindowHost, http.Client, bloodcheck_platform.NativeFs } {
     let mode = ui.SurfaceMode.FloatingPanel {
         start_hidden: false
         focus: .NonActivating
@@ -214,6 +214,14 @@ priv fn run() -> u8 needs { std.sys.Clock, std.sys.Host, ui.WindowHost, http.Cli
             .Save => {
                 let saved = bloodcheck_platform.SettingsStore.save_default(current.settings.clone())
                 current.toast = if saved is .Ok(_) { "Settings saved" } else { "Settings save failed" }
+            }
+            .Hideout => {
+                let client = match bloodcheck_trade.TradeClient.new(bloodcheck_trade.TradeCredentials {}) {
+                    .Ok(c) => c
+                    .Err(_) => return 1u8
+                }
+                let result = client.travel_to_hideout(current.hideout_token.clone(), .None)
+                current.toast = if result is .Ok(_) { "Hideout request sent" } else { "Hideout needs POESESSID in the credential store" }
             }
             .Close => {
                 let _ = bloodcheck_platform.SettingsStore.save_default(current.settings.clone())
