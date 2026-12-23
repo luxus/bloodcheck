@@ -263,22 +263,18 @@ impl EconomyManager {
 /// Worker body: fetches `poe.ninja` + `poe2scout` economy data and persists the disk cache.
 /// Also performs a best-effort refresh of GGG `/api/trade2/data/stats` when forced or stale.
 fn fetch_and_cache_economy(league: &str, force_stats: bool) -> Result<EconomySnapshot, String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|err| format!("tokio init: {err}"))?;
     let client = EconomyClient::new().map_err(|err| err.to_string())?;
-    let snap = runtime
-        .block_on(client.fetch_league_snapshot(league))
+    let snap = client
+        .fetch_league_snapshot(league)
         .map_err(|err| err.to_string())?;
     if let Err(err) = EconomyCacheStore::save(&snap) {
         eprintln!("bargain_poe2 economy cache save warning: {err}");
     }
-    maybe_refresh_stats_cache(&runtime, force_stats);
+    maybe_refresh_stats_cache(force_stats);
     Ok(snap)
 }
 
-fn maybe_refresh_stats_cache(runtime: &tokio::runtime::Runtime, force: bool) {
+fn maybe_refresh_stats_cache(force: bool) {
     let now = now_unix_secs();
     let needs_refresh = force
         || match StatsCacheStore::load_default() {
@@ -297,7 +293,7 @@ fn maybe_refresh_stats_cache(runtime: &tokio::runtime::Runtime, force: bool) {
     let Ok(trade_client) = TradeClient::new(creds) else {
         return;
     };
-    match runtime.block_on(trade_client.fetch_stats_json()) {
+    match trade_client.fetch_stats_json() {
         Ok(json) => match bargain_parser::install_runtime_stats_json(&json) {
             Ok(_) => {
                 if let Err(err) = StatsCacheStore::save(&json) {
@@ -380,7 +376,6 @@ pub fn handle_travel_to_hideout(
     hideout_token: &str,
     browser_url: &str,
     trade_client: Option<&bargain_trade::TradeClient>,
-    runtime: &tokio::runtime::Runtime,
     overlay: &rune::OverlayHandle<crate::state::OverlayState>,
 ) {
     let Some(client) = trade_client else {
@@ -389,8 +384,8 @@ pub fn handle_travel_to_hideout(
         });
         return;
     };
-    let result = runtime
-        .block_on(client.travel_to_hideout(hideout_token, Some(browser_url)))
+    let result = client
+        .travel_to_hideout(hideout_token, Some(browser_url))
         .map_err(|err| match err {
             bargain_trade::TradeError::SessionExpired => {
                 "Session expired — paste cURL in Settings".into()

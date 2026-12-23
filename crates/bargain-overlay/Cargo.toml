@@ -14,7 +14,6 @@ bargain-parser = { path = "../bargain-parser" }
 bargain-trade = { path = "../bargain-trade" }
 bargain-platform = { path = "../bargain-platform" }
 serde_json = "1"
-tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
 anomaly-rune-ui = { git = "https://github.com/anomalyco/anomaly-rune-ui", rev = "766067fa8803830ee56dd3144e38022cc478b396" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "23ebebb2218e56fea9c26bad68ba08919e4ed3ee" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "23ebebb2218e56fea9c26bad68ba08919e4ed3ee", default-features = false, features = [

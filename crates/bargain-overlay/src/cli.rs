@@ -402,13 +402,9 @@ pub fn run_import_curl(file: Option<&PathBuf>, clipboard: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let leagues_count = TradeClient::new(merged.clone()).ok().and_then(|client| {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .ok()?;
-        rt.block_on(client.fetch_leagues()).ok().map(|l| l.len())
-    });
+    let leagues_count = TradeClient::new(merged.clone())
+        .ok()
+        .and_then(|client| client.fetch_leagues().ok().map(|l| l.len()));
 
     let sess_state = if merged.poesessid.is_some() {
         "set"
@@ -504,18 +500,7 @@ pub fn run_search(league: &str, file: Option<&PathBuf>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(err) => {
-            eprintln!("tokio runtime init failed: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    match runtime.block_on(client.search_and_fetch(league, &request, 10)) {
+    match client.search_and_fetch(league, &request, 10) {
         Ok(result) => match serde_json::to_string_pretty(&result) {
             Ok(json) => {
                 println!("{json}");

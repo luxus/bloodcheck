@@ -419,9 +419,8 @@ pub fn entry_icon_urls<'a>(entries: impl IntoIterator<Item = &'a EconomyEntry>) 
         .collect()
 }
 
-/// Worker body: persistent icon cache + HTTPS CDN fetcher reusing one Tokio runtime and HTTP client.
+/// Worker body: persistent icon cache + HTTPS CDN fetcher backed by Blood HTTP/TLS.
 fn run_icon_fetch_worker(rx: &mpsc::Receiver<Vec<String>>, overlay: &OverlayHandle<OverlayState>) {
-    let mut runtime: Option<tokio::runtime::Runtime> = None;
     let mut client = None;
 
     while let Ok(first_batch) = rx.recv() {
@@ -429,19 +428,6 @@ fn run_icon_fetch_worker(rx: &mpsc::Receiver<Vec<String>>, overlay: &OverlayHand
         let missing_remote = serve_cached_icons(&batch, overlay);
         if missing_remote.is_empty() {
             continue;
-        }
-        if runtime.is_none() {
-            match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(rt) => runtime = Some(rt),
-                Err(err) => {
-                    eprintln!("bargain_poe2 icon tokio init warning: {err}");
-                    mark_batch_failed(&missing_remote, overlay);
-                    continue;
-                }
-            }
         }
         if client.is_none() {
             match build_icon_client() {
@@ -453,12 +439,12 @@ fn run_icon_fetch_worker(rx: &mpsc::Receiver<Vec<String>>, overlay: &OverlayHand
                 }
             }
         }
-        let (Some(rt), Some(http)) = (runtime.as_ref(), client.as_ref()) else {
+        let Some(http) = client.as_ref() else {
             mark_batch_failed(&missing_remote, overlay);
             continue;
         };
         for url in missing_remote {
-            match rt.block_on(fetch_icon_bytes(http, &url)) {
+            match fetch_icon_bytes(http, &url) {
                 Ok(bytes) => {
                     let _ = IconCacheStore::save_cached(&url, &bytes);
                     let owned = url.clone();

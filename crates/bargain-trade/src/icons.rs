@@ -5,8 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use reqwest::{Client, Url, redirect};
-
+use crate::blood_http::{HttpRequestSpec, duration_ms, send_http};
 use crate::client::validate_url;
 use crate::error::TradeError;
 use crate::updater::sha256_hex;
@@ -15,6 +14,11 @@ pub const ALLOWED_ICON_HOSTS: &[&str] = &["web.poecdn.com", "assets.poe.ninja"];
 pub const MAX_ICON_BYTES: usize = 512 * 1024;
 const ICON_TIMEOUT: Duration = Duration::from_secs(12);
 const POE_CDN_BASE: &str = "https://web.poecdn.com";
+const ICON_USER_AGENT: &str = "bargain_poe2/icons";
+
+/// Marker handle representing the Blood-backed HTTPS icon fetcher policy.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct IconHttpClient;
 
 /// Validates and normalizes an upstream icon URL (prepending `web.poecdn.com` for GGG relative paths).
 #[must_use]
@@ -30,9 +34,7 @@ pub fn normalize_icon_url(raw: &str) -> Option<String> {
     } else {
         return None;
     };
-    validate_url(&candidate, ALLOWED_ICON_HOSTS, false)
-        .ok()
-        .map(Url::into)
+    validate_url(&candidate, ALLOWED_ICON_HOSTS, false).ok()
 }
 
 /// Returns a deterministic SHA-256 hex key safe for local cache filenames.
@@ -142,54 +144,48 @@ impl IconCacheStore {
     }
 }
 
-/// Builds an HTTP client configured with strict HTTPS icon-CDN redirect validation.
+/// Builds an HTTP client handle configured with strict HTTPS icon-CDN redirect validation.
 ///
 /// # Errors
 /// Returns [`TradeError::Network`] if the client cannot be constructed.
-pub fn build_icon_client() -> Result<Client, TradeError> {
-    let policy = redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 4 {
-            return attempt.error("too many redirects");
-        }
-        let host = attempt.url().host_str().unwrap_or_default();
-        if attempt.url().scheme() == "https" && ALLOWED_ICON_HOSTS.contains(&host) {
-            attempt.follow()
-        } else {
-            attempt.error("redirect to disallowed icon host")
-        }
-    });
-    Client::builder()
-        .timeout(ICON_TIMEOUT)
-        .redirect(policy)
-        .user_agent("bargain_poe2/icons")
-        .build()
-        .map_err(|err| TradeError::Network(format!("icon HTTP client init: {err}")))
+pub fn build_icon_client() -> Result<IconHttpClient, TradeError> {
+    Ok(IconHttpClient)
 }
 
 /// Downloads a single icon from an allowlisted PoE 2 CDN URL with size and MIME checks.
 ///
 /// # Errors
 /// Returns [`TradeError`] on disallowed URLs, non-2xx responses, oversized bodies, or transport errors.
-pub async fn fetch_icon_bytes(client: &Client, raw_url: &str) -> Result<Vec<u8>, TradeError> {
+pub fn fetch_icon_bytes(_client: &IconHttpClient, raw_url: &str) -> Result<Vec<u8>, TradeError> {
     let url = validate_url(raw_url, ALLOWED_ICON_HOSTS, false)?;
-    let mut resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|err| TradeError::Network(format!("icon GET failed: {err}")))?;
-    let status = resp.status();
-    if !status.is_success() {
+    let headers = vec![("User-Agent".to_owned(), ICON_USER_AGENT.to_owned())];
+    let resp = send_http(&HttpRequestSpec {
+        method: "GET",
+        url: &url,
+        headers: &headers,
+        body: None,
+        is_json_body: false,
+        connect_ms: duration_ms(ICON_TIMEOUT),
+        headers_ms: duration_ms(ICON_TIMEOUT),
+        total_ms: duration_ms(ICON_TIMEOUT),
+        idle_ms: duration_ms(ICON_TIMEOUT),
+        max_bytes: MAX_ICON_BYTES as u64,
+        max_redirects: 4,
+        allowed_hosts: ALLOWED_ICON_HOSTS,
+        allow_loopback_http: false,
+    })
+    .map_err(|err| match err {
+        TradeError::ResponseTooLarge { .. } | TradeError::InvalidUrl(_) => err,
+        other => TradeError::Network(format!("icon GET failed: {other}")),
+    })?;
+    if !resp.is_success() {
         return Err(TradeError::ApiError {
-            status: status.as_u16(),
+            status: resp.status,
             code: None,
             message: format!("icon download failed for {raw_url}"),
         });
     }
-    if let Some(ct) = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-    {
+    if let Some(ct) = resp.header("content-type") {
         let lower = ct.to_ascii_lowercase();
         if !lower.starts_with("image/") && !lower.starts_with("application/octet-stream") {
             return Err(TradeError::Network(format!(
@@ -197,23 +193,10 @@ pub async fn fetch_icon_bytes(client: &Client, raw_url: &str) -> Result<Vec<u8>,
             )));
         }
     }
-    let mut buf = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|err| TradeError::Network(format!("icon stream read: {err}")))?
-    {
-        if buf.len().saturating_add(chunk.len()) > MAX_ICON_BYTES {
-            return Err(TradeError::ResponseTooLarge {
-                max_bytes: MAX_ICON_BYTES,
-            });
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    if buf.is_empty() {
+    if resp.body.is_empty() {
         return Err(TradeError::Network("empty icon response".into()));
     }
-    Ok(buf)
+    Ok(resp.body)
 }
 
 #[cfg(test)]

@@ -59,18 +59,11 @@ pub fn spawn_update_check(app: AppHandle<AppState>) {
     });
 }
 
-/// Worker body: fetches latest GitHub release metadata on a single-threaded Tokio runtime.
+/// Worker body: fetches latest GitHub release metadata via Blood HTTP/TLS.
 fn run_update_check() -> UpdateStatus {
     let current = env!("CARGO_PKG_VERSION");
     let target = detect_update_target();
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(err) => return UpdateStatus::Failed(format!("Runtime init failed: {err}")),
-    };
-    match rt.block_on(fetch_latest_release(current)) {
+    match fetch_latest_release(current) {
         Ok(None) => UpdateStatus::UpToDate,
         Ok(Some(info)) => {
             let (asset_url, sha256_url, can_self_update, channel_hint) = match target {
@@ -133,14 +126,7 @@ fn run_update_apply(tag: &str, asset_url: &str, sha256_url: &str) -> UpdateStatu
             "In-place updates are only supported for AppImage / portable .exe builds.".into(),
         );
     };
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(err) => return UpdateStatus::Failed(format!("Runtime init failed: {err}")),
-    };
-    let bytes = match rt.block_on(download_and_verify_asset(asset_url, sha256_url)) {
+    let bytes = match download_and_verify_asset(asset_url, sha256_url) {
         Ok(b) => b,
         Err(err) => return UpdateStatus::Failed(err.to_string()),
     };

@@ -5,16 +5,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use reqwest::{Client, Url, redirect};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{read_response_limited, validate_url};
+use crate::blood_http::{HttpRequestSpec, duration_ms, percent_encode_component, send_http};
+use crate::client::validate_url;
 use crate::error::TradeError;
 
 pub const DEFAULT_POE_NINJA_BASE_URL: &str = "https://poe.ninja";
 pub const DEFAULT_POE2SCOUT_ECONOMY_BASE_URL: &str = "https://api.poe2scout.com";
 const ALLOWED_ECONOMY_HOSTS: &[&str] = &["poe.ninja", "api.poe2scout.com"];
 const MAX_ECONOMY_BYTES: usize = 4 * 1024 * 1024;
+const ECONOMY_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const ECONOMY_TOTAL_TIMEOUT: Duration = Duration::from_secs(12);
+const ECONOMY_USER_AGENT: &str = "bargain_poe2/0.1 (+https://github.com/luxus/bargain_poe2)";
 pub const DEFAULT_ECONOMY_TTL_SECS: u64 = 86_400;
 pub const STARTUP_ECONOMY_MIN_AGE_SECS: u64 = 300;
 
@@ -415,7 +418,6 @@ impl StatsCacheStore {
 
 /// HTTPS client aggregating `poe.ninja` exchange economy and `poe2scout` unique prices.
 pub struct EconomyClient {
-    http: Client,
     ninja_base: String,
     scout_base: String,
     allow_loopback_http: bool,
@@ -427,11 +429,11 @@ impl EconomyClient {
     /// # Errors
     /// Returns [`TradeError::Network`] if HTTP client construction fails.
     pub fn new() -> Result<Self, TradeError> {
-        Self::build(
+        Ok(Self::build(
             DEFAULT_POE_NINJA_BASE_URL,
             DEFAULT_POE2SCOUT_ECONOMY_BASE_URL,
             false,
-        )
+        ))
     }
 
     /// Creates a client pointing at loopback mock servers for tests.
@@ -446,47 +448,54 @@ impl EconomyClient {
         let scout = scout_base.into();
         let _ = validate_url(&ninja, ALLOWED_ECONOMY_HOSTS, true)?;
         let _ = validate_url(&scout, ALLOWED_ECONOMY_HOSTS, true)?;
-        Self::build(
+        Ok(Self::build(
             ninja.trim_end_matches('/'),
             scout.trim_end_matches('/'),
             true,
-        )
+        ))
     }
 
-    fn build(ninja_base: &str, scout_base: &str, allow_loopback: bool) -> Result<Self, TradeError> {
-        let http = Client::builder()
-            .redirect(redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(12))
-            .user_agent("bargain_poe2/0.1 (+https://github.com/luxus/bargain_poe2)")
-            .build()
-            .map_err(|err| TradeError::Network(err.to_string()))?;
-        Ok(Self {
-            http,
+    fn build(ninja_base: &str, scout_base: &str, allow_loopback: bool) -> Self {
+        Self {
             ninja_base: ninja_base.to_owned(),
             scout_base: scout_base.to_owned(),
             allow_loopback_http: allow_loopback,
-        })
+        }
     }
 
-    async fn get_limited(&self, raw_url: &str, source_label: &str) -> Result<String, TradeError> {
+    fn get_limited(&self, raw_url: &str, source_label: &str) -> Result<String, TradeError> {
         let url = validate_url(raw_url, ALLOWED_ECONOMY_HOSTS, self.allow_loopback_http)?;
-        let resp = self
-            .http
-            .get(url)
-            .send()
-            .await
-            .map_err(|err| TradeError::Network(format!("{source_label}: {err}")))?;
-        let status = resp.status();
-        if status.is_redirection() {
+        let headers = vec![("User-Agent".to_owned(), ECONOMY_USER_AGENT.to_owned())];
+        let resp = send_http(&HttpRequestSpec {
+            method: "GET",
+            url: &url,
+            headers: &headers,
+            body: None,
+            is_json_body: false,
+            connect_ms: duration_ms(ECONOMY_CONNECT_TIMEOUT),
+            headers_ms: duration_ms(ECONOMY_TOTAL_TIMEOUT),
+            total_ms: duration_ms(ECONOMY_TOTAL_TIMEOUT),
+            idle_ms: duration_ms(ECONOMY_TOTAL_TIMEOUT),
+            max_bytes: MAX_ECONOMY_BYTES as u64,
+            max_redirects: 0,
+            allowed_hosts: ALLOWED_ECONOMY_HOSTS,
+            allow_loopback_http: self.allow_loopback_http,
+        })
+        .map_err(|err| match err {
+            TradeError::ResponseTooLarge { .. } | TradeError::InvalidUrl(_) => err,
+            other => TradeError::Network(format!("{source_label}: {other}")),
+        })?;
+        let status = resp.status;
+        if resp.is_redirection() {
             return Err(TradeError::InvalidUrl(format!(
                 "refused HTTP redirect ({status}) from {source_label}"
             )));
         }
-        let body = read_response_limited(resp, MAX_ECONOMY_BYTES).await?;
-        if !status.is_success() {
+        let is_ok = resp.is_success();
+        let body = resp.text()?;
+        if !is_ok {
             return Err(TradeError::ApiError {
-                status: status.as_u16(),
+                status,
                 code: None,
                 message: format!("{source_label} HTTP {status}"),
             });
@@ -498,7 +507,7 @@ impl EconomyClient {
     ///
     /// # Errors
     /// Returns [`TradeError`] only when both upstream sources fail to return any entries.
-    pub async fn fetch_league_snapshot(&self, league: &str) -> Result<EconomySnapshot, TradeError> {
+    pub fn fetch_league_snapshot(&self, league: &str) -> Result<EconomySnapshot, TradeError> {
         let mut entries = Vec::new();
         let mut last_err: Option<TradeError> = None;
         let mut div_to_ex = 0.0_f64;
@@ -507,14 +516,8 @@ impl EconomyClient {
 
         let mut ninja_count = 0usize;
         for cat in POE_NINJA_EXCHANGE_CATEGORIES {
-            let url = match build_ninja_url(&self.ninja_base, league, cat) {
-                Ok(u) => u,
-                Err(err) => {
-                    last_err = Some(err);
-                    continue;
-                }
-            };
-            match self.get_limited(&url, "poe.ninja").await {
+            let url = build_ninja_url(&self.ninja_base, league, cat);
+            match self.get_limited(&url, "poe.ninja") {
                 Ok(body) => match parse_ninja_exchange_overview(&body, cat, &league_slug) {
                     Ok((parsed_entries, rates)) => {
                         if *cat == "Currency" {
@@ -534,13 +537,10 @@ impl EconomyClient {
             }
         }
 
-        let scout_rates = self
-            .fetch_scout_league_rates(league)
-            .await
-            .unwrap_or_else(|err| {
-                last_err = Some(err);
-                None
-            });
+        let scout_rates = self.fetch_scout_league_rates(league).unwrap_or_else(|err| {
+            last_err = Some(err);
+            None
+        });
         let effective_div_ex = scout_rates
             .map(|r| r.divine_to_exalted)
             .filter(|v| *v > 0.0)
@@ -558,14 +558,8 @@ impl EconomyClient {
 
         let mut scout_count = 0usize;
         for cat in POE2SCOUT_UNIQUE_CATEGORIES {
-            let url = match build_scout_uniques_url(&self.scout_base, league, cat) {
-                Ok(u) => u,
-                Err(err) => {
-                    last_err = Some(err);
-                    continue;
-                }
-            };
-            match self.get_limited(&url, "poe2scout").await {
+            let url = build_scout_uniques_url(&self.scout_base, league, cat);
+            match self.get_limited(&url, "poe2scout") {
                 Ok(body) => {
                     match parse_scout_uniques(&body, cat, effective_div_ex, effective_div_chaos) {
                         Ok(parsed_entries) => {
@@ -596,12 +590,9 @@ impl EconomyClient {
         })
     }
 
-    async fn fetch_scout_league_rates(
-        &self,
-        league: &str,
-    ) -> Result<Option<CurrencyRates>, TradeError> {
+    fn fetch_scout_league_rates(&self, league: &str) -> Result<Option<CurrencyRates>, TradeError> {
         let url = format!("{}/poe2/Leagues", self.scout_base);
-        let body = self.get_limited(&url, "poe2scout").await?;
+        let body = self.get_limited(&url, "poe2scout")?;
         let leagues: Vec<ScoutLeagueDto> =
             serde_json::from_str(&body).map_err(|err| TradeError::ApiError {
                 status: 200,
@@ -624,27 +615,22 @@ pub struct CurrencyRates {
     pub divine_to_chaos: f64,
 }
 
-fn build_ninja_url(base: &str, league: &str, category: &str) -> Result<String, TradeError> {
-    let mut url = Url::parse(&format!(
-        "{base}/poe2/api/economy/exchange/current/overview"
-    ))
-    .map_err(|err| TradeError::InvalidUrl(err.to_string()))?;
-    url.query_pairs_mut()
-        .append_pair("league", league)
-        .append_pair("type", category);
-    Ok(url.into())
+fn build_ninja_url(base: &str, league: &str, category: &str) -> String {
+    let base = base.trim_end_matches('/');
+    format!(
+        "{base}/poe2/api/economy/exchange/current/overview?league={}&type={}",
+        percent_encode_component(league),
+        percent_encode_component(category),
+    )
 }
 
-fn build_scout_uniques_url(base: &str, league: &str, category: &str) -> Result<String, TradeError> {
-    let mut url = Url::parse(base).map_err(|err| TradeError::InvalidUrl(err.to_string()))?;
-    url.path_segments_mut()
-        .map_err(|()| TradeError::InvalidUrl("poe2scout base URL cannot be a base".into()))?
-        .extend(["poe2", "Leagues", league, "Uniques", "ByCategory"]);
-    url.query_pairs_mut()
-        .append_pair("category", category)
-        .append_pair("page", "1")
-        .append_pair("perPage", "250");
-    Ok(url.into())
+fn build_scout_uniques_url(base: &str, league: &str, category: &str) -> String {
+    let base = base.trim_end_matches('/');
+    format!(
+        "{base}/poe2/Leagues/{}/Uniques/ByCategory?category={}&page=1&perPage=250",
+        percent_encode_component(league),
+        percent_encode_component(category),
+    )
 }
 
 #[derive(Deserialize)]

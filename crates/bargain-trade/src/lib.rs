@@ -3,6 +3,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod blood_http;
 pub mod client;
 pub mod credentials;
 pub mod economy;
@@ -24,8 +25,8 @@ pub use economy::{
 };
 pub use error::TradeError;
 pub use icons::{
-    ALLOWED_ICON_HOSTS, IconCacheStore, MAX_ICON_BYTES, build_icon_client, fetch_icon_bytes,
-    icon_cache_key, icon_extension, normalize_icon_url,
+    ALLOWED_ICON_HOSTS, IconCacheStore, IconHttpClient, MAX_ICON_BYTES, build_icon_client,
+    fetch_icon_bytes, icon_cache_key, icon_extension, normalize_icon_url,
 };
 pub use models::{
     EquipmentFilters, ExchangeQuery, ExchangeRequest, ExchangeResponse, FilterOption, FilterRange,

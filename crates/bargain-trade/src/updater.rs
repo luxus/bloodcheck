@@ -5,9 +5,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use reqwest::{Client, Url, redirect};
 use serde::Deserialize;
 
+use crate::blood_http::{HttpRequestSpec, duration_ms, send_http};
 use crate::client::validate_url;
 use crate::error::TradeError;
 
@@ -348,70 +348,55 @@ struct GitHubAsset {
     browser_download_url: String,
 }
 
-fn build_update_client(user_agent: &str) -> Result<Client, TradeError> {
-    let policy = redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 5 {
-            return attempt.error("too many redirects");
-        }
-        let host = attempt.url().host_str().unwrap_or_default();
-        if attempt.url().scheme() == "https" && ALLOWED_UPDATE_HOSTS.contains(&host) {
-            attempt.follow()
-        } else {
-            attempt.error("redirect to disallowed host")
-        }
-    });
-    Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .redirect(policy)
-        .user_agent(user_agent)
-        .build()
-        .map_err(|err| TradeError::Network(format!("updater HTTP client init: {err}")))
-}
-
-async fn fetch_bytes_checked(
-    client: &Client,
+fn fetch_bytes_checked(
+    user_agent: &str,
     raw_url: &str,
     max_bytes: usize,
 ) -> Result<Vec<u8>, TradeError> {
     let url = validate_url(raw_url, ALLOWED_UPDATE_HOSTS, false)?;
-    let mut resp = client
-        .get(url)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|err| TradeError::Network(format!("updater GET {raw_url}: {err}")))?;
-    let status = resp.status();
-    if !status.is_success() {
+    let headers = vec![
+        ("User-Agent".to_owned(), user_agent.to_owned()),
+        (
+            "Accept".to_owned(),
+            "application/vnd.github+json".to_owned(),
+        ),
+    ];
+    let resp = send_http(&HttpRequestSpec {
+        method: "GET",
+        url: &url,
+        headers: &headers,
+        body: None,
+        is_json_body: false,
+        connect_ms: duration_ms(REQUEST_TIMEOUT),
+        headers_ms: duration_ms(REQUEST_TIMEOUT),
+        total_ms: duration_ms(REQUEST_TIMEOUT),
+        idle_ms: duration_ms(REQUEST_TIMEOUT),
+        max_bytes: max_bytes as u64,
+        max_redirects: 5,
+        allowed_hosts: ALLOWED_UPDATE_HOSTS,
+        allow_loopback_http: false,
+    })
+    .map_err(|err| match err {
+        TradeError::ResponseTooLarge { .. } | TradeError::InvalidUrl(_) => err,
+        other => TradeError::Network(format!("updater GET {raw_url}: {other}")),
+    })?;
+    if !resp.is_success() {
         return Err(TradeError::ApiError {
-            status: status.as_u16(),
+            status: resp.status,
             code: None,
             message: format!("update request failed for {raw_url}"),
         });
     }
-    let mut buf = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|err| TradeError::Network(format!("updater stream read: {err}")))?
-    {
-        if buf.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(TradeError::ResponseTooLarge { max_bytes });
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(buf)
+    Ok(resp.body)
 }
 
 /// Checks GitHub's latest stable release and returns `Ok(Some(ReleaseInfo))` when newer.
 ///
 /// # Errors
 /// Returns [`TradeError`] on invalid URLs, network failures, or malformed GitHub JSON.
-pub async fn fetch_latest_release(
-    current_version: &str,
-) -> Result<Option<ReleaseInfo>, TradeError> {
+pub fn fetch_latest_release(current_version: &str) -> Result<Option<ReleaseInfo>, TradeError> {
     let ua = format!("bargain_poe2/{current_version}");
-    let client = build_update_client(&ua)?;
-    let body = fetch_bytes_checked(&client, GITHUB_API_LATEST_URL, MAX_METADATA_BYTES).await?;
+    let body = fetch_bytes_checked(&ua, GITHUB_API_LATEST_URL, MAX_METADATA_BYTES)?;
     let release: GitHubRelease = serde_json::from_slice(&body)
         .map_err(|err| TradeError::Network(format!("invalid GitHub release JSON: {err}")))?;
     if release.draft || release.prerelease || !tag_is_newer(current_version, &release.tag_name) {
@@ -419,16 +404,10 @@ pub async fn fetch_latest_release(
     }
     let notes_url = release
         .html_url
-        .filter(|u| {
-            Url::parse(u).is_ok_and(|p| p.scheme() == "https" && p.host_str() == Some("github.com"))
-        })
+        .filter(|u| validate_url(u, &["github.com"], false).is_ok())
         .unwrap_or_else(|| release_notes_url(&release.tag_name));
 
-    let asset_suffix = if cfg!(windows) {
-        "-windows-x86_64.exe"
-    } else {
-        "-x86_64.AppImage"
-    };
+    let asset_suffix = "-x86_64.AppImage";
     let appimage_asset = release
         .assets
         .iter()
@@ -454,17 +433,14 @@ pub async fn fetch_latest_release(
 ///
 /// # Errors
 /// Returns [`TradeError`] on disallowed hosts, oversized payloads, network errors, or SHA-256 mismatch.
-pub async fn download_and_verify_asset(
-    asset_url: &str,
-    sha256_url: &str,
-) -> Result<Vec<u8>, TradeError> {
-    let client = build_update_client("bargain_poe2/updater")?;
-    let checksum_bytes = fetch_bytes_checked(&client, sha256_url, MAX_CHECKSUM_BYTES).await?;
+pub fn download_and_verify_asset(asset_url: &str, sha256_url: &str) -> Result<Vec<u8>, TradeError> {
+    let ua = "bargain_poe2/updater";
+    let checksum_bytes = fetch_bytes_checked(ua, sha256_url, MAX_CHECKSUM_BYTES)?;
     let checksum_text = String::from_utf8(checksum_bytes)
         .map_err(|_| TradeError::Network("checksum file is not valid UTF-8".into()))?;
     let expected = parse_sha256_file(&checksum_text)
         .ok_or_else(|| TradeError::Network("invalid SHA-256 sidecar format".into()))?;
-    let asset_bytes = fetch_bytes_checked(&client, asset_url, MAX_UPDATE_ASSET_BYTES).await?;
+    let asset_bytes = fetch_bytes_checked(ua, asset_url, MAX_UPDATE_ASSET_BYTES)?;
     if !verify_sha256(&asset_bytes, &expected) {
         return Err(TradeError::Network(
             "downloaded update failed SHA-256 verification".into(),

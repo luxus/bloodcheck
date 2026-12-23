@@ -346,17 +346,6 @@ pub fn run_client_log_watcher(
     reason = "worker loop multiplexes pending search, toast auto-dismiss, and command dispatch"
 )]
 pub fn run_price_check_worker(rx: &Receiver<WorkerCommand>, ctx: WorkerContext) {
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(err) => {
-            eprintln!("bargain_poe2 tokio runtime init failed: {err}");
-            return;
-        }
-    };
-
     let mut injector = match PlatformInjector::new() {
         Ok(dev) => Some(dev),
         Err(err) => {
@@ -432,7 +421,6 @@ pub fn run_price_check_worker(rx: &Receiver<WorkerCommand>, ctx: WorkerContext) 
             &mut trade_client,
             &mut economy,
             &mut injector,
-            &runtime,
             &overlay,
             &app,
             &worker_tx,
@@ -486,7 +474,6 @@ fn dispatch_command(
     trade_client: &mut Option<TradeClient>,
     economy: &mut EconomyManager,
     injector: &mut Option<PlatformInjector>,
-    runtime: &tokio::runtime::Runtime,
     overlay: &OverlayHandle<OverlayState>,
     app: &AppHandle<AppState>,
     worker_tx: &Sender<WorkerCommand>,
@@ -653,7 +640,6 @@ fn dispatch_command(
                 settings,
                 trade_client.as_ref(),
                 economy,
-                runtime,
                 overlay,
                 allow_unfocused,
                 *poe2_log_focused,
@@ -696,7 +682,6 @@ fn dispatch_command(
                 settings.max_fetch_listings,
                 Some(settings.primary_currency.as_str()),
                 trade_client.as_ref(),
-                runtime,
                 overlay,
             );
         }
@@ -714,7 +699,7 @@ fn dispatch_command(
             open_picker,
             notify,
         } => {
-            handle_fetch_leagues(trade_client.as_ref(), runtime, app, open_picker, notify);
+            handle_fetch_leagues(trade_client.as_ref(), app, open_picker, notify);
         }
         WorkerCommand::ImportCurlFromClipboard {
             retry_overlay_search,
@@ -724,7 +709,6 @@ fn dispatch_command(
                 settings,
                 credentials,
                 trade_client,
-                runtime,
                 overlay,
                 app,
             );
@@ -755,18 +739,11 @@ fn dispatch_command(
                 &hideout_token,
                 &browser_url,
                 trade_client.as_ref(),
-                runtime,
                 overlay,
             );
         }
         WorkerCommand::ReloadCredentials => {
-            crate::native_host::handle_reload_credentials(
-                credentials,
-                trade_client,
-                runtime,
-                overlay,
-                app,
-            );
+            crate::native_host::handle_reload_credentials(credentials, trade_client, overlay, app);
         }
         WorkerCommand::InstallChromeHost => {
             crate::native_host::handle_install_chrome_host(app);
@@ -947,7 +924,6 @@ fn handle_price_check(
     settings: &AppSettings,
     trade_client: Option<&TradeClient>,
     economy: &EconomyManager,
-    runtime: &tokio::runtime::Runtime,
     overlay: &OverlayHandle<OverlayState>,
     allow_unfocused: bool,
     poe2_log_focused: Option<bool>,
@@ -1080,7 +1056,6 @@ fn handle_price_check(
         pure_economy,
         settings,
         trade_client,
-        runtime,
         overlay,
         pending_search,
     );
@@ -1097,7 +1072,6 @@ fn dispatch_active_check(
     pure_economy: bool,
     settings: &AppSettings,
     trade_client: Option<&TradeClient>,
-    runtime: &tokio::runtime::Runtime,
     overlay: &OverlayHandle<OverlayState>,
     pending_search: &mut Option<(Instant, u64)>,
 ) {
@@ -1143,7 +1117,6 @@ fn dispatch_active_check(
             settings.max_fetch_listings,
             Some(settings.primary_currency.as_str()),
             trade_client,
-            runtime,
             overlay,
         );
     }
@@ -1251,7 +1224,6 @@ fn execute_search_update(
     max_fetch_listings: usize,
     preferred_currency: Option<&str>,
     trade_client: Option<&TradeClient>,
-    runtime: &tokio::runtime::Runtime,
     overlay: &OverlayHandle<OverlayState>,
 ) {
     let fallback_url = trade2_browser_url_with_query(league, None, Some(request));
@@ -1265,12 +1237,12 @@ fn execute_search_update(
     };
 
     let started = Instant::now();
-    let res = runtime.block_on(client.search_and_fetch_with_currency(
+    let res = client.search_and_fetch_with_currency(
         league,
         request,
         max_fetch_listings,
         preferred_currency,
-    ));
+    );
     let elapsed_ms = started.elapsed().as_millis();
 
     let outcome = match res {
@@ -1357,7 +1329,6 @@ fn handle_save_credentials(
 
 pub(crate) fn handle_fetch_leagues(
     trade_client: Option<&TradeClient>,
-    runtime: &tokio::runtime::Runtime,
     app: &AppHandle<AppState>,
     open_picker: bool,
     notify: bool,
@@ -1372,7 +1343,7 @@ pub(crate) fn handle_fetch_leagues(
         return;
     };
 
-    match runtime.block_on(client.fetch_leagues()) {
+    match client.fetch_leagues() {
         Ok(leagues) => {
             let names: Vec<String> = leagues.into_iter().map(|l| l.id).collect();
             let count = names.len();

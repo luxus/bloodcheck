@@ -1,14 +1,15 @@
 //! Strict HTTPS `trade2` client with trust boundaries, rate limiting, and Cloudflare detection.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use reqwest::header::{COOKIE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER, USER_AGENT};
-use reqwest::{Client, Method, Response, StatusCode, redirect};
 use serde::de::DeserializeOwned;
-use tokio::sync::Mutex;
-use url::Url;
 
+use crate::blood_http::{
+    HttpRequestSpec, duration_ms, merge_headers, percent_encode_component, send_http,
+    validate_url_blood,
+};
 use crate::credentials::TradeCredentials;
 use crate::error::TradeError;
 use crate::models::{
@@ -23,6 +24,8 @@ const ALLOWED_TRADE_HOSTS: &[&str] = &["www.pathofexile.com"];
 const DEFAULT_MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 const DATA_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const FETCH_CHUNK_SIZE: usize = 10;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const TOTAL_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Validates scheme, absence of userinfo, and host allowlist before sending a request.
 ///
@@ -32,37 +35,8 @@ pub fn validate_url(
     raw: &str,
     allowed_hosts: &[&str],
     allow_loopback_http: bool,
-) -> Result<Url, TradeError> {
-    let url = Url::parse(raw).map_err(|err| TradeError::InvalidUrl(err.to_string()))?;
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(TradeError::InvalidUrl("userinfo is forbidden".into()));
-    }
-    let Some(host) = url.host_str() else {
-        return Err(TradeError::InvalidUrl("missing host".into()));
-    };
-
-    let is_loopback = matches!(host, "127.0.0.1" | "::1" | "[::1]" | "localhost");
-    match url.scheme() {
-        "https" => {}
-        "http" if allow_loopback_http && is_loopback => {}
-        other => {
-            return Err(TradeError::InvalidUrl(format!(
-                "unsupported scheme `{other}`"
-            )));
-        }
-    }
-
-    let allowed = allowed_hosts
-        .iter()
-        .any(|candidate| host.eq_ignore_ascii_case(candidate))
-        || (allow_loopback_http && is_loopback);
-    if !allowed {
-        return Err(TradeError::InvalidUrl(format!(
-            "host `{host}` is not in allowlist"
-        )));
-    }
-
-    Ok(url)
+) -> Result<String, TradeError> {
+    validate_url_blood(raw, allowed_hosts, allow_loopback_http)
 }
 
 /// Detects whether an HTTP response is a Cloudflare challenge page.
@@ -82,7 +56,7 @@ pub fn detect_cloudflare_challenge(status: u16, cf_mitigated: Option<&str>, body
 
 /// Serialised, rate-limited HTTP client for GGG's `trade2` API.
 pub struct TradeClient {
-    http: Client,
+    default_headers: Vec<(String, String)>,
     base_url: String,
     allow_loopback_http: bool,
     credentials: TradeCredentials,
@@ -95,8 +69,7 @@ impl TradeClient {
     /// Creates a production client pinned to `https://www.pathofexile.com`.
     ///
     /// # Errors
-    /// Returns [`TradeError::Network`] or [`TradeError::CredentialsIo`] if client
-    /// or header construction fails.
+    /// Returns [`TradeError::CredentialsIo`] if header construction fails.
     pub fn new(credentials: TradeCredentials) -> Result<Self, TradeError> {
         Self::build(DEFAULT_TRADE_BASE_URL, false, credentials)
     }
@@ -126,28 +99,18 @@ impl TradeClient {
         allow_loopback_http: bool,
         credentials: TradeCredentials,
     ) -> Result<Self, TradeError> {
-        let mut default_headers = HeaderMap::new();
+        let mut default_headers = Vec::new();
         let ua = credentials.validated_user_agent()?;
-        let ua_val = HeaderValue::from_str(ua)
-            .map_err(|err| TradeError::CredentialsIo(format!("invalid User-Agent: {err}")))?;
-        default_headers.insert(USER_AGENT, ua_val);
+        validate_header_value("User-Agent", ua)?;
+        default_headers.push(("User-Agent".to_owned(), ua.to_owned()));
 
         if let Some(cookie) = credentials.cookie_header()? {
-            let cookie_val = HeaderValue::from_str(&cookie)
-                .map_err(|err| TradeError::CredentialsIo(format!("invalid Cookie: {err}")))?;
-            default_headers.insert(COOKIE, cookie_val);
+            validate_header_value("Cookie", &cookie)?;
+            default_headers.push(("Cookie".to_owned(), cookie));
         }
 
-        let http = Client::builder()
-            .redirect(redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(20))
-            .default_headers(default_headers)
-            .build()
-            .map_err(|err| TradeError::Network(err.to_string()))?;
-
         Ok(Self {
-            http,
+            default_headers,
             base_url: base_url.to_owned(),
             allow_loopback_http,
             credentials,
@@ -161,18 +124,16 @@ impl TradeClient {
     ///
     /// # Errors
     /// Returns a [`TradeError`] describing Cloudflare, rate-limit, auth, or network failure.
-    pub async fn fetch_leagues(&self) -> Result<Vec<LeagueInfo>, TradeError> {
+    pub fn fetch_leagues(&self) -> Result<Vec<LeagueInfo>, TradeError> {
         let url = format!("{}/api/trade2/data/leagues", self.base_url);
-        let resp: LeaguesResponse = self
-            .send_json(
-                Method::GET,
-                &url,
-                "data",
-                None::<&()>,
-                DEFAULT_MAX_BODY_BYTES,
-                None,
-            )
-            .await?;
+        let resp: LeaguesResponse = self.send_json(
+            "GET",
+            &url,
+            "data",
+            None::<&()>,
+            DEFAULT_MAX_BODY_BYTES,
+            None,
+        )?;
         Ok(resp.result)
     }
 
@@ -180,64 +141,47 @@ impl TradeClient {
     ///
     /// # Errors
     /// Returns a [`TradeError`] on failure or oversized response.
-    pub async fn fetch_stats_json(&self) -> Result<String, TradeError> {
+    pub fn fetch_stats_json(&self) -> Result<String, TradeError> {
         let url = format!("{}/api/trade2/data/stats", self.base_url);
-        self.send_text(
-            Method::GET,
-            &url,
-            "data",
-            None::<&()>,
-            DATA_MAX_BODY_BYTES,
-            None,
-        )
-        .await
+        self.send_text("GET", &url, "data", None::<&()>, DATA_MAX_BODY_BYTES, None)
     }
 
     /// Fetches the raw `trade2/data/items` JSON (capped at 16 MiB).
     ///
     /// # Errors
     /// Returns a [`TradeError`] on failure or oversized response.
-    pub async fn fetch_items_json(&self) -> Result<String, TradeError> {
+    pub fn fetch_items_json(&self) -> Result<String, TradeError> {
         let url = format!("{}/api/trade2/data/items", self.base_url);
-        self.send_text(
-            Method::GET,
-            &url,
-            "data",
-            None::<&()>,
-            DATA_MAX_BODY_BYTES,
-            None,
-        )
-        .await
+        self.send_text("GET", &url, "data", None::<&()>, DATA_MAX_BODY_BYTES, None)
     }
 
     /// Submits a `trade2` search query.
     ///
     /// # Errors
     /// Returns a [`TradeError`] with `search_url` attached on Cloudflare challenge.
-    pub async fn search(
+    pub fn search(
         &self,
         league: &str,
         request: &TradeSearchRequest,
     ) -> Result<TradeSearchResponse, TradeError> {
-        let encoded_league = encode_segment(league);
+        let encoded_league = percent_encode_component(league);
         let url = format!("{}/api/trade2/search/{encoded_league}", self.base_url);
         let browser_url = trade2_browser_url_with_query(league, None, Some(request));
         self.send_json(
-            Method::POST,
+            "POST",
             &url,
             "search",
             Some(request),
             DEFAULT_MAX_BODY_BYTES,
             Some(browser_url),
         )
-        .await
     }
 
     /// Fetches listing details in chunks of 10 IDs.
     ///
     /// # Errors
     /// Returns a [`TradeError`] if any fetch chunk fails.
-    pub async fn fetch_listings(
+    pub fn fetch_listings(
         &self,
         league: &str,
         query_id: &str,
@@ -253,18 +197,16 @@ impl TradeClient {
             let url = format!(
                 "{}/api/trade2/fetch/{joined}?query={}&realm=poe2",
                 self.base_url,
-                encode_segment(query_id)
+                percent_encode_component(query_id)
             );
-            let resp: TradeFetchResponse = self
-                .send_json(
-                    Method::GET,
-                    &url,
-                    "fetch",
-                    None::<&()>,
-                    DEFAULT_MAX_BODY_BYTES,
-                    Some(browser_url.clone()),
-                )
-                .await?;
+            let resp: TradeFetchResponse = self.send_json(
+                "GET",
+                &url,
+                "fetch",
+                None::<&()>,
+                DEFAULT_MAX_BODY_BYTES,
+                Some(browser_url.clone()),
+            )?;
             for entry in resp.result.into_iter().flatten() {
                 entries.push(entry);
             }
@@ -276,7 +218,7 @@ impl TradeClient {
     ///
     /// # Errors
     /// Returns a [`TradeError`] on failure.
-    pub async fn exchange(
+    pub fn exchange(
         &self,
         league: &str,
         request: &ExchangeRequest,
@@ -284,31 +226,29 @@ impl TradeClient {
         let url = format!(
             "{}/api/trade2/exchange/{}",
             self.base_url,
-            encode_segment(league)
+            percent_encode_component(league)
         );
         self.send_json(
-            Method::POST,
+            "POST",
             &url,
             "exchange",
             Some(request),
             DEFAULT_MAX_BODY_BYTES,
             Some(trade2_browser_url(league, None)),
         )
-        .await
     }
 
     /// Runs `search` followed by `fetch` (up to `max_fetch` listing IDs) and summarises prices.
     ///
     /// # Errors
     /// Returns a [`TradeError`] if search or fetch fails.
-    pub async fn search_and_fetch(
+    pub fn search_and_fetch(
         &self,
         league: &str,
         request: &TradeSearchRequest,
         max_fetch: usize,
     ) -> Result<PriceCheckResult, TradeError> {
         self.search_and_fetch_with_currency(league, request, max_fetch, None)
-            .await
     }
 
     /// Runs `search` followed by `fetch` and summarises prices, preferring `preferred_currency`
@@ -316,18 +256,17 @@ impl TradeClient {
     ///
     /// # Errors
     /// Returns a [`TradeError`] if search or fetch fails.
-    pub async fn search_and_fetch_with_currency(
+    pub fn search_and_fetch_with_currency(
         &self,
         league: &str,
         request: &TradeSearchRequest,
         max_fetch: usize,
         preferred_currency: Option<&str>,
     ) -> Result<PriceCheckResult, TradeError> {
-        let search_resp = self.search(league, request).await?;
+        let search_resp = self.search(league, request)?;
         let slice_len = search_resp.result.len().min(max_fetch);
-        let raw_entries = self
-            .fetch_listings(league, &search_resp.id, &search_resp.result[..slice_len])
-            .await?;
+        let raw_entries =
+            self.fetch_listings(league, &search_resp.id, &search_resp.result[..slice_len])?;
         let listings = group_listings(&raw_entries);
         let distribution = summarize_listings_preferred(&listings, preferred_currency);
         let browser_url = trade2_browser_url(league, Some(&search_resp.id));
@@ -352,7 +291,7 @@ impl TradeClient {
     /// # Errors
     /// Returns [`TradeError::SessionExpired`] when `POESESSID` is missing or rejected,
     /// or another [`TradeError`] on API, Cloudflare, rate-limit, or network failure.
-    pub async fn travel_to_hideout(
+    pub fn travel_to_hideout(
         &self,
         hideout_token: &str,
         referer_url: Option<&str>,
@@ -375,33 +314,27 @@ impl TradeClient {
         }
 
         let url = format!("{}/api/trade2/whisper", self.base_url);
-        let mut extra = HeaderMap::new();
-        extra.insert(
-            HeaderName::from_static("x-requested-with"),
-            HeaderValue::from_static("XMLHttpRequest"),
-        );
-        if let Ok(origin_val) = HeaderValue::from_str(&self.base_url) {
-            extra.insert(HeaderName::from_static("origin"), origin_val);
-        }
+        let mut extra = vec![
+            ("X-Requested-With".to_owned(), "XMLHttpRequest".to_owned()),
+            ("Origin".to_owned(), self.base_url.clone()),
+        ];
         if let Some(referer) = referer_url
             && validate_url(referer, ALLOWED_TRADE_HOSTS, self.allow_loopback_http).is_ok()
-            && let Ok(ref_val) = HeaderValue::from_str(referer)
+            && validate_header_value("Referer", referer).is_ok()
         {
-            extra.insert(HeaderName::from_static("referer"), ref_val);
+            extra.push(("Referer".to_owned(), referer.to_owned()));
         }
 
         let payload = serde_json::json!({ "token": token });
-        let _ = self
-            .send_text_with_headers(
-                Method::POST,
-                &url,
-                "whisper",
-                Some(&payload),
-                DEFAULT_MAX_BODY_BYTES,
-                referer_url.map(str::to_owned),
-                Some(&extra),
-            )
-            .await?;
+        let _ = self.send_text_with_headers(
+            "POST",
+            &url,
+            "whisper",
+            Some(&payload),
+            DEFAULT_MAX_BODY_BYTES,
+            referer_url.map(str::to_owned),
+            &extra,
+        )?;
         Ok(())
     }
 
@@ -411,9 +344,9 @@ impl TradeClient {
         &self.credentials
     }
 
-    async fn send_json<B, T>(
+    fn send_json<B, T>(
         &self,
-        method: Method,
+        method: &str,
         raw_url: &str,
         policy: &str,
         body: Option<&B>,
@@ -424,9 +357,7 @@ impl TradeClient {
         B: serde::Serialize,
         T: DeserializeOwned,
     {
-        let text = self
-            .send_text(method, raw_url, policy, body, max_bytes, browser_url)
-            .await?;
+        let text = self.send_text(method, raw_url, policy, body, max_bytes, browser_url)?;
         serde_json::from_str(&text).map_err(|err| TradeError::ApiError {
             status: 200,
             code: None,
@@ -434,9 +365,9 @@ impl TradeClient {
         })
     }
 
-    async fn send_text<B>(
+    fn send_text<B>(
         &self,
-        method: Method,
+        method: &str,
         raw_url: &str,
         policy: &str,
         body: Option<&B>,
@@ -446,76 +377,84 @@ impl TradeClient {
     where
         B: serde::Serialize,
     {
-        self.send_text_with_headers(method, raw_url, policy, body, max_bytes, browser_url, None)
-            .await
+        self.send_text_with_headers(method, raw_url, policy, body, max_bytes, browser_url, &[])
     }
 
     #[allow(
         clippy::too_many_arguments,
         reason = "internal HTTP helper keeps rate-limiting and trust-boundary checks in one place"
     )]
-    async fn send_text_with_headers<B>(
+    fn send_text_with_headers<B>(
         &self,
-        method: Method,
+        method: &str,
         raw_url: &str,
         policy: &str,
         body: Option<&B>,
         max_bytes: usize,
         browser_url: Option<String>,
-        extra_headers: Option<&HeaderMap>,
+        extra_headers: &[(String, String)],
     ) -> Result<String, TradeError>
     where
         B: serde::Serialize,
     {
         let url = validate_url(raw_url, ALLOWED_TRADE_HOSTS, self.allow_loopback_http)?;
+        let headers = merge_headers(&self.default_headers, extra_headers);
+        let body_json = body
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|err| TradeError::Network(format!("serialize request JSON: {err}")))?;
 
         for attempt in 0..=1u8 {
-            let mut limiter = self.limiter.lock().await;
+            let mut limiter = self
+                .limiter
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let wait = limiter.wait_duration(policy, Instant::now());
             if !wait.is_zero() {
-                tokio::time::sleep(wait).await;
+                std::thread::sleep(wait);
             }
             limiter.record_request(policy, Instant::now());
 
-            let mut req = self.http.request(method.clone(), url.clone());
-            if let Some(headers) = extra_headers {
-                req = req.headers(headers.clone());
-            }
-            if let Some(payload) = body {
-                req = req.json(payload);
-            }
+            let resp = send_http(&HttpRequestSpec {
+                method,
+                url: &url,
+                headers: &headers,
+                body: body_json.as_deref(),
+                is_json_body: body_json.is_some(),
+                connect_ms: duration_ms(CONNECT_TIMEOUT),
+                headers_ms: duration_ms(TOTAL_TIMEOUT),
+                total_ms: duration_ms(TOTAL_TIMEOUT),
+                idle_ms: duration_ms(TOTAL_TIMEOUT),
+                max_bytes: max_bytes as u64,
+                max_redirects: 0,
+                allowed_hosts: ALLOWED_TRADE_HOSTS,
+                allow_loopback_http: self.allow_loopback_http,
+            })?;
 
-            let resp = req
-                .send()
-                .await
-                .map_err(|err| TradeError::Network(err.to_string()))?;
-
-            let status = resp.status();
-            let header_pairs = collect_header_pairs(resp.headers());
-            if header_pairs
+            let status = resp.status;
+            if resp
+                .headers
                 .iter()
                 .any(|(k, _)| k.eq_ignore_ascii_case("x-rate-limit-rules"))
             {
                 self.last_response_authenticated.store(
-                    has_account_rate_limit_rule(&header_pairs),
+                    has_account_rate_limit_rule(&resp.headers),
                     Ordering::Relaxed,
                 );
             }
-            let cf_mitigated = resp
-                .headers()
-                .get("cf-mitigated")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned);
-            let retry_after = parse_retry_after(resp.headers());
+            let cf_mitigated = resp.header("cf-mitigated").map(str::to_owned);
+            let retry_after = resp
+                .header("retry-after")
+                .and_then(|s| s.trim().parse::<u64>().ok());
 
-            limiter.update_from_headers(policy, &header_pairs, Instant::now());
+            limiter.update_from_headers(policy, &resp.headers, Instant::now());
 
-            if status == StatusCode::TOO_MANY_REQUESTS {
+            if status == 429 {
                 let wait_secs = retry_after.unwrap_or(5);
                 limiter.record_429(policy, wait_secs, Instant::now());
                 drop(limiter);
                 if self.auto_retry_429 && attempt == 0 {
-                    tokio::time::sleep(Duration::from_secs(wait_secs)).await;
+                    std::thread::sleep(Duration::from_secs(wait_secs));
                     continue;
                 }
                 return Err(TradeError::RateLimited {
@@ -525,23 +464,25 @@ impl TradeClient {
             }
             drop(limiter);
 
-            let text = read_response_limited(resp, max_bytes).await?;
+            let is_redir = resp.is_redirection();
+            let is_ok = resp.is_success();
+            let text = resp.text()?;
 
-            if status.is_redirection() {
+            if is_redir {
                 return Err(TradeError::InvalidUrl(format!(
                     "refused HTTP redirect ({status}) from trade API"
                 )));
             }
-            if status == StatusCode::UNAUTHORIZED {
+            if status == 401 {
                 return Err(TradeError::SessionExpired);
             }
-            if detect_cloudflare_challenge(status.as_u16(), cf_mitigated.as_deref(), &text) {
+            if detect_cloudflare_challenge(status, cf_mitigated.as_deref(), &text) {
                 return Err(TradeError::CloudflareChallenge {
                     search_url: browser_url,
                 });
             }
-            if !status.is_success() {
-                return Err(parse_api_error(status.as_u16(), &text));
+            if !is_ok {
+                return Err(parse_api_error(status, &text));
             }
 
             return Ok(text);
@@ -554,47 +495,13 @@ impl TradeClient {
     }
 }
 
-/// Reads an HTTP response body enforcing a hard byte cap before allocating full output.
-///
-/// # Errors
-/// Returns [`TradeError::ResponseTooLarge`] or [`TradeError::Network`].
-pub(crate) async fn read_response_limited(
-    mut resp: Response,
-    max_bytes: usize,
-) -> Result<String, TradeError> {
-    if let Some(len) = resp.content_length()
-        && len > max_bytes as u64
-    {
-        return Err(TradeError::ResponseTooLarge { max_bytes });
+fn validate_header_value(name: &str, value: &str) -> Result<(), TradeError> {
+    if value.bytes().any(|b| b < 0x20 && b != b'\t' || b == 0x7f) {
+        return Err(TradeError::CredentialsIo(format!(
+            "invalid {name}: contains control byte"
+        )));
     }
-
-    let mut out = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|err| TradeError::Network(err.to_string()))?
-    {
-        if out.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(TradeError::ResponseTooLarge { max_bytes });
-        }
-        out.extend_from_slice(&chunk);
-    }
-
-    String::from_utf8(out).map_err(|err| TradeError::Network(format!("non-UTF-8 body: {err}")))
-}
-
-fn collect_header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
-    headers
-        .iter()
-        .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
-        .collect()
-}
-
-fn parse_retry_after(headers: &HeaderMap) -> Option<u64> {
-    headers
-        .get(RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok())
+    Ok(())
 }
 
 fn parse_api_error(status: u16, body: &str) -> TradeError {
@@ -624,19 +531,6 @@ fn parse_api_error(status: u16, body: &str) -> TradeError {
         code: None,
         message: snippet,
     }
-}
-
-fn encode_segment(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for byte in raw.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(byte));
-        } else {
-            use std::fmt::Write;
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
 }
 
 fn has_account_rate_limit_rule(headers: &[(String, String)]) -> bool {

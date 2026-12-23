@@ -1,14 +1,15 @@
 //! Hermetic loopback integration tests for `TradeClient` and `Poe2ScoutClient`.
 
 use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener};
 use std::sync::{Arc, Mutex};
+use std::thread;
 
 use bargain_trade::{
     Poe2ScoutClient, TradeClient, TradeCredentials, TradeError, TradeQuery, TradeSearchRequest,
     TradeStatusFilter, validate_url,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 struct MockReply {
     status_line: &'static str,
@@ -16,24 +17,24 @@ struct MockReply {
     body: String,
 }
 
-async fn spawn_mock_server(
+fn spawn_mock_server(
     replies: Vec<MockReply>,
-) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+) -> (String, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let queue = Arc::new(Mutex::new(VecDeque::from(replies)));
     let seen = Arc::new(Mutex::new(Vec::new()));
     let seen_clone = Arc::clone(&seen);
 
-    let handle = tokio::spawn(async move {
+    let handle = thread::spawn(move || {
         loop {
             let reply = queue.lock().unwrap().pop_front();
             let Some(reply) = reply else { break };
-            let Ok((mut socket, _)) = listener.accept().await else {
+            let Ok((mut socket, _)) = listener.accept() else {
                 break;
             };
             let mut buf = vec![0u8; 8192];
-            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let n = socket.read(&mut buf).unwrap_or(0);
             seen_clone
                 .lock()
                 .unwrap()
@@ -48,8 +49,8 @@ async fn spawn_mock_server(
                 reply.body.len(),
                 reply.body
             ));
-            let _ = socket.write_all(raw.as_bytes()).await;
-            let _ = socket.shutdown().await;
+            let _ = socket.write_all(raw.as_bytes());
+            let _ = socket.shutdown(Shutdown::Both);
         }
     });
 
@@ -71,8 +72,8 @@ fn sample_request() -> TradeSearchRequest {
     })
 }
 
-#[tokio::test]
-async fn search_and_fetch_sends_cookies_and_groups_listings() {
+#[test]
+fn search_and_fetch_sends_cookies_and_groups_listings() {
     let search_body = r#"{"id":"q123","result":["a1","a2"],"total":2}"#.to_owned();
     let fetch_body = r#"{
         "result": [
@@ -99,16 +100,14 @@ async fn search_and_fetch_sends_cookies_and_groups_listings() {
             headers: vec![("Content-Type", "application/json".into())],
             body: fetch_body,
         },
-    ])
-    .await;
+    ]);
 
     let client = TradeClient::with_base_url_for_loopback(base, sample_creds()).unwrap();
     let result = client
         .search_and_fetch("Standard", &sample_request(), 10)
-        .await
         .unwrap();
 
-    server.await.unwrap();
+    server.join().unwrap();
     assert_eq!(result.query_id, "q123");
     assert_eq!(result.listings.len(), 2);
     assert_eq!(result.distribution.as_ref().map(|d| d.median), Some(25.0));
@@ -123,8 +122,8 @@ async fn search_and_fetch_sends_cookies_and_groups_listings() {
     assert!(first_lower.contains("user-agent: bargaintestua/1.0"));
 }
 
-#[tokio::test]
-async fn cloudflare_403_returns_browser_fallback_error() {
+#[test]
+fn cloudflare_403_returns_browser_fallback_error() {
     let (base, _, server) = spawn_mock_server(vec![MockReply {
         status_line: "403 Forbidden",
         headers: vec![
@@ -132,15 +131,11 @@ async fn cloudflare_403_returns_browser_fallback_error() {
             ("cf-mitigated", "challenge".into()),
         ],
         body: "<html>Just a moment...</html>".into(),
-    }])
-    .await;
+    }]);
 
     let client = TradeClient::with_base_url_for_loopback(base, sample_creds()).unwrap();
-    let err = client
-        .search("Standard", &sample_request())
-        .await
-        .unwrap_err();
-    server.await.unwrap();
+    let err = client.search("Standard", &sample_request()).unwrap_err();
+    server.join().unwrap();
 
     match err {
         TradeError::CloudflareChallenge {
@@ -156,8 +151,8 @@ async fn cloudflare_403_returns_browser_fallback_error() {
     }
 }
 
-#[tokio::test]
-async fn rate_limit_429_waits_and_retries_when_enabled() {
+#[test]
+fn rate_limit_429_waits_and_retries_when_enabled() {
     let (base, seen, server) = spawn_mock_server(vec![
         MockReply {
             status_line: "429 Too Many Requests",
@@ -169,24 +164,23 @@ async fn rate_limit_429_waits_and_retries_when_enabled() {
             headers: vec![("Content-Type", "application/json".into())],
             body: r#"{"id":"q_ok","result":[],"total":0}"#.into(),
         },
-    ])
-    .await;
+    ]);
 
     let client = TradeClient::with_base_url_for_loopback(base, sample_creds())
         .unwrap()
         .with_auto_retry_429(true);
     let started = std::time::Instant::now();
-    let resp = client.search("Standard", &sample_request()).await.unwrap();
+    let resp = client.search("Standard", &sample_request()).unwrap();
     let elapsed = started.elapsed();
 
-    server.await.unwrap();
+    server.join().unwrap();
     assert_eq!(resp.id, "q_ok");
     assert!(elapsed >= std::time::Duration::from_millis(900));
     assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
-#[tokio::test]
-async fn session_401_and_redirect_302_are_handled_strictly() {
+#[test]
+fn session_401_and_redirect_302_are_handled_strictly() {
     let (base, _, server) = spawn_mock_server(vec![
         MockReply {
             status_line: "401 Unauthorized",
@@ -198,27 +192,20 @@ async fn session_401_and_redirect_302_are_handled_strictly() {
             headers: vec![("Location", "https://evil.example.com/steal".into())],
             body: String::new(),
         },
-    ])
-    .await;
+    ]);
 
     let client = TradeClient::with_base_url_for_loopback(base, sample_creds()).unwrap();
     assert_eq!(
-        client
-            .search("Standard", &sample_request())
-            .await
-            .unwrap_err(),
+        client.search("Standard", &sample_request()).unwrap_err(),
         TradeError::SessionExpired
     );
-    let redir_err = client
-        .search("Standard", &sample_request())
-        .await
-        .unwrap_err();
-    server.await.unwrap();
+    let redir_err = client.search("Standard", &sample_request()).unwrap_err();
+    server.join().unwrap();
     assert!(matches!(redir_err, TradeError::InvalidUrl(_)));
 }
 
-#[tokio::test]
-async fn url_validation_rejects_userinfo_and_foreign_hosts() {
+#[test]
+fn url_validation_rejects_userinfo_and_foreign_hosts() {
     assert!(
         validate_url(
             "https://user:pass@www.pathofexile.com/api",
@@ -253,27 +240,25 @@ async fn url_validation_rejects_userinfo_and_foreign_hosts() {
     );
 }
 
-#[tokio::test]
-async fn poe2scout_parses_history_json() {
+#[test]
+fn poe2scout_parses_history_json() {
     let (base, _, server) = spawn_mock_server(vec![MockReply {
         status_line: "200 OK",
         headers: vec![("Content-Type", "application/json".into())],
         body: r#"{"logs":[{"price":12.5,"time":"2026-12-20T12:00:00Z","quantity":4}]}"#.into(),
-    }])
-    .await;
+    }]);
 
     let scout = Poe2ScoutClient::with_base_url_for_loopback(base).unwrap();
     let hist = scout
         .fetch_item_history("Standard", 42, "exalted", 24)
-        .await
         .unwrap();
-    server.await.unwrap();
+    server.join().unwrap();
     assert_eq!(hist.logs.len(), 1);
     assert!((hist.logs[0].price - 12.5).abs() < f64::EPSILON);
 }
 
-#[tokio::test]
-async fn travel_to_hideout_posts_token_with_xmlhttprequest_and_requires_session() {
+#[test]
+fn travel_to_hideout_posts_token_with_xmlhttprequest_and_requires_session() {
     let (base, seen, server) = spawn_mock_server(vec![
         MockReply {
             status_line: "200 OK",
@@ -285,8 +270,7 @@ async fn travel_to_hideout_posts_token_with_xmlhttprequest_and_requires_session(
             headers: vec![("Content-Type", "application/json".into())],
             body: r#"{"error":{"message":"Unauthorized"}}"#.into(),
         },
-    ])
-    .await;
+    ]);
 
     let unauth = TradeClient::with_base_url_for_loopback(
         &base,
@@ -297,10 +281,7 @@ async fn travel_to_hideout_posts_token_with_xmlhttprequest_and_requires_session(
         },
     )
     .unwrap();
-    let err = unauth
-        .travel_to_hideout("secret_tok", None)
-        .await
-        .unwrap_err();
+    let err = unauth.travel_to_hideout("secret_tok", None).unwrap_err();
     assert!(matches!(err, TradeError::SessionExpired));
 
     let client = TradeClient::with_base_url_for_loopback(&base, sample_creds()).unwrap();
@@ -309,16 +290,12 @@ async fn travel_to_hideout_posts_token_with_xmlhttprequest_and_requires_session(
             "secret_tok",
             Some("https://www.pathofexile.com/trade2/search/poe2/Standard/q123"),
         )
-        .await
         .unwrap();
 
-    let err401 = client
-        .travel_to_hideout("secret_tok", None)
-        .await
-        .unwrap_err();
+    let err401 = client.travel_to_hideout("secret_tok", None).unwrap_err();
     assert!(matches!(err401, TradeError::SessionExpired));
 
-    server.await.unwrap();
+    server.join().unwrap();
     let reqs = seen.lock().unwrap();
     assert_eq!(reqs.len(), 2);
     let req_lower = reqs[0].to_ascii_lowercase();

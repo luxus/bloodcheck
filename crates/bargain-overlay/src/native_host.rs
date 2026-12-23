@@ -389,14 +389,13 @@ pub(crate) fn handle_install_chrome_host(app: &AppHandle<AppState>) {
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "borrows worker-local settings, credentials, trade client, runtime, and handles directly"
+    reason = "borrows worker-local settings, credentials, trade client, and handles directly"
 )]
 pub(crate) fn handle_import_curl(
     retry_overlay_search: bool,
     settings: &bargain_platform::AppSettings,
     credentials: &mut TradeCredentials,
     trade_client: &mut Option<TradeClient>,
-    runtime: &tokio::runtime::Runtime,
     overlay: &OverlayHandle<OverlayState>,
     app: &AppHandle<AppState>,
 ) {
@@ -496,7 +495,7 @@ pub(crate) fn handle_import_curl(
         state.notify_tx(status_text, false, tx);
     });
 
-    crate::worker::handle_fetch_leagues(trade_client.as_ref(), runtime, app, false, false);
+    crate::worker::handle_fetch_leagues(trade_client.as_ref(), app, false, false);
     if retry_overlay_search {
         overlay.update(|state, _| state.trigger_research());
     }
@@ -532,7 +531,6 @@ fn report_import_error(
 pub fn handle_reload_credentials(
     credentials: &mut TradeCredentials,
     trade_client: &mut Option<TradeClient>,
-    runtime: &tokio::runtime::Runtime,
     overlay: &OverlayHandle<OverlayState>,
     app: &AppHandle<AppState>,
 ) {
@@ -574,7 +572,7 @@ pub fn handle_reload_credentials(
         state.saved_credentials = loaded;
         state.curl_status = Some((status, false));
     });
-    crate::worker::handle_fetch_leagues(trade_client.as_ref(), runtime, app, false, false);
+    crate::worker::handle_fetch_leagues(trade_client.as_ref(), app, false, false);
 }
 
 fn sync_credentials_into_state(state: &mut AppState, creds: &TradeCredentials) {

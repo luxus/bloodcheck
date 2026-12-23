@@ -222,3 +222,102 @@ pub fn c_is_negative_better(text: [u8], value: f64) -> i32 {
     let .Some(s) = decode_utf8_opt(text) else { return 0i32 }
     if is_negative_better_mod(s, value) { 1i32 } else { 0i32 }
 }
+
+priv fn write_out_bytes(src: [u8], mut out: [u8], mut out_needed: u64) -> i32 {
+    out_needed = src.len()
+    if src.len() > out.len() {
+        return 2i32
+    }
+    for i in 0..src.len() {
+        out[i] = src[i]
+    }
+    1i32
+}
+
+@export("bargain_blood_validate_url")
+pub fn c_validate_url(
+    raw: [u8],
+    allowed_hosts_lines: [u8],
+    allow_loopback_http: i32,
+    mut out: [u8],
+    mut out_needed: u64,
+) -> i32 {
+    out_needed = 0
+    let .Some(raw_s) = decode_utf8_opt(raw) else {
+        let _ = write_out_str("URL is not valid UTF-8", mut out, mut out_needed)
+        return 0i32
+    }
+    let .Some(hosts_s) = decode_utf8_opt(allowed_hosts_lines) else {
+        let _ = write_out_str("allowlist is not valid UTF-8", mut out, mut out_needed)
+        return 0i32
+    }
+    let allowed = parse_allowed_hosts_lines(hosts_s)
+    match validate_url_blood(raw_s, allowed, allow_loopback_http != 0) {
+        .Ok(canonical) => write_out_str(canonical, mut out, mut out_needed)
+        .Err(err_msg) => {
+            let rc = write_out_str(err_msg, mut out, mut out_needed)
+            if rc == 2i32 { 2i32 } else { 0i32 }
+        }
+    }
+}
+
+@export("bargain_blood_http_send")
+pub fn c_http_send(req_json: [u8]) -> u64 {
+    let .Some(spec) = decode_http_req_spec(req_json) else {
+        let reply = make_error_reply("network", "invalid HTTP request JSON")
+        return match std.hot.try_box_new_shared<BloodHttpReply>(move reply) {
+            .Ok(h) => h
+            .Err(_) => 0
+        }
+    }
+    let current_url = match validate_url_blood(spec.url, spec.allowed_hosts, spec.allow_loopback_http) {
+        .Ok(u) => u
+        .Err(msg) => {
+            let reply = make_error_reply("invalid_url", msg)
+            return match std.hot.try_box_new_shared<BloodHttpReply>(move reply) {
+                .Ok(h) => h
+                .Err(_) => 0
+            }
+        }
+    }
+    let cfg = http.ClientFetchConfig {
+        allow_http: spec.allow_loopback_http,
+        allow_private_ips: spec.allow_loopback_http,
+    }
+    let reply = provide { std.sys.Host, http.DnsLookup, http.ClientFetch(cfg) } {
+        http_execute_request_spec(spec, current_url)
+    }
+    match std.hot.try_box_new_shared<BloodHttpReply>(move reply) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+}
+
+@export("bargain_blood_http_read_meta")
+pub fn c_http_read_meta(handle: u64, mut out: [u8], mut out_needed: u64) -> i32 {
+    out_needed = 0
+    let res = std.hot.try_with_box<BloodHttpReply, str>(handle) { reply =>
+        reply.meta_json.clone()
+    }
+    match res {
+        .Some(meta) => write_out_str(meta, mut out, mut out_needed)
+        .None => 0i32
+    }
+}
+
+@export("bargain_blood_http_read_body")
+pub fn c_http_read_body(handle: u64, mut out: [u8], mut out_needed: u64) -> i32 {
+    out_needed = 0
+    let res = std.hot.try_with_box<BloodHttpReply, Vec<u8>>(handle) { reply =>
+        reply.body.clone()
+    }
+    match res {
+        .Some(body) => write_out_bytes(body.view_of(), mut out, mut out_needed)
+        .None => 0i32
+    }
+}
+
+@export("bargain_blood_http_close")
+pub fn c_http_close(handle: u64) -> i32 {
+    if std.hot.try_box_drop<BloodHttpReply>(handle) { 1i32 } else { 0i32 }
+}

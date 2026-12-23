@@ -1,0 +1,35 @@
+namespace bargain_core
+
+test "validate_url_blood enforces scheme, userinfo, allowlist, and loopback" {
+    let trade_hosts: Vec<str> = ["www.pathofexile.com"]
+    let ok_res = validate_url_blood("https://www.pathofexile.com/api/trade2/data/leagues", trade_hosts, false)
+    assert ok_res is .Ok("https://www.pathofexile.com/api/trade2/data/leagues")
+
+    let userinfo_res = validate_url_blood("https://user:pass@www.pathofexile.com/api", trade_hosts, false)
+    assert userinfo_res is .Err(_)
+
+    let http_res = validate_url_blood("http://www.pathofexile.com/api", trade_hosts, false)
+    assert http_res is .Err(_)
+
+    let foreign_res = validate_url_blood("https://evil.example.com/api", trade_hosts, false)
+    assert foreign_res is .Err(_)
+
+    let loopback_off = validate_url_blood("http://127.0.0.1:8080/api", trade_hosts, false)
+    assert loopback_off is .Err(_)
+
+    let loopback_on = validate_url_blood("http://127.0.0.1:8080/api", trade_hosts, true)
+    assert loopback_on is .Ok("http://127.0.0.1:8080/api")
+}
+
+test "encode_http_reply_meta_json formats ok and error payloads" {
+    let headers: Vec<(str, str)> = [("content-type", "application/json"), ("cf-ray", "abc123")]
+    let json = encode_http_reply_meta_json(200u16, headers, "https://www.pathofexile.com/api")
+    assert json.contains("\"ok\":true")
+    assert json.contains("\"status\":200")
+    assert json.contains("[\"content-type\",\"application/json\"]")
+    assert json.contains("\"final_url\":\"https://www.pathofexile.com/api\"")
+
+    let err_json = encode_http_reply_error_json("too_large", "response exceeded 1024 byte limit")
+    assert err_json.contains("\"ok\":false")
+    assert err_json.contains("\"kind\":\"too_large\"")
+}
