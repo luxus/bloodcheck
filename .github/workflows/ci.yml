@@ -69,6 +69,7 @@ jobs:
         working-directory: blood
         run: |
           blood --version
+          blood pkg fetch
           blood check
           blood lint bloodcheck_tool bloodcheck_core bloodcheck_trade bloodcheck_platform bloodcheck_overlay bloodcheck_app bloodcheck_chrome_sync promo_video
 
@@ -197,6 +198,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           blood --version
+          blood pkg fetch
           blood check
           blood test
 

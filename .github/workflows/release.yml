@@ -78,7 +78,7 @@ jobs:
 
       - name: Check, test, and run guardrails
         run: |
-          (cd blood && blood check && BLOOD_HOST_CC=clang BLOOD_CC="$PWD/cc.sh" blood test)
+          (cd blood && blood pkg fetch && blood check && BLOOD_HOST_CC=clang BLOOD_CC="$PWD/cc.sh" blood test)
           mkdir -p blood/target
           (cd blood && BLOOD_HOST_CC=clang BLOOD_CC="$PWD/cc.sh" blood build bloodcheck_tool.main -o target/bloodcheck-tool)
           ./blood/target/bloodcheck-tool guards .
@@ -213,6 +213,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           blood --version
+          blood pkg fetch
           blood check
           blood test
           New-Item -ItemType Directory -Force -Path target | Out-Null
