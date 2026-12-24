@@ -2,6 +2,18 @@
 
 All notable changes to `vein` will be documented in this file.
 
+## [0.4.0] - 2026-12-24
+
+### Added
+
+- **Official Vein Release (`Vein — PoE 2 Price Checker written in Blood`):** Clean full rebrand across packages, binaries (`vein`, `vein-chrome-sync`), Chrome Native Messaging host (`io.vein.sync`), config/state/cache directories (`~/.config/vein`, `~/.local/state/vein`, `~/.cache/vein`, `%APPDATA%\vein`, `%LOCALAPPDATA%\vein\cache`), IPC (`vein.sock` / `\\.\pipe\vein_ipc`), Hyprland hooks, desktop entry, and GitHub repository (`luxus/vein`).
+- **Crimson Abyss Theme & V-Fissure Icons:** Added the new obsidian-and-crimson `"vein"` default theme (48 built-in themes total), Abyss-fissure V app and Chrome extension icons (`packaging/vein.png`, `extensions/chrome-sync/icons/`), in-app vector emblem (`draw_vein_logo`), and procedural crimson-V system tray icons on Linux and Windows.
+- **NixOS Binary Cache (Cachix):** Published prebuilt `x86_64-linux` Nix packages to `https://luxus.cachix.org` via GitHub Actions CI and Release workflows, with `luxus.cachix.org` configured in `flake.nix` and documented in `README.md`.
+
+### Changed
+
+- **Renamed `just` App Recipes:** Renamed `blood-app` → `vein-app` and `blood-chrome-sync` → `vein-chrome-sync`.
+
 ## [0.3.0] - 2026-12-24
 
 ### Added

@@ -40,13 +40,42 @@ are tracked in `docs/blood-ui-gaps.md`.
 
 ```nix
 # In your NixOS flake inputs:
-vein.url = "github:luxus/vein/v0.3.0";
+vein.url = "github:luxus/vein/v0.4.0";
 
 # In environment.systemPackages or home.packages:
 inputs.vein.packages.${pkgs.system}.default
 ```
 
+Or try it directly without modifying your system config:
+
+```sh
+nix run --accept-flake-config github:luxus/vein
+```
+
 Installs `vein`, `vein-chrome-sync`, bundled `data/` (including `ee2_parity.json` and `smart_rules.json`), fonts, Chrome sync extension, `share/applications/vein.desktop`, and hicolor icons.
+
+### Binary Cache (Cachix)
+
+Prebuilt `x86_64-linux` packages are pushed automatically to [`luxus.cachix.org`](https://app.cachix.org/cache/luxus) by GitHub Actions on every push to `main` and every release tag.
+
+With the Cachix CLI:
+
+```sh
+cachix use luxus
+```
+
+Or declaratively in your NixOS configuration:
+
+```nix
+nix.settings = {
+  extra-substituters = [ "https://luxus.cachix.org" ];
+  extra-trusted-public-keys = [
+    "luxus.cachix.org-1:eW/nJy5bZow2D3wf59qy7a9mfiZNjshIK/BozwgIlLU="
+  ];
+};
+```
+
+`flake.nix` also declares `luxus.cachix.org` in `nixConfig`, so `--accept-flake-config` picks it up automatically.
 
 ## Build
 

@@ -733,11 +733,11 @@ pub fn run_worker_loop(
                     }
                     .Dev => {
                         let _ = ev_tx.try_send(.UpdateChecked {
-                            status: .UpToDate { version: "0.3.0-blood (dev)" }
+                            status: .UpToDate { version: "0.4.0 (dev)" }
                         })
                     }
                     .Swap(_) => {
-                        match vein_trade.fetch_latest_release("0.3.0") {
+                        match vein_trade.fetch_latest_release("0.4.0") {
                             .Ok(.Some(rel)) => {
                                 let _ = ev_tx.try_send(.UpdateChecked {
                                     status: .Available {
@@ -748,7 +748,7 @@ pub fn run_worker_loop(
                             }
                             .Ok(.None) => {
                                 let _ = ev_tx.try_send(.UpdateChecked {
-                                    status: .UpToDate { version: "0.3.0" }
+                                    status: .UpToDate { version: "0.4.0" }
                                 })
                             }
                             .Err(err) => {

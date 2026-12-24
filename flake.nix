@@ -3,9 +3,11 @@
 
   nixConfig = {
     extra-substituters = [
+      "https://luxus.cachix.org"
       "https://nix-community.cachix.org"
     ];
     extra-trusted-public-keys = [
+      "luxus.cachix.org-1:eW/nJy5bZow2D3wf59qy7a9mfiZNjshIK/BozwgIlLU="
       "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
     ];
   };
@@ -17,7 +19,7 @@
   outputs =
     { self, nixpkgs }:
     let
-      version = "0.3.0";
+      version = "0.4.0";
       bloodVersion = "0.0.22";
       bloodRev = "0d07ddcf89721ce27cff19f8a346029fc0f28937";
       wgpuVersion = "v29.0.1.1";

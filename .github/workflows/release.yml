@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Tag to release (e.g. v0.3.0)"
+        description: "Tag to release (e.g. v0.4.0)"
         required: true
         type: string
 
@@ -253,9 +253,43 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  nix-cachix:
+    name: Build Nix package & push to luxus.cachix.org
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            extra-substituters = https://luxus.cachix.org https://nix-community.cachix.org
+            extra-trusted-public-keys = luxus.cachix.org-1:eW/nJy5bZow2D3wf59qy7a9mfiZNjshIK/BozwgIlLU= nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=
+
+      - name: Configure Cachix (luxus)
+        uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: luxus
+          authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
+
+      - name: Build, smoke-test, and push Nix package to Cachix
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          nix build path:.#default --print-build-logs
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/result/bin/vein" --help >/dev/null)
+          (cd "$RUNNER_TEMP" && printf 'Item Class: Body Armours\nRarity: Rare\nBrood Coat\nSlipstrike Vest\n--------\nQuality: +20%% (augmented)\nItem Level: 79\n--------\n+112(100-119) to maximum Life\n' | "$GITHUB_WORKSPACE/result/bin/vein" parse >/dev/null)
+          cachix push luxus ./result
+
   publish:
     name: Publish GitHub Release
-    needs: [linux-x86_64, windows-x86_64]
+    needs: [linux-x86_64, windows-x86_64, nix-cachix]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -294,5 +328,5 @@ jobs:
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --title "vein ${ver}" --notes-file "$notes"
+            gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --title "Vein ${ver}" --notes-file "$notes"
           fi

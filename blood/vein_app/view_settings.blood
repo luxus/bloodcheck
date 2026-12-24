@@ -119,7 +119,7 @@ priv fn render_sidebar(model: Model, p: Palette, mut v: ui.View<Msg>) {
             v.spacer("sb_grow", .Fixed { pt: 1.0 }, .Fill)
 
             v.col("sb_foot", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 16.0, top: 8.0, right: 10.0, bottom: 14.0 } }) { mut v =>
-                v.text("sb_ver", "v0.3.0", text_style(mut v, font_meta(), p.text_faint))
+                v.text("sb_ver", "v0.4.0", text_style(mut v, font_meta(), p.text_faint))
             }
         } else {
             // Collapsed icon rail
@@ -652,7 +652,7 @@ priv fn render_integration_section(model: Model, p: Palette, mut v: ui.View<Msg>
 
 priv fn render_updates_section(model: Model, p: Palette, mut v: ui.View<Msg>) {
     let (status_desc, busy) = match model.update_status {
-        .Idle => ("Current version: v0.3.0-blood", false)
+        .Idle => ("Current version: v0.4.0", false)
         .Checking => ("Checking GitHub Releases…", true)
         .UpToDate { version } => ("Up to date ($version).", false)
         .Available { version, notes_url } => {
@@ -667,7 +667,7 @@ priv fn render_updates_section(model: Model, p: Palette, mut v: ui.View<Msg>) {
         settings_section_header(mut v, "uh", .Download, "Updates", "", p)
         v.col("upd_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: card_style(mut v, p, 0.0, 10.0) }) { mut v =>
             v.row("r_upd_status", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
-                settings_row_copy(mut v, "ru_c", "v0.3.0-blood", status_desc, p)
+                settings_row_copy(mut v, "ru_c", "v0.4.0", status_desc, p)
                 btn_neutral(mut v, "btn_check_upd", if busy { "Checking…" } else { "Check now" }, p, .CheckUpdatesNow)
             }
             divider_h(mut v, "d_u1", p)
