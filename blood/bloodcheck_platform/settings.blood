@@ -12,6 +12,7 @@ pub const MAX_SETTINGS_BYTES: u64 = 64 * 1024
 pub struct ChatCommand {
     pub id: str = ""
     pub command: str = ""
+    pub description: str = ""
     pub hotkey: Option<str> = .None
     pub submit: bool = true
 }
@@ -29,12 +30,12 @@ pub struct RegexHotkey {
 /// Default PoE 2 chat commands modeled after Sidekick's built-in presets.
 pub fn default_chat_commands() -> Vec<ChatCommand> {
     [
-        ChatCommand { id: "hideout", command: "/hideout", hotkey: .Some("f5"), submit: true }
-        ChatCommand { id: "leave", command: "/leave", hotkey: .Some("f4"), submit: true }
-        ChatCommand { id: "exit", command: "/exit", hotkey: .None, submit: true }
-        ChatCommand { id: "invite_last", command: "/invite @last", hotkey: .None, submit: true }
-        ChatCommand { id: "kick_last", command: "/kick @last", hotkey: .None, submit: true }
-        ChatCommand { id: "last_whisper", command: "@last", hotkey: .None, submit: false }
+        ChatCommand { id: "hideout", command: "/hideout", description: "Go to your hideout", hotkey: .Some("f5"), submit: true }
+        ChatCommand { id: "leave", command: "/leave", description: "Leave the current party", hotkey: .Some("f4"), submit: true }
+        ChatCommand { id: "exit", command: "/exit", description: "Exit to character screen", hotkey: .None, submit: true }
+        ChatCommand { id: "invite_last", command: "/invite @last", description: "Invite last whisper sender", hotkey: .None, submit: true }
+        ChatCommand { id: "kick_last", command: "/kick @last", description: "Kick last whisper sender", hotkey: .None, submit: true }
+        ChatCommand { id: "last_whisper", command: "@last", description: "Character name of the last whisper received", hotkey: .None, submit: false }
     ]
 }
 
@@ -58,6 +59,7 @@ pub struct AppSettings {
     pub stat_fill_percent: u32 = 10
     pub primary_currency: str = "exalted"
     pub preselect_mode: str = "smart"
+    pub rules_preset: str = "ee2"
     pub always_select_mods: str = ""
     pub always_ignore_mods: str = ""
     pub show_wiki_link: bool = true
@@ -67,6 +69,8 @@ pub struct AppSettings {
     pub theme: str = "oc-2"
     pub dark_mode: bool = true
     pub setup_dismissed: bool = false
+    pub results_position: str = "right"
+    pub loot_filter_path: Option<str> = .None
     pub chat_commands: Vec<ChatCommand> = default_chat_commands()
     pub regex_hotkeys: Vec<RegexHotkey> = []
 }
@@ -87,6 +91,7 @@ pub fn AppSettings.sanitized(move settings: AppSettings) -> AppSettings {
     settings.hotkey_settings = sanitize_optional_hotkey(settings.hotkey_settings.clone())
     settings.hotkey_item_search = sanitize_optional_hotkey(settings.hotkey_item_search.clone())
     settings.hotkey_backend = normalize_hotkey_backend(settings.hotkey_backend.clone()).clone()
+    settings.rules_preset = normalize_rules_preset(settings.rules_preset.clone())
 
     if settings.client_txt_path is .Some(raw) {
         let trimmed = raw.trim()
@@ -109,6 +114,11 @@ pub fn AppSettings.sanitized(move settings: AppSettings) -> AppSettings {
     settings.always_select_mods = sanitize_csv_keywords(settings.always_select_mods.clone())
     settings.always_ignore_mods = sanitize_csv_keywords(settings.always_ignore_mods.clone())
     settings.theme = normalize_theme(settings.theme.clone())
+    settings.results_position = normalize_results_position(settings.results_position.clone()).clone()
+    if settings.loot_filter_path is .Some(raw) {
+        let trimmed = raw.trim()
+        settings.loot_filter_path = if trimmed.is_empty() { .None } else { .Some(trimmed.clone()) }
+    }
     settings.chat_commands = sanitize_chat_commands(settings.chat_commands.clone())
     settings.regex_hotkeys = sanitize_regex_hotkeys(settings.regex_hotkeys.clone())
     settings
@@ -149,6 +159,7 @@ pub fn is_valid_macro_id(id: str) -> bool {
 pub fn normalize_listing_status(raw: str) -> str {
     match std.text.ascii_lower_str(raw.trim()) {
         "available" => "available"
+        "onlineleague" => "onlineleague"
         "online" => "online"
         "any" => "any"
         _ => "securable"
@@ -161,6 +172,14 @@ pub fn normalize_hotkey_backend(raw: str) -> str {
         "portal" => "portal"
         "manual" => "manual"
         _ => "auto"
+    }
+}
+
+/// Validates a smart-mod ruleset preset (`"ee2"` or `"smart"`), defaulting to `"ee2"`.
+pub fn normalize_rules_preset(raw: str) -> str {
+    match std.text.ascii_lower_str(raw.trim()) {
+        "smart" | "bloodcheck" | "bloodcheck_smart" => "smart"
+        _ => "ee2"
     }
 }
 
@@ -186,6 +205,15 @@ pub fn normalize_primary_currency(raw: str) -> str {
     match std.text.ascii_lower_str(raw.trim()) {
         "chaos" => "chaos"
         _ => "exalted"
+    }
+}
+
+/// Validates the trade results pane position, falling back to `"right"`.
+pub fn normalize_results_position(raw: str) -> str {
+    match std.text.ascii_lower_str(raw.trim()) {
+        "left" => "left"
+        "bottom" => "bottom"
+        _ => "right"
     }
 }
 
@@ -269,9 +297,13 @@ priv fn sanitize_chat_commands(entries: Vec<ChatCommand>) -> Vec<ChatCommand> {
         let entry = entries[i]
         let id = make_unique_macro_id(entry.id.clone(), "cmd", i + 1, mut used)
         let command = entry.command.replace("\r", "").replace("\n", "").replace("\0", "")
+        let desc_clean = entry.description.replace("\r", "").replace("\n", "").replace("\0", "")
+        let desc_trim = desc_clean.trim()
+        let desc_cap = if desc_trim.len() > 120 { desc_trim[0..120].clone() } else { desc_trim.clone() }
         out.push(ChatCommand {
             id: id
             command: command.trim().clone()
+            description: desc_cap
             hotkey: sanitize_optional_hotkey(entry.hotkey.clone())
             submit: entry.submit
         })

@@ -1,0 +1,130 @@
+namespace bloodcheck_overlay
+
+pub const ITEM_SEARCH_WIDTH: f32 = 740.0
+pub const ITEM_SEARCH_HEIGHT: f32 = 580.0
+
+pub const ITEM_SEARCH_CATEGORIES: [str; 7] = [
+    "All",
+    "Currency",
+    "Uniques",
+    "Fragments",
+    "Runes",
+    "Essences",
+    "Delirium",
+]
+
+/// Interactive state for the quick Economy Search popup.
+pub struct ItemSearchState {
+    pub query: str = ""
+    pub category_index: u64 = 0
+    pub league: str = "Standard"
+    pub primary_currency: str = "exalted"
+    pub confirm_refresh: bool = false
+    pub confirm_league: bool = false
+}
+
+priv fn is_unique_entry(entry: bloodcheck_trade.EconomyEntry) -> bool {
+    if entry.source is .Poe2Scout {
+        return true
+    }
+    bloodcheck_core.ascii_lower_str(entry.category).starts_with("unique")
+}
+
+priv fn matches_category(entry: bloodcheck_trade.EconomyEntry, category_index: u64) -> bool {
+    if category_index == 0 || category_index >= ITEM_SEARCH_CATEGORIES.len() {
+        return true
+    }
+    let target = ITEM_SEARCH_CATEGORIES[category_index]
+    if target == "Uniques" {
+        return is_unique_entry(entry)
+    }
+    entry.category.eq_ignore_ascii_case(target)
+}
+
+priv fn match_score(entry: bloodcheck_trade.EconomyEntry, needle: str) -> Option<u8> {
+    let name_lower = bloodcheck_core.ascii_lower_str(entry.name)
+    if name_lower == needle {
+        return .Some(0u8)
+    }
+    if name_lower.starts_with(needle) {
+        return .Some(1u8)
+    }
+    if name_lower.contains(needle) {
+        return .Some(2u8)
+    }
+    if entry.base_type is .Some(base) {
+        let base_lower = bloodcheck_core.ascii_lower_str(base)
+        if base_lower.starts_with(needle) {
+            return .Some(3u8)
+        }
+        if base_lower.contains(needle) {
+            return .Some(4u8)
+        }
+    }
+    .None
+}
+
+/// Returns all matching entry indices into `snapshot.entries`, ranked by match quality (0..4),
+/// descending value (`divine_value` else `exalted_value * 0.001`), then alphabetical `name`.
+pub fn search_economy_entry_indices(
+    snapshot: bloodcheck_trade.EconomySnapshot,
+    query: str,
+    category_index: u64,
+) -> Vec<u64> {
+    let needle = bloodcheck_core.ascii_lower_str(query.trim())
+    let ranked: Vec<(u8, f64, u64, str)> = []
+    for i in 0..snapshot.entries.len() {
+        let entry = snapshot.entries[i]
+        if !matches_category(entry, category_index) {
+            continue
+        }
+        let score: u8 = if needle.is_empty() {
+            0u8
+        } else {
+            let .Some(s) = match_score(entry, needle) else { continue }
+            s
+        }
+        let sort_val = if entry.divine_value > 0.0 {
+            entry.divine_value
+        } else {
+            entry.exalted_value * 0.001
+        }
+        ranked.push((score, sort_val, i, entry.name.clone()))
+    }
+
+    ranked.sort_by { a, b =>
+        if a.0 != b.0 {
+            return a.0.cmp(b.0)
+        }
+        if a.1 != b.1 {
+            return b.1.cmp(a.1)
+        }
+        a.3.cmp(b.3)
+    }
+
+    let indices: Vec<u64> = []
+    for i in 0..ranked.len() {
+        indices.push(ranked[i].2)
+    }
+    indices
+}
+
+/// Builds a `trade2` browser URL for an economy entry with `status: "securable"`.
+pub fn unique_trade_url(entry: bloodcheck_trade.EconomyEntry, league: str) -> str {
+    let is_unique = is_unique_entry(entry)
+    let name: Option<str> = if is_unique { .Some(entry.name.clone()) } else { .None }
+    let item_type: Option<str> = if is_unique {
+        entry.base_type.clone()
+    } else {
+        .Some(entry.name.clone())
+    }
+    let query = bloodcheck_trade.TradeQuery {
+        status: bloodcheck_trade.TradeStatusFilter { option: "securable" }
+        name: name
+        item_type: item_type
+        stats: []
+        filters: bloodcheck_trade.TradeFilters {}
+    }
+    let req = bloodcheck_trade.TradeSearchRequest.by_price_asc(move query)
+    bloodcheck_trade.trade2_browser_url_with_query(league, .None, .Some(req))
+}

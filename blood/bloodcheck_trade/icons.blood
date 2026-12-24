@@ -1,0 +1,156 @@
+namespace bloodcheck_trade
+
+pub const ALLOWED_ICON_HOSTS: [str; 2] = ["web.poecdn.com", "assets.poe.ninja"]
+pub const MAX_ICON_BYTES: u64 = 512 * 1024
+priv const ICON_TIMEOUT_MS: u64 = 12_000
+priv const POE_CDN_BASE: str = "https://web.poecdn.com"
+priv const ICON_USER_AGENT: str = "bloodcheck/icons"
+
+priv fn allowed_icon_hosts() -> Vec<str> {
+    ["web.poecdn.com", "assets.poe.ninja"]
+}
+
+/// Validates and normalizes an upstream icon URL (prepending `web.poecdn.com` for GGG relative paths).
+pub fn normalize_icon_url(raw: str) -> Option<str> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let candidate = if trimmed.starts_with("/gen/image/") {
+        "$POE_CDN_BASE$trimmed"
+    } else if trimmed.starts_with("https://") {
+        trimmed.clone()
+    } else {
+        return .None
+    }
+    (validate_url(candidate, allowed_icon_hosts(), false)).ok()
+}
+
+/// Returns a deterministic SHA-256 hex key safe for local cache filenames.
+pub fn icon_cache_key(url: str) -> str {
+    sha256_hex(url)
+}
+
+/// Picks a cache file extension from the icon URL path (defaults to `".png"`).
+pub fn icon_extension(url: str) -> str {
+    let end = url.len()
+    if (try url.find("?")) is .Ok(p) {
+        if p < end {
+            end = p
+        }
+    }
+    if (try url.find("#")) is .Ok(p) {
+        if p < end {
+            end = p
+        }
+    }
+    let path_only = std.text.ascii_lower_str(url[0..end].clone())
+    if path_only.ends_with(".webp") {
+        ".webp"
+    } else {
+        ".png"
+    }
+}
+
+/// Disk-backed cache for downloaded PoE 2 item and currency icons.
+pub struct IconCacheStore {}
+
+pub fn IconCacheStore.cache_dir() -> Option<str> needs { std.sys.Env } {
+    match EconomyCacheStore.cache_dir() {
+        .Some(base) => .Some(std.path.join(base, "icons"))
+        .None => .None
+    }
+}
+
+pub fn IconCacheStore.path_for_url(url: str) -> Option<str> needs { std.sys.Env } {
+    match IconCacheStore.cache_dir() {
+        .Some(dir) => .Some(IconCacheStore.path_in_dir(dir, url))
+        .None => .None
+    }
+}
+
+pub fn IconCacheStore.path_in_dir(dir: str, url: str) -> str {
+    let key = icon_cache_key(url)
+    let ext = icon_extension(url)
+    std.path.join(dir, "$key$ext")
+}
+
+pub fn IconCacheStore.load_cached(url: str) -> Option<Vec<u8>> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = IconCacheStore.path_for_url(url) else { return .None }
+    IconCacheStore.load_from_path(path)
+}
+
+pub fn IconCacheStore.load_from_path(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let meta = (try std.sys.Fs.lstat(path)).ok() ?? return .None
+    if meta.kind != .File || meta.len == 0 || meta.len > MAX_ICON_BYTES {
+        return .None
+    }
+    (try std.sys.Fs.read(path)).ok()
+}
+
+pub fn IconCacheStore.save_cached(
+    url: str,
+    bytes: [u8],
+) -> Result<str, TradeError> needs { std.sys.Env, std.sys.Fs } {
+    let dir = IconCacheStore.cache_dir() ?? {
+        return .Err(.CacheIo(cache_dir_missing_error()))
+    }
+    IconCacheStore.save_in_dir(dir, url, bytes)
+}
+
+pub fn IconCacheStore.save_in_dir(
+    dir: str,
+    url: str,
+    bytes: [u8],
+) -> Result<str, TradeError> needs { std.sys.Fs } {
+    if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
+        return .Err(.ResponseTooLarge { max_bytes: MAX_ICON_BYTES })
+    }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+    } catch {
+        std.sys.IoError { .. } => return .Err(.CacheIo("mkdir $dir failed"))
+    }
+    let target = IconCacheStore.path_in_dir(dir, url)
+    try {
+        std.sys.Fs.write_atomic(target, bytes)?
+    } catch {
+        std.sys.IoError { .. } => return .Err(.CacheIo("write icon $target failed"))
+    }
+    .Ok(target)
+}
+
+/// Downloads a single icon from an allowlisted PoE 2 CDN URL with size and MIME checks.
+pub fn fetch_icon_bytes(raw_url: str) -> Result<Vec<u8>, TradeError> needs { http.Client } {
+    let hosts = allowed_icon_hosts()
+    let url = validate_url(raw_url, hosts.clone(), false)?
+    let headers: Vec<(str, str)> = [("User-Agent", ICON_USER_AGENT)]
+    let resp = send(Request {
+        method: "GET"
+        url: url
+        headers: headers
+        connect_ms: ICON_TIMEOUT_MS
+        total_ms: ICON_TIMEOUT_MS
+        max_bytes: MAX_ICON_BYTES
+        max_redirects: 4
+        allowed_hosts: hosts
+        allow_loopback_http: false
+    })?
+    if !resp.is_success() {
+        return .Err(.ApiError {
+            status: resp.status
+            code: .None
+            message: "icon download failed for $raw_url"
+        })
+    }
+    if resp.header("content-type") is .Some(ct) {
+        let lower = std.text.ascii_lower_str(ct)
+        if !lower.starts_with("image/") && !lower.starts_with("application/octet-stream") {
+            return .Err(.Network("unexpected icon content-type: $ct"))
+        }
+    }
+    if resp.body.is_empty() {
+        return .Err(.Network("empty icon response"))
+    }
+    .Ok(resp.body)
+}

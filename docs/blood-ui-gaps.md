@@ -1,176 +1,128 @@
 # Blood Rewrite Ledger and `pkg/ui` Platform Gaps
 
-Live status of moving `bloodcheck` to pure Blood (`.blood`) and deleting
-`crates/*` Rust. Re-audited against Blood **`dev` `28cf1fb0`** (2026-12-23).
-Update this file whenever a file flips status or an upstream gap closes.
+Live status of moving `bloodcheck` to pure Blood (`.blood`). Re-audited and updated
+after upgrading to Blood **`v0.0.22` (`0d07ddcf`)**, adopting Linux `wlr-layer-shell` +
+`Window.watch_fd` + daemon hide/show, adding native Windows Win32 C shims, and adding
+GitHub Actions Linux + Windows CI (2026-12-24).
 
-## Product scope decisions (2026-12-23)
+## Product scope
 
-- **Windows is in scope.** `pkg/ui/win` reports `UI_CAP_WIN_ALL`, supports
-  `SurfaceMode.OverlayHud` / `FloatingPanel`, `set_window_level`, `set_panel_origin`,
-  and `register_hotkey`; the Windows overlay can be cursor-anchored. Keep and port
-  `bloodcheck-platform/src/windows/*` instead of deleting it.
-- **Linux overlay no longer waits for layer-shell.** Ship it as a borderless
-  transparent `SurfaceMode.OverlayHud` (or `FloatingPanel`) xdg-toplevel for now.
-  Accepted consequences on Wayland: no absolute cursor anchoring, no click-through,
-  no always-on-top guarantee (see “Accepted Linux limitations”).
-- **Right click and horizontal scroll are not requirements.** The overlay may use
-  left click, vertical scroll, and keyboard only.
+- **Windows is first-class.** `pkg/ui/win` provides D3D12 + DirectWrite + Win32/DComp +
+  UIA with zero external DLLs. `bloodcheck` now ships Win32 C shims and Blood wrappers
+  for private atomic writes, Named Pipe IPC, `SendInput`, `ShellExecuteW`, cursor/PoE 2
+  foreground detection, HKCU Native Messaging registration, `Window.register_hotkey`,
+  and `Window.set_panel_origin`.
+- **Linux/Hyprland uses native `zwlr_layer_shell_v1`.** `FloatingPanel` popups open via
+  `ui.Window.open_layer` (`WaylandLayer.Overlay`, `exclusive_zone: -1`, `keyboard: .OnDemand`)
+  with Hyprland cursor-anchored `top`/`left` margins and clean hide/show daemon mode (`--daemon`).
+- **Right click and horizontal scroll are not requirements.** The overlay uses left click,
+  vertical scroll, and keyboard.
 
 ## Pins and toolchain
 
-- Blood packages are pinned to dev commit **`28cf1fb0a1b4e1d68d63a56fdfe5940a277268ca`**
-  (`blood/*/package.blood` → `Dep { source: .Git { rev } }`).
-  `.Blood` resolves to the compiler's declared version (`v0.0.19`) whose `pkg/http`
-  still uses `std.url.UrlView`; the dev compiler names it `std.url.View`, so tag packages
-  do not load. Bump the rev in all manifests, then `blood pkg update && blood pkg lock`.
-- Installed compiler: `blood 0.0.19 (#2375dddc, store vintage #84dcf744)` (latest dev build).
-- `blood/cc.sh` expands Blood's `@response-file` link invocations for wrapped compilers
-  (Nix clang drops `crt*.o`/`-L` when it sees a bare `@file`). `just blood-test` wires it.
-
-## Status legend
-
-`done` ported and compiling · `wip` partially ported · `pending` not started ·
-`blocked` needs an upstream Blood fix · `waived` accepted product limitation.
+- Blood packages are pinned to **`v0.0.22`** (`0d07ddcf89721ce27cff19f8a346029fc0f28937`)
+  in `blood/*/package.blood` and locked in `blood/package.lock`.
+- `blood/vendor/ui` and `blood/vendor/abi` are synced from `v0.0.22` (upstream
+  `compiler/check/provide/policy.blood` still disallows `Cap.Unsafe` for external
+  `.blood/pkgs/*` dependencies, so local vendoring remains required).
+- `blood/cc.sh` expands Blood's `@response-file` link invocations for wrapped compilers.
+- `blood/scripts/ui-cc.sh` builds the native Linux `pkg/ui` host against Clang,
+  `wgpu-native` **`v29.0.1.1`**, and Wayland/XCB/xkbcommon/FreeType/Fontconfig/HarfBuzz
+  (run inside `direnv exec .` or `devenv shell`).
+- CI workflow: `.github/workflows/ci.yml` builds and smoke-tests both `ubuntu-latest`
+  and `windows-2025` (official `blood-0.0.22-windows-x86_64.zip`). Actions are
+  SHA-pinned (`actions/checkout@v7.0.1`, `actions/upload-artifact@v7.0.2`); Windows
+  configures MSVC/Win11 SDK via `Enter-VsDevShell` and provisions LLVM `21.1.8`, and
+  both Linux and Windows artifacts bundle `blood/bloodcheck_app/assets/fonts/*.ttf`.
 
 ## Progress
 
-| Crate (Rust LOC) | Blood target | Status | Ported |
+| Area | Blood target | Status | Notes |
 |---|---|---|---|
-| `bloodcheck-parser` (4443) | `bloodcheck_core` | parser logic mostly in Blood; Rust shell is FFI re-export + model helpers | model helpers `done` (`parser_ext.blood`), shell deleted with overlay |
-| `bloodcheck-trade` (5541) | `blood/bloodcheck_trade` | `wip` — models/error/http/client/credentials/poe2scout done, 13 tests | ~58% |
-| `bloodcheck-platform` (7762) | `blood/bloodcheck_platform` | `wip` — error/IPC/input/geometry/hotkey/compositor/settings/steam/log-tail done, 16 tests; Windows (`1752`) in scope | ~35% |
-| `bloodcheck-overlay` (18214) | `blood/bloodcheck_overlay` + `bloodcheck_app` | `wip` — five-screen shell + `query_builder` + 10 tests; tray/economy/pixel parity pending | ~35% |
-| `bloodcheck_core` | `blood/bloodcheck_core` | `done`; FFI staticlib and `c_abi.blood` deleted | — |
-| `bloodcheck_tool`, `bloodcheck_chrome_sync`, `promo_video` | same | `done` | — |
+| `bloodcheck_core` | `blood/bloodcheck_core` | `done` | Parser (`parse_item_with_db`), Layer 1 `item_db.blood` (`items.ndjson` + `lower_better_stats.json`), Layer 2 `smart_rules.blood` (`smart_rules.json`), Layer 3 `loot_filter.blood` (NeverSink `.filter` booster), stat matcher, pseudo stats, Smart Preselect v2, anointments, waystones, `pkg/verify` proofs |
+| `bloodcheck_trade` | `blood/bloodcheck_trade` | `done` (mock-http tests pending) | models, error, http, client, credentials (`parse_curl_credentials`), `poe2scout`, `economy`, `icons`, `updater` (SHA-256), Linux + Win32 `fs_private.c` |
+| `bloodcheck_platform` | `blood/bloodcheck_platform` | `done` (Linux + Windows) | Linux: IPC, Hyprland, evdev, uinput, clipboard, `/proc` Gamescope walker (`linux_native.c`). Windows: `win_native.c` + `windows_platform.blood` (atomic fs, cursor, foreground, `SendInput`, `ShellExecuteW`, exe path, HKCU registry, Named Pipe IPC) |
+| `bloodcheck_overlay` | `blood/bloodcheck_overlay` | `done` | filter state, 47 OpenCode themes, query builder, item search, demo fixtures, unit tests |
+| `bloodcheck_app` | `blood/bloodcheck_app` | `done` | Headline-integrated 3-icon switcher (`Scale` / `Search` / `Settings` — no separate topbar), `Inter v4.1` bundled TTFs (no `FACE_TABULAR_MONO`), `Detent × Strata` calm two-tray layout, inline Unique economy beside title, `typical` lower-cluster headline price, gold-to-neutral tier ladder (`T1`–`T4+`), dimmed compact empty bound inputs, clickable footer league (2-step confirm) & `Esc` keycap, inline Color theme dropdown inside `Settings → Appearance`, `Setup Guide` at bottom of `General`, tactile `bargain_poe2`-style `shortcut_recorder` across Shortcuts/Chat/Regex (with editable `ChatCommand.description`), Chrome Sync primary + collapsible `Manual Session` fallback, real cached PoE 2 CDN icons (`seed_cached_icons`), transient `"Saved"` toast, keyboard/future-controller `Nav*` navigation (guarded by `field_has_keys`), background worker/watcher, `open_layer` cursor anchoring, `--daemon` hide/show, `Window.watch_fd`, Windows `register_hotkey` + `set_panel_origin`, CLI subcommands, headless `--preview` |
+| `bloodcheck_chrome_sync` | `blood/bloodcheck_chrome_sync` | `done` (Linux + Windows) | Unix socket on Linux, Named Pipe `\\.\pipe\bloodcheck_ipc` on Windows |
+| `bloodcheck_tool`, `promo_video` | same | `done` | `sync_stats.blood` updated to `blood/bloodcheck_app/data` |
+| CI | `.github/workflows/ci.yml` | `done` | `ubuntu-latest` (check/lint/test/guards/build/headless preview) + `windows-2025` (check/test/D3D12 build/CLI smoke); SHA-pinned `checkout@v7.0.1` + `upload-artifact@v7.0.2`, `Enter-VsDevShell`, LLVM `21.1.8`, bundled fonts in artifacts |
 
-**All Rust is removed**: `crates/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
-`clippy.toml`, `.cargo/`, the Rust CI jobs, and the old `build.rs`/FFI staticlib path no
-longer exist. `blood/bloodcheck_app` is the new native entry point.
+## Visual design & navigation (2026-12-24)
 
-The shipped app is a five-screen native shell: Price, Search, Settings (General,
-Shortcuts, Chat, Regex, Account), Guide, and Themes, over the clipboard → parse → query →
-`trade2` fetch pipeline, with refresh/copy/close hotkeys and persisted settings. Still
-pending: pixel parity for the old popup header/footer, tray, economy graphs, and the
-updater.
+1. **Bundled `Inter v4.1` typography** (`blood/bloodcheck_app/assets/fonts/`, `fonts.blood`):
+   static TTF weights loaded into `ui.FACE_USER` slots 16–22 on Linux/Windows (`Segoe UI` /
+   `sans-serif` fallback); `font_ui` maps standard `ui.FACE_*` constants through `ui_face`
+   so macOS keeps native SF Pro. `font_tabular` uses Inter Medium (never `FACE_TABULAR_MONO`;
+   monospace is reserved for code snippets, commands, and regex patterns).
+2. **`Detent × Strata` calm two-tray surface system** (`palette.blood`, `widgets.blood`, `graphics.blood`):
+   opaque linear-light-safe tonal tiers, concentric radii, detent spring transitions
+   (`duration: 0.12, bounce: 0.0`), crisp `Scale` trade icon, 3-swatch `Palette` icon, no
+   nested card-in-card borders, and no vertical edge bars.
+3. **Clickable vs. passive affordances**: interactive buttons/toggles render as raised `Key`s
+   with edge border, contact shadow, hover/press states, and `focus_for`; secondary listing
+   filters use understated `quiet_toggle`; passive labels (`Q+20%`, `PSDO`/`PRE`/`SUF`,
+   `T2+`, `×2`, `6/42`) render typographically; `T1` uses warm PoE gold → `T2` silver →
+   `T3` slate → `T4+` faint; empty `min`/`max` bound inputs shrink and blend into background.
+4. **Wide 2-tray Price Check overlay** (`view_popup_header.blood`, `view_popup.blood`, `headless.blood`, `main.blood`):
+   pure currency stays compact (`520×275`); all other items split into left unified filters +
+   modifiers tray and right `364pt` listings tray (`920×560`, uniques `940×580`).
+   Unique market price + sparkline sit inline beside the item name in the header.
+   Right-pane headline uses **`typical`** (lower-cluster price skipping single lowball outliers,
+   `compute_typical_price`) alongside quiet `floor · med · max`. Footer has 2-step clickable
+   league (`"Press again to change"`) and clickable `Esc` keycap button.
+5. **Headline-integrated 3-icon switcher & streamlined Settings** (`view_shell.blood`, `view_settings.blood`, `view_settings_tabs.blood`):
+   the separate topbar is removed; the recessed `[ Scale | Search | Settings ]` switcher sits
+   on the right of every screen's headline. Static `"Auto-saved"` is replaced by a transient
+   floating toast (`toast_until_ms`). Sidebar drops uppercase category headers and moves
+   `Setup Guide` to the bottom of `General`. `Appearance` hosts `Color theme` as a single row
+   with an inline searchable dropdown. `Shortcuts`, `Chat Commands` (with editable
+   `description`, no reference table), and `Regex Hotkeys` use tactile `shortcut_recorder`
+   keycaps. `PoE 2 Account` prioritizes Chrome Sync (compact single row when connected) and
+   collapses `Manual Session` by default once connected. Onboarding step badges show green
+   checkmarks only when complete and neutral well numbers otherwise.
+6. **Real cached PoE 2 icons & keyboard/controller navigation** (`graphics.blood`, `model.blood`, `view_shell.blood`, `main.blood`):
+   `seed_cached_icons` decodes cached `poe.ninja` / `web.poecdn.com` PNG/WebP art in both live
+   runs and headless previews. `Nav*` bindings (`Up`/`Down`/`Left`/`Right`/`Enter`/`PageUp`/`PageDown`,
+   `F1`/`F2`/`F3`/`F5`/`F6`/`Escape`) are guarded by `field_has_keys` and disabled while
+   recording a shortcut.
+7. **Collapsible & repositionable trade results pane** (`view_popup.blood`, `main.blood`, `settings.blood`, `view_settings.blood`):
+   the results pane collapses completely while `SearchOutcome.ManualReady` (compact `560×560`
+   popup before search) and expands automatically on search in the configured position
+   (`results_position`: `left` / `right` / `bottom`) with live `Window.set_logical_size` updates.
+8. **3-layer data-driven intelligence** (`item_db.blood`, `smart_rules.blood`, `loot_filter.blood`, `sync_stats.blood`):
+   - **Layer 1 (EE2 compact NDJSON + Sidekick-style live sync)**: `blood/bloodcheck_app/data/items.ndjson`
+     (4,560 items, zero-copy `std.json.Cursor` O(1) lookup for categories, unique base recovery, and
+     icon URLs) + `lower_better_stats.json` (20 `better: -1` suffixes). Regenerated via
+     `bloodcheck-tool sync-stats` (network or `--local-ee2 DIR`).
+   - **Layer 2 (`smart_rules.json`)**: declarative versioned scoring + pseudo-stat rule definitions
+     shipped in `blood/bloodcheck_app/data/smart_rules.json` with optional user override at
+     `$XDG_CONFIG_HOME/bloodcheck/smart_rules.json` and identical compiled defaults.
+   - **Layer 3 (NeverSink `.filter` booster)**: parses PoE 2 FilterBlade `.filter` files off the UI
+     thread (ignoring `Hide`, `Continue` decorators, and vowel-count rules) to boost valuable
+     crafting/exotic `BaseType`s + `ItemLevel` thresholds and `HasExplicitMod` chase affixes, with
+     `NS · <tier>` and `Chase` badges and auto-detection in `Settings → General`.
 
-## New since the last audit
+## Resolved upstream gaps (since `28cf1fb0` → `v0.0.22`)
 
-- `bloodcheck_core/parser_ext.blood`: `scale_to_quality_20`, `ArmourStats.*_q20`,
-  `WeaponStats.{physical,elemental,chaos,total}_dps{,_q20}`, `ItemCat.trade_category_id`,
-  `ParsedItem.is_modifiable`, `IMPLICIT_CANNOT_LOAD_AMMO_ID` — the Rust model helpers the
-  overlay needs.
-- `blood/bloodcheck_overlay` package (`bloodcheck_core` + `bloodcheck_trade` deps).
-- `blood/bloodcheck_platform` package: `error.blood`, `ipc_types.blood`,
-  `input_types.blood`, `geometry.blood`, `hotkey_types.blood`, `compositor.blood`,
-  `settings.blood` (full `AppSettings`, sanitizers, private atomic store), `steam.blood`,
-  `log_tail.blood`, `fs_native.blood` + `fs_private.c`, `platform_tests.blood` (16/16).
-- `bloodcheck_overlay/query_builder.blood` + `query_builder_tests.blood` (6/6 passing):
-  full conversion of `crates/bloodcheck-overlay/src/query_builder.rs` — rarity/corruption
-  mapping, quality-normalized gear filters, count/and/not stat groups, crossbow
-  cannot-load-ammo exclusion, waystone filters, seller-collapse/indexed-age filters.
+1. **`zwlr_layer_shell_v1` (`#224`)**: popup uses `ui.Window.open_layer` with `WaylandLayer.Overlay`, `exclusive_zone: -1`, and Hyprland cursor-anchored `top`/`left` margins.
+2. **Linux FD watch (`#1050`)**: `TriggerServer` and `EvdevHotkeyListener` descriptors register directly via `Window.watch_fd` with `FdWake.rearm` and adaptive poll timeouts (`16 ms` active / `100 ms` idle).
+3. **Wayland Hide/Show (`#2579`)**: `--daemon` mode starts hidden and toggles cleanly via `sh.set_visible(...)` without hanging `present`.
+4. **Linux renderer/text fixes (`#1723`, `#2593`, `#2915`, `#3199`, `#2847`)**: dynamic stroke/quad/tri buffers, large-image/full-atlas/device-lost handling, deterministic text-width caching.
+5. **Windows compiler archives (`#1504`, `#671`)**: official `blood-0.0.22-windows-x86_64.zip` enables native Windows CI builds.
 
-## `bloodcheck_trade` → `blood/bloodcheck_trade`
+## Accepted Linux limitations (waived)
 
-New package: `caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]`,
-`Dep { bloodcheck_core }`, FFI `bloodcheck_trade_fs_{mkdir,read,write_atomic}_private`
-(`fs_private.c`; consolidate into a shared shim package later).
+1. **Per-rect click-through (`blood_ui_set_overlay_hits`)** is still a no-op on Linux; full-surface `ignores_mouse` is supported.
+2. **Right click / horizontal scroll** are absent on Wayland (not required by product scope).
+3. **X11 cursor shapes** return `0`; Wayland is implemented.
+4. **Glass/frost and built-in icon atlas** are absent on Linux; app renders vector icons via `v.canvas_static` and RGBA textures via `sh.upload_image`.
+5. **A11y/IME**: IME is Wayland-only; AT-SPI2 is compiled off.
 
-| Rust file | Lines | Blood file | Status |
-|---|---:|---|---|
-| `src/error.rs` | 114 | `error.blood` | `done` |
-| `src/models.rs` | 926 | `models.blood` + `models_tests.blood` | `done` |
-| `src/blood_http.rs` | 353 | `http.blood` | `done` |
-| `src/rate_limit.rs` | 330 | reuse `bloodcheck_core/rate_limit.blood` | `done` |
-| `src/client.rs` | 565 | `client.blood` | `done` for all public method paths; mock-server tests `pending` |
-| `src/credentials.rs` | 742 | `credentials.blood` | `done`; store I/O tests `pending` |
-| `src/poe2scout.rs` | 119 | `poe2scout.blood` | `done`; network test `pending` |
-| `src/lib.rs` | 50 | namespace re-exports | `done` |
-| `src/economy.rs` | 1158 | `economy.blood` | `pending` |
-| `src/icons.rs` | 240 | `icons.blood` | `pending` |
-| `src/updater.rs` | 620 | `updater.blood` | `pending` (needs SHA-256 + process/fs shims) |
-| `tests/trade_client.rs` | 305 | `client_integration_tests.blood` | `pending` (needs a fake `http.Client` layer) |
+## Remaining genuine gaps
 
-## `bloodcheck-platform` → `blood/bloodcheck_platform`
-
-| Group | Rust files (lines) | Plan |
-|---|---|---|
-| Done | `error` 83, `ipc_types` 66, `geometry` 344, `input_types` 249, `hotkey_types` 602, `linux/compositor` 70, `settings` 854, `steam` 216, `log_tail` 206, `platform_fs` 119 | ported to `blood/bloodcheck_platform` + 16 tests; `HotkeyConfig.from_settings`, private atomic store (`fs_private.c`), VDF/path discovery, bounded rotation-aware tailer |
-| Next | `traits` 93, `clipboard` 242, `linux/{hyprland,ipc,hotkeys,process,uinput,x11_clipboard}` 2763, `windows/*` 1752 | `traits`/`FocusContext` with clipboard; then Unix socket C shims, `evdev`/`uinput`, X11/portal clipboard; then Win32 `SendInput`/hotkeys/pipe/registry |
-| Linux native | `clipboard` 242, `linux/compositor` 70, `linux/hyprland` 937, `linux/ipc` 273, `linux/hotkeys` 383, `linux/process` 442, `linux/uinput` 396, `linux/x11_clipboard` 332 | `extern service` C shims: Unix sockets, `/dev/uinput` + `evdev`, X11 selection |
-| Windows native | `windows/*` 1752 | **port, do not delete**: `SendInput`, `WH_KEYBOARD_LL` hotkeys, Win32 focus/DPI, Named Pipe, registry native-host registration |
-
-Shared native shims (`fs_private`, Unix sockets) should move to one
-`bloodcheck_native` package before the third copy appears.
-
-## `bloodcheck-overlay` → `blood/bloodcheck_overlay`
-
-| Group | Files | Status |
-|---|---|---|
-| Pure logic | `query_builder` 558 | `done` (+ 6 tests), now exposes `build_search_request_preselect` driven by `bloodcheck_core.build_preselect_plan_full` |
-| Shell screens | `price`, `search`, `settings` (5 tabs), `guide`, `themes` | `done` in `bloodcheck_app` (`screens.blood`, `model.blood`, + 4 tests) |
-| Pure logic | `state` 1497, `filter_state` 1423, `item_search` 850, `macros` 308, `theme` 239, `themes` 356, `themes_data` 808, `icons` 108, `demo_fixtures` 353 | `pending` |
-| IO/orchestration | `native_host` 593, `main` 601, `platform_bridge` 746, `worker` 1380, `economy_worker` 404, `macro_worker` 276, `updater_worker` 165, `icon_cache` 507, `tray` 133 | `pending` (needs trade/platform) |
-| Views | `popup_view` 1497, `popup_header` 944, `popup_footer` 78, `settings_view` 1142, `settings_tabs` 434, `settings_shell` 405, `onboarding_view` 628, `theme_selector` 451, `preview` 775 | `pending` — unblocked for Linux/Windows by the scope decision, still a large rewrite |
-| App shell | `cli` 555 | `pending` |
-
-The window entry is viable today:
-`ui.Window.open(w, h, title, theme, ui.SurfaceMode.OverlayHud { start_hidden: false })`,
-then `ui.Scene.new` + `Window.run_with`. `OverlayHud` is transparent, borderless,
-non-key, and status-level. On Windows `set_panel_origin` + `register_hotkey` work;
-on Wayland they return `0` (waived).
-
-## Accepted Linux limitations (do not block the port)
-
-These were previously listed as blockers; they are now product waivers:
-
-1. **No `zwlr_layer_shell_v1`.** `wayland_linux.c` binds `xdg-shell`/`xdg-decoration`
-   only; `blood_ui_set_window_level` (`shell_linux.c:1861`) and
-   `blood_ui_set_panel_origin` (`:2109`) return `0` on Wayland. Consequence: the popup
-   opens as a normal transparent toplevel; the compositor places it. Users can bind a
-   Hyprland rule (`float`, `pin`, `nofocus`) or accept centered placement.
-2. **No click-through.** `blood_ui_set_overlay_hits` (`:1917`) returns `1` but never
-   calls `wl_surface_set_input_region`. The popup takes input wherever it is drawn.
-3. **No cursor anchoring on Wayland.** Use `Window.display_at_pointer` only for
-   relative placement; absolute `set_panel_origin` is X11/Windows-only.
-4. **Right click / horizontal scroll absent.** Wayland forwards only `BTN_LEFT`
-   (`wayland_linux.c:526`) and vertical scroll (`:535`). Waived by product scope.
-5. **X11 cursor shapes** (`:2396`) still return `0`; Wayland is implemented.
-6. **Glass/frost and icon atlas absent on Linux** (`:2078`, `:972`). Optional polish:
-   apps can upload RGBA via `blood_ui_image`.
-7. **A11y/IME**: IME is Wayland-only; AT-SPI2 is compiled off
-   (`UI_LINUX_A11Y_ENABLED 0`). GTK-level a11y is not required for a price popup.
-
-## Remaining real blockers
-
-### Blocker B — resolved
-
-The Rust staticlib bridge and `c_abi.blood` were deleted. `bloodcheck_app.main` is now the
-Blood program root, so `std.sys.Host` and the HTTP client layers are wired legally:
-`provide { std.sys.Host, ui.WindowHost, http.DnsLookup, http.ClientFetch(cfg) }`.
-The whole workspace checks clean on the dev compiler.
-
-### Blocker A — Linux integration gaps that still cost features
-
-- **Event-loop FD pump** (`blood_ui_watch_fd`/`rearm`/`unwatch` stubs at `:2222`/`:2536`)
-  blocks clean Hyprland-IPC/trigger-socket/`evdev` wakeups; use a polling worker until
-  `CAP_EXTERNAL_PUMP` lands.
-- **Global hotkeys** (`blood_ui_register_hotkey` `:2074` returns `0` on Linux): Windows
-  registers `F5`/`F6` through `Window.register_hotkey`; Linux uses the same chords while
-  the HUD is focused. Porting `evdev` is the next step for true Linux globals.
-- **Tray** (`pkg/ui/desktop` links `desktop_stub.c` on Linux; no StatusNotifierItem).
-  The app ships without a tray.
-
-## Sequencing
-
-1. **P1 (trade + platform polish):** economy/icons/updater ports, mock-`http.Client`
-   integration tests, then Linux sockets/`evdev`/`uinput`/clipboard and Windows
-   `SendInput`/hotkeys/pipe.
-2. **P2 (experimental desktop host):** cursor-anchored placement via `set_panel_origin`
-   on Windows/X11, Linux global hotkeys.
-3. **P3 (overlay logic):** `state`, `filter_state`, `item_search`, `macros`, themes +
-   `pkg/verify` models.
-4. **P4 (overlay views):** settings, item search, economy graphs, onboarding, tray.
-5. **P5 (upstream):** swap the vendored `pkg/ui` back to a fetched package once the
-   external-FFI include policy / compiler pin allows it; add layer-shell, click-through,
-   FD pump, glass, icons, and AT-SPI.
+1. **System tray**: `pkg/ui/desktop` still links `desktop_stub.c` on Linux (`StatusNotifierItem` absent) and does not yet expose `TrayHost` on Windows.
+2. **Live Windows runtime check**: the Windows build compiles via CI against Win32/D3D12, but runtime behavior (`SendInput`, `RegisterHotKey`, Named Pipe IPC, DPI scaling, Chrome HKCU sync) still needs a real Windows desktop smoke check.
+3. **Mock HTTP tests**: add fake `http.Client` integration tests for `bloodcheck_trade`.
+4. **Un-vendoring `vendor/ui`**: blocked upstream by external-dep `Cap.Unsafe` policy in `compiler/check/provide/policy.blood`.
+5. **Minor lint advice** (non-fatal): `Palette` `large_copy_struct`, `ModFilterRow.from_parsed` and `NumericFilterField.new_numeric` `bool_param_flag`.

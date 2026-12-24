@@ -1,0 +1,297 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag to release (e.g. v0.3.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.22"
+  BLOOD_LINUX_SHA256: "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b"
+  BLOOD_WINDOWS_SHA256: "52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff"
+  WGPU_VERSION: "v29.0.1.1"
+  WGPU_LINUX_SHA256: "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
+  LLVM_VERSION: "21.1.8"
+  LLVM_WIN64_ARCHIVE: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
+  LLVM_WIN64_SHA256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
+
+jobs:
+  linux-x86_64:
+    name: Build Linux x86_64 release assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            tag="${{ inputs.release_tag }}"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            clang lld pkg-config unzip zip patchelf file fuse3 \
+            libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
+            libfreetype-dev libfontconfig1-dev libharfbuzz-dev \
+            libvulkan-dev mesa-vulkan-drivers
+
+      - name: Install Blood v${{ env.BLOOD_VERSION }}
+        run: |
+          set -euo pipefail
+          archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${archive}"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/$archive"
+          echo "${BLOOD_LINUX_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$HOME/.local/blood"
+          chmod +x "$HOME/.local/blood/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - name: Install wgpu-native ${{ env.WGPU_VERSION }}
+        run: |
+          set -euo pipefail
+          archive="wgpu-linux-x86_64-release.zip"
+          url="https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VERSION}/${archive}"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/$archive"
+          echo "${WGPU_LINUX_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir -p "$HOME/.local/wgpu-native"
+          unzip -q "$RUNNER_TEMP/$archive" -d "$HOME/.local/wgpu-native"
+
+      - name: Check, test, and run guardrails
+        run: |
+          (cd blood && blood check && BLOOD_HOST_CC=clang BLOOD_CC="$PWD/cc.sh" blood test)
+          mkdir -p blood/target
+          (cd blood && BLOOD_HOST_CC=clang BLOOD_CC="$PWD/cc.sh" blood build bloodcheck_tool.main -o target/bloodcheck-tool)
+          ./blood/target/bloodcheck-tool guards .
+
+      - name: Build bloodcheck and chrome-sync
+        working-directory: blood
+        run: |
+          mkdir -p target
+          BLOOD_HOST_CC=clang BLOOD_CC="$PWD/scripts/ui-cc.sh" blood build bloodcheck_app.main -o target/bloodcheck
+          BLOOD_HOST_CC=clang BLOOD_CC="$PWD/cc.sh" blood build bloodcheck_chrome_sync.main -o target/bloodcheck-chrome-sync
+
+      - name: Stage Linux portable tarball and Chrome extension zip
+        run: |
+          set -euo pipefail
+          ver="${{ steps.meta.outputs.version }}"
+          stage="$RUNNER_TEMP/bloodcheck-${ver}-x86_64-unknown-linux-gnu"
+          rm -rf "$stage" dist
+          mkdir -p "$stage/lib" "$stage/data" "$stage/fonts" "$stage/extensions/chrome-sync" dist
+
+          install -Dm755 blood/target/bloodcheck "$stage/bloodcheck"
+          install -Dm755 blood/target/bloodcheck-chrome-sync "$stage/bloodcheck-chrome-sync"
+          install -Dm755 "$HOME/.local/wgpu-native/lib/libwgpu_native.so" "$stage/lib/libwgpu_native.so"
+          patchelf --set-rpath '$ORIGIN/lib' "$stage/bloodcheck"
+          install -m644 blood/bloodcheck_app/data/*.json blood/bloodcheck_app/data/*.ndjson "$stage/data/"
+          install -m644 blood/bloodcheck_app/assets/fonts/*.ttf blood/bloodcheck_app/assets/fonts/LICENSE.txt "$stage/fonts/"
+          cp -r extensions/chrome-sync/. "$stage/extensions/chrome-sync/"
+          install -m644 packaging/bloodcheck.desktop packaging/bloodcheck.png README.md CHANGELOG.md "$stage/"
+
+          # Out-of-tree smoke test from $RUNNER_TEMP
+          (cd "$RUNNER_TEMP" && "$stage/bloodcheck" --help >/dev/null)
+          (cd "$RUNNER_TEMP" && printf 'Item Class: Body Armours\nRarity: Rare\nBrood Coat\nSlipstrike Vest\n--------\nQuality: +20%% (augmented)\nItem Level: 79\n--------\n+112(100-119) to maximum Life\n' | "$stage/bloodcheck" parse >/dev/null)
+
+          tar_name="bloodcheck-${ver}-x86_64-unknown-linux-gnu.tar.gz"
+          tar -C "$RUNNER_TEMP" -czf "dist/${tar_name}" "$(basename "$stage")"
+          (cd dist && sha256sum "${tar_name}" > "${tar_name}.sha256")
+
+          (cd extensions/chrome-sync && zip -qr "$GITHUB_WORKSPACE/dist/bloodcheck-chrome-sync.zip" .)
+          (cd dist && sha256sum bloodcheck-chrome-sync.zip > bloodcheck-chrome-sync.zip.sha256)
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  windows-x86_64:
+    name: Build Windows x86_64 release assets
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      BLOOD_WIN_DIRECT_LLD: "1"
+    steps:
+      - name: Configure Git LF endings before checkout
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.symlinks false
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $tag = "${{ inputs.release_tag }}"
+          }
+          $ver = $tag.TrimStart('v')
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Locate MSVC & Windows 11 SDK
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio C++ tools not found" }
+          Import-Module (Join-Path $vsPath "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          $beforeSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          foreach ($p in ($env:PATH -split ';')) { if ($p) { [void]$beforeSet.Add($p) } }
+          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          foreach ($p in ($env:PATH -split ';')) {
+            if ($p -and -not $beforeSet.Contains($p)) { $p | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
+          }
+          foreach ($v in @("INCLUDE","LIB","LIBPATH","WindowsSdkDir","WindowsSDKVersion","VCToolsInstallDir")) {
+            $val = [Environment]::GetEnvironmentVariable($v)
+            if (-not [string]::IsNullOrWhiteSpace($val)) { "$v=$val" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append }
+          }
+
+      - name: Provision LLVM ${{ env.LLVM_VERSION }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $llvmRoot = Join-Path $env:RUNNER_TEMP "llvm-$($env:LLVM_VERSION)"
+          New-Item -ItemType Directory -Force -Path $llvmRoot | Out-Null
+          $archive = Join-Path $env:RUNNER_TEMP $env:LLVM_WIN64_ARCHIVE
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$($env:LLVM_VERSION)/$($env:LLVM_WIN64_ARCHIVE)"
+          curl.exe --proto '=https' -fsSL --retry 3 --retry-delay 5 -o $archive $url
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download LLVM" }
+          $got = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $env:LLVM_WIN64_SHA256) { throw "LLVM SHA-256 mismatch: $got" }
+          & "$env:SystemRoot\System32\tar.exe" -xf $archive --strip-components=1 -C $llvmRoot
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract LLVM" }
+          Remove-Item -LiteralPath $archive -Force
+          (Join-Path $llvmRoot 'bin') | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install Blood v${{ env.BLOOD_VERSION }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = "blood-$($env:BLOOD_VERSION)-windows-x86_64.zip"
+          $url = "https://github.com/anomalyco/blood/releases/download/v$($env:BLOOD_VERSION)/$archive"
+          $zipPath = Join-Path $env:RUNNER_TEMP $archive
+          Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing
+          $actual = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:BLOOD_WINDOWS_SHA256) {
+            throw "SHA-256 mismatch for $archive (expected $($env:BLOOD_WINDOWS_SHA256), got $actual)"
+          }
+          $dest = Join-Path $env:RUNNER_TEMP "blood"
+          Expand-Archive -Path $zipPath -DestinationPath $dest -Force
+          $bloodExe = Get-ChildItem -Path $dest -Filter "blood.exe" -Recurse | Select-Object -First 1
+          if (-not $bloodExe) { throw "blood.exe not found inside $archive" }
+          $bloodExe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Check, test, and build Windows binaries
+        working-directory: blood
+        run: |
+          $ErrorActionPreference = 'Stop'
+          blood --version
+          blood check
+          blood test
+          New-Item -ItemType Directory -Force -Path target | Out-Null
+          blood build bloodcheck_app.main -o target/bloodcheck.exe
+          blood build bloodcheck_chrome_sync.main -o target/bloodcheck-chrome-sync.exe
+
+      - name: Stage and smoke-test Windows portable zip
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = "${{ steps.meta.outputs.version }}"
+          $stage = Join-Path $env:RUNNER_TEMP "bloodcheck-${ver}-windows-x86_64"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $stage, "$stage\data", "$stage\fonts", "$stage\extensions\chrome-sync", "dist" | Out-Null
+
+          Copy-Item "blood\target\bloodcheck.exe" "$stage\"
+          Copy-Item "blood\target\bloodcheck-chrome-sync.exe" "$stage\"
+          Copy-Item "blood\bloodcheck_app\data\*.json", "blood\bloodcheck_app\data\*.ndjson" "$stage\data\"
+          Copy-Item "blood\bloodcheck_app\assets\fonts\*.ttf", "blood\bloodcheck_app\assets\fonts\LICENSE.txt" "$stage\fonts\"
+          Copy-Item "extensions\chrome-sync\*" "$stage\extensions\chrome-sync\" -Recurse
+          Copy-Item "README.md", "CHANGELOG.md" "$stage\"
+
+          Push-Location $env:RUNNER_TEMP
+          & "$stage\bloodcheck.exe" --help | Out-Null
+          "Item Class: Body Armours`nRarity: Rare`nBrood Coat`nSlipstrike Vest`n--------`nQuality: +20% (augmented)`nItem Level: 79`n--------`n+112(100-119) to maximum Life`n" | & "$stage\bloodcheck.exe" parse | Out-Null
+          Pop-Location
+
+          $zipName = "bloodcheck-${ver}-windows-x86_64.zip"
+          $zipPath = Join-Path $PWD "dist\$zipName"
+          Compress-Archive -Path $stage -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zipName" | Out-File -FilePath "dist\$zipName.sha256" -Encoding ascii
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [linux-x86_64, windows-x86_64]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Extract release notes and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            tag="${{ inputs.release_tag }}"
+          fi
+          ver="${tag#v}"
+          notes="$RUNNER_TEMP/notes.md"
+          awk -v v="$ver" '
+            $0 ~ "^## \\[" v "\\]" { in_sec=1; next }
+            in_sec && /^## \[/ { exit }
+            in_sec { print }
+          ' CHANGELOG.md > "$notes"
+          if [[ ! -s "$notes" ]]; then
+            printf "Release %s\n" "$tag" > "$notes"
+          fi
+          ls -lh dist/
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --title "bloodcheck ${ver}" --notes-file "$notes"
+          fi

@@ -1,0 +1,390 @@
+namespace bloodcheck_overlay
+
+/// State of an in-flight or completed `trade2` price check.
+pub enum SearchOutcome {
+    Waiting { delay_ms: u64, browser_url: str }
+    ManualReady { browser_url: str }
+    Searching { browser_url: str }
+    Results { result: bloodcheck_trade.PriceCheckResult }
+    CloudflareChallenge { search_url: str }
+    RateLimited { retry_after_secs: u64, browser_url: str }
+    SessionExpired { browser_url: str }
+    Failed { message: str, browser_url: str }
+}
+
+/// Status of a direct-whisper / hideout travel action.
+pub enum TravelStatus {
+    Idle
+    Pending { listing_id: str }
+    Sent { listing_id: str }
+    NeedsAuth
+    Failed { listing_id: str, message: str }
+}
+
+/// Incoming PoE 2 whisper toast notification parsed from `Client.txt`.
+pub struct WhisperNotice {
+    pub from: str = ""
+    pub message: str = ""
+}
+
+/// Active price-check session holding parsed item, interactive filter state, and search outcome.
+pub struct ActiveCheck {
+    pub item: bloodcheck_core.ParsedItem
+    pub raw_text: str
+    pub league: str
+    pub copy_ms: u64
+    pub search_ms: Option<u64> = .None
+    pub primary_currency: str = "exalted"
+    pub economy: Option<bloodcheck_trade.EconomyEntry> = .None
+    pub db_icon_url: Option<str> = .None
+    pub filter_badge: Option<str> = .None
+    pub waystone_dangers: Vec<(str, bloodcheck_core.WaystoneDanger)> = []
+    pub item_filters: ItemFilterToggles
+    pub mods: Vec<ModFilterRow> = []
+    pub show_hidden_mods: bool = false
+    pub outcome: SearchOutcome
+    pub travel_status: TravelStatus = .Idle
+}
+
+/// Builds a fresh `ActiveCheck` from a parsed item and user preferences.
+pub fn ActiveCheck.new(
+    item: bloodcheck_core.ParsedItem,
+    raw_text: str,
+    league: str,
+    copy_ms: u64,
+    tolerance: f64,
+    listing_status: str,
+    primary_currency: str,
+    mode: bloodcheck_core.PreselectMode,
+    overrides: bloodcheck_core.PreselectOverrides,
+    economy: Option<bloodcheck_trade.EconomyEntry>,
+    anoint_db: Option<bloodcheck_core.AnointmentDb>,
+) -> ActiveCheck {
+    let defaults = bloodcheck_core.SmartRuleSet.default_rules()
+    ActiveCheck.new_with_layers(
+        item,
+        raw_text,
+        league,
+        copy_ms,
+        tolerance,
+        listing_status,
+        primary_currency,
+        mode,
+        overrides,
+        economy,
+        anoint_db,
+        defaults,
+        .None,
+        .None,
+    )
+}
+
+/// Builds an `ActiveCheck` applying Layer 1 icon URL, Layer 2 `SmartRuleSet`, and Layer 3 `LootFilterProfile`.
+pub fn ActiveCheck.new_with_layers(
+    item: bloodcheck_core.ParsedItem,
+    raw_text: str,
+    league: str,
+    copy_ms: u64,
+    tolerance: f64,
+    listing_status: str,
+    primary_currency: str,
+    mode: bloodcheck_core.PreselectMode,
+    overrides: bloodcheck_core.PreselectOverrides,
+    economy: Option<bloodcheck_trade.EconomyEntry>,
+    anoint_db: Option<bloodcheck_core.AnointmentDb>,
+    rules: bloodcheck_core.SmartRuleSet,
+    filter_profile: Option<bloodcheck_core.LootFilterProfile>,
+    db_icon_url: Option<str>,
+) -> ActiveCheck {
+    let plan = bloodcheck_core.build_preselect_plan_with_rules(item.clone(), mode, overrides, rules, filter_profile)
+    let eff_tol = if plan.use_exact_mode && (item.category is .Some(.Tablet) || item.category is .Some(.Relic)) && rules.mod_selection.tablet_relic_exact_tolerance {
+        1.0
+    } else if plan.use_exact_mode && item.rarity is .Some(.Normal) {
+        1.0
+    } else if plan.use_exact_mode {
+        let cap_tol = 1.0 - rules.mod_selection.exact_tolerance_max_pct / 100.0
+        if tolerance < cap_tol { cap_tol } else { tolerance }
+    } else {
+        tolerance
+    }
+    let item_filters = ItemFilterToggles.from_item_with_rules(item.clone(), eff_tol, listing_status, rules, plan.use_exact_mode)
+    if plan.preselect_base_type {
+        item_filters.match_base_type = true
+    }
+    if plan.preselect_ilvl && item.item_level is .Some(_) {
+        item_filters.ilvl.mode = .Include
+    } else if !plan.preselect_ilvl {
+        item_filters.ilvl.mode = .Off
+    }
+    let filter_badge = plan.filter_badge.clone()
+    let mods = build_sorted_mod_rows(item.clone(), plan, item_filters.min_roll_tolerance, anoint_db)
+
+    let waystone_dangers: Vec<(str, bloodcheck_core.WaystoneDanger)> = []
+    if item.category is .Some(.Waystone) {
+        for i in 0..item.modifiers.len() {
+            if bloodcheck_core.classify_waystone_mod(item.modifiers[i].text) is .Some((severity, tag)) {
+                waystone_dangers.push((tag, severity))
+            }
+        }
+    }
+
+    let check = ActiveCheck {
+        item: item.clone()
+        raw_text: raw_text.clone()
+        league: league.clone()
+        copy_ms: copy_ms
+        search_ms: .None
+        primary_currency: primary_currency.clone()
+        economy: economy.clone()
+        db_icon_url: db_icon_url.clone()
+        filter_badge: filter_badge
+        waystone_dangers: waystone_dangers
+        item_filters: item_filters
+        mods: mods
+        outcome: .ManualReady { browser_url: "" }
+        travel_status: .Idle
+    }
+    let browser_url = check.browser_url()
+    check.outcome = .ManualReady { browser_url: browser_url }
+    check
+}
+
+/// Builds a `TradeSearchRequest` from the current interactive filter toggles and modifier rows.
+pub fn ActiveCheck.build_request(a: ActiveCheck) -> bloodcheck_trade.TradeSearchRequest {
+    let item_spec = a.item_filters.to_spec_for_mods(a.mods.view_of())
+    let mod_specs: Vec<ModFilterSpec> = []
+    for i in 0..a.mods.len() {
+        if a.mods[i].to_mod_filter_spec() is .Some(spec) {
+            mod_specs.push(spec)
+        }
+    }
+    build_search_request_with_filters(a.item, item_spec, mod_specs.view_of())
+}
+
+/// Returns the browser URL corresponding to the current `ActiveCheck` filters.
+pub fn ActiveCheck.browser_url(a: ActiveCheck) -> str {
+    bloodcheck_trade.trade2_browser_url_with_query(a.league, .None, .Some(a.build_request()))
+}
+
+/// Returns `true` for pure currency/stackable items without modifier rows.
+pub fn ActiveCheck.is_pure_currency(a: ActiveCheck) -> bool {
+    if a.item.rarity is .Some(.Currency) {
+        return true
+    }
+    match a.item.category {
+        .Some(.Currency) | .Some(.Rune) | .Some(.SoulCore) => a.item.modifiers.is_empty()
+        _ => false
+    }
+}
+
+/// Recomputes modifier and tolerance-respecting numeric bounds for `tolerance`.
+pub fn ActiveCheck.recompute_bounds(mut a: ActiveCheck, tolerance: f64) {
+    a.item_filters.apply_tolerance(tolerance)
+    let tol = a.item_filters.min_roll_tolerance
+    for m in mut a.mods {
+        m.apply_tolerance(tol)
+    }
+}
+
+/// Switches between exact bounds (`exact == true`) and a `±percent%` range, recomputing all bounds.
+pub fn ActiveCheck.set_tolerance(mut a: ActiveCheck, exact: bool, percent: u32) {
+    let clamped_pct = if percent > 50 { 50u32 } else { percent }
+    let range_tol = 1.0 - clamped_pct.to_f64() / 100.0
+    if exact {
+        a.item_filters.exact_values = true
+        a.item_filters.range_tolerance = range_tol
+        a.recompute_bounds(1.0)
+    } else {
+        a.item_filters.exact_values = false
+        a.recompute_bounds(range_tol)
+    }
+}
+
+/// Cycles modifier `index` through `Off -> Include -> Exclude -> Off`.
+pub fn ActiveCheck.apply_mod_cycle(mut a: ActiveCheck, index: u64) {
+    if index < a.mods.len() {
+        a.mods[index].cycle_mode()
+    }
+}
+
+/// Toggles modifier `index` between `Exclude` and `Off`.
+pub fn ActiveCheck.apply_mod_exclude(mut a: ActiveCheck, index: u64) {
+    if index < a.mods.len() {
+        a.mods[index].toggle_exclude()
+    }
+}
+
+/// Toggles exact-origin matching on modifier `index`.
+pub fn ActiveCheck.apply_mod_origin_toggle(mut a: ActiveCheck, index: u64) {
+    if index < a.mods.len() {
+        let _ = a.mods[index].toggle_origin_only()
+    }
+}
+
+/// Toggles exact-origin matching across all fractured modifier rows simultaneously.
+pub fn ActiveCheck.toggle_all_fractured(mut a: ActiveCheck) {
+    let any_on = false
+    for i in 0..a.mods.len() {
+        if a.mods[i].is_fractured_toggleable() && a.mods[i].match_exact_origin {
+            any_on = true
+            break
+        }
+    }
+    let next = !any_on
+    for i in 0..a.mods.len() {
+        if a.mods[i].is_fractured_toggleable() {
+            a.mods[i].match_exact_origin = next
+            if next && a.mods[i].mode is .Off {
+                a.mods[i].mode = .Include
+            }
+        }
+    }
+}
+
+/// Counts modifier rows currently set to `Include`.
+pub fn ActiveCheck.included_mod_count(a: ActiveCheck) -> u64 {
+    let count: u64 = 0
+    for i in 0..a.mods.len() {
+        if a.mods[i].mode is .Include {
+            count += 1
+        }
+    }
+    count
+}
+
+/// Counts modifier rows currently set to `Exclude`.
+pub fn ActiveCheck.excluded_mod_count(a: ActiveCheck) -> u64 {
+    let count: u64 = 0
+    for i in 0..a.mods.len() {
+        if a.mods[i].mode is .Exclude {
+            count += 1
+        }
+    }
+    count
+}
+
+/// Top-level visual phase rendered by the overlay window.
+pub enum OverlayPhase {
+    Hidden
+    Active { check: ActiveCheck }
+    ItemSearch { search: ItemSearchState }
+    GameNotFocused { active_class: str }
+    NoItem { detail: str }
+    Error { message: str }
+}
+
+/// Settings sidebar navigation tabs.
+@derive(Copy, Eq)
+pub enum SettingsTab {
+    General
+    Appearance
+    Shortcuts
+    ChatCommands
+    RegexHotkeys
+    Account
+}
+
+/// Filterable OpenCode theme picker state.
+pub struct ThemeSelectorState {
+    pub open: bool = false
+    pub query: str = ""
+    pub selected_index: u64 = 0
+    pub original_theme: str = "oc-2"
+}
+
+/// Returns indices into `opencode_themes()` matching `query` by ID or display name (case-insensitive).
+pub fn filtered_theme_indices(query: str) -> Vec<u64> {
+    let needle = bloodcheck_core.ascii_lower_str(query.trim())
+    let themes = opencode_themes()
+    let indices: Vec<u64> = []
+    for i in 0..themes.len() {
+        if needle.is_empty() {
+            indices.push(i)
+            continue
+        }
+        let id_low = bloodcheck_core.ascii_lower_str(themes[i].id)
+        let name_low = bloodcheck_core.ascii_lower_str(themes[i].name)
+        if id_low.contains(needle) || name_low.contains(needle) {
+            indices.push(i)
+        }
+    }
+    indices
+}
+
+/// Self-update status shown in Settings.
+pub enum UpdateStatus {
+    Idle
+    Checking
+    UpToDate { version: str }
+    Available { version: str, notes_url: str }
+    Managed { label: str, hint: str }
+    Error { message: str }
+}
+
+priv fn pad2(n: i64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+priv fn pad4(n: i64) -> str {
+    if n < 10 {
+        "000$n"
+    } else if n < 100 {
+        "00$n"
+    } else if n < 1000 {
+        "0$n"
+    } else {
+        "$n"
+    }
+}
+
+/// Formats `now_unix - secs_ago` as an ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
+pub fn demo_iso_ago(now_unix: u64, secs_ago: u64) -> str {
+    let ts: u64 = if now_unix > secs_ago { now_unix - secs_ago } else { 0u64 }
+    let days = (ts / 86_400).to_i64()
+    let rem = ts % 86_400
+    let hour = (rem / 3_600).to_i64()
+    let min = ((rem % 3_600) / 60).to_i64()
+    let sec = (rem % 60).to_i64()
+
+    let z = days + 719_468
+    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097
+    let doe = z - era * 146_097
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = y + (if m <= 2 { 1 } else { 0 })
+
+    "${pad4(year)}-${pad2(m)}-${pad2(d)}T${pad2(hour)}:${pad2(min)}:${pad2(sec)}Z"
+}
+
+/// Returns `true` when `item` has dedicated Wiki / poe2db pages.
+/// Normal, Magic, and Rare gear are excluded because their rolled names/items have no dedicated pages.
+pub fn item_has_wiki_db_links(item: bloodcheck_core.ParsedItem) -> bool {
+    match item.rarity {
+        .Some(.Normal) | .Some(.Magic) | .Some(.Rare) | .Some(.Quest) | .Some(.Unknown) => false
+        .Some(.Unique) | .Some(.Currency) | .Some(.Gem) | .Some(.DivinationCard) => {
+            item.name is .Some(_) || item.base_type is .Some(_)
+        }
+        .None => item.base_type is .Some(_) || item.name is .Some(_)
+    }
+}
+
+/// Resolves the canonical Wiki / poe2db query string for `item`, or `.None` for Normal/Magic/Rare gear.
+pub fn item_wiki_db_query(item: bloodcheck_core.ParsedItem) -> Option<str> {
+    if !item_has_wiki_db_links(item) {
+        return .None
+    }
+    match item.rarity {
+        .Some(.Unique) => match item.name {
+            .Some(n) => .Some(n.clone())
+            .None => item.base_type.clone()
+        }
+        _ => match item.base_type {
+            .Some(b) => .Some(b.clone())
+            .None => item.name.clone()
+        }
+    }
+}

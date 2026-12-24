@@ -11,5 +11,8 @@ Package {
         linux: Link {
             c_sources: ["unix_ipc.c"]
         }
+        windows: Link {
+            c_sources: ["unix_ipc.c"]
+        }
     }
 }

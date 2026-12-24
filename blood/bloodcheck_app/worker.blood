@@ -1,0 +1,961 @@
+namespace bloodcheck_app
+
+/// Command sent from the UI loop to the background worker task.
+pub enum WorkerCmd {
+    CheckText { text: str, settings: bloodcheck_platform.AppSettings, seq: u64 }
+    CopyAndCheckItem { settings: bloodcheck_platform.AppSettings, held_modifiers: Vec<bloodcheck_platform.ModifierKey>, seq: u64 }
+    PriceSearch { request: bloodcheck_trade.TradeSearchRequest, league: str, max_fetch: u64, currency: str, seq: u64 }
+    TravelHideout { listing_id: str, token: str, referer: Option<str> }
+    FetchLeagues
+    RefreshEconomy { league: str, force: bool }
+    FetchIcons { urls: Vec<str> }
+    SaveSettings { settings: bloodcheck_platform.AppSettings }
+    SaveCredentials { creds: bloodcheck_trade.TradeCredentials }
+    PasteCurl { raw: str }
+    CheckUpdates
+    RegisterChromeHost
+    OpenUrl { url: str }
+    ReloadCredentials
+    InjectChat { text: str, label: str, submit: bool }
+    InjectPaste { text: str, label: str }
+    ReloadLootFilter { path: Option<str> }
+    Shutdown
+}
+
+/// Event emitted from the background worker task back to the UI event loop.
+pub enum WorkerEvent {
+    ItemChecked { check: bloodcheck_overlay.ActiveCheck, seq: u64 }
+    CopiedItemReady { check: bloodcheck_overlay.ActiveCheck, seq: u64 }
+    CopyFailed { detail: str }
+    SearchCompleted { seq: u64, outcome: bloodcheck_overlay.SearchOutcome, search_ms: u64 }
+    TravelUpdated { status: bloodcheck_overlay.TravelStatus, toast: str }
+    LeaguesLoaded { leagues: Vec<str>, error: str }
+    EconomyLoaded { snapshot: bloodcheck_trade.EconomySnapshot, status: str }
+    EconomyStatus { status: str }
+    IconDecoded { url: str, rgba: Vec<u8>, w: u64, h: u64 }
+    CredentialsUpdated { has_poesessid: bool, poesessid: str, cf: str, ua: str, status: str, toast: str }
+    SettingsSaved { ok: bool, toast: str }
+    UpdateChecked { status: bloodcheck_overlay.UpdateStatus }
+    ChromeHostUpdated { status: str, toast: str }
+    LogEvent { event: bloodcheck_core.ClientLogEvent }
+    TriggerReceived { command: bloodcheck_platform.TriggerCommand }
+    LootFilterLoaded { summary: str, ok: bool, toast: str }
+    Toast { text: str }
+}
+
+/// Returns ordered data search roots (env override, exe-relative, XDG_DATA_DIRS, dev checkout, XDG_DATA_HOME).
+pub fn data_search_roots() -> Vec<str> needs { std.sys.Env, std.sys.Process } {
+    let out: Vec<str> = []
+    if std.sys.Env.var("BLOODCHECK_DATA") is .Some(d) && !d.trim().is_empty() {
+        out.push(d.trim().clone())
+    }
+    let exe = try { std.sys.Process.self_path()? } catch { _ => "" }
+    if !exe.is_empty() {
+        if (try std.path.parent(exe.clone())) is .Ok(bin_dir) {
+            out.push(std.path.join(bin_dir.clone(), "data"))
+            if (try std.path.parent(bin_dir.clone())) is .Ok(parent1) {
+                out.push(std.path.join(parent1.clone(), "share/bloodcheck/data"))
+                if (try std.path.parent(parent1)) is .Ok(parent2) {
+                    out.push(std.path.join(parent2, "share/bloodcheck/data"))
+                }
+            }
+        }
+    }
+    out.push("blood/bloodcheck_app/data")
+    out.push("bloodcheck_app/data")
+    out.push("data")
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(xdg) && !xdg.trim().is_empty() {
+        out.push(std.path.join(xdg.trim().clone(), "bloodcheck/data"))
+    } else if std.sys.Env.var("HOME") is .Some(home) && !home.trim().is_empty() {
+        out.push(std.path.join(home.trim().clone(), ".local/share/bloodcheck/data"))
+    }
+    if std.sys.Env.var("XDG_DATA_DIRS") is .Some(dirs) && !dirs.trim().is_empty() {
+        let parts = dirs.split(":")
+        for i in 0..parts.len() {
+            let p = parts[i].trim()
+            if !p.is_empty() {
+                out.push(std.path.join(p.clone(), "bloodcheck/data"))
+            }
+        }
+    }
+    out
+}
+
+/// Loads the stat database, preferring the cached `trade2/data/stats` JSON if valid, plus EE2 polarity suffixes.
+pub fn load_stat_database() -> Option<bloodcheck_core.StatDatabase> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let roots = data_search_roots()
+    let aliases_opt: Option<std.bytes.Bytes> = .None
+    let stats_opt: Option<std.bytes.Bytes> = .None
+    let lb_opt: Option<std.bytes.Bytes> = .None
+    for i in 0..roots.len() {
+        if roots[i].is_empty() { continue }
+        if aliases_opt is .None {
+            if (try std.sys.Fs.read_regular_bounded("${roots[i]}/stat_aliases.json", 4 * 1024 * 1024)) is .Ok(a) {
+                aliases_opt = .Some(move a)
+            }
+        }
+        if stats_opt is .None {
+            if (try std.sys.Fs.read_regular_bounded("${roots[i]}/trade2_stats.json", 16 * 1024 * 1024)) is .Ok(s) {
+                stats_opt = .Some(move s)
+            }
+        }
+        if lb_opt is .None {
+            if (try std.sys.Fs.read_regular_bounded("${roots[i]}/lower_better_stats.json", 512 * 1024)) is .Ok(lb) {
+                lb_opt = .Some(move lb)
+            }
+        }
+    }
+    let .Some(aliases) = aliases_opt else { return .None }
+    let lb_opt_bytes: std.bytes.Bytes = match lb_opt {
+        .Some(b) => move b
+        .None => std.bytes.Bytes.new()
+    }
+    if bloodcheck_trade.StatsCacheStore.load_default() is .Ok(.Some((cached_json, _age))) {
+        if cached_json.len() > 32 {
+            let cached_bytes = std.bytes.of_str(cached_json)
+            if bloodcheck_core.load_stat_database_with_polarity(cached_bytes.view_of(), aliases.view_of(), lb_opt_bytes.view_of()) is .Some(db) {
+                return .Some(db)
+            }
+        }
+    }
+    let .Some(stats) = stats_opt else { return .None }
+    bloodcheck_core.load_stat_database_with_polarity(stats.view_of(), aliases.view_of(), lb_opt_bytes.view_of())
+}
+
+/// Loads Layer 1 compact EE2 `items.ndjson` for O(1) item category & icon resolution.
+pub fn load_item_database() -> Option<bloodcheck_core.ItemDatabase> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let roots = data_search_roots()
+    for i in 0..roots.len() {
+        let bytes = try {
+            std.sys.Fs.read_regular_bounded("${roots[i]}/items.ndjson", 8 * 1024 * 1024)?
+        } catch {
+            _ => continue
+        }
+        if bloodcheck_core.load_item_database(bytes.view_of()) is .Some(db) {
+            return .Some(db)
+        }
+    }
+    .None
+}
+
+/// Loads Layer 2 ruleset JSON for the selected preset (`"ee2"` -> `ee2_parity.json`, `"smart"` -> `smart_rules.json`).
+pub fn load_smart_rules_for_preset(preset: str) -> (bloodcheck_core.SmartRuleSet, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let norm = bloodcheck_platform.normalize_rules_preset(preset)
+    let is_ee2 = norm == "ee2"
+    let fname = if is_ee2 { "ee2_parity.json" } else { "smart_rules.json" }
+    let fallback = if is_ee2 { bloodcheck_core.SmartRuleSet.ee2_parity_rules() } else { bloodcheck_core.SmartRuleSet.default_rules() }
+    if bloodcheck_platform.default_config_dir() is .Ok(cfg_dir) {
+        let custom_path = std.path.join(cfg_dir, fname)
+        if (try std.sys.Fs.read_regular_bounded(custom_path, 1024 * 1024)) is .Ok(bytes) {
+            if bloodcheck_core.load_smart_rules_json(bytes.view_of()) is .Ok(rules) {
+                return (rules, "Custom $fname")
+            }
+            return (fallback, "Invalid custom $fname (using default)")
+        }
+    }
+    let roots = data_search_roots()
+    for i in 0..roots.len() {
+        let bytes = try {
+            std.sys.Fs.read_regular_bounded("${roots[i]}/$fname", 1024 * 1024)?
+        } catch {
+            _ => continue
+        }
+        if bloodcheck_core.load_smart_rules_json(bytes.view_of()) is .Ok(rules) {
+            return (rules, fname)
+        }
+    }
+    (fallback, if is_ee2 { "Built-in EE2 parity" } else { "Built-in smart rules" })
+}
+
+/// Loads Layer 2 default ruleset (`ee2_parity.json`).
+pub fn load_smart_rules() -> (bloodcheck_core.SmartRuleSet, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    load_smart_rules_for_preset("ee2")
+}
+
+/// Loads and parses a NeverSink / FilterBlade `.filter` file safely off the UI thread.
+pub fn load_loot_filter(path_opt: Option<str>) -> (Option<bloodcheck_core.LootFilterProfile>, str) needs { std.sys.Fs } {
+    let .Some(raw_path) = path_opt else { return (.None, "Not configured") }
+    let trimmed = raw_path.trim()
+    if trimmed.is_empty() { return (.None, "Not configured") }
+    let bytes = try {
+        std.sys.Fs.read_regular_bounded(trimmed, 4 * 1024 * 1024)?
+    } catch {
+        _ => return (.None, "Filter file not found or unreadable")
+    }
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    let base_name = (try std.path.file_name(trimmed)).ok() ?? trimmed.clone()
+    let profile = bloodcheck_core.parse_loot_filter(text, base_name)
+    let summary = profile.summary_label()
+    (.Some(profile), summary)
+}
+
+/// Loads an empty fallback `StatDatabase` when bundled data files are missing.
+pub fn empty_stat_database() -> Option<bloodcheck_core.StatDatabase> {
+    let stats = std.bytes.of_str("{\"result\":[]}")
+    let aliases = std.bytes.of_str("{}")
+    bloodcheck_core.load_stat_database(stats.view_of(), aliases.view_of())
+}
+
+/// Loads the bundled Distilled Emotion anointment database (`data/anointments.json`).
+pub fn load_anointment_database() -> Option<bloodcheck_core.AnointmentDb> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let roots = data_search_roots()
+    for i in 0..roots.len() {
+        if roots[i].is_empty() { continue }
+        let bytes = try {
+            std.sys.Fs.read_regular_bounded("${roots[i]}/anointments.json", 1024 * 1024)?
+        } catch {
+            _ => continue
+        }
+        if bloodcheck_core.load_anointment_db(bytes.view_of()) is .Some(db) {
+            return .Some(db)
+        }
+    }
+    .None
+}
+
+/// Loads persisted `AppSettings`, falling back to defaults.
+pub fn load_settings_or_default() -> bloodcheck_platform.AppSettings needs { std.sys.Env, std.sys.Fs } {
+    match bloodcheck_platform.SettingsStore.load_default() {
+        .Ok(.Some(loaded)) => loaded
+        _ => bloodcheck_platform.AppSettings {}
+    }
+}
+
+/// Loads persisted `TradeCredentials`, falling back to empty credentials.
+pub fn load_credentials_or_default() -> bloodcheck_trade.TradeCredentials needs { std.sys.Env, bloodcheck_trade.NativeFs } {
+    match bloodcheck_trade.load_default() {
+        .Ok(.Some(loaded)) => loaded
+        _ => bloodcheck_trade.TradeCredentials {}
+    }
+}
+
+/// Builds a `PreselectOverrides` from `AppSettings`'s CSV keywords (lowercased properly).
+pub fn overrides_from_settings(settings: bloodcheck_platform.AppSettings) -> bloodcheck_core.PreselectOverrides {
+    bloodcheck_core.parse_preselect_overrides(
+        settings.always_select_mods.clone(),
+        settings.always_ignore_mods.clone(),
+    )
+}
+
+/// Converts `settings.preselect_mode` to `bloodcheck_core.PreselectMode`.
+pub fn preselect_mode_from_settings(settings: bloodcheck_platform.AppSettings) -> bloodcheck_core.PreselectMode {
+    match settings.preselect_mode.clone() {
+        "all" => .All
+        "none" => .None
+        _ => .Smart
+    }
+}
+
+/// Builds an `ActiveCheck` from raw clipboard item text and current app state.
+pub fn build_active_check(
+    text: str,
+    settings: bloodcheck_platform.AppSettings,
+    db: bloodcheck_core.StatDatabase,
+    anoint_db: Option<bloodcheck_core.AnointmentDb>,
+    economy_opt: Option<bloodcheck_trade.EconomySnapshot>,
+    copy_ms: u64,
+) -> Result<bloodcheck_overlay.ActiveCheck, str> {
+    build_active_check_full(
+        text,
+        settings,
+        db,
+        .None,
+        anoint_db,
+        bloodcheck_core.SmartRuleSet.default_rules(),
+        .None,
+        economy_opt,
+        copy_ms,
+    )
+}
+
+/// Builds an `ActiveCheck` using Layer 1 `ItemDatabase`, Layer 2 `SmartRuleSet`, and Layer 3 `LootFilterProfile`.
+pub fn build_active_check_full(
+    text: str,
+    settings: bloodcheck_platform.AppSettings,
+    db: bloodcheck_core.StatDatabase,
+    item_db: Option<bloodcheck_core.ItemDatabase>,
+    anoint_db: Option<bloodcheck_core.AnointmentDb>,
+    rules: bloodcheck_core.SmartRuleSet,
+    filter_profile: Option<bloodcheck_core.LootFilterProfile>,
+    economy_opt: Option<bloodcheck_trade.EconomySnapshot>,
+    copy_ms: u64,
+) -> Result<bloodcheck_overlay.ActiveCheck, str> {
+    let item = match bloodcheck_core.parse_item_with_db(text, db, item_db) {
+        .Ok(parsed) => parsed
+        .Err(_) => return .Err("Clipboard did not contain a readable PoE 2 item")
+    }
+    let db_icon_url: Option<str> = match item_db {
+        .Some(idb) => match idb.lookup_item(item) {
+            .Some(entry) => entry.icon_url
+            .None => .None
+        }
+        .None => .None
+    }
+    let lookup_name = item.name.clone() ?? (item.base_type.clone() ?? "")
+    let economy: Option<bloodcheck_trade.EconomyEntry> = if economy_opt is .Some(snap) {
+        snap.lookup(lookup_name, item.base_type.clone())
+    } else {
+        .None
+    }
+    let mode = preselect_mode_from_settings(settings.clone())
+    let overrides = overrides_from_settings(settings.clone())
+    let tolerance = settings.effective_min_tolerance()
+    .Ok(bloodcheck_overlay.ActiveCheck.new_with_layers(
+        item,
+        text.clone(),
+        settings.league.clone(),
+        copy_ms,
+        tolerance,
+        settings.listing_status.clone(),
+        settings.primary_currency.clone(),
+        mode,
+        overrides,
+        economy,
+        anoint_db,
+        rules,
+        filter_profile,
+        db_icon_url,
+    ))
+}
+
+/// Formats an honest `SearchOutcome` from a `TradeError`.
+pub fn trade_error_to_outcome(err: bloodcheck_trade.TradeError, browser_url: str) -> bloodcheck_overlay.SearchOutcome {
+    match err {
+        .CloudflareChallenge { search_url } => .CloudflareChallenge { search_url: (search_url ?? browser_url).clone() }
+        .RateLimited { retry_after_secs, .. } => .RateLimited { retry_after_secs, browser_url: browser_url.clone() }
+        .SessionExpired => .SessionExpired { browser_url: browser_url.clone() }
+        other => .Failed { message: std.text.show(other), browser_url: browser_url.clone() }
+    }
+}
+
+/// Executes one `trade2` search + fetch using real credentials and rate limiter.
+pub fn execute_trade_search(
+    creds: bloodcheck_trade.TradeCredentials,
+    league: str,
+    request: bloodcheck_trade.TradeSearchRequest,
+    max_fetch: u64,
+    preferred_currency: str,
+) -> (bloodcheck_overlay.SearchOutcome, u64) needs { http.Client, std.sys.Clock } {
+    let browser_url = bloodcheck_trade.trade2_browser_url_with_query(league.clone(), .None, .Some(request.clone()))
+    let start_ms = std.sys.Clock.now() / 1_000_000
+    let client = match bloodcheck_trade.TradeClient.new(creds.clone()) {
+        .Ok(c) => c
+        .Err(err) => {
+            let elapsed = (std.sys.Clock.now() / 1_000_000) - start_ms
+            return (trade_error_to_outcome(err, browser_url), elapsed)
+        }
+    }
+    let result = client.search_and_fetch_with_currency(league, request, max_fetch, .Some(preferred_currency.clone()))
+    let elapsed = (std.sys.Clock.now() / 1_000_000) - start_ms
+    match result {
+        .Ok(res) => (.Results { result: res }, elapsed)
+        .Err(err) => (trade_error_to_outcome(err, browser_url), elapsed)
+    }
+}
+
+priv const DEFAULT_CHROME_EXTENSION_ID: str = "njojiklbnfmncafiljlmjdgdamanbmhf"
+
+priv fn resolve_chrome_sync_binary(override_opt: Option<str>, is_windows: bool) -> str needs { std.sys.Fs, std.sys.Process } {
+    if override_opt is .Some(p) && !p.trim().is_empty() {
+        return p.trim().clone()
+    }
+    let bin_name = if is_windows { "bloodcheck-chrome-sync.exe" } else { "bloodcheck-chrome-sync" }
+    let exe = try { std.sys.Process.self_path()? } catch { _ => "" }
+    if !exe.is_empty() {
+        if (try std.path.parent(exe)) is .Ok(dir) {
+            let sibling = std.path.join(dir, bin_name)
+            let exists = try {
+                let st = std.sys.Fs.stat(sibling.clone())?
+                st.kind is .File
+            } catch {
+                _ => false
+            }
+            if exists { return sibling }
+        }
+    }
+    bin_name
+}
+
+/// Installs the Chrome Native Messaging host manifest (`io.bloodcheck.sync.json`).
+pub fn install_chrome_host_manifest(extension_id: Option<str>, binary_override: Option<str>) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, bloodcheck_platform.WindowsNative } {
+    let ext_id = match extension_id {
+        .Some(id) if !id.trim().is_empty() => id.trim().clone()
+        _ => DEFAULT_CHROME_EXTENSION_ID
+    }
+    let origins = "[\"chrome-extension://${ext_id}/\"]"
+    if std.os.target() is .Windows {
+        let local_app = std.sys.Env.var("LOCALAPPDATA") ?? return .Err("LOCALAPPDATA is not set")
+        let exe_raw = resolve_chrome_sync_binary(binary_override, true)
+        let exe = bloodcheck_platform.normalize_windows_verbatim_path(exe_raw).replace("\\", "\\\\")
+        let body = "{\n  \"name\": \"io.bloodcheck.sync\",\n  \"description\": \"bloodcheck Chrome session sync host\",\n  \"path\": \"${exe}\",\n  \"type\": \"stdio\",\n  \"allowed_origins\": ${origins}\n}\n"
+        let dir = std.path.join(local_app, "bloodcheck")
+        let manifest_path = std.path.join(dir, "io.bloodcheck.sync.json")
+        let wrote = try {
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text(manifest_path, body)?
+            true
+        } catch {
+            _ => false
+        }
+        if !wrote {
+            return .Err("Could not write NativeMessagingHosts manifest")
+        }
+        return match bloodcheck_platform.win_register_chrome_host("io.bloodcheck.sync", manifest_path) {
+            .Ok(count) => .Ok("Registered ${count} Windows browser key(s) -> $manifest_path")
+            .Err(err) => .Err("Registry write failed: ${std.text.show(err)}")
+        }
+    }
+    let home = std.sys.Env.var("HOME") ?? return .Err("HOME is not set")
+    let exe = resolve_chrome_sync_binary(binary_override, false)
+    let body = "{\n  \"name\": \"io.bloodcheck.sync\",\n  \"description\": \"bloodcheck Chrome session sync host\",\n  \"path\": \"${exe}\",\n  \"type\": \"stdio\",\n  \"allowed_origins\": ${origins}\n}\n"
+    let dirs: Vec<str> = [
+        std.path.join(home, ".config/google-chrome/NativeMessagingHosts"),
+        std.path.join(home, ".config/chromium/NativeMessagingHosts"),
+        std.path.join(home, ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts"),
+    ]
+    let written: u64 = 0
+    for i in 0..dirs.len() {
+        let dir = dirs[i]
+        let ok = try {
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text(std.path.join(dir, "io.bloodcheck.sync.json"), body)?
+            true
+        } catch {
+            _ => false
+        }
+        if ok { written += 1 }
+    }
+    if written == 0 {
+        return .Err("Could not write NativeMessagingHosts manifest")
+    }
+    .Ok("Registered ${written} browser target(s) -> ${exe}")
+}
+
+/// Opens an HTTPS URL only when it passes the browser host allowlist.
+pub fn safe_open_external_url(url: str) -> bool needs { std.sys.Process, bloodcheck_platform.WindowsNative } {
+    if !bloodcheck_overlay.is_allowed_browser_url(url) {
+        return false
+    }
+    if std.os.target() is .Windows {
+        return bloodcheck_platform.win_open_url(url)
+    }
+    let cmd = std.sys.command("xdg-open")
+    cmd.args.push(url.clone())
+    let res: Option<std.sys.Output> = try { .Some(std.sys.Process.run(cmd)?) } catch { _ => .None }
+    res.is_some()
+}
+
+/// Formats a human-readable economy cache status line.
+pub fn format_economy_status(snap: bloodcheck_trade.EconomySnapshot, now_unix: u64) -> str {
+    let age = bloodcheck_trade.EconomySnapshot.format_age(snap.updated_at_unix, now_unix)
+    "${snap.ninja_count} economy · ${snap.scout_count} uniques · updated ${age}"
+}
+
+/// Background worker body: processes `WorkerCmd`s off the UI event loop using real HTTP/TLS,
+/// credentials, economy cache, icon cache, and private settings storage.
+pub fn run_worker_loop(
+    cmd_rx: std.sync.Channel<WorkerCmd>,
+    ev_tx: std.sync.Sink<WorkerEvent>,
+    hotkey_tx: std.sync.Sink<bloodcheck_platform.AppSettings>,
+    initial_creds: bloodcheck_trade.TradeCredentials,
+    initial_economy: Option<bloodcheck_trade.EconomySnapshot>,
+    initial_filter_path: Option<str>,
+    initial_rules_preset: str,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client, bloodcheck_platform.NativeFs, bloodcheck_platform.LinuxNative, bloodcheck_platform.WindowsNative, bloodcheck_trade.NativeFs } {
+    let creds = initial_creds.clone()
+    let economy = initial_economy.clone()
+    let stat_db: Option<bloodcheck_core.StatDatabase> = match load_stat_database() {
+        .Some(d) => .Some(d)
+        .None => empty_stat_database()
+    }
+    let item_db = load_item_database()
+    let active_preset = bloodcheck_platform.normalize_rules_preset(initial_rules_preset)
+    let (smart_rules, _rules_status) = load_smart_rules_for_preset(active_preset.clone())
+    let (loot_filter, _filter_status) = load_loot_filter(initial_filter_path)
+    let anoint_db = load_anointment_database()
+    let uinput_inj: Option<bloodcheck_platform.UinputInjector> = if std.os.target() is .Linux {
+        bloodcheck_platform.UinputInjector.open().ok()
+    } else {
+        .None
+    }
+    defer {
+        if std.mem.replace(mut uinput_inj, .None) is .Some(inj) {
+            inj.close()
+        }
+    }
+
+    loop {
+        let cmd = match (try cmd_rx.recv()) {
+            .Ok(c) => move c
+            .Err(_) => break
+        }
+        match move cmd {
+            .Shutdown => break
+            .CheckText { text, settings, seq } => {
+                if stat_db is .Some(db) {
+                    match build_active_check_full(text, settings, db, item_db, anoint_db, smart_rules, loot_filter, economy, 0) {
+                        .Ok(check) => { let _ = ev_tx.try_send(.ItemChecked { check, seq }) }
+                        .Err(msg) => { let _ = ev_tx.try_send(.Toast { text: msg }) }
+                    }
+                } else {
+                    let _ = ev_tx.try_send(.Toast { text: "Stat database unavailable" })
+                }
+            }
+            .CopyAndCheckItem { settings, held_modifiers, seq } => {
+                let copy_res: Result<bloodcheck_platform.CopyOutcome, bloodcheck_platform.PlatformError> = if std.os.target() is .Windows {
+                    bloodcheck_platform.copy_poe2_item_windows(held_modifiers.view_of(), settings.restore_clipboard)
+                } else {
+                    if uinput_inj is .None {
+                        uinput_inj = bloodcheck_platform.UinputInjector.open().ok()
+                    }
+                    match std.mem.replace(mut uinput_inj, .None) {
+                        .Some(inj) => {
+                            let gs_disp: Option<str> = match bloodcheck_platform.find_running_gamescope_poe2() {
+                                .Some(gs) => gs.inner_display
+                                .None => .None
+                            }
+                            let res = bloodcheck_platform.copy_poe2_item_linux(inj, held_modifiers.view_of(), gs_disp, settings.restore_clipboard)
+                            uinput_inj = .Some(inj)
+                            res
+                        }
+                        .None => .Err(.UinputPermissionDenied)
+                    }
+                }
+                match copy_res {
+                    .Ok(out) => {
+                        if stat_db is .Some(db) {
+                            match build_active_check_full(out.text, settings, db, item_db, anoint_db, smart_rules, loot_filter, economy, out.elapsed_ms) {
+                                .Ok(check) => { let _ = ev_tx.try_send(.CopiedItemReady { check, seq }) }
+                                .Err(msg) => { let _ = ev_tx.try_send(.CopyFailed { detail: msg }) }
+                            }
+                        } else {
+                            let _ = ev_tx.try_send(.CopyFailed { detail: "Stat database unavailable" })
+                        }
+                    }
+                    .Err(.NoItemCopied) | .Err(.Timeout) => {
+                        let _ = ev_tx.try_send(.CopyFailed { detail: "No item under cursor" })
+                    }
+                    .Err(.UinputPermissionDenied) => {
+                        let _ = ev_tx.try_send(.CopyFailed { detail: "No /dev/uinput access" })
+                    }
+                    .Err(_) => {
+                        let _ = ev_tx.try_send(.CopyFailed { detail: "Item copy failed" })
+                    }
+                }
+            }
+            .ReloadLootFilter { path } => {
+                let (next_profile, summary) = load_loot_filter(path)
+                let ok = next_profile is .Some(_) || path is .None
+                loot_filter = next_profile
+                let toast = if path is .None {
+                    "Loot filter cleared"
+                } else if ok {
+                    "Loaded filter"
+                } else {
+                    "Failed to read filter"
+                }
+                let _ = ev_tx.try_send(.LootFilterLoaded { summary, ok, toast })
+            }
+            .PriceSearch { request, league, max_fetch, currency, seq } => {
+                let (outcome, search_ms) = execute_trade_search(creds.clone(), league, request, max_fetch, currency)
+                let _ = ev_tx.try_send(.SearchCompleted { seq, outcome, search_ms })
+            }
+            .TravelHideout { listing_id, token, referer } => {
+                let has_session = if creds.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
+                if !has_session {
+                    let _ = ev_tx.try_send(.TravelUpdated {
+                        status: .NeedsAuth
+                        toast: "Hideout travel needs POESESSID"
+                    })
+                } else {
+                    match bloodcheck_trade.TradeClient.new(creds.clone()) {
+                        .Ok(client) => {
+                            match client.travel_to_hideout(token, referer) {
+                                .Ok(_) => {
+                                    let _ = ev_tx.try_send(.TravelUpdated {
+                                        status: .Sent { listing_id }
+                                        toast: "Hideout request sent"
+                                    })
+                                }
+                                .Err(.SessionExpired) => {
+                                    let _ = ev_tx.try_send(.TravelUpdated {
+                                        status: .NeedsAuth
+                                        toast: "Session expired — paste fresh cURL"
+                                    })
+                                }
+                                .Err(err) => {
+                                    let _ = ev_tx.try_send(.TravelUpdated {
+                                        status: .Failed { listing_id, message: std.text.show(err) }
+                                        toast: "Hideout request failed"
+                                    })
+                                }
+                            }
+                        }
+                        .Err(err) => {
+                            let _ = ev_tx.try_send(.TravelUpdated {
+                                status: .Failed { listing_id, message: std.text.show(err) }
+                                toast: "Trade client error"
+                            })
+                        }
+                    }
+                }
+            }
+            .FetchLeagues => {
+                match bloodcheck_trade.TradeClient.new(creds.clone()) {
+                    .Ok(client) => {
+                        match client.fetch_leagues() {
+                            .Ok(infos) => {
+                                let names: Vec<str> = []
+                                for i in 0..infos.len() {
+                                    names.push(infos[i].id.clone())
+                                }
+                                let _ = ev_tx.try_send(.LeaguesLoaded { leagues: names, error: "" })
+                            }
+                            .Err(err) => {
+                                let _ = ev_tx.try_send(.LeaguesLoaded { leagues: [], error: std.text.show(err) })
+                            }
+                        }
+                    }
+                    .Err(err) => {
+                        let _ = ev_tx.try_send(.LeaguesLoaded { leagues: [], error: std.text.show(err) })
+                    }
+                }
+            }
+            .RefreshEconomy { league, force } => {
+                let now = bloodcheck_trade.now_unix_secs()
+                if !force {
+                    if bloodcheck_trade.EconomyCacheStore.load_for_league(league.clone()) is .Ok(.Some(cached)) {
+                        if !cached.is_stale(now, bloodcheck_trade.DEFAULT_ECONOMY_TTL_SECS) {
+                            let status = format_economy_status(cached, now)
+                            economy = .Some(cached.clone())
+                            let _ = ev_tx.try_send(.EconomyLoaded { snapshot: cached, status })
+                            continue
+                        }
+                    }
+                }
+                let _ = ev_tx.try_send(.EconomyStatus { status: "Fetching poe.ninja & poe2scout..." })
+                let client = bloodcheck_trade.EconomyClient.new()
+                match client.fetch_league_snapshot(league.clone()) {
+                    .Ok(snap) => {
+                        let _ = bloodcheck_trade.EconomyCacheStore.save(snap.clone())
+                        let status = format_economy_status(snap, now)
+                        economy = .Some(snap.clone())
+                        let _ = ev_tx.try_send(.EconomyLoaded { snapshot: snap, status })
+                    }
+                    .Err(err) => {
+                        let _ = ev_tx.try_send(.EconomyStatus { status: "Economy sync failed: ${std.text.show(err)}" })
+                    }
+                }
+            }
+            .FetchIcons { urls } => {
+                let limit = if urls.len() > 128 { 128u64 } else { urls.len() }
+                for i in 0..limit {
+                    let url = urls[i]
+                    let bytes_opt: Option<Vec<u8>> = match bloodcheck_trade.IconCacheStore.load_cached(url.clone()) {
+                        .Some(cached) => .Some(move cached)
+                        .None => match bloodcheck_trade.fetch_icon_bytes(url.clone()) {
+                            .Ok(fetched) => {
+                                let _ = bloodcheck_trade.IconCacheStore.save_cached(url.clone(), fetched.view_of())
+                                .Some(move fetched)
+                            }
+                            .Err(_) => .None
+                        }
+                    }
+                    if bytes_opt is .Some(bytes) {
+                        if decode_icon_rgba(bytes.view_of()) is .Some((rgba, w, h)) {
+                            let _ = ev_tx.try_send(.IconDecoded { url: url.clone(), rgba, w, h })
+                        }
+                    }
+                }
+            }
+            .SaveSettings { settings } => {
+                let saved = bloodcheck_platform.SettingsStore.save_default(settings.clone())
+                let ok = saved is .Ok(_)
+                let next_preset = bloodcheck_platform.normalize_rules_preset(settings.rules_preset.clone())
+                if next_preset != active_preset {
+                    active_preset = next_preset.clone()
+                    let (reloaded, _st) = load_smart_rules_for_preset(next_preset)
+                    smart_rules = reloaded
+                }
+                if ok {
+                    let _ = hotkey_tx.try_send(settings)
+                }
+                let _ = ev_tx.try_send(.SettingsSaved {
+                    ok
+                    toast: if ok { "Settings saved" } else { "Settings save failed" }
+                })
+            }
+            .SaveCredentials { creds: next } => {
+                match bloodcheck_trade.save_default(next.clone()) {
+                    .Ok(_) => {
+                        creds = next.clone()
+                        let has = if next.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
+                        let _ = ev_tx.try_send(.CredentialsUpdated {
+                            has_poesessid: has
+                            poesessid: next.poesessid ?? ""
+                            cf: next.cf_clearance ?? ""
+                            ua: next.user_agent
+                            status: "Credentials saved (mode 0600)"
+                            toast: "Credentials saved"
+                        })
+                    }
+                    .Err(err) => {
+                        let _ = ev_tx.try_send(.Toast { text: "Save credentials failed: ${std.text.show(err)}" })
+                    }
+                }
+            }
+            .PasteCurl { raw } => {
+                match bloodcheck_trade.parse_curl_credentials(raw) {
+                    .Ok(parsed) => {
+                        let _ = bloodcheck_trade.save_default(parsed.clone())
+                        creds = parsed.clone()
+                        let has = if parsed.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
+                        let _ = ev_tx.try_send(.CredentialsUpdated {
+                            has_poesessid: has
+                            poesessid: parsed.poesessid ?? ""
+                            cf: parsed.cf_clearance ?? ""
+                            ua: parsed.user_agent
+                            status: "Imported from cURL (mode 0600)"
+                            toast: "Session imported from cURL"
+                        })
+                    }
+                    .Err(err) => {
+                        let _ = ev_tx.try_send(.Toast { text: "cURL import failed: ${std.text.show(err)}" })
+                    }
+                }
+            }
+            .CheckUpdates => {
+                match bloodcheck_trade.detect_update_target() {
+                    .Managed(ch) => {
+                        let _ = ev_tx.try_send(.UpdateChecked {
+                            status: .Managed { label: ch.label(), hint: ch.hint() }
+                        })
+                    }
+                    .Dev => {
+                        let _ = ev_tx.try_send(.UpdateChecked {
+                            status: .UpToDate { version: "0.3.0-blood (dev)" }
+                        })
+                    }
+                    .Swap(_) => {
+                        match bloodcheck_trade.fetch_latest_release("0.3.0") {
+                            .Ok(.Some(rel)) => {
+                                let _ = ev_tx.try_send(.UpdateChecked {
+                                    status: .Available {
+                                        version: rel.tag.clone()
+                                        notes_url: rel.notes_url.clone()
+                                    }
+                                })
+                            }
+                            .Ok(.None) => {
+                                let _ = ev_tx.try_send(.UpdateChecked {
+                                    status: .UpToDate { version: "0.3.0" }
+                                })
+                            }
+                            .Err(err) => {
+                                let _ = ev_tx.try_send(.UpdateChecked {
+                                    status: .Error { message: std.text.show(err) }
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+            .RegisterChromeHost => {
+                match install_chrome_host_manifest(.None, .None) {
+                    .Ok(msg) => { let _ = ev_tx.try_send(.ChromeHostUpdated { status: msg.clone(), toast: msg }) }
+                    .Err(msg) => { let _ = ev_tx.try_send(.ChromeHostUpdated { status: msg.clone(), toast: msg }) }
+                }
+            }
+            .OpenUrl { url } => {
+                if !safe_open_external_url(url) {
+                    let _ = ev_tx.try_send(.Toast { text: "Refused disallowed URL" })
+                }
+            }
+            .ReloadCredentials => {
+                let next = load_credentials_or_default()
+                creds = next.clone()
+                let has = if next.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
+                let _ = ev_tx.try_send(.CredentialsUpdated {
+                    has_poesessid: has
+                    poesessid: next.poesessid ?? ""
+                    cf: next.cf_clearance ?? ""
+                    ua: next.user_agent
+                    status: if has { "Session reloaded (mode 0600)" } else { "No POESESSID stored" }
+                    toast: if has { "Credentials reloaded" } else { "No credentials found" }
+                })
+            }
+            .InjectChat { text, label, submit } => {
+                if std.os.target() is .Windows {
+                    let _ = bloodcheck_platform.windows_clipboard_write(text)
+                    std.time.sleep(std.time.millis(20))
+                    let ok = bloodcheck_platform.WindowsInputInjector.send_chat_command([], submit, bloodcheck_platform.CopyTiming {}) is .Ok(_)
+                    let msg = if ok { "Sent chat macro: $label" } else { "Copied to clipboard: $label" }
+                    let _ = ev_tx.try_send(.Toast { text: msg })
+                } else {
+                    let _ = bloodcheck_platform.linux_clipboard_write(text, .None)
+                    if uinput_inj is .None {
+                        uinput_inj = bloodcheck_platform.UinputInjector.open().ok()
+                    }
+                    match std.mem.replace(mut uinput_inj, .None) {
+                        .Some(inj) => {
+                            std.time.sleep(std.time.millis(20))
+                            let ok = inj.send_chat_command([], submit, bloodcheck_platform.CopyTiming {}) is .Ok(_)
+                            uinput_inj = .Some(inj)
+                            let msg = if ok { "Sent chat macro: $label" } else { "Copied to clipboard: $label" }
+                            let _ = ev_tx.try_send(.Toast { text: msg })
+                        }
+                        .None => {
+                            let _ = ev_tx.try_send(.Toast { text: "Copied to clipboard: $label" })
+                        }
+                    }
+                }
+            }
+            .InjectPaste { text, label } => {
+                if std.os.target() is .Windows {
+                    let _ = bloodcheck_platform.windows_clipboard_write(text)
+                    std.time.sleep(std.time.millis(20))
+                    let ok = bloodcheck_platform.WindowsInputInjector.send_paste([], bloodcheck_platform.CopyTiming {}) is .Ok(_)
+                    let msg = if ok { "Pasted regex: $label" } else { "Copied to clipboard: $label" }
+                    let _ = ev_tx.try_send(.Toast { text: msg })
+                } else {
+                    let _ = bloodcheck_platform.linux_clipboard_write(text, .None)
+                    if uinput_inj is .None {
+                        uinput_inj = bloodcheck_platform.UinputInjector.open().ok()
+                    }
+                    match std.mem.replace(mut uinput_inj, .None) {
+                        .Some(inj) => {
+                            std.time.sleep(std.time.millis(20))
+                            let ok = inj.send_paste([], bloodcheck_platform.CopyTiming {}) is .Ok(_)
+                            uinput_inj = .Some(inj)
+                            let msg = if ok { "Pasted regex: $label" } else { "Copied to clipboard: $label" }
+                            let _ = ev_tx.try_send(.Toast { text: msg })
+                        }
+                        .None => {
+                            let _ = ev_tx.try_send(.Toast { text: "Copied to clipboard: $label" })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Collects real HTTPS icon URLs from an economy snapshot for background prefetching.
+pub fn collect_economy_icon_urls(snap: bloodcheck_trade.EconomySnapshot) -> Vec<str> {
+    let urls: Vec<str> = []
+    let core_names: [str; 8] = [
+        "Exalted Orb", "Divine Orb", "Chaos Orb", "Regal Orb",
+        "Orb of Alchemy", "Orb of Transmutation", "Orb of Augmentation", "Mirror of Kalandra",
+    ]
+    for i in 0..core_names.len() {
+        if snap.lookup(core_names[i], .None) is .Some(entry) {
+            if entry.icon_url is .Some(raw) {
+                if raw.starts_with("https://") && !urls.contains(raw) {
+                    urls.push(raw.clone())
+                }
+            }
+        }
+    }
+    let sorted = bloodcheck_overlay.search_economy_entry_indices(snap.clone(), "", 0)
+    let extra: u64 = 0
+    for i in 0..sorted.len() {
+        if extra >= 64 { break }
+        let idx = sorted[i]
+        if idx < snap.entries.len() {
+            if snap.entries[idx].icon_url is .Some(raw) {
+                if raw.starts_with("https://") && !urls.contains(raw) {
+                    urls.push(raw.clone())
+                    extra += 1
+                }
+            }
+        }
+    }
+    urls
+}
+
+/// Background watcher loop: manages Hyprland hotkey binds, Windows Named Pipe IPC, and `Client.txt` tailing.
+/// (On Linux, `TriggerServer` and `EvdevHotkeyListener` descriptors are watched directly via `Window.watch_fd`.)
+pub fn run_watcher_loop(
+    stop: std.sync.Channel<bool>,
+    hotkey_rx: std.sync.Channel<bloodcheck_platform.AppSettings>,
+    ev_tx: std.sync.Sink<WorkerEvent>,
+    settings: bloodcheck_platform.AppSettings,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, bloodcheck_platform.LinuxNative, bloodcheck_platform.WindowsNative } {
+    let win_server: Option<bloodcheck_platform.WindowsTriggerServer> = if std.os.target() is .Windows {
+        bloodcheck_platform.WindowsTriggerServer.bind().ok()
+    } else {
+        .None
+    }
+    defer {
+        if std.mem.replace(mut win_server, .None) is .Some(srv) {
+            srv.close()
+        }
+    }
+    let log_path_opt: Option<str> = match settings.client_txt_path.clone() {
+        .Some(p) if !p.trim().is_empty() => .Some(p)
+        _ => {
+            let paths = bloodcheck_platform.discover_poe2_client_txt()
+            if paths.is_empty() { .None } else { .Some(paths[0].clone()) }
+        }
+    }
+    let tailer: Option<bloodcheck_platform.ClientLogTailer> = if log_path_opt is .Some(lp) {
+        bloodcheck_platform.ClientLogTailer.open_at_end(lp).ok()
+    } else {
+        .None
+    }
+    let hypr_mgr: Option<bloodcheck_platform.HyprlandHotkeyManager> = .None
+    if !(std.os.target() is .Windows) && settings.hotkey_backend != "manual" {
+        if bloodcheck_platform.detect_compositor() is .Hyprland {
+            if bloodcheck_platform.HyprlandClient.from_env() is .Ok(client) {
+                let exe = (try std.sys.Fs.read_link("/proc/self/exe")).ok() ?? "bloodcheck"
+                if bloodcheck_platform.HyprlandHotkeyManager.new(client, exe) is .Ok(mgr) {
+                    let _ = mgr.apply_settings(settings.clone())
+                    hypr_mgr = .Some(mgr)
+                }
+            }
+        }
+    }
+    defer {
+        if std.mem.replace(mut hypr_mgr, .None) is .Some(mgr) {
+            mgr.unbind_all()
+        }
+    }
+
+    let ticks: u64 = 0
+    loop {
+        match stop.try_recv() {
+            .Ok(_) | .Err(.Closed) => break
+            .Err(.Empty) => {}
+        }
+        if hotkey_rx.try_recv() is .Ok(next_settings) {
+            if std.mem.replace(mut hypr_mgr, .None) is .Some(mgr) {
+                if next_settings.hotkey_backend != "manual" {
+                    let _ = mgr.apply_settings(next_settings)
+                } else {
+                    mgr.unbind_all()
+                }
+                hypr_mgr = .Some(mgr)
+            }
+        }
+        if std.mem.replace(mut win_server, .None) is .Some(srv) {
+            if srv.poll_command() is .Ok(.Some(cmd)) {
+                let _ = ev_tx.try_send(.TriggerReceived { command: cmd })
+            }
+            win_server = .Some(srv)
+        }
+        if ticks % 10 == 0 {
+            if std.mem.replace(mut tailer, .None) is .Some(t) {
+                if t.poll_lines() is .Ok(lines) {
+                    for i in 0..lines.len() {
+                        if bloodcheck_core.parse_client_log_line(lines[i]) is .Some(ev) {
+                            let _ = ev_tx.try_send(.LogEvent { event: ev })
+                        }
+                    }
+                }
+                tailer = .Some(t)
+            }
+        }
+        ticks += 1
+        std.time.sleep(std.time.millis(50))
+    }
+}

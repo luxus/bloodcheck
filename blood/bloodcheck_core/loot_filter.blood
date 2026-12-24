@@ -1,0 +1,405 @@
+namespace bloodcheck_core
+
+// Layer 3: NeverSink / FilterBlade `.filter` parser & smart price-check booster.
+// Extracts high-value crafting/chancing `BaseType`s + `ItemLevel` thresholds and
+// `HasExplicitMod` chase affix names (skipping `Hide`, `Continue`, and vowel-count hacks).
+
+pub struct FilterBaseRule {
+    pub base_type: str
+    pub min_ilvl: u32 = 0
+    pub rarities_mask: u8 = 0xFF
+    pub tier_rank: u8 = 3
+    pub label: str = ""
+}
+
+pub struct LootFilterProfile {
+    pub source_name: str = ""
+    pub filter_title: str = ""
+    pub bases: Map<str, FilterBaseRule> = Map.new()
+    pub chase_mods: Map<str, Vec<ItemCat>> = Map.new()
+    pub total_rules: u64 = 0
+    pub base_count: u64 = 0
+    pub chase_mod_count: u64 = 0
+}
+
+pub struct LootFilterMatch {
+    pub base_tier: Option<str> = .None
+    pub boost_base_type: bool = false
+    pub boost_ilvl: bool = false
+    pub chase_mod_indices: Vec<bool> = []
+}
+
+/// Formats a compact human-readable status summary for Settings.
+pub fn LootFilterProfile.summary_label(p: LootFilterProfile) -> str {
+    let name = if p.filter_title != "" {
+        p.filter_title.clone()
+    } else if p.source_name != "" {
+        p.source_name.clone()
+    } else {
+        "Loaded filter"
+    }
+    "$name (${p.base_count} bases · ${p.chase_mod_count} chase mods)"
+}
+
+priv fn rarity_bit(r: Rarity) -> u8 {
+    match r {
+        .Normal => 1u8
+        .Magic => 2u8
+        .Rare => 4u8
+        .Unique => 8u8
+        _ => 0u8
+    }
+}
+
+priv fn parse_quoted_tokens(rest: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let raw: [u8] = rest
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == '"' {
+            let start = i + 1
+            i = start
+            while i < raw.len() && raw[i] != '"' {
+                i += 1
+            }
+            if i > start {
+                let tok = str_slice_owned(rest, start, i).trim()
+                if tok != "" {
+                    out.push(tok)
+                }
+            }
+            if i < raw.len() { i += 1 }
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn parse_min_threshold(rest: str) -> u32 {
+    let tokens = split_ws_tokens(rest)
+    if tokens.len() >= 2 {
+        let op = tokens[0]
+        if parse_u32_quiet(tokens[1]) is .Some(v) {
+            if op == ">=" || op == "==" || op == "=" {
+                return v
+            }
+            if op == ">" {
+                return v + 1
+            }
+        }
+    } else if tokens.len() == 1 {
+        if parse_u32_quiet(tokens[0]) is .Some(v) {
+            return v
+        }
+    }
+    0
+}
+
+priv fn parse_rarity_mask(rest: str) -> u8 {
+    let low = ascii_lower_str(rest)
+    let mask: u8 = 0
+    if low.contains("normal") { mask = mask | 1u8 }
+    if low.contains("magic") { mask = mask | 2u8 }
+    if low.contains("rare") { mask = mask | 4u8 }
+    if low.contains("unique") { mask = mask | 8u8 }
+    if mask == 0 { 0xFF } else { mask }
+}
+
+priv fn is_vowel_hack_list(mods: Vec<str>) -> bool {
+    if mods.len() == 0 { return true }
+    for i in 0..mods.len() {
+        if mods[i].len() > 1 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_non_gear_section(section: str) -> bool {
+    let low = ascii_lower_str(section)
+    low.contains("currency")
+        || low.contains("gem")
+        || low.contains("waystone")
+        || low.contains("unique")
+        || low.contains("splinter")
+        || low.contains("fragment")
+        || low.contains("socketable")
+        || low.contains("leveling")
+        || low.contains("gold")
+        || low.contains("flask")
+        || low.contains("charm")
+        || low.contains("misc map")
+        || low.contains("relic")
+}
+
+priv fn classify_base_rule(
+    section: str,
+    header_comment: str,
+    rarities_mask: u8,
+    min_ilvl: u32,
+    has_alert_sound: bool,
+) -> Option<(u8, str)> {
+    // Skip unique/currency/gem/waystone/leveling/flask sections.
+    if is_non_gear_section(section) {
+        return .None
+    }
+    if rarities_mask == 8u8 {
+        return .None
+    }
+    let ch = ascii_lower_str(header_comment)
+    let sec = ascii_lower_str(section)
+
+    if ch.contains("exoticbases") || sec.contains("[[0200]]") {
+        return .Some((1u8, "Exotic Base"))
+    }
+    if ch.contains("exceptional") || sec.contains("[[0300]]") {
+        return .Some((2u8, "Exceptional"))
+    }
+    if ch.contains("normalcraft->economy") || sec.contains("[[0700]]") {
+        if ch.contains("t1") {
+            return .Some((1u8, "Craft T1"))
+        }
+        return .Some((2u8, "Craft T2"))
+    }
+    if ch.contains("normalcraft") || sec.contains("[[1100]]") || sec.contains("[[1400]]") || sec.contains("[[1500]]") {
+        if min_ilvl >= 78 || has_alert_sound || ch.contains("t1") || ch.contains("t2") {
+            return .Some((3u8, "Endgame Base"))
+        }
+        return .None
+    }
+    if (rarities_mask & 7u8) != 0 && (min_ilvl >= 75 || has_alert_sound) {
+        return .Some((3u8, "Filter Base"))
+    }
+    .None
+}
+
+priv fn merge_chase_mod(mut map: Map<str, Vec<ItemCat>>, mod_name: str, cats: Vec<ItemCat>) {
+    let key = ascii_lower_str(mod_name.trim())
+    if key == "" { return }
+    match map.get_cloned(key.clone()) {
+        .Some(existing) => {
+            if existing.len() == 0 || cats.len() == 0 {
+                // Empty list means any category.
+                map.insert(key, [])
+                return
+            }
+            for i in 0..cats.len() {
+                if !existing.contains(cats[i]) {
+                    existing.push(cats[i])
+                }
+            }
+            map.insert(key, existing)
+        }
+        .None => {
+            map.insert(key, cats.clone())
+        }
+    }
+}
+
+priv fn flush_filter_block(
+    is_show: bool,
+    has_continue: bool,
+    section: str,
+    header_comment: str,
+    classes: Vec<str>,
+    base_types: Vec<str>,
+    explicit_mods: Vec<str>,
+    rarities_mask: u8,
+    min_ilvl: u32,
+    has_alert_sound: bool,
+    mut profile: LootFilterProfile,
+) {
+    if !is_show || has_continue { return }
+    profile.total_rules += 1
+
+    // 1. Chase explicit affixes (e.g., Recombinator / NeverSink [[0400]] blocks).
+    if explicit_mods.len() > 0 && !is_vowel_hack_list(explicit_mods) {
+        let cats: Vec<ItemCat> = []
+        for ci in 0..classes.len() {
+            let c = cat_from_item_class(classes[ci])
+            if c != .Unknown && !cats.contains(c) {
+                cats.push(c)
+            }
+        }
+        for mi in 0..explicit_mods.len() {
+            merge_chase_mod(mut profile.chase_mods, explicit_mods[mi], cats)
+        }
+    }
+
+    // 2. Valuable crafting / exotic / endgame BaseType entries.
+    if base_types.len() > 0 {
+        if classify_base_rule(section, header_comment, rarities_mask, min_ilvl, has_alert_sound) is .Some((rank, label)) {
+            for bi in 0..base_types.len() {
+                let bt = base_types[bi].trim()
+                if bt == "" { continue }
+                let key = ascii_lower_str(bt)
+                let replace = match profile.bases.get_view(key) {
+                    .None => true
+                    .Some(prev) => rank < prev.tier_rank || (rank == prev.tier_rank && min_ilvl < prev.min_ilvl)
+                }
+                if replace {
+                    profile.bases.insert(key, FilterBaseRule {
+                        base_type: bt
+                        min_ilvl
+                        rarities_mask
+                        tier_rank: rank
+                        label: label.clone()
+                    })
+                }
+            }
+        }
+    }
+}
+
+priv fn extract_comment_kv(line: str, key: str) -> Option<str> {
+    let idx = (try line.find(key)).ok()?
+    let after = str_slice_owned(line, idx + key.len(), line.len()).trim()
+    if after == "" { .None } else { .Some(after) }
+}
+
+/// Parses a PoE 2 NeverSink / FilterBlade `.filter` file into an indexed `LootFilterProfile`.
+pub fn parse_loot_filter(content: str, source_name: str) -> LootFilterProfile {
+    let profile = LootFilterProfile { source_name: source_name.clone() }
+    let version = ""
+    let filter_type = ""
+    let section = ""
+
+    let in_block = false
+    let is_show = false
+    let has_continue = false
+    let header_comment = ""
+    let classes: Vec<str> = []
+    let base_types: Vec<str> = []
+    let explicit_mods: Vec<str> = []
+    let rarities_mask: u8 = 0xFF
+    let min_ilvl: u32 = 0
+    let has_alert_sound = false
+
+    let lines = str_split_lines_trim_crlf(content)
+    for i in 0..lines.len() {
+        let trimmed = lines[i].trim()
+        if trimmed == "" { continue }
+
+        if trimmed.starts_with("#") {
+            if trimmed.starts_with("# [[") {
+                if in_block {
+                    flush_filter_block(is_show, has_continue, section, header_comment, classes, base_types, explicit_mods, rarities_mask, min_ilvl, has_alert_sound, mut profile)
+                    in_block = false
+                }
+                section = trimmed.clone()
+            } else if version == "" {
+                if extract_comment_kv(trimmed, "VERSION:") is .Some(v) { version = v }
+            }
+            if filter_type == "" {
+                if extract_comment_kv(trimmed, "TYPE:") is .Some(t) { filter_type = t }
+            }
+            continue
+        }
+
+        // Strip trailing inline comments when checking block headers.
+        let (code_part, inline_comment) = match str_split_once(trimmed, "#") {
+            .Some((c, cm)) => (c.trim(), cm.trim())
+            .None => (trimmed, "")
+        }
+        if code_part == "" { continue }
+
+        let is_header = code_part == "Show" || code_part == "Hide" || code_part == "Minimal"
+        if is_header {
+            if in_block {
+                flush_filter_block(is_show, has_continue, section, header_comment, classes, base_types, explicit_mods, rarities_mask, min_ilvl, has_alert_sound, mut profile)
+            }
+            in_block = true
+            is_show = code_part == "Show"
+            has_continue = false
+            header_comment = inline_comment
+            classes = []
+            base_types = []
+            explicit_mods = []
+            rarities_mask = 0xFF
+            min_ilvl = 0
+            has_alert_sound = false
+            continue
+        }
+
+        if !in_block { continue }
+
+        if code_part == "Continue" {
+            has_continue = true
+        } else if str_strip_prefix(code_part, "Class") is .Some(rest) {
+            let toks = parse_quoted_tokens(rest)
+            for ti in 0..toks.len() { classes.push(toks[ti].clone()) }
+        } else if str_strip_prefix(code_part, "BaseType") is .Some(rest) {
+            let toks = parse_quoted_tokens(rest)
+            for ti in 0..toks.len() { base_types.push(toks[ti].clone()) }
+        } else if str_strip_prefix(code_part, "HasExplicitMod") is .Some(rest) {
+            let toks = parse_quoted_tokens(rest)
+            for ti in 0..toks.len() { explicit_mods.push(toks[ti].clone()) }
+        } else if str_strip_prefix(code_part, "Rarity") is .Some(rest) {
+            rarities_mask = parse_rarity_mask(rest)
+        } else if str_strip_prefix(code_part, "ItemLevel") is .Some(rest) {
+            let lvl = parse_min_threshold(rest)
+            if lvl > min_ilvl { min_ilvl = lvl }
+        } else if code_part.starts_with("PlayAlertSound") || code_part.starts_with("CustomAlertSound") {
+            has_alert_sound = true
+        }
+    }
+
+    if in_block {
+        flush_filter_block(is_show, has_continue, section, header_comment, classes, base_types, explicit_mods, rarities_mask, min_ilvl, has_alert_sound, mut profile)
+    }
+
+    if version != "" && filter_type != "" {
+        profile.filter_title = "NeverSink $version · $filter_type"
+    } else if filter_type != "" {
+        profile.filter_title = filter_type
+    } else if version != "" {
+        profile.filter_title = "NeverSink $version"
+    }
+    profile.base_count = profile.bases.len()
+    profile.chase_mod_count = profile.chase_mods.len()
+    profile
+}
+
+/// Evaluates a parsed item against a loaded `LootFilterProfile`.
+pub fn evaluate_loot_filter(profile: LootFilterProfile, item: ParsedItem) -> LootFilterMatch {
+    let base_tier: Option<str> = .None
+    let boost_base_type = false
+    let boost_ilvl = false
+
+    let is_craftable_state = !item.flags.corrupted && !item.flags.mirrored
+    if item.base_type is .Some(bt) {
+        let key = ascii_lower_str(bt.trim())
+        if profile.bases.get_cloned(key) is .Some(rule) {
+            let r_bit = match item.rarity {
+                .Some(r) => rarity_bit(r)
+                .None => 0xFF
+            }
+            let rarity_ok = r_bit == 0 || (rule.rarities_mask & r_bit) != 0
+            let ilvl_ok = (item.item_level ?? 0) >= rule.min_ilvl
+            if rarity_ok && ilvl_ok && (is_craftable_state || rule.tier_rank == 1u8) {
+                base_tier = .Some(rule.label.clone())
+                boost_base_type = true
+                boost_ilvl = rule.min_ilvl > 0
+            }
+        }
+    }
+
+    let chase_mod_indices: Vec<bool> = []
+    for i in 0..item.modifiers.len() {
+        let hit = false
+        if item.modifiers[i].name is .Some(affix_name) {
+            let key = ascii_lower_str(affix_name.trim())
+            if profile.chase_mods.get_view(key) is .Some(allowed_cats) {
+                if allowed_cats.len() == 0 {
+                    hit = true
+                } else if item.category is .Some(cat) {
+                    hit = allowed_cats.contains(cat)
+                }
+            }
+        }
+        chase_mod_indices.push(hit)
+    }
+
+    LootFilterMatch { base_tier, boost_base_type, boost_ilvl, chase_mod_indices }
+}

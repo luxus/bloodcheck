@@ -53,11 +53,14 @@ pub struct ItemFilterSpec {
     pub listing_status: str = "securable"
     pub rarity_filter: RarityFilter = .Any
     pub match_base_type: bool = true
+    pub omit_category_when_exact_base: bool = false
     pub ilvl_filter: Option<bloodcheck_trade.FilterRange> = .None
+    pub quality_filter: Option<bloodcheck_trade.FilterRange> = .None
     pub req_lvl_filter: Option<bloodcheck_trade.FilterRange> = .None
     pub armour_filter: Option<bloodcheck_trade.FilterRange> = .None
     pub evasion_filter: Option<bloodcheck_trade.FilterRange> = .None
     pub energy_shield_filter: Option<bloodcheck_trade.FilterRange> = .None
+    pub ward_filter: Option<bloodcheck_trade.FilterRange> = .None
     pub match_spirit: bool = true
     pub dps_filter: Option<bloodcheck_trade.FilterRange> = .None
     pub pdps_filter: Option<bloodcheck_trade.FilterRange> = .None
@@ -71,7 +74,17 @@ pub struct ItemFilterSpec {
     pub waystone_packsize: Option<bloodcheck_trade.FilterRange> = .None
     pub waystone_iir: Option<bloodcheck_trade.FilterRange> = .None
     pub waystone_revives: Option<bloodcheck_trade.FilterRange> = .None
+    pub waystone_bonus: Option<bloodcheck_trade.FilterRange> = .None
+    pub waystone_magic_monsters: Option<bloodcheck_trade.FilterRange> = .None
+    pub waystone_rare_monsters: Option<bloodcheck_trade.FilterRange> = .None
     pub corrupted_filter: CorruptedFilter = .Any
+    pub twice_corrupted_false: bool = false
+    pub identified_false: bool = false
+    pub fractured_false: bool = false
+    pub unidentified_tier_filter: Option<bloodcheck_trade.FilterRange> = .None
+    pub gem_level_filter: Option<bloodcheck_trade.FilterRange> = .None
+    pub gem_sockets_filter: Option<bloodcheck_trade.FilterRange> = .None
+    pub area_level_filter: Option<bloodcheck_trade.FilterRange> = .None
     pub collapse_sellers: bool = true
     pub indexed_age: Option<str> = .None
     pub min_roll_tolerance: f64 = 0.9
@@ -92,33 +105,84 @@ pub struct ModFilterSpec {
     pub mode: ModFilterMode = .Off
     pub min: Option<f64> = .None
     pub max: Option<f64> = .None
+    pub match_exact_origin: bool = false
+}
+
+/// Suggests an upper bound (`max`) for lower-is-better modifiers (e.g. reload time, reduced res).
+pub fn suggest_max_bound(
+    value: f64,
+    tolerance: f64,
+    min_bound: Option<f64>,
+    max_bound: Option<f64>,
+) -> f64 {
+    let clamped = if tolerance < 0.0 { 0.0 } else if tolerance > 1.0 { 1.0 } else { tolerance }
+    let frac = 1.0 - clamped
+    let is_decimal = std.f64.abs(value - std.f64.round(value)) > 0.000001
+    let raw = if value >= 0.0 {
+        value * (1.0 + frac)
+    } else {
+        value * (1.0 - frac)
+    }
+    let suggested = if is_decimal {
+        std.f64.ceil(raw * 100.0) / 100.0
+    } else {
+        std.f64.ceil(raw)
+    }
+    if min_bound is .Some(lo) && suggested < lo {
+        suggested = lo
+    }
+    if max_bound is .Some(hi) && suggested > hi {
+        suggested = hi
+    }
+    suggested
 }
 
 /// Builds a conservative `trade2` search request from a parsed PoE 2 item.
 pub fn build_search_request(item: bloodcheck_core.ParsedItem) -> bloodcheck_trade.TradeSearchRequest {
     let tolerance = 0.9
-    let filters = default_item_filters(item, tolerance)
+    let filters = default_item_filters(item, tolerance, "securable")
     let mods = all_mod_filters(item, tolerance)
     build_search_request_with_filters(item, filters, mods)
 }
 
-/// Builds a request using Smart Preselect v2 exactly like the overlay popup.
+/// Builds a request using Smart Preselect v2 with the default `"securable"` listing status.
 pub fn build_search_request_preselect(
     item: bloodcheck_core.ParsedItem,
     mode: bloodcheck_core.PreselectMode,
     overrides: bloodcheck_core.PreselectOverrides,
     tolerance: f64,
 ) -> bloodcheck_trade.TradeSearchRequest {
+    build_search_request_preselect_with_status(item, mode, overrides, tolerance, "securable")
+}
+
+/// Builds a request using Smart Preselect v2 with an explicit `trade2` listing status.
+pub fn build_search_request_preselect_with_status(
+    item: bloodcheck_core.ParsedItem,
+    mode: bloodcheck_core.PreselectMode,
+    overrides: bloodcheck_core.PreselectOverrides,
+    tolerance: f64,
+    listing_status: str,
+) -> bloodcheck_trade.TradeSearchRequest {
     let plan = bloodcheck_core.build_preselect_plan_full(item.clone(), mode, overrides)
-    let filters = default_item_filters(item, tolerance)
+    let filters = default_item_filters(item, tolerance, listing_status)
+    filters.ilvl_filter = if plan.preselect_ilvl {
+        item.item_level.map { move level => range_min_only(level.to_f64()) }
+    } else {
+        .None
+    }
     let mods = plan_mod_filters(item, plan, tolerance)
     build_search_request_with_filters(item, filters, mods)
 }
 
-priv fn default_item_filters(item: bloodcheck_core.ParsedItem, tolerance: f64) -> ItemFilterSpec {
+priv fn default_item_filters(
+    item: bloodcheck_core.ParsedItem,
+    tolerance: f64,
+    listing_status: str,
+) -> ItemFilterSpec {
     let modifiable = item.is_modifiable()
     let rarity = item.rarity
     ItemFilterSpec {
+        listing_status: listing_status.clone()
         rarity_filter: RarityFilter.default_for_rarity(rarity)
         match_base_type: rarity_matches(rarity, [.Unique, .Normal, .Currency, .Gem])
         ilvl_filter: match rarity {
@@ -146,11 +210,19 @@ priv fn default_item_filters(item: bloodcheck_core.ParsedItem, tolerance: f64) -
 }
 
 priv fn all_mod_filters(item: bloodcheck_core.ParsedItem, tolerance: f64) -> Vec<ModFilterSpec> {
+    let is_unique = item.rarity is .Some(.Unique)
     let mod_filters: Vec<ModFilterSpec> = []
     for i in 0..item.modifiers.len() {
         let modifier = item.modifiers[i]
         let .Some(raw_id) = modifier.stat_id else { continue }
-        mod_filters.push(one_mod_filter(raw_id, modifier.alt_stat_ids.clone(), modifier.values, tolerance))
+        mod_filters.push(one_mod_filter(
+            raw_id,
+            modifier.alt_stat_ids.clone(),
+            modifier.text,
+            modifier.values,
+            is_unique,
+            tolerance,
+        ))
     }
     mod_filters
 }
@@ -160,6 +232,7 @@ priv fn plan_mod_filters(
     plan: bloodcheck_core.PreselectPlan,
     tolerance: f64,
 ) -> Vec<ModFilterSpec> {
+    let is_unique = item.rarity is .Some(.Unique)
     let mod_filters: Vec<ModFilterSpec> = []
     for i in 0..plan.pseudo_mods.len() {
         let pseudo = plan.pseudo_mods[i]
@@ -169,7 +242,7 @@ priv fn plan_mod_filters(
         let min: Option<f64> = if pseudo.exact_value {
             .Some(pseudo.value)
         } else {
-            .Some(bloodcheck_core.suggest_min_value(pseudo.value, tolerance))
+            .Some(bloodcheck_core.suggest_min_value_bounded(pseudo.value, tolerance, .None, .None))
         }
         mod_filters.push(ModFilterSpec {
             stat_id: pseudo.stat_id.clone()
@@ -177,6 +250,7 @@ priv fn plan_mod_filters(
             mode: .Include
             min: min
             max: .None
+            match_exact_origin: false
         })
     }
     for i in 0..item.modifiers.len() {
@@ -185,7 +259,14 @@ priv fn plan_mod_filters(
         }
         let modifier = item.modifiers[i]
         let .Some(raw_id) = modifier.stat_id else { continue }
-        mod_filters.push(one_mod_filter(raw_id, modifier.alt_stat_ids.clone(), modifier.values, tolerance))
+        mod_filters.push(one_mod_filter(
+            raw_id,
+            modifier.alt_stat_ids.clone(),
+            modifier.text,
+            modifier.values,
+            is_unique,
+            tolerance,
+        ))
     }
     mod_filters
 }
@@ -193,7 +274,9 @@ priv fn plan_mod_filters(
 priv fn one_mod_filter(
     raw_id: str,
     alt_source: Vec<str>,
+    mod_text: str,
     values: Vec<bloodcheck_core.ModValue>,
+    is_unique: bool,
     tolerance: f64,
 ) -> ModFilterSpec {
     let stat_id = normalize_explicit(raw_id)
@@ -204,12 +287,26 @@ priv fn one_mod_filter(
             alt_stat_ids.push(normalized)
         }
     }
-    let min: Option<f64> = if values.len() > 0 {
-        .Some(bloodcheck_core.suggest_min_value(values[0].value, tolerance))
-    } else {
-        .None
+    let min: Option<f64> = .None
+    let max: Option<f64> = .None
+    if values.len() > 0 {
+        let v = values[0]
+        if bloodcheck_core.is_negative_better_mod(mod_text, v.value) {
+            max = .Some(suggest_max_bound(v.value, tolerance, v.min, v.max))
+        } else if is_unique {
+            min = .Some(bloodcheck_core.suggest_unique_min_value(v.value, tolerance, v.min, v.max))
+        } else {
+            min = .Some(bloodcheck_core.suggest_min_value_bounded(v.value, tolerance, v.min, v.max))
+        }
     }
-    ModFilterSpec { stat_id: stat_id, alt_stat_ids: alt_stat_ids, mode: .Include, min: min, max: .None }
+    ModFilterSpec {
+        stat_id: stat_id
+        alt_stat_ids: alt_stat_ids
+        mode: .Include
+        min: min
+        max: max
+        match_exact_origin: false
+    }
 }
 
 priv fn range_min_only(min: f64) -> bloodcheck_trade.FilterRange {
@@ -256,7 +353,9 @@ pub fn build_search_request_with_filters(
     let name: Option<str> = if item.rarity is .Some(.Unique) { item.name.clone() } else { .None }
     let item_type: Option<str> = if item_filters.match_base_type { item.base_type.clone() } else { .None }
 
-    let category_option: Option<bloodcheck_trade.FilterOption> = if item.category is .Some(category) {
+    let category_option: Option<bloodcheck_trade.FilterOption> = if item_filters.omit_category_when_exact_base && item_filters.match_base_type && item_type.is_some() {
+        .None
+    } else if item.category is .Some(category) {
         category.trade_category_id().map { move id => bloodcheck_trade.FilterOption { option: id } }
     } else {
         .None
@@ -269,7 +368,7 @@ pub fn build_search_request_with_filters(
             category: category_option
             rarity: rarity_option
             ilvl: item_filters.ilvl_filter
-            quality: .None
+            quality: item_filters.quality_filter
         }
     })
 
@@ -286,7 +385,7 @@ pub fn build_search_request_with_filters(
 
     let equipment_filters = build_equipment_filters(item, item_filters)
     let map_filters = build_map_filters(item_filters)
-    let misc_filters = build_misc_filters(item, item_filters.corrupted_filter)
+    let misc_filters = build_misc_filters(item, item_filters)
     let trade_filters = build_trade_query_filters(item_filters)
     let stats = build_stat_groups(item, mod_filters)
 
@@ -320,19 +419,26 @@ priv fn build_stat_groups(
         if filter.stat_id.is_empty() {
             continue
         }
-        if filter.stat_id == bloodcheck_core.IMPLICIT_CANNOT_LOAD_AMMO_ID {
+        let primary = if filter.match_exact_origin {
+            filter.stat_id.clone()
+        } else {
+            normalize_explicit(filter.stat_id)
+        }
+        if primary == bloodcheck_core.IMPLICIT_CANNOT_LOAD_AMMO_ID {
             has_cannot_load_ammo = true
         }
+        let all_ids: Vec<str> = [primary.clone()]
         for j in 0..filter.alt_stat_ids.len() {
-            if filter.alt_stat_ids[j] == bloodcheck_core.IMPLICIT_CANNOT_LOAD_AMMO_ID {
+            let alt = if filter.match_exact_origin {
+                filter.alt_stat_ids[j].clone()
+            } else {
+                normalize_explicit(filter.alt_stat_ids[j])
+            }
+            if alt == bloodcheck_core.IMPLICIT_CANNOT_LOAD_AMMO_ID {
                 has_cannot_load_ammo = true
             }
-        }
-        let all_ids: Vec<str> = [filter.stat_id.clone()]
-        for j in 0..filter.alt_stat_ids.len() {
-            let alt = filter.alt_stat_ids[j]
             if !alt.is_empty() && !all_ids.contains(alt) {
-                all_ids.push(alt.clone())
+                all_ids.push(alt)
             }
         }
         match filter.mode {
@@ -428,6 +534,7 @@ priv fn build_equipment_filters(
         || filters.armour_filter.is_some()
         || filters.evasion_filter.is_some()
         || filters.energy_shield_filter.is_some()
+        || filters.ward_filter.is_some()
         || filters.block_filter.is_some()
         || spirit.is_some()
         || filters.rune_sockets_filter.is_some()
@@ -445,6 +552,7 @@ priv fn build_equipment_filters(
             ar: filters.armour_filter
             ev: filters.evasion_filter
             es: filters.energy_shield_filter
+            ward: filters.ward_filter
             block: filters.block_filter
             spirit: spirit
             rune_sockets: filters.rune_sockets_filter
@@ -457,6 +565,9 @@ priv fn build_map_filters(filters: ItemFilterSpec) -> Option<bloodcheck_trade.Fi
         && filters.waystone_packsize.is_none()
         && filters.waystone_iir.is_none()
         && filters.waystone_revives.is_none()
+        && filters.waystone_bonus.is_none()
+        && filters.waystone_magic_monsters.is_none()
+        && filters.waystone_rare_monsters.is_none()
     {
         return .None
     }
@@ -466,48 +577,76 @@ priv fn build_map_filters(filters: ItemFilterSpec) -> Option<bloodcheck_trade.Fi
             map_packsize: filters.waystone_packsize
             map_iir: filters.waystone_iir
             map_revives: filters.waystone_revives
-            map_bonus: .None
-            map_magic_monsters: .None
-            map_rare_monsters: .None
+            map_bonus: filters.waystone_bonus
+            map_magic_monsters: filters.waystone_magic_monsters
+            map_rare_monsters: filters.waystone_rare_monsters
+            ultimatum_hint: .None
         }
     })
 }
 
 priv fn build_misc_filters(
     item: bloodcheck_core.ParsedItem,
-    corrupted_filter: CorruptedFilter,
+    spec: ItemFilterSpec,
 ) -> Option<bloodcheck_trade.FilterSection<bloodcheck_trade.MiscFilters>> {
-    let corrupted: Option<bloodcheck_trade.FilterOption> = corrupted_filter.trade_option().map { move option =>
+    let corrupted: Option<bloodcheck_trade.FilterOption> = spec.corrupted_filter.trade_option().map { move option =>
         bloodcheck_trade.FilterOption { option: option }
     }
+    let twice_corrupted: Option<bloodcheck_trade.FilterOption> = if spec.twice_corrupted_false {
+        .Some(bloodcheck_trade.FilterOption { option: "false" })
+    } else {
+        .None
+    }
     let is_non_unique_gear = rarity_matches(item.rarity, [.Normal, .Magic, .Rare])
-    let mirrored: Option<bloodcheck_trade.FilterOption> = if item.flags.mirrored {
-        .Some(bloodcheck_trade.FilterOption { option: "true" })
-    } else if is_non_unique_gear {
+    let mirrored: Option<bloodcheck_trade.FilterOption> = if !item.flags.mirrored && is_non_unique_gear {
         .Some(bloodcheck_trade.FilterOption { option: "false" })
     } else {
         .None
     }
-    let sanctified: Option<bloodcheck_trade.FilterOption> = if item.flags.sanctified {
-        .Some(bloodcheck_trade.FilterOption { option: "true" })
-    } else if is_non_unique_gear {
+    let sanctified: Option<bloodcheck_trade.FilterOption> = if !item.flags.sanctified && is_non_unique_gear && !item.flags.corrupted {
         .Some(bloodcheck_trade.FilterOption { option: "false" })
     } else {
         .None
     }
-    let gem_level: Option<bloodcheck_trade.FilterRange> = item.gem.level.map { move level => range_min_only(level.to_f64()) }
-    if corrupted.is_none() && mirrored.is_none() && sanctified.is_none() && gem_level.is_none() {
+    let identified: Option<bloodcheck_trade.FilterOption> = if spec.identified_false {
+        .Some(bloodcheck_trade.FilterOption { option: "false" })
+    } else {
+        .None
+    }
+    let fractured_item: Option<bloodcheck_trade.FilterOption> = if spec.fractured_false {
+        .Some(bloodcheck_trade.FilterOption { option: "false" })
+    } else {
+        .None
+    }
+    let gem_level: Option<bloodcheck_trade.FilterRange> = match spec.gem_level_filter {
+        .Some(gl) => .Some(gl)
+        .None => .None
+    }
+    if corrupted.is_none()
+        && twice_corrupted.is_none()
+        && mirrored.is_none()
+        && sanctified.is_none()
+        && identified.is_none()
+        && fractured_item.is_none()
+        && gem_level.is_none()
+        && spec.gem_sockets_filter.is_none()
+        && spec.area_level_filter.is_none()
+        && spec.unidentified_tier_filter.is_none()
+    {
         return .None
     }
     .Some(bloodcheck_trade.FilterSection {
         filters: bloodcheck_trade.MiscFilters {
             corrupted: corrupted
-            twice_corrupted: .None
+            twice_corrupted: twice_corrupted
             mirrored: mirrored
             sanctified: sanctified
-            identified: .None
-            fractured_item: .None
+            identified: identified
+            fractured_item: fractured_item
             gem_level: gem_level
+            gem_sockets: spec.gem_sockets_filter
+            area_level: spec.area_level_filter
+            unidentified_tier: spec.unidentified_tier_filter
         }
     })
 }

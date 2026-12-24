@@ -1,14 +1,22 @@
 namespace bloodcheck_platform
 
 /// POSIX helpers for private atomic writes with `0700` directories and `0600` files.
-extern service NativeFs {
+shareable extern service NativeFs {
     fn mkdir_private(path: std.ffi.CStr) -> i32 = "bloodcheck_platform_fs_mkdir_private"
     fn write_atomic_private(dir_path: std.ffi.CStr, file_path: std.ffi.CStr, data: [u8]) -> i32 = "bloodcheck_platform_fs_write_atomic_private"
     fn append(path: std.ffi.CStr, data: [u8]) -> i32 = "bloodcheck_platform_fs_append"
 }
 
-/// Resolves `$XDG_CONFIG_HOME/bloodcheck` with a `~/.config/bloodcheck` fallback.
+/// Resolves the platform config dir (`%APPDATA%\bloodcheck` on Windows, `$XDG_CONFIG_HOME/bloodcheck` or `~/.config/bloodcheck` on POSIX).
 pub fn default_config_dir() -> Result<str, PlatformError> needs { std.sys.Env } {
+    if std.os.target_os() == 2u8 {
+        if std.sys.Env.var("APPDATA") is .Some(appdata) {
+            if appdata.trim() != "" {
+                return .Ok(std.path.join(appdata, "bloodcheck"))
+            }
+        }
+        return .Err(.SettingsIo("APPDATA is unset"))
+    }
     if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(config) {
         if config.trim() != "" {
             return .Ok(std.path.join(config, "bloodcheck"))

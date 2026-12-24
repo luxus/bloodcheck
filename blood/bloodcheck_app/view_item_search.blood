@@ -1,0 +1,331 @@
+namespace bloodcheck_app
+
+priv const SEARCH_COL_PRICE_W: f32 = 86.0
+priv const SEARCH_COL_VOL_W: f32 = 82.0
+priv const SEARCH_COL_TREND_W: f32 = 104.0
+priv const SEARCH_COL_TRADE_W: f32 = 52.0
+priv const SEARCH_COL_WIKI_W: f32 = 38.0
+priv const SEARCH_COL_DB_W: f32 = 28.0
+
+/// Renders the quick Economy Search overlay matching `popup-item-search.png`.
+pub fn render_item_search(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let matched: Vec<u64> = match model.economy_snapshot {
+        .Some(snap) => bloodcheck_overlay.search_economy_entry_indices(
+            snap,
+            model.item_search.query,
+            model.item_search.category_index,
+        )
+        .None => []
+    }
+    let matched_count = matched.len()
+
+    v.col("item_search_root", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        render_search_top_bar(model, p, mut v)
+        render_search_categories(model.item_search.category_index, p, mut v)
+        render_search_results_card(model, matched, p, mut v)
+        render_search_footer(model, matched_count, p, mut v)
+    }
+}
+
+priv fn render_search_top_bar(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let input_box_st = v.style(ui.Style {
+        bg: .Some(p.well_tray)
+        border: .Some(p.well_edge)
+        border_w: 1.0
+        radius: R_KEY
+        corners: .Squircle
+        pad: ui.Insets.xy(10.0, 4.0)
+    })
+    let bare_field_st = v.style(ui.Style {
+        font: font_ui(13.0, ui.FACE_REGULAR, .Left)
+        bg: .Some(ui.Color.clear())
+        color: .Some(p.text_base)
+        pad: ui.Insets.xy(4.0, 4.0)
+    })
+
+    v.row("search_top", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 10.0, align: .Center }) { mut v =>
+        v.row("search_input_wrap", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 6.0, align: .Center, style: input_box_st }) { mut v =>
+            draw_icon(mut v, "search_ic", .Search, 14.5, p.text_faint)
+            v.field(
+                "item_search_input",
+                "",
+                model.item_search.query,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 26.0 }, style: bare_field_st },
+                |move text| .SetSearchQuery(move text),
+            )
+            if !model.item_search.query.is_empty() {
+                let clear_st = v.style(ui.Style {
+                    bg: .Some(ui.Color.clear())
+                    hover_bg: .Some(p.hover)
+                    radius: 5.0
+                })
+                v.row("search_clear", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: clear_st }) { mut v =>
+                    v.on_click(.ClearSearchQuery)
+                    draw_icon(mut v, "clear_ic", .Close, 12.0, p.text_muted)
+                }
+            }
+        }
+        nav_switcher(mut v, model.screen, p)
+    }
+}
+
+priv fn render_search_categories(active_idx: u64, p: Palette, mut v: ui.View<Msg>) {
+    v.row("search_cats", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        for i in 0..bloodcheck_overlay.ITEM_SEARCH_CATEGORIES.len() {
+            let label = bloodcheck_overlay.ITEM_SEARCH_CATEGORIES[i]
+            let is_active = i == active_idx
+            filter_chip(
+                mut v,
+                "cat_${i}",
+                label,
+                if is_active { Tone.Accent } else { Tone.Neutral },
+                false,
+                p,
+                .SetSearchCategory(i),
+            )
+        }
+        v.row("cats_drag", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }) { mut v =>
+            attach_window_drag(mut v)
+        }
+    }
+}
+
+priv fn render_search_results_card(
+    model: Model,
+    matched: Vec<u64>,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let card_st = card_style(mut v, p, 0.0, 10.0)
+    v.col("search_results_card", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: card_st }) { mut v =>
+        // Column header row
+        v.row("col_headers", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.text("h_item", "Item", text_style(mut v, font_meta(), p.text_faint))
+            v.spacer("h_grow", .Fill, .Fixed { pt: 1.0 })
+            v.row("h_price_box", ui.Box { w: .Fixed { pt: SEARCH_COL_PRICE_W }, justify: .End, align: .Center }) { mut v =>
+                v.text("h_price", "Price", text_style(mut v, font_meta(), p.text_faint))
+            }
+            v.row("h_vol_box", ui.Box { w: .Fixed { pt: SEARCH_COL_VOL_W }, justify: .End, align: .Center }) { mut v =>
+                v.text("h_vol", "Volume", text_style(mut v, font_meta(), p.text_faint))
+            }
+            v.row("h_trend_box", ui.Box { w: .Fixed { pt: SEARCH_COL_TREND_W }, justify: .Center, align: .Center }) { mut v =>
+                v.text("h_trend", "7d Trend", text_style(mut v, font_meta(), p.text_faint))
+            }
+            v.spacer("h_trade", .Fixed { pt: SEARCH_COL_TRADE_W }, .Fixed { pt: 1.0 })
+            v.spacer("h_wiki", .Fixed { pt: SEARCH_COL_WIKI_W }, .Fixed { pt: 1.0 })
+            v.spacer("h_db", .Fixed { pt: SEARCH_COL_DB_W }, .Fixed { pt: 1.0 })
+        }
+        divider_h(mut v, "hdr_div", p)
+
+        // Scrollable results body
+        scroll_box(mut v, "search_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fill }, p) { mut v =>
+            v.col("search_rows", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                match model.economy_snapshot {
+                    .None => {
+                        v.col("no_econ", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, pad: ui.Insets.all(28.0) }) { mut v =>
+                            draw_icon(mut v, "no_econ_ic", .Sparkle, 20.0, p.text_faint)
+                            v.text("no_econ_t", "Economy cache not loaded yet", text_style(mut v, font_row_title(), p.text_muted))
+                            v.text("no_econ_s", model.economy_status, text_style(mut v, font_meta(), p.text_faint))
+                            btn_neutral(mut v, "no_econ_refresh", "Load Economy", p, .RefreshEconomyNow)
+                        }
+                    }
+                    .Some(snap) => {
+                        if matched.is_empty() {
+                            v.col("empty_res", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, pad: ui.Insets.all(28.0) }) { mut v =>
+                                draw_icon(mut v, "empty_ic", .Search, 18.0, p.text_faint)
+                                v.text("empty_t", "No matching items", text_style(mut v, font_row_title(), p.text_muted))
+                                if !model.item_search.query.is_empty() {
+                                    btn_ghost(mut v, "empty_clear", "Clear filter", p, .ClearSearchQuery)
+                                }
+                            }
+                        } else {
+                            let limit: u64 = if matched.len() > 60 { 60u64 } else { matched.len() }
+                            for i in 0..limit {
+                                let entry_idx = matched[i]
+                                if entry_idx < snap.entries.len() {
+                                    let entry = snap.entries[entry_idx]
+                                    v.row_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                        render_economy_row(entry_idx, entry, i == model.search_row_cursor, model, p, mut v)
+                                    }
+                                    if i + 1 < limit {
+                                        divider_h(mut v, "rdiv_${i}", p)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn render_economy_row(
+    entry_idx: u64,
+    entry: bloodcheck_trade.EconomyEntry,
+    focused: bool,
+    model: Model,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let is_unique = entry.source is .Poe2Scout
+        || bloodcheck_core.ascii_lower_str(entry.category).starts_with("unique")
+    let (price_val, price_cur) = resolve_display_price(entry, model.item_search.primary_currency)
+    let price_str = bloodcheck_overlay.format_amount(price_val)
+    let icon_opt: Option<ui.ImageId> = match entry.icon_url {
+        .Some(url) => model.icons.get(url)
+        .None => .None
+    }
+    let row_st = v.style(ui.Style {
+        bg: .Some(if focused { p.lift } else { ui.Color.clear() })
+        hover_bg: .Some(if focused { p.lift } else { p.hover })
+        radius: R_ROW
+        pad: ui.Insets.xy(10.0, 7.0)
+        transition: detent_spring()
+    })
+
+    v.row("erow", ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, gap: 8.0, align: .Center, style: row_st }) { mut v =>
+        // Icon (24x24)
+        if icon_opt is .Some(img_id) {
+            v.image("ic_img", ui.Size { w: 24.0, h: 24.0 }, img_id)
+        } else {
+            let dot_fill = if is_unique {
+                ui.Color.from_rgb(0xDE7833u32, 0.25)
+            } else {
+                p.layer_03
+            }
+            let dot_border = if is_unique {
+                ui.Color.from_rgb(0xDE7833u32, 0.65)
+            } else {
+                p.border_strong
+            }
+            let dot_st = v.style(ui.Style {
+                bg: .Some(dot_fill)
+                border: .Some(dot_border)
+                border_w: 1.0
+                corners: .Circle
+            })
+            v.row("ic_ph", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: dot_st }) { mut v =>
+                let inner_st = v.style(ui.Style {
+                    bg: .Some(if is_unique { ui.Color.from_rgb(0xDE7833u32, 0.85) } else { p.text_faint })
+                    corners: .Circle
+                })
+                v.rect("ic_dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: inner_st })
+            }
+        }
+
+        // Name + Subtitle (2 lines, clipped so text never overlaps adjacent columns)
+        v.col("name_col", ui.Box { w: .Fill, min_w: 0.0, h: .Hug, gap: 1.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            let clipped = bloodcheck_overlay.clip_line(entry.name.clone(), 34)
+            v.text("name", clipped, text_style(mut v, font_row_title(), p.text_base))
+            let subtitle = entry.base_type.clone() ?? entry.category.clone()
+            v.text("sub", bloodcheck_overlay.clip_line(subtitle, 34), text_style(mut v, font_meta(), p.text_faint))
+        }
+
+        // Price + currency orb (right-aligned)
+        v.row("price_col", ui.Box { w: .Fixed { pt: SEARCH_COL_PRICE_W }, justify: .End, align: .Center }) { mut v =>
+            currency_amount(
+                mut v,
+                "p_amt",
+                model.icons,
+                price_cur,
+                price_str,
+                16.0,
+                font_tabular(12.5, .Right),
+                p.text_base,
+            )
+        }
+
+        // Volume / Listed cell
+        v.col("vol_col", ui.Box { w: .Fixed { pt: SEARCH_COL_VOL_W }, align: .End, gap: 1.0 }) { mut v =>
+            let vol_text = match entry.volume {
+                .Some(vol) => {
+                    let num = bloodcheck_overlay.format_compact_count(vol)
+                    match entry.volume_currency {
+                        .Some(vc) => {
+                            let short = bloodcheck_overlay.short_currency(vc)
+                            if short.is_empty() { num } else { "$num $short" }
+                        }
+                        .None => num
+                    }
+                }
+                .None => "—"
+            }
+            let vol_sub = if entry.source is .Poe2Scout { "listed" } else { "traded/h" }
+            v.text("vol_n", vol_text, text_style(mut v, font_tabular(11.0, .Right), p.text_muted))
+            v.text("vol_s", vol_sub, text_style(mut v, font_meta(), p.text_faint))
+        }
+
+        // Sparkline + % change + days
+        v.row("trend_col", ui.Box { w: .Fixed { pt: SEARCH_COL_TREND_W }, gap: 6.0, align: .Center, justify: .Start }) { mut v =>
+            let change = entry.change_pct ?? 0.0
+            let positive = change >= 0.0
+            draw_sparkline(
+                mut v,
+                "sp_${entry_idx}",
+                entry.sparkline.view_of(),
+                46.0,
+                18.0,
+                positive,
+                p,
+            )
+            v.col("chg_col", ui.Box { w: .Hug, gap: 0.0 }) { mut v =>
+                let pct_round = std.f64.round(change).to_i64()
+                let pct_str = if pct_round >= 0 { "+${pct_round}%" } else { "${pct_round}%" }
+                let pct_color = if positive { p.success } else { p.danger }
+                let days = entry.sparkline_days ?? 7u16
+                v.text("pct", pct_str, text_style(mut v, font_tabular(11.0, .Left), pct_color))
+                v.text("days", "${days}d", text_style(mut v, font_meta(), p.text_faint))
+            }
+        }
+
+        // Trade button (only for Poe2Scout / Uniques, fixed spacer otherwise for column alignment)
+        v.row("trade_slot", ui.Box { w: .Fixed { pt: SEARCH_COL_TRADE_W }, justify: .Center, align: .Center }) { mut v =>
+            if is_unique {
+                btn_small(mut v, "trade_btn", "Trade", p, .OpenUniqueTrade(entry_idx))
+            }
+        }
+
+        // Wiki & db ghost actions
+        v.row("wiki_slot", ui.Box { w: .Fixed { pt: SEARCH_COL_WIKI_W }, justify: .Center, align: .Center }) { mut v =>
+            btn_ghost(mut v, "wiki_btn", "Wiki", p, .OpenItemWiki(entry_idx))
+        }
+        v.row("db_slot", ui.Box { w: .Fixed { pt: SEARCH_COL_DB_W }, justify: .Center, align: .Center }) { mut v =>
+            btn_ghost(mut v, "db_btn", "db", p, .OpenItemDb(entry_idx))
+        }
+    }
+}
+
+priv fn resolve_display_price(entry: bloodcheck_trade.EconomyEntry, primary: str) -> (f64, str) {
+    if entry.divine_value >= 1.0 {
+        return (entry.divine_value, "divine")
+    }
+    if primary == "chaos" && entry.chaos_value > 0.0 {
+        return (entry.chaos_value, "chaos")
+    }
+    if entry.exalted_value > 0.0 {
+        return (entry.exalted_value, "exalted")
+    }
+    if entry.chaos_value > 0.0 {
+        return (entry.chaos_value, "chaos")
+    }
+    (0.0, primary.clone())
+}
+
+priv fn render_search_footer(model: Model, matched_count: u64, p: Palette, mut v: ui.View<Msg>) {
+    let age_text = match model.economy_snapshot {
+        .Some(snap) => bloodcheck_trade.EconomySnapshot.format_age(snap.updated_at_unix, model.now_unix)
+        .None => "never"
+    }
+    v.row("search_footer", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+        v.text(
+            "sf_count",
+            "${matched_count} items · Updated ${age_text}",
+            text_style(mut v, font_meta(), p.text_faint),
+        )
+        btn_ghost(mut v, "sf_refresh", "Refresh", p, .RefreshEconomyNow)
+        v.spacer("sf_grow", .Fill, .Fixed { pt: 1.0 })
+        footer_league_btn(mut v, "sf_league", model.settings.league.clone(), model.league_confirm_armed, p)
+        btn_small(mut v, "sf_close", "Close", p, .DismissPopup)
+    }
+}

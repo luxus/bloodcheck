@@ -1,0 +1,243 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BLOOD_VERSION: "0.0.22"
+  BLOOD_LINUX_SHA256: "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b"
+  BLOOD_WINDOWS_SHA256: "52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff"
+  WGPU_VERSION: "v29.0.1.1"
+  WGPU_LINUX_SHA256: "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
+  LLVM_VERSION: "21.1.8"
+  LLVM_WIN64_ARCHIVE: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
+  LLVM_WIN64_SHA256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
+
+jobs:
+  linux:
+    name: Linux (check, lint, test, guards, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            clang lld pkg-config unzip \
+            libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
+            libfreetype-dev libfontconfig1-dev libharfbuzz-dev \
+            libvulkan-dev mesa-vulkan-drivers
+
+      - name: Install Blood v${{ env.BLOOD_VERSION }}
+        run: |
+          set -euo pipefail
+          archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${archive}"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/$archive"
+          echo "${BLOOD_LINUX_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$HOME/.local/blood"
+          chmod +x "$HOME/.local/blood/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - name: Install wgpu-native ${{ env.WGPU_VERSION }}
+        run: |
+          set -euo pipefail
+          archive="wgpu-linux-x86_64-release.zip"
+          url="https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VERSION}/${archive}"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/$archive"
+          echo "${WGPU_LINUX_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir -p "$HOME/.local/wgpu-native"
+          unzip -q "$RUNNER_TEMP/$archive" -d "$HOME/.local/wgpu-native"
+
+      - name: Check and lint
+        working-directory: blood
+        run: |
+          blood --version
+          blood check
+          blood lint bloodcheck_tool bloodcheck_core bloodcheck_trade bloodcheck_platform bloodcheck_overlay bloodcheck_app bloodcheck_chrome_sync promo_video
+
+      - name: Run Blood tests (including pkg/verify proofs)
+        working-directory: blood
+        run: BLOOD_HOST_CC=clang BLOOD_CC="$PWD/cc.sh" blood test
+
+      - name: Build and run guardrails
+        run: |
+          mkdir -p blood/target
+          (cd blood && BLOOD_HOST_CC=clang BLOOD_CC="$PWD/cc.sh" blood build bloodcheck_tool.main -o target/bloodcheck-tool)
+          ./blood/target/bloodcheck-tool guards .
+
+      - name: Build bloodcheck and chrome-sync
+        working-directory: blood
+        run: |
+          mkdir -p target
+          BLOOD_HOST_CC=clang BLOOD_CC="$PWD/scripts/ui-cc.sh" blood build bloodcheck_app.main -o target/bloodcheck
+          BLOOD_HOST_CC=clang BLOOD_CC="$PWD/cc.sh" blood build bloodcheck_chrome_sync.main -o target/bloodcheck-chrome-sync
+
+      - name: Smoke-test Linux binary and headless preview
+        run: |
+          ./blood/target/bloodcheck --help
+          printf 'Item Class: Body Armours\nRarity: Rare\nBrood Coat\nSlipstrike Vest\n--------\nQuality: +20%% (augmented)\nItem Level: 79\n--------\n+112(100-119) to maximum Life\n' | ./blood/target/bloodcheck parse
+          LD_LIBRARY_PATH="$HOME/.local/wgpu-native/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            ./blood/target/bloodcheck --preview popup --out "$RUNNER_TEMP/popup.png"
+          test -s "$RUNNER_TEMP/popup.png"
+          # Out-of-tree smoke test simulating installed layout
+          stage="$RUNNER_TEMP/smoke-linux"
+          mkdir -p "$stage/bin" "$stage/share/bloodcheck/data" "$stage/share/bloodcheck/fonts"
+          install -m755 blood/target/bloodcheck "$stage/bin/bloodcheck"
+          install -m644 blood/bloodcheck_app/data/*.json blood/bloodcheck_app/data/*.ndjson "$stage/share/bloodcheck/data/"
+          install -m644 blood/bloodcheck_app/assets/fonts/*.ttf "$stage/share/bloodcheck/fonts/"
+          (cd "$RUNNER_TEMP" && LD_LIBRARY_PATH="$HOME/.local/wgpu-native/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            "$stage/bin/bloodcheck" parse <<<"Item Class: Body Armours
+Rarity: Rare
+Brood Coat
+Slipstrike Vest
+--------
+Quality: +20% (augmented)
+Item Level: 79
+--------
++112(100-119) to maximum Life" >/dev/null)
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bloodcheck-linux-x86_64
+          path: |
+            blood/target/bloodcheck
+            blood/target/bloodcheck-chrome-sync
+            blood/bloodcheck_app/data/*.json
+            blood/bloodcheck_app/data/*.ndjson
+            blood/bloodcheck_app/assets/fonts/*.ttf
+          if-no-files-found: error
+
+  windows:
+    name: Windows (check, test, build D3D12/Win32)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      BLOOD_WIN_DIRECT_LLD: "1"
+    steps:
+      - name: Configure Git LF endings before checkout
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.symlinks false
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Locate MSVC & Windows 11 SDK
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio C++ tools not found" }
+          Import-Module (Join-Path $vsPath "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          $beforeSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          foreach ($p in ($env:PATH -split ';')) { if ($p) { [void]$beforeSet.Add($p) } }
+          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          foreach ($p in ($env:PATH -split ';')) {
+            if ($p -and -not $beforeSet.Contains($p)) { $p | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
+          }
+          foreach ($v in @("INCLUDE","LIB","LIBPATH","WindowsSdkDir","WindowsSDKVersion","VCToolsInstallDir")) {
+            $val = [Environment]::GetEnvironmentVariable($v)
+            if (-not [string]::IsNullOrWhiteSpace($val)) { "$v=$val" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append }
+          }
+
+      - name: Provision LLVM ${{ env.LLVM_VERSION }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $llvmRoot = Join-Path $env:RUNNER_TEMP "llvm-$($env:LLVM_VERSION)"
+          New-Item -ItemType Directory -Force -Path $llvmRoot | Out-Null
+          $archive = Join-Path $env:RUNNER_TEMP $env:LLVM_WIN64_ARCHIVE
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$($env:LLVM_VERSION)/$($env:LLVM_WIN64_ARCHIVE)"
+          curl.exe --proto '=https' -fsSL --retry 3 --retry-delay 5 -o $archive $url
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download LLVM" }
+          $got = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $env:LLVM_WIN64_SHA256) { throw "LLVM SHA-256 mismatch: $got" }
+          & "$env:SystemRoot\System32\tar.exe" -xf $archive --strip-components=1 -C $llvmRoot
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract LLVM" }
+          Remove-Item -LiteralPath $archive -Force
+          (Join-Path $llvmRoot 'bin') | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $llvmRoot 'bin\clang.exe') --version
+
+      - name: Install Blood v${{ env.BLOOD_VERSION }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = "blood-$($env:BLOOD_VERSION)-windows-x86_64.zip"
+          $url = "https://github.com/anomalyco/blood/releases/download/v$($env:BLOOD_VERSION)/$archive"
+          $zipPath = Join-Path $env:RUNNER_TEMP $archive
+          Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing
+          $actual = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:BLOOD_WINDOWS_SHA256) {
+            throw "SHA-256 mismatch for $archive (expected $($env:BLOOD_WINDOWS_SHA256), got $actual)"
+          }
+          $dest = Join-Path $env:RUNNER_TEMP "blood"
+          Expand-Archive -Path $zipPath -DestinationPath $dest -Force
+          $bloodExe = Get-ChildItem -Path $dest -Filter "blood.exe" -Recurse | Select-Object -First 1
+          if (-not $bloodExe) {
+            throw "blood.exe not found inside $archive"
+          }
+          $bloodExe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Check and test on Windows
+        working-directory: blood
+        run: |
+          $ErrorActionPreference = 'Stop'
+          blood --version
+          blood check
+          blood test
+
+      - name: Build bloodcheck.exe and chrome-sync.exe
+        working-directory: blood
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path target | Out-Null
+          blood build bloodcheck_app.main -o target/bloodcheck.exe
+          blood build bloodcheck_chrome_sync.main -o target/bloodcheck-chrome-sync.exe
+
+      - name: Smoke-test Windows binary
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\blood\target\bloodcheck.exe --help
+          "Item Class: Body Armours`nRarity: Rare`nBrood Coat`nSlipstrike Vest`n--------`nQuality: +20% (augmented)`nItem Level: 79`n--------`n+112(100-119) to maximum Life`n" | .\blood\target\bloodcheck.exe parse
+          $stage = Join-Path $env:RUNNER_TEMP "smoke-win"
+          New-Item -ItemType Directory -Force -Path "$stage\data", "$stage\fonts" | Out-Null
+          Copy-Item "blood\target\bloodcheck.exe" "$stage\"
+          Copy-Item "blood\bloodcheck_app\data\*.json", "blood\bloodcheck_app\data\*.ndjson" "$stage\data\"
+          Copy-Item "blood\bloodcheck_app\assets\fonts\*.ttf" "$stage\fonts\"
+          Push-Location $env:RUNNER_TEMP
+          "Item Class: Body Armours`nRarity: Rare`nBrood Coat`nSlipstrike Vest`n--------`nQuality: +20% (augmented)`nItem Level: 79`n--------`n+112(100-119) to maximum Life`n" | & "$stage\bloodcheck.exe" parse | Out-Null
+          Pop-Location
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bloodcheck-windows-x86_64
+          path: |
+            blood/target/bloodcheck.exe
+            blood/target/bloodcheck-chrome-sync.exe
+            blood/bloodcheck_app/data/*.json
+            blood/bloodcheck_app/data/*.ndjson
+            blood/bloodcheck_app/assets/fonts/*.ttf
+          if-no-files-found: error

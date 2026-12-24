@@ -1,0 +1,517 @@
+namespace bloodcheck_app
+
+/// Returns `true` when the active item is pure stackable currency with no modifiers.
+pub fn is_pure_currency(check: bloodcheck_overlay.ActiveCheck) -> bool {
+    check.is_pure_currency() && check.mods.is_empty()
+}
+
+/// Renders the compact close (`×`) button shared by status popups.
+pub fn close_button(mut v: ui.View<Msg>, key: str, p: Palette) {
+    btn_ghost(mut v, key, "×", p, .DismissPopup)
+}
+
+/// Renders the calm top item header: optional real item art, item name (+ inline economy for uniques),
+/// quiet external links (`Wiki · db · CoE`), and the inline 3-icon `nav_switcher`.
+/// No duplicate `Settings` text link, no `×` button, and no exiled `ilvl`/`Req` chips.
+pub fn render_header_bar(
+    model: Model,
+    check: bloodcheck_overlay.ActiveCheck,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let item = check.item
+    let f = check.item_filters
+    let pure_currency = is_pure_currency(check)
+    let title_color = p.rarity_color(item.rarity)
+    let primary_title = item.name.clone() ?? (item.base_type.clone() ?? item.item_class.clone())
+    let has_distinct_name = item.name is .Some(_) && item.base_type is .Some(_)
+    let subtitle = if has_distinct_name {
+        item.base_type.clone() ?? item.item_class.clone()
+    } else {
+        item.item_class.clone()
+    }
+    let has_wiki_db = bloodcheck_overlay.item_has_wiki_db_links(item)
+
+    let item_icon_opt: Option<ui.ImageId> = match check.economy {
+        .Some(entry) => match entry.icon_url {
+            .Some(url) => model.icons.get(url)
+            .None => match check.db_icon_url {
+                .Some(url) => model.icons.get(url)
+                .None => .None
+            }
+        }
+        .None => match check.db_icon_url {
+            .Some(url) => model.icons.get(url)
+            .None => .None
+        }
+    }
+
+    let hdr_st = v.style(ui.Style {
+        bg: .Some(p.bg_deep)
+        pad: ui.Insets { left: 2.0, top: 0.0, right: 2.0, bottom: 2.0 }
+    })
+    let show_inline_econ = !pure_currency && check.economy is .Some(_)
+
+    v.row("header_bar", ui.Box { w: .Fill, gap: 12.0, align: .Center, style: hdr_st }) { mut v =>
+        v.row("hdr_drag", ui.Box { w: .Fill, min_w: 0.0, gap: 12.0, align: .Center }) { mut v =>
+            attach_window_drag(mut v)
+            if item_icon_opt is .Some(img_id) {
+                let frame_st = v.style(ui.Style {
+                    bg: .Some(p.well_canvas)
+                    border: .Some(p.well_edge)
+                    border_w: 1.0
+                    radius: R_WELL
+                    corners: .Squircle
+                })
+                v.row("icon_frame", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style: frame_st }) { mut v =>
+                    v.image("icon", ui.Size { w: 38.0, h: 38.0 }, img_id)
+                }
+            }
+            v.col("hdr_titles", ui.Box { w: .Hug, min_w: 0.0, gap: 2.0 }) { mut v =>
+                v.row("hdr_title_line", ui.Box { w: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                    let clipped_title = bloodcheck_overlay.clip_line(primary_title, 30)
+                    v.text("title", clipped_title, text_style(mut v, font_headline(), title_color))
+                    if item.quality is .Some(q) && q > 0 {
+                        v.text("qual", "Q+$q%", text_style(mut v, font_meta(), p.text_muted))
+                    } else if f.q20_normalized {
+                        v.text("qual", "Q20", text_style(mut v, font_meta(), p.text_faint))
+                    }
+                }
+                v.row("hdr_sub_line", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.text("sub", bloodcheck_overlay.clip_line(subtitle, 36), text_style(mut v, font_meta(), p.text_muted))
+                    if check.filter_badge is .Some(badge) {
+                        status_pill(mut v, "sub_filter", "NS · $badge", .Warning, p)
+                    }
+                    if item.flags.corrupted && pure_currency {
+                        v.text("sub_corrupt", "Corrupted", text_style(mut v, font_meta(), p.danger))
+                    }
+                    if show_inline_econ {
+                        if check.economy is .Some(entry) {
+                            if entry.volume is .Some(vol) {
+                                let vol_text = bloodcheck_overlay.format_compact_count(vol)
+                                let vol_lbl = if entry.source is .Poe2Scout { "$vol_text listed" } else { "$vol_text/h" }
+                                v.text("sub_dot", "·", text_style(mut v, font_meta(), p.text_faint))
+                                v.text("sub_vol", vol_lbl, text_style(mut v, font_meta(), p.text_faint))
+                            }
+                        }
+                    }
+                }
+            }
+            if show_inline_econ {
+                if check.economy is .Some(entry) {
+                    divider_v(mut v, "hdr_econ_div", 30.0, p)
+                    render_inline_header_economy(model, entry, check.primary_currency, p, mut v)
+                }
+            }
+            v.spacer("ht_sp", .Fill, .Fixed { pt: 1.0 })
+        }
+        v.row("hdr_actions", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            if model.settings.show_wiki_link && has_wiki_db {
+                btn_ghost(mut v, "hdr_wiki", "Wiki", p, .OpenWiki)
+            }
+            if model.settings.show_poe2db_link && has_wiki_db {
+                btn_ghost(mut v, "hdr_db", "db", p, .OpenDb)
+            }
+            if model.settings.show_coe_link && !pure_currency && !check.raw_text.trim().is_empty() {
+                btn_ghost(mut v, "hdr_coe", "CoE", p, .OpenCoE)
+            }
+            nav_switcher(mut v, model.screen, p)
+        }
+    }
+}
+
+/// Prominent 2-line-spanning economy readout placed beside a Unique item's identity in the header.
+priv fn render_inline_header_economy(
+    model: Model,
+    entry: bloodcheck_trade.EconomyEntry,
+    primary_currency: str,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let ((primary_cur, primary_amount), _) = economy_price_parts(entry, primary_currency)
+    let trend_positive = (entry.change_pct ?? 0.0) >= 0.0
+    let trend_color = if trend_positive { p.success } else { p.danger }
+    let days = entry.sparkline_days ?? 7u16
+    v.row("hdr_econ", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        currency_amount(
+            mut v,
+            "he_price",
+            model.icons,
+            primary_cur,
+            primary_amount,
+            22.0,
+            font_ui(24.0, ui.FACE_SEMIBOLD, .Left),
+            p.text_base,
+        )
+        if entry.sparkline.len() >= 2 {
+            v.col("he_graph_col", ui.Box { w: .Hug, gap: 1.0, align: .Center }) { mut v =>
+                draw_sparkline(mut v, "he_spark", entry.sparkline.view_of(), 58.0, 18.0, trend_positive, p)
+                v.text("he_days", "${days}d", text_style(mut v, font_ui(10.0, ui.FACE_REGULAR, .Center), p.text_faint))
+            }
+        }
+        if entry.change_pct is .Some(pct) {
+            v.text("he_pct", format_signed_pct(pct), text_style(mut v, font_ui(12.5, ui.FACE_SEMIBOLD, .Left), trend_color))
+        }
+    }
+}
+
+/// Renders all editable item-level filters together in calm, aligned rows inside the left pane:
+/// Row 1: `Base` toggle chip, `Corrupted`, `Fractured`, `ilvl`, `Req`.
+/// Row 2+: `AR`/`EV`/`ES` (or weapon/waystone stats), `Sock`, and `Normal`/`Magic`/`Rare`.
+pub fn render_item_filters_block(
+    check: bloodcheck_overlay.ActiveCheck,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let item = check.item
+    let f = check.item_filters
+
+    let has_fractured_mods = false
+    let any_fractured_exact = false
+    for i in 0..check.mods.len() {
+        let m = check.mods[i]
+        if m.is_fractured_toggleable() {
+            has_fractured_mods = true
+            if m.match_exact_origin {
+                any_fractured_exact = true
+            }
+        }
+    }
+
+    let is_armour_cat = match item.category {
+        .Some(cat) => bloodcheck_core.cat_is_armour_or_shield(cat)
+        .None => false
+    }
+    let is_armour_like = is_armour_cat
+        || item.armour.armour is .Some(_)
+        || item.armour.evasion is .Some(_)
+        || item.armour.energy_shield is .Some(_)
+        || item.armour.block_chance is .Some(_)
+    let is_weapon = item.weapon.total_dps() is .Some(_)
+        || item.weapon.attacks_per_second is .Some(_)
+        || item.weapon.crit_chance is .Some(_)
+        || item.weapon.reload_time is .Some(_)
+    let is_waystone = item.waystone.tier is .Some(_)
+    let has_sockets = match item.augment_sockets {
+        .Some(n) => n > 0
+        .None => false
+    }
+    let show_rarity = match item.rarity {
+        .Some(.Normal) | .Some(.Magic) | .Some(.Rare) => true
+        _ => false
+    }
+    let has_identity = item.base_type is .Some(_)
+        || item.flags.corrupted
+        || item.is_modifiable()
+        || has_fractured_mods
+        || item.item_level is .Some(_)
+        || item.requirements.level is .Some(_)
+    let has_stats = is_armour_like
+        || is_weapon
+        || is_waystone
+        || has_sockets
+        || item.armour.spirit is .Some(_)
+        || item.gem.level is .Some(_)
+        || show_rarity
+
+    if !has_identity && !has_stats && check.waystone_dangers.is_empty() {
+        return
+    }
+
+    v.col("item_filters_block", ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+        // Row 1: Identity & level filters unified in one place
+        if has_identity {
+            v.row("id_filter_row", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                if item.base_type is .Some(bt) {
+                    let base_lbl = if f.match_base_type { "✓ $bt" } else { bt.clone() }
+                    filter_chip(
+                        mut v,
+                        "chip_base",
+                        bloodcheck_overlay.clip_line(base_lbl, 22),
+                        if f.match_base_type { Tone.Accent } else { Tone.Neutral },
+                        !f.match_base_type,
+                        p,
+                        .ToggleBaseType,
+                    )
+                }
+                if item.flags.corrupted || item.is_modifiable() {
+                    let (corrupt_label, corrupt_tone, quiet) = match f.corrupted_filter {
+                        .Yes => ("✓ Corrupted", Tone.Accent, false)
+                        .No => ("✕ Uncorrupted", Tone.Accent, false)
+                        .Any => ("Corrupted", Tone.Neutral, true)
+                    }
+                    filter_chip(mut v, "chip_corrupted", corrupt_label, corrupt_tone, quiet, p, .CycleCorrupted)
+                }
+                if has_fractured_mods {
+                    let frac_label = if any_fractured_exact { "✓ Fractured" } else { "Fractured" }
+                    filter_chip(mut v, "chip_fractured", frac_label, .Warning, !any_fractured_exact, p, .ToggleAllFractured)
+                }
+                v.spacer("id_sp", .Fill, .Fixed { pt: 1.0 })
+                if item.item_level is .Some(_) {
+                    render_range_chip(mut v, "lvl_ilvl", "ilvl", f.ilvl, .Ilvl, false, p)
+                }
+                if item.requirements.level is .Some(_) {
+                    render_range_chip(mut v, "lvl_req", "Req", f.req_lvl, .ReqLevel, false, p)
+                }
+            }
+        }
+
+        // Row 2: Stat ranges & sockets + rarity
+        if has_stats {
+            if is_armour_like {
+                v.row("def_row", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                    render_range_chip(mut v, "def_ar", "AR", f.armour, .Armour, true, p)
+                    render_range_chip(mut v, "def_ev", "EV", f.evasion, .Evasion, true, p)
+                    render_range_chip(mut v, "def_es", "ES", f.energy_shield, .EnergyShield, true, p)
+                }
+                let has_meta = item.armour.block_chance is .Some(_)
+                    || item.armour.spirit is .Some(_)
+                    || has_sockets
+                    || show_rarity
+                if has_meta {
+                    v.row("armour_meta", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                        if item.armour.block_chance is .Some(_) {
+                            render_numeric_chip(mut v, "def_block", "Block%", f.block, .Block, p)
+                        }
+                        if item.armour.spirit is .Some(spirit) {
+                            let spirit_lbl = if f.match_spirit { "+ Spirit $spirit" } else { "Spirit $spirit" }
+                            let spirit_tone: Tone = if f.match_spirit { .Accent } else { .Neutral }
+                            filter_chip(mut v, "def_spirit", spirit_lbl, spirit_tone, false, p, .ToggleMatchSpirit)
+                        }
+                        if has_sockets {
+                            render_numeric_chip(mut v, "prop_sockets", "Sock", f.rune_sockets, .RuneSockets, p)
+                        }
+                        if show_rarity {
+                            v.spacer("arm_sp", .Fill, .Fixed { pt: 1.0 })
+                            render_rarity_chips(f.rarity_filter, check.mods.view_of(), p, mut v)
+                        }
+                    }
+                }
+            } else {
+                let wrap_rarity = (is_waystone || is_weapon) && show_rarity
+                v.row("other_props", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                    if is_weapon {
+                        render_weapon_chips(item, f, p, mut v)
+                    } else if is_waystone {
+                        render_waystone_chips(item, f, p, mut v)
+                    } else if has_sockets || item.armour.spirit is .Some(_) || item.gem.level is .Some(_) {
+                        let summary = bloodcheck_overlay.clip_line(format_item_summary(item), 48)
+                        v.text("summary", summary, text_style(mut v, font_meta(), p.text_muted))
+                    }
+                    if has_sockets {
+                        render_numeric_chip(mut v, "prop_sockets", "Sock", f.rune_sockets, .RuneSockets, p)
+                    }
+                    if show_rarity && !wrap_rarity {
+                        v.spacer("other_sp", .Fill, .Fixed { pt: 1.0 })
+                        render_rarity_chips(f.rarity_filter, check.mods.view_of(), p, mut v)
+                    }
+                }
+                if wrap_rarity {
+                    v.row("other_rarity_row", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                        v.spacer("or_sp", .Fill, .Fixed { pt: 1.0 })
+                        render_rarity_chips(f.rarity_filter, check.mods.view_of(), p, mut v)
+                    }
+                }
+            }
+        }
+
+        if !check.waystone_dangers.is_empty() {
+            let has_high = false
+            let tags_out = ""
+            for i in 0..check.waystone_dangers.len() {
+                let (tag, sev) = check.waystone_dangers[i]
+                if sev is .High { has_high = true }
+                if i > 0 { tags_out.push(" · ") }
+                tags_out.push(tag)
+            }
+            let banner_tone: Tone = if has_high { .Danger } else { .Warning }
+            let banner_title = if has_high { "Dangerous Waystone mods" } else { "Caution Waystone mods" }
+            callout_box(mut v, "waystone_danger", banner_tone, .Warning, banner_title, tags_out, p)
+        }
+    }
+}
+
+priv fn render_weapon_chips(
+    item: bloodcheck_core.ParsedItem,
+    f: bloodcheck_overlay.ItemFilterToggles,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    if item.weapon.total_dps() is .Some(_) {
+        render_numeric_chip(mut v, "wpn_dps", "DPS", f.total_dps, .TotalDps, p)
+    }
+    if item.weapon.physical_dps() is .Some(_) {
+        render_numeric_chip(mut v, "wpn_pdps", "pDPS", f.phys_dps, .PhysDps, p)
+    }
+    if item.weapon.elemental_dps() is .Some(_) {
+        render_numeric_chip(mut v, "wpn_edps", "eDPS", f.ele_dps, .EleDps, p)
+    }
+    if item.weapon.attacks_per_second is .Some(_) {
+        render_numeric_chip(mut v, "wpn_aps", "APS", f.aps, .Aps, p)
+    }
+    if item.weapon.crit_chance is .Some(_) {
+        render_numeric_chip(mut v, "wpn_crit", "Crit", f.crit, .Crit, p)
+    }
+    if item.weapon.reload_time is .Some(_) {
+        render_numeric_chip(mut v, "wpn_reload", "Reload", f.reload_time, .ReloadTime, p)
+    }
+}
+
+priv fn render_waystone_chips(
+    item: bloodcheck_core.ParsedItem,
+    f: bloodcheck_overlay.ItemFilterToggles,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    if item.waystone.tier is .Some(_) {
+        render_range_chip(mut v, "map_tier", "T", f.map_tier, .MapTier, false, p)
+    }
+    if item.waystone.pack_size is .Some(_) {
+        render_numeric_chip(mut v, "map_pack", "Pack%", f.map_packsize, .MapPacksize, p)
+    }
+    if item.waystone.item_rarity is .Some(_) {
+        render_numeric_chip(mut v, "map_iir", "IIR%", f.map_iir, .MapIir, p)
+    }
+    if item.waystone.revives is .Some(_) {
+        render_numeric_chip(mut v, "map_revives", "Rev", f.map_revives, .MapRevives, p)
+    }
+}
+
+priv fn render_rarity_chips(
+    current: bloodcheck_overlay.RarityFilter,
+    mods: [bloodcheck_overlay.ModFilterRow],
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let (allow_normal, allow_magic) = bloodcheck_overlay.allowed_non_unique_rarities(mods)
+    let eff = bloodcheck_overlay.effective_rarity_filter(current, mods)
+    v.row("rarity_chips", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        if allow_normal {
+            rarity_chip(mut v, "rar_normal", "Normal", .Normal, eff is .Normal, p, .SetRarity(.Normal))
+        }
+        if allow_magic {
+            rarity_chip(mut v, "rar_magic", "Magic", .Magic, eff is .Magic, p, .SetRarity(.Magic))
+        }
+        rarity_chip(mut v, "rar_rare", "Rare", .Rare, eff is .Rare, p, .SetRarity(.Rare))
+    }
+}
+
+priv fn render_range_chip(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    field: bloodcheck_overlay.NumericFilterField,
+    kind: bloodcheck_overlay.NumericFilterKind,
+    zero_quiet: bool,
+    p: Palette,
+) {
+    let raw_val = field.base_value ?? 0.0
+    let val_str = bloodcheck_overlay.format_amount(raw_val)
+    if field.mode is .Off {
+        filter_chip(
+            mut v,
+            key,
+            "$label $val_str",
+            .Neutral,
+            zero_quiet && raw_val <= 0.0,
+            p,
+            .ToggleNumeric(kind),
+        )
+        return
+    }
+    let (chip_lbl, chip_tone) = match field.mode {
+        .Exclude => ("− $label", Tone.Danger)
+        .Include => (label.clone(), Tone.Accent)
+        .Off => (label.clone(), Tone.Neutral)
+    }
+    let min_empty = field.min_text.trim().is_empty()
+    let max_empty = field.max_text.trim().is_empty()
+    let min_st = bound_field_style_opt(mut v, min_empty, p)
+    let max_st = bound_field_style_opt(mut v, max_empty, p)
+    let dash_st = text_style(mut v, font_meta(), p.text_faint)
+    v.row(key, ui.Box { w: .Hug, gap: 3.0, align: .Center }) { mut v =>
+        filter_chip(mut v, "btn", chip_lbl, chip_tone, false, p, .ToggleNumeric(kind))
+        v.field(
+            "min",
+            "",
+            field.min_text,
+            ui.FieldSpec { w: .Fixed { pt: if min_empty { 24.0 } else { 38.0 } }, h: .Fixed { pt: 21.0 }, style: min_st },
+            |move text| .SetNumericMin(kind, move text),
+        )
+        v.text("dash", "–", dash_st)
+        v.field(
+            "max",
+            "",
+            field.max_text,
+            ui.FieldSpec { w: .Fixed { pt: if max_empty { 24.0 } else { 38.0 } }, h: .Fixed { pt: 21.0 }, style: max_st },
+            |move text| .SetNumericMax(kind, move text),
+        )
+    }
+}
+
+priv fn render_numeric_chip(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    field: bloodcheck_overlay.NumericFilterField,
+    kind: bloodcheck_overlay.NumericFilterKind,
+    p: Palette,
+) {
+    let raw_val = field.base_value ?? 0.0
+    let val_str = bloodcheck_overlay.format_amount(raw_val)
+    if field.mode is .Off {
+        filter_chip(mut v, key, "$label $val_str", .Neutral, false, p, .ToggleNumeric(kind))
+        return
+    }
+    let (chip_lbl, chip_tone) = match field.mode {
+        .Include => ("+ $label", Tone.Accent)
+        .Exclude => ("− $label", Tone.Danger)
+        .Off => (label.clone(), Tone.Neutral)
+    }
+    let empty = field.min_text.trim().is_empty()
+    let input_st = bound_field_style_opt(mut v, empty, p)
+    v.row(key, ui.Box { w: .Hug, gap: 3.0, align: .Center }) { mut v =>
+        filter_chip(mut v, "btn", chip_lbl, chip_tone, false, p, .ToggleNumeric(kind))
+        v.field(
+            "val",
+            "",
+            field.min_text,
+            ui.FieldSpec { w: .Fixed { pt: if empty { 26.0 } else { 40.0 } }, h: .Fixed { pt: 21.0 }, style: input_st },
+            |move text| .SetNumericMin(kind, move text),
+        )
+    }
+}
+
+priv fn format_item_summary(item: bloodcheck_core.ParsedItem) -> str {
+    let parts: Vec<str> = []
+    if item.weapon.total_dps() is .Some(dps) {
+        parts.push("DPS ${bloodcheck_overlay.format_amount(dps)}")
+    }
+    if item.armour.armour is .Some(ar) {
+        parts.push("AR $ar")
+    }
+    if item.armour.evasion is .Some(ev) {
+        parts.push("EV $ev")
+    }
+    if item.armour.energy_shield is .Some(es) {
+        parts.push("ES $es")
+    }
+    if item.armour.spirit is .Some(sp) {
+        parts.push("Spirit $sp")
+    }
+    if item.waystone.tier is .Some(tier) {
+        parts.push("Waystone T$tier")
+    }
+    if item.gem.level is .Some(lvl) {
+        parts.push("Gem L$lvl")
+    }
+    if parts.is_empty() {
+        return item.item_class.clone()
+    }
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 { out.push(" · ") }
+        out.push(parts[i])
+    }
+    out
+}

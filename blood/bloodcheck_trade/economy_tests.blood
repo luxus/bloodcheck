@@ -1,0 +1,239 @@
+namespace bloodcheck_trade
+
+priv fn approx_eq(a: f64, b: f64, eps: f64) -> bool {
+    let diff = if a >= b { a - b } else { b - a }
+    diff < eps
+}
+
+test "sha256 matches NIST vectors and parses sha256sum sidecars" {
+    assert sha256_hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert sha256_hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
+        == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    assert verify_sha256("abc", "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD")
+    assert !verify_sha256("abcd", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+    let sample = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  bloodcheck-0.2.0-x86_64.AppImage\n"
+    assert parse_sha256_file(sample) is .Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    assert parse_sha256_file("not-a-hash file.bin").is_none()
+}
+
+test "tag_is_newer release notes and update targets" {
+    assert tag_is_newer("0.1.1", "v0.1.2")
+    assert tag_is_newer("0.1.1", "v0.2.0")
+    assert tag_is_newer("v0.1.1", "1.0.0")
+    assert !tag_is_newer("0.1.1", "v0.1.1")
+    assert !tag_is_newer("0.2.0", "v0.1.9")
+    assert !tag_is_newer("0.1.1", "nightly")
+    assert release_notes_url("v0.2.0") == "https://github.com/luxus/bloodcheck/releases/tag/v0.2.0"
+    assert release_notes_url("  ") == RELEASES_URL
+
+    assert detect_update_target_from("/usr/bin/app", .Some("/tmp/x.AppImage"), false) == .Swap("/tmp/x.AppImage")
+    assert detect_update_target_from("/nix/store/abc-bloodcheck/bin/bloodcheck", .None, false) == .Managed(.Nix)
+    assert detect_update_target_from("/app/bin/bloodcheck", .None, true) == .Managed(.Flatpak)
+    assert detect_update_target_from("/usr/bin/bloodcheck", .None, false) == .Managed(.Distro)
+    assert detect_update_target_from("/repo/target/debug/bloodcheck", .None, false) == .Dev
+    assert detect_update_target_from("C:\\Apps\\bloodcheck\\bloodcheck.exe", .None, false) == .Swap("C:\\Apps\\bloodcheck\\bloodcheck.exe")
+}
+
+test "normalizes and restricts icon urls" {
+    assert normalize_icon_url("/gen/image/abc/Currency.png") is .Some("https://web.poecdn.com/gen/image/abc/Currency.png")
+    assert normalize_icon_url("https://assets.poe.ninja/poe2/items/orb.webp") is .Some("https://assets.poe.ninja/poe2/items/orb.webp")
+    assert normalize_icon_url("https://evil.example/icon.png").is_none()
+    assert normalize_icon_url("http://web.poecdn.com/gen/image/x.png").is_none()
+    assert normalize_icon_url("   ").is_none()
+}
+
+test "icon cache round trips and picks extension" {
+    let url = "https://assets.poe.ninja/poe2/items/stackablecurrency/exalted.webp"
+    assert icon_extension(url) == ".webp"
+    assert icon_extension("https://web.poecdn.com/gen/image/foo.png?scale=1") == ".png"
+
+    provide { std.sys.MemFs } {
+        let .Ok(saved) = IconCacheStore.save_in_dir("/cache/icons", url, "RIFFtest") else { assert false }
+        assert saved.ends_with(".webp")
+        let .Some(loaded) = IconCacheStore.load_from_path(saved) else { assert false }
+        assert (try std.text.from_utf8_slice(loaded)).ok() is .Some("RIFFtest")
+    }
+}
+
+test "parses poe ninja exchange with divine and exalted primary" {
+    let conquerors = """
+        {
+            "core": {
+                "primary": "divine",
+                "rates": { "exalted": 322.2, "chaos": 24.18 }
+            },
+            "lines": [
+                {
+                    "id": "fracturing-orb",
+                    "primaryValue": 1.67,
+                    "volumePrimaryValue": 4972.0,
+                    "sparkline": { "totalChange": 8.96, "data": [67.98, null, 30.88, 8.96] }
+                }
+            ],
+            "items": [
+                { "id": "fracturing-orb", "name": "Fracturing Orb", "category": "Currency", "detailsId": "fracturing-orb" }
+            ]
+        }
+        """
+    let .Ok((entries, rates)) = parse_ninja_exchange_overview(conquerors, "Currency", "conquerors-of-wraeclast") else { assert false }
+    assert entries.len() == 1
+    assert approx_eq(rates.divine_to_exalted, 322.2, 0.0001)
+    assert approx_eq(rates.divine_to_chaos, 24.18, 0.0001)
+    let e = entries[0]
+    assert e.name == "Fracturing Orb"
+    assert approx_eq(e.divine_value, 1.67, 0.0001)
+    assert approx_eq(e.chaos_value, 1.67 * 24.18, 0.001)
+    assert approx_eq(e.exalted_value, 1.67 * 322.2, 0.001)
+    assert e.sparkline.len() == 3
+    assert e.sparkline_days is .Some(7u16)
+    assert e.volume_currency is .Some("divine")
+    assert e.details_url is .Some("https://poe.ninja/poe2/economy/conquerors-of-wraeclast/fracturing-orb")
+
+    let standard = """
+        {
+            "core": {
+                "primary": "exalted",
+                "rates": { "divine": 0.045, "chaos": 0.8333 }
+            },
+            "lines": [
+                {
+                    "id": "divine",
+                    "primaryValue": 22.22,
+                    "volumePrimaryValue": 33.33,
+                    "sparkline": { "totalChange": -5.0, "data": [0.0, -5.0] }
+                }
+            ],
+            "items": [
+                { "id": "divine", "name": "Divine Orb", "category": "Currency", "detailsId": "divine-orb" }
+            ]
+        }
+        """
+    let .Ok((std_entries, std_rates)) = parse_ninja_exchange_overview(standard, "Currency", "standard") else { assert false }
+    assert approx_eq(std_rates.divine_to_exalted, 1.0 / 0.045, 0.001)
+    assert approx_eq(std_rates.divine_to_chaos, 0.8333 / 0.045, 0.001)
+    assert approx_eq(std_entries[0].exalted_value, 22.22, 0.001)
+    assert approx_eq(std_entries[0].divine_value, 22.22 * 0.045, 0.001)
+}
+
+test "parses poe2scout uniques reverses sparkline and disambiguates base type" {
+    let body = """
+        {
+            "Items": [
+                {
+                    "Name": "Temporalis",
+                    "Type": "Silk Robe",
+                    "CurrentPrice": 3700.0,
+                    "CurrentQuantity": 12.0,
+                    "PriceLogs": [
+                        null,
+                        { "Price": 3700.0 },
+                        { "Price": 2500.0 },
+                        { "Price": 1850.0 }
+                    ]
+                },
+                {
+                    "Name": "Prism Guardian",
+                    "Type": "Archon Kite Shield",
+                    "CurrentPrice": 100.0,
+                    "PriceLogs": []
+                },
+                {
+                    "Name": "Prism Guardian",
+                    "Type": "Spirit Shield",
+                    "CurrentPrice": 200.0,
+                    "PriceLogs": []
+                }
+            ]
+        }
+        """
+    let .Ok(entries) = parse_scout_uniques(body, "armour", 370.0, 26.0) else { assert false }
+    assert entries.len() == 3
+    let temp = entries[0]
+    assert approx_eq(temp.divine_value, 10.0, 0.0001)
+    assert approx_eq(temp.chaos_value, 260.0, 0.0001)
+    assert temp.sparkline.len() == 3
+    assert approx_eq(temp.sparkline[0], 1850.0, 0.0001)
+    assert approx_eq(temp.sparkline[2], 3700.0, 0.0001)
+    assert temp.sparkline_days is .Some(3u16)
+    let .Some(pct) = temp.change_pct else { assert false }
+    assert approx_eq(pct, 100.0, 0.0001)
+
+    let snap = EconomySnapshot {
+        league: "Conquerors of Wraeclast"
+        updated_at_unix: 1000
+        divine_to_exalted: 370.0
+        divine_to_chaos: 26.0
+        ninja_count: 0
+        scout_count: 3
+        entries: entries
+    }
+    let .Some(picked) = snap.lookup("prism guardian", .Some("Spirit Shield")) else { assert false }
+    assert approx_eq(picked.exalted_value, 200.0, 0.0001)
+    let .Some(fallback) = snap.lookup("temporalis", .Some("Other Base")) else { assert false }
+    assert fallback.base_type is .Some("Silk Robe")
+    assert snap.lookup("  ", .None).is_none()
+}
+
+test "economy cache round trip staleness age formatting and slug" {
+    let snap = EconomySnapshot {
+        league: "Conquerors of Wraeclast"
+        updated_at_unix: 10_000
+        divine_to_exalted: 322.2
+        divine_to_chaos: 24.2
+        ninja_count: 1
+        scout_count: 0
+        entries: [
+            EconomyEntry {
+                name: "Divine Orb"
+                category: "Currency"
+                source: .PoeNinja
+                chaos_value: 24.2
+                exalted_value: 322.2
+                divine_value: 1.0
+                sparkline: [1.0, 2.0, 3.0]
+                sparkline_days: .Some(7u16)
+                change_pct: .Some(12.5)
+                volume: .Some(1000.0)
+                volume_currency: .Some("divine")
+                icon_url: .Some("https://assets.poe.ninja/poe2/items/divine.webp")
+            }
+        ]
+    }
+    provide { std.sys.MemFs } {
+        let path = "/cache/economy_test.json"
+        assert EconomyCacheStore.save_to_path(path, snap) is .Ok(())
+        let .Ok(.Some(loaded)) = EconomyCacheStore.load_from_path(path) else { assert false }
+        assert loaded.league == snap.league
+        assert loaded.entries.len() == 1
+        assert loaded.entries[0].source == .PoeNinja
+        assert loaded.entries[0].source.label() == "poe.ninja"
+    }
+
+    assert !snap.is_stale(11_000, DEFAULT_ECONOMY_TTL_SECS)
+    assert !snap.is_stale(96_399, DEFAULT_ECONOMY_TTL_SECS)
+    assert snap.is_stale(96_400, DEFAULT_ECONOMY_TTL_SECS)
+    assert snap.is_stale(10_300, STARTUP_ECONOMY_MIN_AGE_SECS)
+    assert EconomySnapshot.format_age(10_000, 10_020) == "just now"
+    assert EconomySnapshot.format_age(10_000, 10_300) == "5 min ago"
+    assert EconomySnapshot.format_age(10_000, 17_200) == "2 h ago"
+    assert EconomySnapshot.format_age(10_000, 182_800) == "2 d ago"
+    assert league_cache_slug("../Weird League!!") == "weird_league"
+    assert league_cache_slug("!!!") == "standard"
+    assert resolve_cache_dir(.Some("C:\\Local"), .Some("C:\\Roaming"), .None, .None, .None, true)
+        is .Some("C:\\Local/bloodcheck/cache") || resolve_cache_dir(.Some("C:\\Local"), .Some("C:\\Roaming"), .None, .None, .None, true).is_some()
+}
+
+test "stats cache round trip and staleness" {
+    provide { std.sys.MemFs } {
+        let path = "/cache/trade2_stats.json"
+        let payload = "{\"result\":[{\"id\":\"explicit\",\"entries\":[]}]}"
+        assert StatsCacheStore.load_from_path(path) is .Ok(.None)
+        assert StatsCacheStore.save_to_path(path, payload) is .Ok(())
+        let .Ok(.Some((loaded, _))) = StatsCacheStore.load_from_path(path) else { assert false }
+        assert loaded == payload
+    }
+    assert !StatsCacheStore.is_stale(10_000, 10_500, DEFAULT_ECONOMY_TTL_SECS)
+    assert StatsCacheStore.is_stale(10_000, 96_400, DEFAULT_ECONOMY_TTL_SECS)
+}

@@ -337,3 +337,327 @@ test "log tailer starts at EOF and follows rewrites, rotation, and truncation" {
         assert second[0] == "short"
     }
 }
+
+test "sentinel formatting and PoE 2 item detection" {
+    let sentinel = make_sentinel(42)
+    assert sentinel == "__BLOODCHECK_SENTINEL_42__"
+    assert looks_like_poe2_item("Item Class: Rings\nRarity: Rare\n")
+    assert looks_like_poe2_item("Rarity: Unique\nHeadhunter")
+    assert !looks_like_poe2_item("just some random clipboard text")
+    assert !looks_like_poe2_item("")
+}
+
+struct MockClipboard {
+    writes: Vec<str> = []
+    reads: Vec<Option<str>> = []
+    read_idx: u64 = 0
+    current: Option<str> = .None
+}
+
+impl ClipboardBackend for MockClipboard {
+    fn write_text(mut b: Self, text: str) -> Result<(), PlatformError> {
+        b.writes.push(text.clone())
+        b.current = .Some(text.clone())
+        .Ok(())
+    }
+
+    fn read_text(mut b: Self) -> Result<Option<str>, PlatformError> {
+        if b.read_idx < b.reads.len() {
+            b.current = b.reads[b.read_idx].clone()
+            b.read_idx += 1
+        }
+        .Ok(b.current.clone())
+    }
+}
+
+test "copy_item_with_sentinel waits for item and restores previous clipboard" {
+    let item = "Item Class: Rings\nRarity: Rare\n--------\nItem Level: 82"
+    let mock = MockClipboard {
+        reads: [.Some("old text"), .None, .Some(item.clone())]
+        current: .Some("old text")
+    }
+    let injected = false
+
+    provide { std.sys.Clock.Fixed } {
+        let out = copy_item_with_sentinel(
+            mut mock,
+            { =>
+                injected = true
+                Result<(), PlatformError>.Ok(())
+            },
+            100,
+            1,
+            true,
+        )
+        assert injected
+        assert out is .Ok(copied) && copied.text == item
+        assert mock.writes.len() == 2
+        assert mock.writes[0].starts_with("__BLOODCHECK_SENTINEL_")
+        assert mock.writes[1] == "old text"
+    }
+}
+
+test "copy_item_with_sentinel rejects non-item clipboard text" {
+    let mock = MockClipboard {
+        reads: [.Some("hello world")]
+    }
+    provide { std.sys.Clock.Fixed } {
+        let res = copy_item_with_sentinel(
+            mut mock,
+            { => Result<(), PlatformError>.Ok(()) },
+            50,
+            1,
+            false,
+        )
+        assert res is .Err(.NoItemCopied)
+    }
+}
+
+test "copy_item_with_sentinel times out when clipboard stays at sentinel" {
+    let mock = MockClipboard {}
+    provide { std.sys.Clock.Test } {
+        // Test clock starts at 0 and auto-advances on sleep when configured.
+        std.sys.Clock.Test.set_step(std.time.millis(10))
+        let res = copy_item_with_sentinel(
+            mut mock,
+            { => Result<(), PlatformError>.Ok(()) },
+            25,
+            1,
+            false,
+        )
+        assert res is .Err(.Timeout)
+    }
+}
+
+test "proc stat and environ parsing handle spaces, parens, and NUL separators" {
+    let .Some(stat) = parse_proc_stat("1234 (My Game (2)) S 567 1234 1234 0 -1 4194304") else {
+        assert false
+    }
+    assert stat.pid == 1234
+    assert stat.comm == "My Game (2)"
+    assert stat.ppid == 567
+    assert parse_proc_stat("malformed line") is .None
+
+    let env = "WAYLAND_DISPLAY=wayland-1\0DISPLAY=:2\0EMPTY=\0HOME=/tmp/p\0"
+    let env_bytes: [u8] = env
+    assert parse_proc_environ_var(env_bytes, "DISPLAY") is .Some(":2")
+    assert parse_proc_environ_var(env_bytes, "WAYLAND_DISPLAY") is .Some("wayland-1")
+    assert parse_proc_environ_var(env_bytes, "EMPTY") is .None
+    assert parse_proc_environ_var(env_bytes, "MISSING") is .None
+}
+
+test "detect_gamescope_in and find_running_gamescope_poe2_in follow process tree" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("bloodcheck-proc")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+
+        let p100 = std.path.join(root, "100")
+        let p110 = std.path.join(root, "110")
+        let p200 = std.path.join(root, "200")
+        let p300 = std.path.join(root, "300")
+        let p301 = std.path.join(root, "301")
+        std.sys.Fs.make_dir_all(p100)?
+        std.sys.Fs.make_dir_all(p110)?
+        std.sys.Fs.make_dir_all(p200)?
+        std.sys.Fs.make_dir_all(p300)?
+        std.sys.Fs.make_dir_all(p301)?
+
+        std.sys.write_text(std.path.join(p100, "stat"), "100 (gamescope-wl) S 1 1 1\n")?
+        std.sys.write_text(std.path.join(p100, "environ"), "DISPLAY=:0\0")?
+        std.sys.write_text(std.path.join(p100, "cmdline"), "/usr/bin/gamescope\0--backend\0headless\0")?
+
+        std.sys.write_text(std.path.join(p110, "stat"), "110 (gamescopereaper) S 100 1 1\n")?
+        std.sys.write_text(std.path.join(p110, "environ"), "DISPLAY=:0\0")?
+        std.sys.write_text(std.path.join(p110, "cmdline"), "/usr/bin/gamescopereaper\0--\0")?
+
+        std.sys.write_text(std.path.join(p200, "stat"), "200 (Main) S 110 1 1\n")?
+        std.sys.write_text(std.path.join(p200, "environ"), "DISPLAY=:1\0")?
+        std.sys.write_text(std.path.join(p200, "cmdline"), "PathOfExileSteam.exe\0--nopatch\0")?
+
+        std.sys.write_text(std.path.join(p300, "stat"), "300 (loop) S 301 1 1\n")?
+        std.sys.write_text(std.path.join(p301, "stat"), "301 (loop2) S 300 1 1\n")?
+
+        let detected = detect_gamescope_in(root, 200)
+        let .Ok(gs_opt) = detected else { assert false }
+        let .Some(gs) = gs_opt else { assert false }
+        assert gs.gamescope_pid == 100
+        assert gs.inner_display is .Some(":1")
+        assert gs.poe2_pid is .Some(200)
+        assert gs.headless
+
+        let scanned = find_running_gamescope_poe2_in(root)
+        assert scanned == Option.Some(gs.clone())
+        assert detect_gamescope_in(root, 300) is .Ok(.None)
+    }
+}
+
+test "hyprland json parsers and window classifier" {
+    let .Ok(cursor) = parse_cursor_pos("{\"x\": 2120, \"y\": 540}") else { assert false }
+    assert cursor.x == 2120.0 && cursor.y == 540.0
+    assert parse_cursor_pos("not json") is .Err(.HyprlandProtocol(_))
+
+    assert parse_active_window("{}") is .Ok(.None)
+    let .Ok(.Some(win)) = parse_active_window(
+        "{\"address\":\"0x123\",\"class\":\"steam_app_2694490\",\"title\":\"Path of Exile 2\",\"pid\":4242,\"monitor\":1,\"xwayland\":true,\"fullscreen\":2}",
+    ) else { assert false }
+    assert is_poe2_window(win)
+    assert win.xwayland
+    assert is_poe2_window(ActiveWindow { class: "PathOfExileSteam.exe" })
+    assert !is_poe2_window(ActiveWindow { class: "firefox", title: "Browser" })
+    assert is_poe2_or_self_window(ActiveWindow { class: "bloodcheck", title: "bloodcheck" })
+    assert is_poe2_or_self_window(ActiveWindow { class: "steam_app_2694490" })
+    assert !is_poe2_or_self_window(ActiveWindow { class: "firefox", title: "Browser" })
+
+    let .Ok(monitors) = parse_monitors(
+        "[{\"id\":0,\"name\":\"DP-1\",\"x\":0,\"y\":0,\"width\":1920,\"height\":1080,\"scale\":1.0,\"focused\":false},{\"id\":1,\"name\":\"DP-2\",\"x\":1920,\"y\":0,\"width\":2560,\"height\":1440,\"scale\":1.0,\"focused\":true}]",
+    ) else { assert false }
+    assert monitors.len() == 2
+    assert monitors[1].name == "DP-2" && monitors[1].focused
+}
+
+test "hyprland shortcut and lua chord formatting" {
+    assert format_hyprland_shortcut("ctrl+d") == .Some(("CTRL", "D"))
+    assert format_hyprland_lua_chord("ctrl+d") is .Some("CTRL + D")
+    assert format_hyprland_shortcut("ctrl+alt+d") == .Some(("CTRL ALT", "D"))
+    assert format_hyprland_lua_chord("ctrl+alt+d") is .Some("CTRL + ALT + D")
+    assert format_hyprland_shortcut("super+shift+f12") == .Some(("SHIFT SUPER", "F12"))
+    assert format_hyprland_shortcut("ctrl+space") == .Some(("CTRL", "space"))
+    assert format_hyprland_shortcut("ctrl+printscreen") == .Some(("CTRL", "Print"))
+    assert format_hyprland_lua_chord("f5") is .Some("F5")
+    assert format_hyprland_shortcut("") is .None
+    assert format_hyprland_shortcut("ctrl+alt") is .None
+    assert format_hyprland_shortcut("ctrl+unknownkey") is .None
+}
+
+test "compute_directional_resize_origin expands left, right, bottom, and clamps to monitor" {
+    let mon = MonitorInfo {
+        id: 0
+        name: "DP-1"
+        x: 0
+        y: 0
+        width: 1920
+        height: 1080
+        scale: 1.0
+        focused: true
+    }
+    // Expanding left shifts x by -360.
+    let (lx, ly) = compute_directional_resize_origin(1000.0, 200.0, 560.0, 560.0, 920.0, 560.0, "left", mon.clone())
+    assert lx == 640.0 && ly == 200.0
+    // Collapsing left shifts x back right by +360.
+    let (lcx, lcy) = compute_directional_resize_origin(640.0, 200.0, 920.0, 560.0, 560.0, 560.0, "left", mon.clone())
+    assert lcx == 1000.0 && lcy == 200.0
+    // Expanding left near edge clamps to 8pt margin.
+    let (clx, cly) = compute_directional_resize_origin(100.0, 200.0, 560.0, 560.0, 920.0, 560.0, "left", mon.clone())
+    assert clx == 8.0 && cly == 200.0
+
+    // Expanding right keeps x when there is room.
+    let (rx, ry) = compute_directional_resize_origin(500.0, 200.0, 560.0, 560.0, 920.0, 560.0, "right", mon.clone())
+    assert rx == 500.0 && ry == 200.0
+    // Expanding right near right edge clamps inside monitor.
+    let (crx, cry) = compute_directional_resize_origin(1200.0, 200.0, 560.0, 560.0, 920.0, 560.0, "right", mon.clone())
+    assert crx == 992.0 && cry == 200.0
+
+    // Expanding bottom keeps x,y when there is room and clamps y at bottom edge.
+    let (bx, by) = compute_directional_resize_origin(500.0, 100.0, 560.0, 560.0, 620.0, 780.0, "bottom", mon.clone())
+    assert bx == 500.0 && by == 100.0
+    let (cbx, cby) = compute_directional_resize_origin(500.0, 480.0, 560.0, 560.0, 620.0, 780.0, "bottom", mon)
+    assert cbx == 500.0 && cby == 292.0
+}
+
+test "evdev keycode mapping covers modifiers, letters, digits, f-keys, and nav" {
+    assert evdev_to_hotkey_input(29) is .Some(.Modifier(.LeftCtrl))
+    assert evdev_to_hotkey_input(97) is .Some(.Modifier(.RightCtrl))
+    assert evdev_to_hotkey_input(56) is .Some(.Modifier(.LeftAlt))
+    assert evdev_to_hotkey_input(100) is .Some(.Modifier(.RightAlt))
+    assert evdev_to_hotkey_input(42) is .Some(.Modifier(.LeftShift))
+    assert evdev_to_hotkey_input(54) is .Some(.Modifier(.RightShift))
+    assert evdev_to_hotkey_input(125) is .Some(.Modifier(.LeftMeta))
+    assert evdev_to_hotkey_input(126) is .Some(.Modifier(.RightMeta))
+    assert evdev_to_hotkey_input(30) is .Some(.Key(.A))
+    assert evdev_to_hotkey_input(32) is .Some(.Key(.D))
+    assert evdev_to_hotkey_input(46) is .Some(.Key(.C))
+    assert evdev_to_hotkey_input(47) is .Some(.Key(.V))
+    assert evdev_to_hotkey_input(28) is .Some(.Key(.Enter))
+    assert evdev_to_hotkey_input(57) is .Some(.Key(.Space))
+    assert evdev_to_hotkey_input(63) is .Some(.Key(.F5))
+    assert evdev_to_hotkey_input(88) is .Some(.Key(.F12))
+    assert evdev_to_hotkey_input(194) is .Some(.Key(.F24))
+    assert evdev_to_hotkey_input(11) is .Some(.Key(.Digit0))
+    assert evdev_to_hotkey_input(2) is .Some(.Key(.Digit1))
+    assert evdev_to_hotkey_input(99) is .Some(.Key(.PrintScreen))
+    assert evdev_to_hotkey_input(9999) is .None
+}
+
+test "trigger server binds non-blocking socket and polls empty cleanly" {
+    if std.os.target() is .Windows {
+        return
+    }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, LinuxNative } {
+        let dir = std.test.TempDir.new_in("/tmp", "bc-ipc")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let sock = std.path.join(dir.path(), "trigger.sock")
+        let server = TriggerServer.bind_at(sock.clone())?
+        defer server.close()
+        assert server.path() == sock
+        assert server.raw_fd() >= 0
+        assert server.poll_command()? is .None
+    }
+}
+
+test "windows platform helpers map VKs, detect PoE 2, and normalize verbatim paths" {
+    assert hotkey_key_to_win32_vk(.D) == .Some(0x44u32)
+    assert hotkey_key_to_win32_vk(.Space) == .Some(0x20u32)
+    assert hotkey_key_to_win32_vk(.F5) == .Some(0x74u32)
+    assert hotkey_key_to_win32_vk(.F24) == .Some(0x87u32)
+    assert hotkey_key_to_win32_vk(.Grave) == .Some(0xC0u32)
+
+    assert is_poe2_process_name("C:\\Games\\PoE2\\PathOfExileSteam.exe")
+    assert is_poe2_process_name("pathofexile_x64.exe")
+    assert !is_poe2_process_name("notepad.exe")
+
+    assert normalize_windows_verbatim_path("\\\\?\\C:\\Users\\player\\bloodcheck.exe") == "C:\\Users\\player\\bloodcheck.exe"
+    assert normalize_windows_verbatim_path("\\\\?\\UNC\\server\\share\\bloodcheck.exe") == "\\\\server\\share\\bloodcheck.exe"
+    assert normalize_windows_verbatim_path("C:\\plain\\path.exe") == "C:\\plain\\path.exe"
+}
+
+test "results_position and loot_filter_path sanitize and round-trip with defaults" {
+    assert normalize_listing_status("onlineleague") == "onlineleague"
+    assert normalize_results_position("left") == "left"
+    assert normalize_results_position("  BOTTOM ") == "bottom"
+    assert normalize_results_position("right") == "right"
+    assert normalize_results_position("invalid") == "right"
+
+    let s = AppSettings {
+        results_position: "LEFT"
+        loot_filter_path: .Some("  /tmp/example.filter  ")
+        ..AppSettings {}
+    }.sanitized()
+    assert s.results_position == "left"
+    assert s.loot_filter_path is .Some("/tmp/example.filter")
+
+    let empty_f = AppSettings { loot_filter_path: .Some("   "), ..AppSettings {} }.sanitized()
+    assert empty_f.loot_filter_path is .None
+
+    let encoded = std.json.encode_pretty(s)
+    let decoded = (try std.json.decode<AppSettings>(encoded))
+    assert decoded is .Ok(r) && r.results_position == "left" && r.loot_filter_path is .Some("/tmp/example.filter")
+
+    let legacy = (try std.json.decode<AppSettings>("{\"league\":\"Standard\"}"))
+    assert legacy is .Ok(leg) && leg.results_position == "right" && leg.loot_filter_path is .None
+}
+
+test "tray helpers map action codes and format tooltips cleanly" {
+    assert tray_action_from_code(0) is .None
+    assert tray_action_from_code(1) is .Some(.Activate)
+    assert tray_action_from_code(2) is .Some(.PriceCheck)
+    assert tray_action_from_code(3) is .Some(.ItemSearch)
+    assert tray_action_from_code(4) is .Some(.ToggleOverlay)
+    assert tray_action_from_code(5) is .Some(.Settings)
+    assert tray_action_from_code(6) is .Some(.Quit)
+    assert tray_action_from_code(7) is .None
+
+    assert format_tray_tooltip("Conquerors of Wraeclast", .None) == "bloodcheck (Conquerors of Wraeclast)"
+    assert format_tray_tooltip("Standard", .Some("Clearfell Encampment")) == "bloodcheck (Standard · Clearfell Encampment)"
+    assert format_tray_tooltip("  ", .Some("  ")) == "bloodcheck (Standard)"
+}

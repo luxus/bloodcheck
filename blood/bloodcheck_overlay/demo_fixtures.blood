@@ -1,0 +1,507 @@
+namespace bloodcheck_overlay
+
+pub const DEMO_RARE_TEXT: str = "Item Class: Body Armours\nRarity: Rare\nBrood Coat\nSlipstrike Vest\n--------\nQuality: +20% (augmented)\nEvasion Rating: 412 (augmented)\nEnergy Shield: 164 (augmented)\n--------\nRequires: Level 65, 86 Dex, 54 Int\n--------\nSockets: S S\n--------\nItem Level: 79\n--------\n+22% to Fire Resistance (rune)\n--------\n{ Suffix Modifier \"of the Yeti\" (Tier: 2) — Resistance }\n+38(36-40)% to Cold Resistance\n{ Prefix Modifier \"Resilient\" (Tier: 2) — Defences }\n+84(74-91)% increased Evasion and Energy Shield\n{ Suffix Modifier \"of Banishment\" (Tier: 3) — Resistance }\n+29(26-30)% to Chaos Resistance\n{ Prefix Modifier \"Vigorous\" (Tier: 1) — Life }\n+112(100-119) to maximum Life"
+
+pub const DEMO_CURRENCY_TEXT: str = "Item Class: Stackable Currency\nRarity: Currency\nArtificer's Orb\n--------\nStack Size: 5/20\n--------\nAdds an Augment Socket to a Martial Weapon or Armour\n--------\nRight click this item then left click an item to apply it.\nShift click to unstack."
+
+pub const DEMO_UNIQUE_TEXT: str = "Item Class: Belts\nRarity: Unique\nByrnabas\nWide Belt\n--------\nRequires: Level 14\n--------\nItem Level: 80\n--------\n{ Corruption Enhancement — Attribute }\n+12(10-15) to Intelligence\n--------\n{ Implicit Modifier }\n21(20-30)% increased Flask Charges gained\n{ Implicit Modifier — Charm }\nHas 2(1-2) Charm Slots\n--------\nGrants Skill: Level 17 Storm Caster (Max Level 18)\n--------\n{ Unique Modifier — Mana }\n+58(40-60) to maximum Mana\n{ Unique Modifier — Life }\n8.8(7-12) Life Regeneration per second\n{ Unique Modifier }\nStorm Skills have +1 to Limit\n{ Unique Modifier }\n+40(30-40)% to Lightning Resistance\nCannot be Shocked — Unscalable Value\n--------\nThe Brinerot sail without fear of storms.\n--------\nCorrupted"
+
+pub const DEMO_WAYSTONE_TEXT: str = "Item Class: Waystones\nRarity: Rare\nGrim Sanctuary\nWaystone (Tier 15)\n--------\nWaystone Tier: 15\nRevives Available: 2\nMonster Pack Size: +28% (augmented)\nItem Rarity: +44% (augmented)\n--------\nItem Level: 81\n--------\nPlayers have 30% less Recovery Rate of Life and Energy Shield\nMonsters have 30% increased Critical Hit Chance\nArea has patches of Burning Ground\nMonsters deal 24% of Damage as extra Cold Damage"
+
+pub const DEMO_FRACTURED_TEXT: str = "Item Class: Body Armours\nRarity: Rare\nFate Shell\nSlipstrike Vest\n--------\nQuality: +20% (augmented)\nEvasion Rating: 412 (augmented)\nEnergy Shield: 164 (augmented)\n--------\nRequires: Level 65, 86 Dex, 54 Int\n--------\nItem Level: 81\n--------\n{ Fractured Prefix Modifier Tier: 1 — Life }\n+118(110-129) to maximum Life\n{ Prefix Modifier Tier: 2 — Defences }\n+84(74-91)% increased Evasion and Energy Shield\n{ Suffix Modifier Tier: 2 — Resistance }\n+38(36-40)% to Cold Resistance\n{ Suffix Modifier Tier: 3 — Resistance }\n+29(26-30)% to Chaos Resistance\n--------\nFractured Item"
+
+pub const DEMO_BASE_TEXT: str = "Item Class: Body Armours\nRarity: Normal\nSlipstrike Vest\n--------\nEvasion Rating: 175\nEnergy Shield: 78\n--------\nRequires: Level 65, 86 Dex, 54 Int\n--------\nItem Level: 82"
+
+priv fn parse_or_fallback(
+    text: str,
+    db: bloodcheck_core.StatDatabase,
+    fallback: bloodcheck_core.ParsedItem,
+) -> bloodcheck_core.ParsedItem {
+    match bloodcheck_core.parse_item(text, db) {
+        .Ok(parsed) => parsed
+        .Err(_) => fallback
+    }
+}
+
+/// Builds an offline demo rare item check with sample listings.
+pub fn sample_demo_rare(
+    league: str,
+    listing_status: str,
+    db: bloodcheck_core.StatDatabase,
+    now_unix: u64,
+) -> ActiveCheck {
+    let fallback = bloodcheck_core.ParsedItem {
+        item_class: "Body Armours"
+        category: .Some(.BodyArmour)
+        rarity: .Some(.Rare)
+        name: .Some("Brood Coat")
+        base_type: .Some("Slipstrike Vest")
+        item_level: .Some(79)
+        quality: .Some(20)
+    }
+    let item = parse_or_fallback(DEMO_RARE_TEXT, db, fallback)
+    let active = ActiveCheck.new(
+        item,
+        DEMO_RARE_TEXT,
+        league,
+        38,
+        0.9,
+        listing_status,
+        "exalted",
+        .Smart,
+        bloodcheck_core.PreselectOverrides {},
+        .None,
+        .None,
+    )
+    active.item_filters.armour.toggle_exclude()
+    let browser_url = active.browser_url()
+    active.search_ms = .Some(184)
+    active.outcome = .Results {
+        result: bloodcheck_trade.PriceCheckResult {
+            query_id: "demo-preview"
+            total: 42
+            browser_url: browser_url
+            session_authenticated: true
+            distribution: .Some(bloodcheck_trade.PriceDistribution {
+                currency: "exalted"
+                count: 6
+                min: 15.0
+                p25: 20.0
+                median: 28.0
+                p75: 40.0
+                max: 65.0
+                typical: 20.0
+            })
+            listings: [
+                bloodcheck_trade.TradeListing {
+                    id: "l1"
+                    account_name: "Kaelen_PoE2"
+                    amount: 15.0
+                    currency: "exalted"
+                    indexed: .Some(demo_iso_ago(now_unix, 42))
+                    listed_times: 1
+                    hideout_token: .Some("demo-1")
+                    has_buyout: true
+                }
+                bloodcheck_trade.TradeListing {
+                    id: "l2"
+                    account_name: "SableWarden"
+                    amount: 20.0
+                    currency: "exalted"
+                    indexed: .Some(demo_iso_ago(now_unix, 720))
+                    listed_times: 2
+                    hideout_token: .Some("demo-2")
+                    has_buyout: true
+                }
+                bloodcheck_trade.TradeListing {
+                    id: "l3"
+                    account_name: "IronVault"
+                    amount: 25.0
+                    currency: "exalted"
+                    indexed: .Some(demo_iso_ago(now_unix, 2_400))
+                    listed_times: 1
+                    hideout_token: .Some("demo-3")
+                    has_buyout: true
+                }
+                bloodcheck_trade.TradeListing {
+                    id: "l4"
+                    account_name: "VesperTrade"
+                    amount: 31.0
+                    currency: "exalted"
+                    indexed: .Some(demo_iso_ago(now_unix, 7_200))
+                    listed_times: 1
+                    hideout_token: .None
+                    has_buyout: false
+                }
+                bloodcheck_trade.TradeListing {
+                    id: "l5"
+                    account_name: "DuskRunner"
+                    amount: 40.0
+                    currency: "exalted"
+                    indexed: .Some(demo_iso_ago(now_unix, 18_000))
+                    listed_times: 1
+                    hideout_token: .None
+                    has_buyout: false
+                }
+                bloodcheck_trade.TradeListing {
+                    id: "l6"
+                    account_name: "AmberRelic"
+                    amount: 65.0
+                    currency: "exalted"
+                    indexed: .Some(demo_iso_ago(now_unix, 172_800))
+                    listed_times: 3
+                    hideout_token: .None
+                    has_buyout: false
+                }
+            ]
+        }
+    }
+    active
+}
+
+/// Builds an offline demo currency check with `poe.ninja` price and 7d sparkline.
+pub fn sample_demo_currency(league: str, db: bloodcheck_core.StatDatabase) -> ActiveCheck {
+    let fallback = bloodcheck_core.ParsedItem {
+        item_class: "Stackable Currency"
+        category: .Some(.Currency)
+        rarity: .Some(.Currency)
+        base_type: .Some("Artificer's Orb")
+    }
+    let item = parse_or_fallback(DEMO_CURRENCY_TEXT, db, fallback)
+    let entry = bloodcheck_trade.EconomyEntry {
+        name: "Artificer's Orb"
+        base_type: .None
+        category: "Currency"
+        source: .PoeNinja
+        chaos_value: 0.08
+        exalted_value: 1.07
+        divine_value: 0.003
+        sparkline: [1.94, 1.72, 1.60, 1.41, 1.25, 1.09, 1.07]
+        sparkline_days: .Some(7)
+        change_pct: .Some(-44.8)
+        volume: .Some(38.52)
+        volume_currency: .Some("divine")
+        details_url: .Some("https://poe.ninja/poe2/economy/standard/artificers-orb")
+        icon_url: .Some("https://assets.poe.ninja/poe2/items/stackablecurrency/currencyaddequipmentsocket.webp")
+    }
+    ActiveCheck.new(
+        item,
+        DEMO_CURRENCY_TEXT,
+        league,
+        22,
+        0.9,
+        "securable",
+        "exalted",
+        .Smart,
+        bloodcheck_core.PreselectOverrides {},
+        .Some(entry),
+        .None,
+    )
+}
+
+/// Builds an offline demo unique belt check with `poe2scout` price, sparkline, and listings.
+pub fn sample_demo_unique(
+    league: str,
+    listing_status: str,
+    db: bloodcheck_core.StatDatabase,
+    now_unix: u64,
+) -> ActiveCheck {
+    let fallback = bloodcheck_core.ParsedItem {
+        item_class: "Belts"
+        category: .Some(.Belt)
+        rarity: .Some(.Unique)
+        name: .Some("Byrnabas")
+        base_type: .Some("Wide Belt")
+        item_level: .Some(80)
+    }
+    let item = parse_or_fallback(DEMO_UNIQUE_TEXT, db, fallback)
+    let entry = bloodcheck_trade.EconomyEntry {
+        name: "Byrnabas"
+        base_type: .Some("Wide Belt")
+        category: "Unique accessory"
+        source: .Poe2Scout
+        chaos_value: 2.0
+        exalted_value: 28.0
+        divine_value: 0.08
+        sparkline: [34.0, 32.0, 30.0, 29.0, 27.0, 28.0]
+        sparkline_days: .Some(6)
+        change_pct: .Some(-17.6)
+        volume: .Some(142.0)
+        volume_currency: .None
+        details_url: .None
+        icon_url: .Some("https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQmVsdHMvVW5pcXVlcy9CeXJuYWJhcyIsInciOjIsImgiOjEsInNjYWxlIjoxLCJyZWFsbSI6InBvZTIifV0/f4ee3256e9/Byrnabas.png")
+    }
+    let active = ActiveCheck.new(
+        item,
+        DEMO_UNIQUE_TEXT,
+        league,
+        37,
+        0.9,
+        listing_status,
+        "exalted",
+        .Smart,
+        bloodcheck_core.PreselectOverrides {},
+        .Some(entry),
+        .None,
+    )
+    if active.mods.len() > 0 {
+        let last_idx = active.mods.len() - 1
+        if active.mods[last_idx].stat_id is .Some(_) {
+            active.mods[last_idx].mode = .Exclude
+        }
+    }
+    let browser_url = active.browser_url()
+    active.search_ms = .Some(142)
+    active.outcome = .Results {
+        result: bloodcheck_trade.PriceCheckResult {
+            query_id: "demo-unique"
+            total: 142
+            browser_url: browser_url
+            session_authenticated: true
+            distribution: .Some(bloodcheck_trade.PriceDistribution {
+                currency: "exalted"
+                count: 3
+                min: 20.0
+                p25: 24.0
+                median: 28.0
+                p75: 35.0
+                max: 45.0
+                typical: 24.0
+            })
+            listings: [
+                bloodcheck_trade.TradeListing {
+                    id: "u1"
+                    account_name: "StormRider#2450"
+                    amount: 20.0
+                    currency: "exalted"
+                    indexed: .Some(demo_iso_ago(now_unix, 95))
+                    listed_times: 1
+                    hideout_token: .Some("demo-u1")
+                    has_buyout: true
+                }
+                bloodcheck_trade.TradeListing {
+                    id: "u2"
+                    account_name: "Brinerot#7878"
+                    amount: 28.0
+                    currency: "exalted"
+                    indexed: .Some(demo_iso_ago(now_unix, 2_700))
+                    listed_times: 2
+                    hideout_token: .Some("demo-u2")
+                    has_buyout: true
+                }
+                bloodcheck_trade.TradeListing {
+                    id: "u3"
+                    account_name: "Metalloids#4036"
+                    amount: 35.0
+                    currency: "exalted"
+                    indexed: .Some(demo_iso_ago(now_unix, 11_400))
+                    listed_times: 1
+                    hideout_token: .None
+                    has_buyout: false
+                }
+            ]
+        }
+    }
+    active
+}
+
+/// Builds an offline demo T15 waystone check with 4 danger mods.
+pub fn sample_demo_waystone(league: str, db: bloodcheck_core.StatDatabase) -> ActiveCheck {
+    let fallback = bloodcheck_core.ParsedItem {
+        item_class: "Waystones"
+        category: .Some(.Waystone)
+        rarity: .Some(.Rare)
+        name: .Some("Grim Sanctuary")
+        base_type: .Some("Waystone (Tier 15)")
+        item_level: .Some(81)
+    }
+    let item = parse_or_fallback(DEMO_WAYSTONE_TEXT, db, fallback)
+    ActiveCheck.new(
+        item,
+        DEMO_WAYSTONE_TEXT,
+        league,
+        28,
+        0.9,
+        "securable",
+        "exalted",
+        .Smart,
+        bloodcheck_core.PreselectOverrides {},
+        .None,
+        .None,
+    )
+}
+
+/// Builds an offline demo fractured rare chest check.
+pub fn sample_demo_fractured(league: str, db: bloodcheck_core.StatDatabase) -> ActiveCheck {
+    let fallback = bloodcheck_core.ParsedItem {
+        item_class: "Body Armours"
+        category: .Some(.BodyArmour)
+        rarity: .Some(.Rare)
+        name: .Some("Fate Shell")
+        base_type: .Some("Slipstrike Vest")
+        item_level: .Some(81)
+        quality: .Some(20)
+        flags: bloodcheck_core.ItemFlags { fractured: true }
+    }
+    let item = parse_or_fallback(DEMO_FRACTURED_TEXT, db, fallback)
+    ActiveCheck.new(
+        item,
+        DEMO_FRACTURED_TEXT,
+        league,
+        32,
+        0.9,
+        "securable",
+        "exalted",
+        .Smart,
+        bloodcheck_core.PreselectOverrides {},
+        .None,
+        .None,
+    )
+}
+
+/// Builds an offline demo normal ilvl 82 base item check.
+pub fn sample_demo_base(league: str, db: bloodcheck_core.StatDatabase) -> ActiveCheck {
+    let fallback = bloodcheck_core.ParsedItem {
+        item_class: "Body Armours"
+        category: .Some(.BodyArmour)
+        rarity: .Some(.Normal)
+        base_type: .Some("Slipstrike Vest")
+        item_level: .Some(82)
+    }
+    let item = parse_or_fallback(DEMO_BASE_TEXT, db, fallback)
+    ActiveCheck.new(
+        item,
+        DEMO_BASE_TEXT,
+        league,
+        24,
+        0.9,
+        "securable",
+        "exalted",
+        .Smart,
+        bloodcheck_core.PreselectOverrides {},
+        .None,
+        .None,
+    )
+}
+
+/// Builds an offline 8-item economy snapshot matching `popup-item-search.png` with `demo:*` icon keys.
+pub fn sample_item_search_snapshot(league: str, now_unix: u64) -> bloodcheck_trade.EconomySnapshot {
+    bloodcheck_trade.EconomySnapshot {
+        league: league.clone()
+        updated_at_unix: now_unix
+        divine_to_exalted: 180.0
+        divine_to_chaos: 24.0
+        ninja_count: 6
+        scout_count: 2
+        entries: [
+            bloodcheck_trade.EconomyEntry {
+                name: "Divine Orb"
+                base_type: .None
+                category: "Currency"
+                source: .PoeNinja
+                chaos_value: 24.0
+                exalted_value: 180.0
+                divine_value: 1.0
+                sparkline: [0.92, 0.95, 0.98, 1.0, 1.02, 1.0]
+                sparkline_days: .Some(7)
+                change_pct: .Some(8.7)
+                volume: .Some(250_000.0)
+                volume_currency: .Some("exalted")
+                details_url: .None
+                icon_url: .Some("https://assets.poe.ninja/poe2/items/stackablecurrency/currencymodvalues.webp")
+            }
+            bloodcheck_trade.EconomyEntry {
+                name: "Byrnabas"
+                base_type: .Some("Wide Belt")
+                category: "Unique accessory"
+                source: .Poe2Scout
+                chaos_value: 2.0
+                exalted_value: 28.0
+                divine_value: 0.15
+                sparkline: [34.0, 32.0, 30.0, 29.0, 28.0]
+                sparkline_days: .Some(6)
+                change_pct: .Some(-17.6)
+                volume: .Some(142.0)
+                volume_currency: .None
+                details_url: .None
+                icon_url: .Some("https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQmVsdHMvVW5pcXVlcy9CeXJuYWJhcyIsInciOjIsImgiOjEsInNjYWxlIjoxLCJyZWFsbSI6InBvZTIifV0/f4ee3256e9/Byrnabas.png")
+            }
+            bloodcheck_trade.EconomyEntry {
+                name: "Perfect Jeweller's Orb"
+                base_type: .None
+                category: "Currency"
+                source: .PoeNinja
+                chaos_value: 18.0
+                exalted_value: 135.0
+                divine_value: 0.75
+                sparkline: [120.0, 128.0, 130.0, 132.0, 135.0]
+                sparkline_days: .Some(7)
+                change_pct: .Some(12.5)
+                volume: .Some(12_000.0)
+                volume_currency: .Some("exalted")
+                details_url: .None
+                icon_url: .Some("https://assets.poe.ninja/poe2/items/stackablecurrency/currencyrerollsocketnumbers03.webp")
+            }
+            bloodcheck_trade.EconomyEntry {
+                name: "Astramentis"
+                base_type: .Some("Stellar Amulet")
+                category: "Unique accessory"
+                source: .Poe2Scout
+                chaos_value: 1440.0
+                exalted_value: 10800.0
+                divine_value: 60.0
+                sparkline: [52.0, 55.0, 58.0, 61.0, 60.0]
+                sparkline_days: .Some(7)
+                change_pct: .Some(15.4)
+                volume: .Some(18.0)
+                volume_currency: .None
+                details_url: .None
+                icon_url: .Some("https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQW11bGV0cy9VbmlxdWVzL0FzdHJhbWVudGlzIiwidyI6MSwiaCI6MSwic2NhbGUiOjEsInJlYWxtIjoicG9lMiJ9XQ/541d1c98f9/Astramentis.png")
+            }
+            bloodcheck_trade.EconomyEntry {
+                name: "Fracturing Orb"
+                base_type: .None
+                category: "Currency"
+                source: .PoeNinja
+                chaos_value: 40.0
+                exalted_value: 300.0
+                divine_value: 1.67
+                sparkline: [1.5, 1.6, 1.55, 1.65, 1.67]
+                sparkline_days: .Some(7)
+                change_pct: .Some(11.3)
+                volume: .Some(5_000.0)
+                volume_currency: .Some("exalted")
+                details_url: .None
+                icon_url: .Some("https://assets.poe.ninja/poe2/items/stackablecurrency/fracturingorb.webp")
+            }
+            bloodcheck_trade.EconomyEntry {
+                name: "Greater Essence of Electricity"
+                base_type: .None
+                category: "Essences"
+                source: .PoeNinja
+                chaos_value: 3.5
+                exalted_value: 42.0
+                divine_value: 0.23
+                sparkline: [38.0, 40.0, 41.0, 42.0]
+                sparkline_days: .Some(7)
+                change_pct: .Some(10.5)
+                volume: .Some(1_200.0)
+                volume_currency: .Some("exalted")
+                details_url: .None
+                icon_url: .Some("https://assets.poe.ninja/poe2/items/stackablecurrency/greaterlightningessence.webp")
+            }
+            bloodcheck_trade.EconomyEntry {
+                name: "Exalted Orb"
+                base_type: .None
+                category: "Currency"
+                source: .PoeNinja
+                chaos_value: 0.13
+                exalted_value: 1.0
+                divine_value: 0.0056
+                sparkline: [1.0, 1.0, 1.0, 1.0]
+                sparkline_days: .Some(7)
+                change_pct: .Some(0.0)
+                volume: .Some(900_000.0)
+                volume_currency: .Some("exalted")
+                details_url: .None
+                icon_url: .Some("https://assets.poe.ninja/poe2/items/stackablecurrency/currencyaddmodtorare.webp")
+            }
+            bloodcheck_trade.EconomyEntry {
+                name: "Chaos Orb"
+                base_type: .None
+                category: "Currency"
+                source: .PoeNinja
+                chaos_value: 1.0
+                exalted_value: 7.5
+                divine_value: 0.042
+                sparkline: [7.0, 7.2, 7.4, 7.5]
+                sparkline_days: .Some(7)
+                change_pct: .Some(7.1)
+                volume: .Some(400_000.0)
+                volume_currency: .Some("exalted")
+                details_url: .None
+                icon_url: .Some("https://assets.poe.ninja/poe2/items/stackablecurrency/currencyrerollrare.webp")
+            }
+        ]
+    }
+}

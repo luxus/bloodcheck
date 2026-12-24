@@ -1,0 +1,273 @@
+namespace bloodcheck_core
+
+// Layer 1: Data-driven PoE 2 item & icon database backed by compact EE2 `items.ndjson`.
+// Zero-copy streaming parse via `std.json.Cursor` with O(1) lookup by unique, base type, or gem.
+
+@derive(Copy, Eq)
+pub enum ItemDbKind {
+    Item
+    Unique
+    Gem
+}
+
+pub struct ItemDbEntry {
+    pub name: str
+    pub kind: ItemDbKind
+    pub category: ItemCat
+    pub unique_base: Option<str> = .None
+    pub icon_url: Option<str> = .None
+    pub tags: Vec<str> = []
+}
+
+pub struct ItemDatabase {
+    pub entries: Vec<ItemDbEntry>
+    pub by_unique: Map<str, u64>
+    pub by_base: Map<str, u64>
+    pub by_gem: Map<str, u64>
+}
+
+pub fn ItemDatabase.entry_count(db: ItemDatabase) -> u64 {
+    db.entries.len()
+}
+
+/// Maps EE2 `craftable.category` labels to canonical `ItemCat`, falling back to `cat_from_item_class`.
+pub fn cat_from_ee2_category(raw: str) -> ItemCat {
+    match ascii_lower_str(raw.trim()) {
+        "body armour" => .BodyArmour
+        "helmet" => .Helmet
+        "gloves" => .Gloves
+        "boots" => .Boots
+        "shield" | "tower shield" => .TowerShield
+        "targe" => .Targe
+        "crestshield" | "crest shield" => .CrestShield
+        "buckler" => .Buckler
+        "focus" => .Focus
+        "quiver" => .Quiver
+        "bow" => .Bow
+        "crossbow" => .Crossbow
+        "one hand mace" | "one-handed mace" => .OneHandedMace
+        "two hand mace" | "two-handed mace" => .TwoHandedMace
+        "quarterstaff" | "warstaff" => .Quarterstaff
+        "spear" => .Spear
+        "flail" => .Flail
+        "one hand sword" | "one-handed sword" => .OneHandedSword
+        "two hand sword" | "two-handed sword" => .TwoHandedSword
+        "one hand axe" | "one-handed axe" => .OneHandedAxe
+        "two hand axe" | "two-handed axe" => .TwoHandedAxe
+        "claw" => .Claw
+        "dagger" => .Dagger
+        "wand" => .Wand
+        "staff" => .Staff
+        "sceptre" => .Sceptre
+        "talisman" => .Talisman
+        "amulet" => .Amulet
+        "ring" => .Ring
+        "belt" => .Belt
+        "jewel" => .Jewel
+        "flask" => .Flask
+        "charm" => .Charm
+        "map" | "waystone" => .Waystone
+        "tablet" => .Tablet
+        "mapfragment" | "map fragment" | "breachstone" | "pinnaclekey" | "vaultkey" | "expeditionlogbook" => .MapFragment
+        "active skill gem" | "uncutskillgem" => .SkillGem
+        "support skill gem" => .SupportGem
+        "metaskillgem" => .MetaGem
+        "currency" | "omen" => .Currency
+        "toweraugment" | "rune" => .Rune
+        "soulcore" | "soul core" => .SoulCore
+        _ => cat_from_item_class(raw)
+    }
+}
+
+priv fn parse_db_kind(ns: str) -> ItemDbKind {
+    match ns {
+        "U" | "UNIQUE" => .Unique
+        "G" | "GEM" => .Gem
+        _ => .Item
+    }
+}
+
+priv fn should_replace_entry(existing: ItemDbEntry, candidate: ItemDbEntry) -> bool {
+    let existing_no_icon = existing.icon_url is .None
+    let candidate_has_icon = candidate.icon_url is .Some(_)
+    if existing_no_icon && candidate_has_icon {
+        return true
+    }
+    let existing_rf = existing.tags.contains("runeforged")
+    let candidate_rf = candidate.tags.contains("runeforged")
+    existing_rf && !candidate_rf
+}
+
+priv fn insert_index(
+    mut map: Map<str, u64>,
+    entries: Vec<ItemDbEntry>,
+    key: str,
+    idx: u64,
+) {
+    if key == "" { return }
+    match map.get_cloned(key) {
+        .Some(prev_idx) => {
+            if prev_idx < entries.len() && idx < entries.len() {
+                if should_replace_entry(entries[prev_idx], entries[idx]) {
+                    map.insert(key.clone(), idx)
+                }
+            }
+        }
+        .None => map.insert(key.clone(), idx)
+    }
+}
+
+priv fn parse_ndjson_line(line: [u8]) -> Option<ItemDbEntry> {
+    let root = std.json.Cursor.new(line)
+    if !((try root.kind()) is .Ok(.Object)) { return .None }
+    let name = ""
+    let ns = "I"
+    let cat_str = ""
+    let unique_base: Option<str> = .None
+    let icon_url: Option<str> = .None
+    let tags: Vec<str> = []
+
+    let it = root
+    while (try it.next_field()) is .Ok(.Some(f)) {
+        if f.key_eq("n") || f.key_eq("name") {
+            if (try f.value.as_str()) is .Ok(s) { name = s }
+        } else if f.key_eq("ns") || f.key_eq("namespace") {
+            if (try f.value.as_str()) is .Ok(s) { ns = s }
+        } else if f.key_eq("c") {
+            if (try f.value.as_str()) is .Ok(s) { cat_str = s }
+        } else if f.key_eq("craftable") {
+            let cit = f.value
+            while (try cit.next_field()) is .Ok(.Some(cf)) {
+                if cf.key_eq("category") {
+                    if (try cf.value.as_str()) is .Ok(s) { cat_str = s }
+                }
+            }
+        } else if f.key_eq("u") {
+            if (try f.value.as_str()) is .Ok(s) {
+                let t = s.trim()
+                if t != "" { unique_base = .Some(t) }
+            }
+        } else if f.key_eq("unique") {
+            let uit = f.value
+            while (try uit.next_field()) is .Ok(.Some(uf)) {
+                if uf.key_eq("base") {
+                    if (try uf.value.as_str()) is .Ok(s) {
+                        let t = s.trim()
+                        if t != "" { unique_base = .Some(t) }
+                    }
+                }
+            }
+        } else if f.key_eq("i") || f.key_eq("icon") {
+            if (try f.value.as_str()) is .Ok(s) {
+                let t = s.trim()
+                if t != "" && t != "%NOT_FOUND%" { icon_url = .Some(t) }
+            }
+        } else if f.key_eq("t") || f.key_eq("tags") {
+            let tit = f.value
+            while (try tit.next_elem()) is .Ok(.Some(te)) {
+                if (try te.as_str()) is .Ok(ts) {
+                    if ts != "" { tags.push(ts) }
+                }
+            }
+        }
+    }
+    let clean_name = name.trim()
+    if clean_name == "" { return .None }
+    .Some(ItemDbEntry {
+        name: clean_name
+        kind: parse_db_kind(ns)
+        category: if cat_str == "" { .Unknown } else { cat_from_ee2_category(cat_str) }
+        unique_base
+        icon_url
+        tags
+    })
+}
+
+/// Parses compact or full EE2 `items.ndjson` line-by-line into O(1) lookup tables.
+pub fn load_item_database(ndjson: [u8]) -> Option<ItemDatabase> {
+    if ndjson.len() == 0 { return .None }
+    let entries: Vec<ItemDbEntry> = []
+    let by_unique: Map<str, u64> = Map.new()
+    let by_base: Map<str, u64> = Map.new()
+    let by_gem: Map<str, u64> = Map.new()
+
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= ndjson.len() {
+        let at_end = i == ndjson.len()
+        if at_end || ndjson[i] == '\n' {
+            let end = if i > start && ndjson[i - 1] == '\r' { i - 1 } else { i }
+            if end > start {
+                let slice: [u8] = ndjson[start..end]
+                if parse_ndjson_line(slice) is .Some(entry) {
+                    let idx = entries.len()
+                    let key = ascii_lower_str(entry.name)
+                    let kind = entry.kind
+                    entries.push(move entry)
+                    match kind {
+                        .Unique => insert_index(mut by_unique, entries, key, idx)
+                        .Gem => insert_index(mut by_gem, entries, key, idx)
+                        .Item => insert_index(mut by_base, entries, key, idx)
+                    }
+                }
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if entries.len() == 0 { return .None }
+    .Some(ItemDatabase { entries, by_unique, by_base, by_gem })
+}
+
+priv fn clone_entry(e: ItemDbEntry) -> ItemDbEntry {
+    ItemDbEntry {
+        name: e.name.clone()
+        kind: e.kind
+        category: e.category
+        unique_base: clone_opt_str(e.unique_base)
+        icon_url: clone_opt_str(e.icon_url)
+        tags: e.tags.clone()
+    }
+}
+
+pub fn ItemDatabase.lookup_unique(db: ItemDatabase, name: str) -> Option<ItemDbEntry> {
+    let idx = db.by_unique.get_cloned(ascii_lower_str(name.trim()))?
+    if idx < db.entries.len() { .Some(clone_entry(db.entries[idx])) } else { .None }
+}
+
+pub fn ItemDatabase.lookup_base(db: ItemDatabase, base_type: str) -> Option<ItemDbEntry> {
+    let idx = db.by_base.get_cloned(ascii_lower_str(base_type.trim()))?
+    if idx < db.entries.len() { .Some(clone_entry(db.entries[idx])) } else { .None }
+}
+
+pub fn ItemDatabase.lookup_gem(db: ItemDatabase, name: str) -> Option<ItemDbEntry> {
+    let idx = db.by_gem.get_cloned(ascii_lower_str(name.trim()))?
+    if idx < db.entries.len() { .Some(clone_entry(db.entries[idx])) } else { .None }
+}
+
+/// Resolves the best matching `ItemDbEntry` for a parsed item in O(1) time.
+pub fn ItemDatabase.lookup_item(db: ItemDatabase, item: ParsedItem) -> Option<ItemDbEntry> {
+    if item.rarity is .Some(.Unique) {
+        if item.name is .Some(n) {
+            if db.lookup_unique(n) is .Some(e) { return .Some(e) }
+        } else if item.base_type is .Some(only) {
+            if db.lookup_unique(only) is .Some(e) { return .Some(e) }
+        }
+    }
+    if item.rarity is .Some(.Gem) {
+        if item.base_type is .Some(bt) {
+            if db.lookup_gem(bt) is .Some(e) { return .Some(e) }
+        }
+        if item.name is .Some(n) {
+            if db.lookup_gem(n) is .Some(e) { return .Some(e) }
+        }
+    }
+    if item.base_type is .Some(bt) {
+        if db.lookup_base(bt) is .Some(e) { return .Some(e) }
+    }
+    if item.name is .Some(n) {
+        if db.lookup_unique(n) is .Some(e) { return .Some(e) }
+        if db.lookup_base(n) is .Some(e) { return .Some(e) }
+    }
+    .None
+}

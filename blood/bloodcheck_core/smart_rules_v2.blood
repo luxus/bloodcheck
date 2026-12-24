@@ -1,0 +1,376 @@
+namespace bloodcheck_core
+
+// Version 2 declarative ruleset extensions enabling 100% Exiled Exchange 2 (EE2) parity
+// (`ee2_parity.json`) alongside selectable smart scoring (`smart_rules.json`).
+
+pub struct Ee2ItemFilterRules {
+    pub omit_category_when_exact_base: bool = false
+    pub magic_jewel_exact_rarity: bool = false
+    pub corrupted_ee2_policy: bool = false
+    pub ilvl_enabled_in_pseudo: bool = false
+    pub ilvl_enabled_in_exact: bool = true
+    pub ilvl_default_cap: u32 = 82
+    pub ilvl_wand_cap: u32 = 81
+    pub ilvl_staff_cap: u32 = 81
+    pub ilvl_relic_cap: u32 = 80
+    pub req_lvl_as_max: bool = false
+    pub req_lvl_show_max: u32 = 75
+    pub quality_flask_min_enable: u32 = 21
+    pub quality_charm_min_enable: u32 = 10
+    pub quality_gear_min_enable: u32 = 21
+    pub quality_gear_disable_on_rare: bool = true
+    pub quality_gem_min_enable: u32 = 16
+    pub gem_level_min_enable: u32 = 19
+    pub gem_sockets_min_enable: u32 = 3
+    pub uncut_bracket_max_level: u32 = 17
+    pub unidentified_tier_min_enable: u32 = 5
+    pub edps_min_share: f64 = 0.15
+    pub hide_edps_below_share: bool = false
+    pub pdps_min_share: f64 = 0.67
+    pub hide_pdps_below_share: bool = false
+    pub enable_total_dps_when_pure_phys: bool = true
+    pub strip_local_defence_mods: bool = false
+    pub strip_local_weapon_mods: bool = false
+    pub waystone_hide_explicit_mods: bool = false
+    pub waystone_min_mods_pseudo: u64 = 8
+    pub rare_ilvl_auto_min: u32 = 0
+}
+
+pub struct Ee2ModSelectionRules {
+    pub exact_explicit_max_tier: u32 = 2
+    pub exact_fractured_only_on_fractured: bool = true
+    pub exact_origin_for_fractured: bool = false
+    pub magic_normal_auto_select: bool = false
+    pub unique_hide_const_rolls: bool = false
+    pub unique_auto_enable_max_visible: u64 = 0
+    pub hide_runes_on_uniques: bool = false
+    pub run_pseudos_on_uniques_without_sockets: bool = false
+    pub hide_skill_grant_below_min: bool = false
+    pub hide_low_value_anoints: bool = false
+    pub empty_mod_enable_in_exact: bool = true
+    pub empty_mod_hide_in_pseudo: bool = false
+    pub exact_tolerance_max_pct: f64 = 2.0
+    pub tablet_relic_exact_tolerance: bool = true
+    pub high_value_anoint_oils: Vec<str> = []
+    pub hide_runes_except_names: Vec<str> = []
+}
+
+/// Returns the EE2 normal (non-exceptional, uncorrupted) augment socket count for an item.
+pub fn normal_augment_sockets(category: ItemCat, name: Option<str>) -> u32 {
+    if name is .Some(n) {
+        let lower = ascii_lower_str(n.trim())
+        if lower == "atziri's splendour" { return 6 }
+        if lower == "runeseeker's call" { return 5 }
+        if lower == "greymake" || lower == "morior invictus" || lower == "the bringer of rain" { return 4 }
+        if lower == "serle's grit" { return 3 }
+        if lower == "darkness enthroned" || lower == "mahuxotl's machination" { return 2 }
+        if lower == "grasping ring" || lower == "corona amulet" || lower == "stalking belt" { return 1 }
+    }
+    match category {
+        .BodyArmour | .TwoHandedAxe | .TwoHandedMace | .TwoHandedSword
+        | .Crossbow | .Bow | .Quarterstaff | .Staff | .Talisman => 2
+        .Helmet | .Gloves | .Boots | .OneHandedAxe | .OneHandedMace | .OneHandedSword
+        | .Claw | .Dagger | .Focus | .Spear | .Flail
+        | .TowerShield | .Targe | .CrestShield | .Buckler => 1
+        _ => 0
+    }
+}
+
+/// Returns the EE2 `maxUsefulItemLevel` cap for a category (`1` means ilvl is excluded).
+pub fn ee2_ilvl_cap(category: ItemCat, cfg: view Ee2ItemFilterRules) -> u32 {
+    match category {
+        .Wand => cfg.ilvl_wand_cap
+        .Staff => cfg.ilvl_staff_cap
+        .Relic => cfg.ilvl_relic_cap
+        .Tablet | .Jewel | .Waystone => 1
+        _ => cfg.ilvl_default_cap
+    }
+}
+
+/// Returns the EE2 Trial (`Djinn Barya` / `Inscribed Ultimatum`) area-level bracket floor.
+pub fn ee2_trial_area_bracket_floor(base_type: str, area_level: u32) -> Option<u32> {
+    let lower = ascii_lower_str(base_type.trim())
+    if lower.contains("djinn barya") {
+        if area_level >= 75 { return .Some(75) }
+        if area_level >= 60 { return .Some(60) }
+        if area_level >= 45 { return .Some(45) }
+        return .Some(1)
+    }
+    if lower.contains("inscribed ultimatum") {
+        if area_level >= 75 { return .Some(75) }
+        if area_level >= 60 { return .Some(60) }
+        return .Some(1)
+    }
+    .None
+}
+
+/// Returns whether a weapon category treats pDPS share (>= 67%) as primary (EE2 `isPdpsImportant`).
+pub fn is_martial_pdps_category(category: ItemCat) -> bool {
+    match category {
+        .OneHandedAxe | .TwoHandedAxe | .OneHandedSword | .TwoHandedSword
+        | .OneHandedMace | .TwoHandedMace | .Bow | .Quarterstaff
+        | .Crossbow | .Spear | .Flail => true
+        _ => false
+    }
+}
+
+/// Returns `true` when `category` always searches by exact `base_type` in EE2.
+pub fn is_ee2_exact_base_category(category: ItemCat) -> bool {
+    match category {
+        .Charm | .Relic | .UncutGem | .Currency | .SkillGem | .SupportGem | .MetaGem => true
+        _ => false
+    }
+}
+
+/// Returns `true` when EE2 automatically picks `preset_exact` instead of `preset_pseudo`.
+pub fn should_use_ee2_exact_preset(item: ParsedItem) -> bool {
+    if item.rarity is .Some(.Normal) || item.flags.unidentified {
+        return true
+    }
+    match item.category {
+        .Some(.Flask) | .Some(.Charm) | .Some(.Relic) | .Some(.Waystone) | .Some(.Tablet) => true
+        _ => {
+            if item.base_type is .Some(bt) {
+                let lower = ascii_lower_str(bt.trim())
+                lower.contains("djinn barya") || lower.contains("inscribed ultimatum")
+            } else {
+                false
+            }
+        }
+    }
+}
+
+/// Returns `true` when a unique item name is in the Rune-exception list (e.g. `Morior Invictus`).
+pub fn is_rune_exception_unique(item_name: Option<str>, rules: view Ee2ModSelectionRules) -> bool {
+    let .Some(name) = item_name else { return false }
+    let lower = ascii_lower_str(name.trim())
+    for i in 0..rules.hide_runes_except_names.len() {
+        if lower == rules.hide_runes_except_names[i] {
+            return true
+        }
+    }
+    false
+}
+
+/// Rounds a filter bound following EE2's `decimalPlaces(value, dp)` rule.
+pub fn ee2_round_value(value: f64, is_decimal: bool) -> f64 {
+    if !is_decimal || f64_abs(value) >= 10.0 {
+        std.f64.round(value)
+    } else if f64_abs(value) < 2.3 {
+        std.f64.round(value * 100.0) / 100.0
+    } else {
+        std.f64.round(value * 10.0) / 10.0
+    }
+}
+
+/// Compiled EE2-parity ruleset matching `blood/bloodcheck_app/data/ee2_parity.json`.
+pub fn SmartRuleSet.ee2_parity_rules() -> SmartRuleSet {
+    let base = SmartRuleSet.default_rules()
+    let pseudos: Vec<PseudoRuleDef> = []
+    for i in 0..base.pseudos.len() {
+        let p = base.pseudos[i].clone()
+        match p.group {
+            "ele_res" => {
+                p.preselect_min = .Some(1.0)
+                p.require_non_rune = false
+            }
+            "chaos_res" => {
+                p.preselect_min = .Some(1.0)
+                p.require_non_rune = true
+                p.hide_if_only_rune = true
+            }
+            "life" => {
+                p.preselect_min = .Some(1.0)
+                p.require_non_rune = false
+            }
+            "ms" => {
+                p.preselect_min = .Some(1.0)
+                p.require_non_rune = false
+                p.require_non_implicit = true
+            }
+            "tablet_uses" => {
+                p.preselect_min = .Some(1.0)
+                p.exact_value = true
+            }
+            "all_ele_res" => {
+                p.preselect_min = .None
+                p.hidden_by_default = true
+            }
+            _ => {
+                p.preselect_min = .None
+            }
+        }
+        pseudos.push(p)
+    }
+    SmartRuleSet {
+        version: 2
+        id: "ee2_parity"
+        name: "Exiled Exchange 2 (Parity)"
+        preset_mode: "ee2_pseudo"
+        scoring: base.scoring
+        pseudos
+        item_filters: Ee2ItemFilterRules {
+            omit_category_when_exact_base: true
+            magic_jewel_exact_rarity: true
+            corrupted_ee2_policy: true
+            ilvl_enabled_in_pseudo: false
+            ilvl_enabled_in_exact: true
+            ilvl_default_cap: 82
+            ilvl_wand_cap: 81
+            ilvl_staff_cap: 81
+            ilvl_relic_cap: 80
+            req_lvl_as_max: true
+            req_lvl_show_max: 75
+            quality_flask_min_enable: 21
+            quality_charm_min_enable: 10
+            quality_gear_min_enable: 21
+            quality_gear_disable_on_rare: true
+            quality_gem_min_enable: 16
+            gem_level_min_enable: 19
+            gem_sockets_min_enable: 3
+            uncut_bracket_max_level: 17
+            unidentified_tier_min_enable: 5
+            edps_min_share: 0.15
+            hide_edps_below_share: true
+            pdps_min_share: 0.67
+            hide_pdps_below_share: true
+            enable_total_dps_when_pure_phys: false
+            strip_local_defence_mods: true
+            strip_local_weapon_mods: true
+            waystone_hide_explicit_mods: true
+            waystone_min_mods_pseudo: 8
+            rare_ilvl_auto_min: 0
+        }
+        mod_selection: Ee2ModSelectionRules {
+            exact_explicit_max_tier: 2
+            exact_fractured_only_on_fractured: true
+            exact_origin_for_fractured: true
+            magic_normal_auto_select: false
+            unique_hide_const_rolls: true
+            unique_auto_enable_max_visible: 3
+            hide_runes_on_uniques: true
+            run_pseudos_on_uniques_without_sockets: true
+            hide_skill_grant_below_min: true
+            hide_low_value_anoints: true
+            empty_mod_enable_in_exact: true
+            empty_mod_hide_in_pseudo: true
+            exact_tolerance_max_pct: 2.0
+            tablet_relic_exact_tolerance: true
+            high_value_anoint_oils: [
+                "concentrated liquid isolation",
+                "potent liquid ferocity",
+                "potent liquid contempt",
+            ]
+            hide_runes_except_names: [
+                "morior invictus",
+                "darkness enthroned",
+            ]
+        }
+    }
+}
+
+priv fn parse_ee2_item_filters(cur: std.json.Cursor, mut out: Ee2ItemFilterRules) {
+    let it = cur
+    while (try it.next_field()) is .Ok(.Some(f)) {
+        if f.key_eq("omit_category_when_exact_base") {
+            if (try f.value.as_bool()) is .Ok(b) { out.omit_category_when_exact_base = b }
+        } else if f.key_eq("magic_jewel_exact_rarity") {
+            if (try f.value.as_bool()) is .Ok(b) { out.magic_jewel_exact_rarity = b }
+        } else if f.key_eq("corrupted_ee2_policy") {
+            if (try f.value.as_bool()) is .Ok(b) { out.corrupted_ee2_policy = b }
+        } else if f.key_eq("ilvl_enabled_in_pseudo") {
+            if (try f.value.as_bool()) is .Ok(b) { out.ilvl_enabled_in_pseudo = b }
+        } else if f.key_eq("ilvl_enabled_in_exact") {
+            if (try f.value.as_bool()) is .Ok(b) { out.ilvl_enabled_in_exact = b }
+        } else if f.key_eq("ilvl_default_cap") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 1.0 { out.ilvl_default_cap = std.f64.round(v).to_u32() }
+        } else if f.key_eq("ilvl_wand_cap") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 1.0 { out.ilvl_wand_cap = std.f64.round(v).to_u32() }
+        } else if f.key_eq("ilvl_staff_cap") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 1.0 { out.ilvl_staff_cap = std.f64.round(v).to_u32() }
+        } else if f.key_eq("ilvl_relic_cap") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 1.0 { out.ilvl_relic_cap = std.f64.round(v).to_u32() }
+        } else if f.key_eq("req_lvl_as_max") {
+            if (try f.value.as_bool()) is .Ok(b) { out.req_lvl_as_max = b }
+        } else if f.key_eq("req_lvl_show_max") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.req_lvl_show_max = std.f64.round(v).to_u32() }
+        } else if f.key_eq("quality_flask_min_enable") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.quality_flask_min_enable = std.f64.round(v).to_u32() }
+        } else if f.key_eq("quality_charm_min_enable") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.quality_charm_min_enable = std.f64.round(v).to_u32() }
+        } else if f.key_eq("quality_gear_min_enable") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.quality_gear_min_enable = std.f64.round(v).to_u32() }
+        } else if f.key_eq("quality_gear_disable_on_rare") {
+            if (try f.value.as_bool()) is .Ok(b) { out.quality_gear_disable_on_rare = b }
+        } else if f.key_eq("quality_gem_min_enable") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.quality_gem_min_enable = std.f64.round(v).to_u32() }
+        } else if f.key_eq("gem_level_min_enable") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.gem_level_min_enable = std.f64.round(v).to_u32() }
+        } else if f.key_eq("gem_sockets_min_enable") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.gem_sockets_min_enable = std.f64.round(v).to_u32() }
+        } else if f.key_eq("uncut_bracket_max_level") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.uncut_bracket_max_level = std.f64.round(v).to_u32() }
+        } else if f.key_eq("unidentified_tier_min_enable") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.unidentified_tier_min_enable = std.f64.round(v).to_u32() }
+        } else if f.key_eq("edps_min_share") {
+            if (try f.value.as_f64()) is .Ok(v) { out.edps_min_share = v }
+        } else if f.key_eq("hide_edps_below_share") {
+            if (try f.value.as_bool()) is .Ok(b) { out.hide_edps_below_share = b }
+        } else if f.key_eq("pdps_min_share") {
+            if (try f.value.as_f64()) is .Ok(v) { out.pdps_min_share = v }
+        } else if f.key_eq("hide_pdps_below_share") {
+            if (try f.value.as_bool()) is .Ok(b) { out.hide_pdps_below_share = b }
+        } else if f.key_eq("enable_total_dps_when_pure_phys") {
+            if (try f.value.as_bool()) is .Ok(b) { out.enable_total_dps_when_pure_phys = b }
+        } else if f.key_eq("strip_local_defence_mods") {
+            if (try f.value.as_bool()) is .Ok(b) { out.strip_local_defence_mods = b }
+        } else if f.key_eq("strip_local_weapon_mods") {
+            if (try f.value.as_bool()) is .Ok(b) { out.strip_local_weapon_mods = b }
+        } else if f.key_eq("waystone_hide_explicit_mods") {
+            if (try f.value.as_bool()) is .Ok(b) { out.waystone_hide_explicit_mods = b }
+        } else if f.key_eq("waystone_min_mods_pseudo") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.waystone_min_mods_pseudo = std.f64.round(v).to_u64() }
+        } else if f.key_eq("rare_ilvl_auto_min") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.rare_ilvl_auto_min = std.f64.round(v).to_u32() }
+        }
+    }
+}
+
+priv fn parse_ee2_mod_selection(cur: std.json.Cursor, mut out: Ee2ModSelectionRules) {
+    let it = cur
+    while (try it.next_field()) is .Ok(.Some(f)) {
+        if f.key_eq("exact_explicit_max_tier") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.exact_explicit_max_tier = std.f64.round(v).to_u32() }
+        } else if f.key_eq("exact_fractured_only_on_fractured") {
+            if (try f.value.as_bool()) is .Ok(b) { out.exact_fractured_only_on_fractured = b }
+        } else if f.key_eq("exact_origin_for_fractured") {
+            if (try f.value.as_bool()) is .Ok(b) { out.exact_origin_for_fractured = b }
+        } else if f.key_eq("magic_normal_auto_select") {
+            if (try f.value.as_bool()) is .Ok(b) { out.magic_normal_auto_select = b }
+        } else if f.key_eq("unique_hide_const_rolls") {
+            if (try f.value.as_bool()) is .Ok(b) { out.unique_hide_const_rolls = b }
+        } else if f.key_eq("unique_auto_enable_max_visible") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.unique_auto_enable_max_visible = std.f64.round(v).to_u64() }
+        } else if f.key_eq("hide_runes_on_uniques") {
+            if (try f.value.as_bool()) is .Ok(b) { out.hide_runes_on_uniques = b }
+        } else if f.key_eq("run_pseudos_on_uniques_without_sockets") {
+            if (try f.value.as_bool()) is .Ok(b) { out.run_pseudos_on_uniques_without_sockets = b }
+        } else if f.key_eq("hide_skill_grant_below_min") {
+            if (try f.value.as_bool()) is .Ok(b) { out.hide_skill_grant_below_min = b }
+        } else if f.key_eq("hide_low_value_anoints") {
+            if (try f.value.as_bool()) is .Ok(b) { out.hide_low_value_anoints = b }
+        } else if f.key_eq("empty_mod_enable_in_exact") {
+            if (try f.value.as_bool()) is .Ok(b) { out.empty_mod_enable_in_exact = b }
+        } else if f.key_eq("empty_mod_hide_in_pseudo") {
+            if (try f.value.as_bool()) is .Ok(b) { out.empty_mod_hide_in_pseudo = b }
+        } else if f.key_eq("exact_tolerance_max_pct") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.exact_tolerance_max_pct = v }
+        } else if f.key_eq("tablet_relic_exact_tolerance") {
+            if (try f.value.as_bool()) is .Ok(b) { out.tablet_relic_exact_tolerance = b }
+        } else if f.key_eq("high_value_anoint_oils") {
+            out.high_value_anoint_oils = cursor_read_lower_strs(f.value)
+        } else if f.key_eq("hide_runes_except_names") {
+            out.hide_runes_except_names = cursor_read_lower_strs(f.value)
+        }
+    }
+}

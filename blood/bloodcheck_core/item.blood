@@ -141,6 +141,10 @@ priv fn parse_flag_section(lines: Vec<str>, mut item: ParsedItem) -> bool {
     if lines.len() != 1 { return false }
     match lines[0] {
         "Corrupted" => item.flags.corrupted = true
+        "Twice Corrupted" => {
+            item.flags.corrupted = true
+            item.flags.twice_corrupted = true
+        }
         "Mirrored" => item.flags.mirrored = true
         "Sanctified" => item.flags.sanctified = true
         "Unidentified" => item.flags.unidentified = true
@@ -260,6 +264,11 @@ priv fn parse_core_property(line: str, is_gem: bool, mut item: ParsedItem) -> bo
         else { item.armour.spirit = parse_first_u32(rest) }
         return true
     }
+    if str_strip_prefix(line, "Unidentified Tier:") is .Some(rest) {
+        item.unidentified_tier = parse_first_u32(rest)
+        item.flags.unidentified = true
+        return true
+    }
     if str_strip_prefix(line, "Waystone Tier:") is .Some(rest) {
         item.waystone.tier = parse_first_u32(rest)
         return true
@@ -271,6 +280,7 @@ priv fn parse_combat_property(line: str, mut item: ParsedItem) -> bool {
     if str_strip_prefix(line, "Armour:") is .Some(r) { item.armour.armour = parse_first_u32(r) }
     else if str_strip_prefix(line, "Evasion Rating:") is .Some(r) { item.armour.evasion = parse_first_u32(r) }
     else if str_strip_prefix(line, "Energy Shield:") is .Some(r) { item.armour.energy_shield = parse_first_u32(r) }
+    else if str_strip_prefix(line, "Runic Ward:") is .Some(r) { item.armour.runic_ward = parse_first_u32(r) }
     else if str_strip_prefix(line, "Block chance:") is .Some(r) { item.armour.block_chance = parse_first_f64(r) }
     else if str_strip_prefix(line, "Physical Damage:") is .Some(r) { item.weapon.physical_damage = parse_damage_range(r) }
     else if str_strip_prefix(line, "Elemental Damage:") is .Some(r) {
@@ -487,11 +497,13 @@ priv fn push_parsed_modifier(
     let template = ""
     let values: Vec<ModValue> = []
     let unscalable = false
+    let lower_is_better = false
     match matched {
         .Some(m) => {
             template = m.template
             values = m.values
             unscalable = m.unscalable
+            lower_is_better = m.lower_is_better
             stat_id = .Some(m.id.clone())
             alt_stat_ids = m.alt_ids
             stat_text = .Some(m.text)
@@ -524,10 +536,11 @@ priv fn push_parsed_modifier(
         alt_stat_ids
         stat_text
         unscalable
+        lower_is_better
     })
 }
 
-priv fn clone_opt_str(opt: Option<str>) -> Option<str> {
+pub fn clone_opt_str(opt: Option<str>) -> Option<str> {
     match opt {
         .Some(s) => .Some(s.clone())
         .None => .None
@@ -644,6 +657,11 @@ priv fn parse_modifier_section(lines: Vec<str>, stats: StatDatabase, mut item: P
 }
 
 pub fn parse_item(input: str, stats: StatDatabase) -> Result<ParsedItem, i32> {
+    parse_item_with_db(input, stats, .None)
+}
+
+/// Parses a PoE 2 clipboard item, optionally enriching missing category/base metadata from `ItemDatabase`.
+pub fn parse_item_with_db(input: str, stats: StatDatabase, items_db: Option<ItemDatabase>) -> Result<ParsedItem, i32> {
     let raw_sections = parse_raw_sections(input)
     if raw_sections.len() == 0 {
         return .Err(1i32)
@@ -651,6 +669,24 @@ pub fn parse_item(input: str, stats: StatDatabase) -> Result<ParsedItem, i32> {
     let item = ParsedItem { sections: raw_sections.clone() }
     let header_lines = clean_lines(raw_sections[0])
     parse_header(header_lines, mut item)?
+
+    if items_db is .Some(idb) {
+        if idb.lookup_item(item) is .Some(entry) {
+            if (item.category is .None || item.category is .Some(.Unknown)) && entry.category != .Unknown {
+                item.category = .Some(entry.category)
+            }
+            if item.rarity is .Some(.Unique) {
+                if item.name is .None && entry.kind == .Unique {
+                    if item.base_type is .Some(only_name) && entry.unique_base is .Some(ub) {
+                        item.name = .Some(only_name.clone())
+                        item.base_type = .Some(ub.clone())
+                    }
+                } else if item.base_type is .None {
+                    item.base_type = clone_opt_str(entry.unique_base)
+                }
+            }
+        }
+    }
 
     let in_modifiers = false
     for i in 1..raw_sections.len() {

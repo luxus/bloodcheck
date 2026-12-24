@@ -1,0 +1,121 @@
+namespace bloodcheck_app
+
+/// Extracts the modifier keys held by a shortcut spec (e.g. `"ctrl+d"` -> `[.LeftCtrl]`)
+/// so synthetic `Ctrl+Alt+C` injection releases them cleanly before copying.
+pub fn held_modifiers_for_spec(spec: Option<str>) -> Vec<bloodcheck_platform.ModifierKey> {
+    let out: Vec<bloodcheck_platform.ModifierKey> = []
+    let .Some(raw) = spec else { return out }
+    let .Some(parsed) = bloodcheck_platform.parse_hotkey_spec(raw) else { return out }
+    if parsed.ctrl { out.push(.LeftCtrl) }
+    if parsed.alt { out.push(.LeftAlt) }
+    if parsed.shift { out.push(.LeftShift) }
+    if parsed.super_key { out.push(.LeftMeta) }
+    out
+}
+
+/// Checks if another `bloodcheck` instance is already running; if so, opens Item Search
+/// (when `open_search` is true) or Settings (otherwise) in the existing instance and returns `true`.
+pub fn forward_to_existing_instance(open_search: bool) -> bool needs { std.sys.Env, bloodcheck_platform.LinuxNative, bloodcheck_platform.WindowsNative } {
+    let alive = if std.os.target() is .Windows {
+        bloodcheck_platform.win_send_trigger(.Ping) is .Ok(_)
+    } else {
+        bloodcheck_platform.send_trigger(.Ping) is .Ok(_)
+    }
+    if !alive {
+        return false
+    }
+    let cmd: bloodcheck_platform.TriggerCommand = if open_search {
+        .ItemSearch
+    } else {
+        .Settings
+    }
+    if std.os.target() is .Windows {
+        let _ = bloodcheck_platform.win_send_trigger(cmd)
+    } else {
+        let _ = bloodcheck_platform.send_trigger(cmd)
+    }
+    true
+}
+
+/// Clamps a floating card's `(x, y)` origin inside `(canvas_w x canvas_h)` with an `8pt` margin.
+pub fn clamp_card_origin(x: f32, y: f32, w: f32, h: f32, canvas_w: f32, canvas_h: f32) -> (f32, f32) {
+    let margin = 8.0
+    let max_x_raw = canvas_w - w - margin
+    let max_x = if max_x_raw > margin { max_x_raw } else { margin }
+    let max_y_raw = canvas_h - h - margin
+    let max_y = if max_y_raw > margin { max_y_raw } else { margin }
+    let cx = if x < margin { margin } else if x > max_x { max_x } else { x }
+    let cy = if y < margin { margin } else if y > max_y { max_y } else { y }
+    (cx, cy)
+}
+
+/// Computes the centered `(x, y)` origin for a card of size `(w x h)` inside `(canvas_w x canvas_h)`.
+pub fn centered_card_origin(w: f32, h: f32, canvas_w: f32, canvas_h: f32) -> (f32, f32) {
+    clamp_card_origin((canvas_w - w) * 0.5, (canvas_h - h) * 0.5, w, h, canvas_w, canvas_h)
+}
+
+/// Picks the monitor matching `win_mon_id`, or containing `(x, y)`, or the focused/first monitor.
+pub fn select_monitor_for_pos(
+    monitors: [bloodcheck_platform.MonitorInfo],
+    win_mon_id: Option<i64>,
+    x: f32,
+    y: f32,
+) -> Option<bloodcheck_platform.MonitorInfo> {
+    if win_mon_id is .Some(mid) {
+        for i in 0..monitors.len() {
+            if monitors[i].id == mid {
+                return .Some(monitors[i].clone())
+            }
+        }
+    }
+    for i in 0..monitors.len() {
+        let m = monitors[i]
+        let sc = if m.scale > 0.0 { m.scale } else { 1.0 }
+        let x0 = m.x.to_f32()
+        let y0 = m.y.to_f32()
+        let x1 = x0 + m.width.to_f32() / sc
+        let y1 = y0 + m.height.to_f32() / sc
+        if x >= x0 && x < x1 && y >= y0 && y < y1 {
+            return .Some(m.clone())
+        }
+    }
+    for i in 0..monitors.len() {
+        if monitors[i].focused {
+            return .Some(monitors[i].clone())
+        }
+    }
+    if monitors.is_empty() { .None } else { .Some(monitors[0].clone()) }
+}
+
+/// Queues background fetches for the top 36 visible economy search icons not yet loaded or queued.
+pub fn queue_visible_search_icons(
+    model: Model,
+    mut requested: Map<str, bool>,
+    cmd_tx: std.sync.Sink<WorkerCmd>,
+) {
+    if !(model.screen is .Search) {
+        return
+    }
+    let .Some(snap) = model.economy_snapshot else { return }
+    let matched = bloodcheck_overlay.search_economy_entry_indices(
+        snap.clone(),
+        model.item_search.query.clone(),
+        model.item_search.category_index,
+    )
+    let limit = if matched.len() > 36 { 36u64 } else { matched.len() }
+    let batch: Vec<str> = []
+    for i in 0..limit {
+        let idx = matched[i]
+        if idx < snap.entries.len() {
+            if snap.entries[idx].icon_url is .Some(url) {
+                if url.starts_with("https://") && model.icons.get(url.clone()) is .None && requested.get_cloned(url.clone()) is .None {
+                    requested.insert(url.clone(), true)
+                    batch.push(url.clone())
+                }
+            }
+        }
+    }
+    if !batch.is_empty() {
+        let _ = cmd_tx.try_send(.FetchIcons { urls: batch })
+    }
+}

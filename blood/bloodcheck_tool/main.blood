@@ -63,6 +63,7 @@ priv fn run_dep_budget_cmd(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Proces
 priv fn run_sync_stats_cmd(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let repo = "."
     let aliases_only = false
+    let local_ee2: Option<str> = .None
     let i: u64 = 1
     while i < args.len() {
         let a = args[i]
@@ -72,12 +73,19 @@ priv fn run_sync_stats_cmd(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Proces
         } else if a == "--repo" && i + 1 < args.len() {
             repo = args[i + 1].clone()
             i += 2
+        } else if a == "--local-ee2" && i + 1 < args.len() {
+            local_ee2 = .Some(args[i + 1].clone())
+            i += 2
         } else {
-            std.sys.Stdio.eprintln("usage: bloodcheck-tool sync-stats [--aliases-only] [--repo ROOT]")
+            std.sys.Stdio.eprintln("usage: bloodcheck-tool sync-stats [--aliases-only] [--local-ee2 DIR] [--repo ROOT]")
             return 2
         }
     }
-    match sync_stats(repo, aliases_only) {
+    let res = match local_ee2 {
+        .Some(dir) => sync_ee2_local(repo, dir)
+        .None => sync_stats(repo, aliases_only)
+    }
+    match res {
         .Err(err) => {
             std.sys.Stdio.eprintln(err)
             1

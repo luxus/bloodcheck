@@ -16,5 +16,8 @@ Package {
         linux: Link {
             c_sources: ["fs_private.c"]
         }
+        windows: Link {
+            c_sources: ["fs_private.c"]
+        }
     }
 }

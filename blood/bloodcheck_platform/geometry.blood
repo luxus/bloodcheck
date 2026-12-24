@@ -227,3 +227,39 @@ pub fn expand_rect_upward(
         height: next_h
     }
 }
+
+/// Computes a new window `(x, y)` after resizing from `(old_w, old_h)` to `(new_w, new_h)`
+/// so expansion happens in the configured `results_position` direction (`"left"`, `"right"`, `"bottom"`),
+/// clamped inside `mon`'s logical bounds with an `8pt` margin.
+pub fn compute_directional_resize_origin(
+    cur_x: f32,
+    cur_y: f32,
+    old_w: f32,
+    old_h: f32,
+    new_w: f32,
+    new_h: f32,
+    results_position: str,
+    mon: MonitorInfo,
+) -> (f32, f32) {
+    let _ = old_h
+    let pos = normalize_results_position(results_position)
+    let dw = new_w - old_w
+    let next_x = if pos == "left" { cur_x - dw } else { cur_x }
+    let next_y = cur_y
+    let margin = 8.0
+    let scale = normalized_scale(mon.scale)
+    let mon_x = mon.x.to_f32()
+    let mon_y = mon.y.to_f32()
+    let mon_w = mon.width.to_f32() / scale
+    let mon_h = mon.height.to_f32() / scale
+    if mon_w <= 0.0 || mon_h <= 0.0 {
+        return (next_x, next_y)
+    }
+    let min_x = mon_x + margin
+    let max_x_raw = mon_x + mon_w - new_w - margin
+    let max_x = if max_x_raw > min_x { max_x_raw } else { min_x }
+    let min_y = mon_y + margin
+    let max_y_raw = mon_y + mon_h - new_h - margin
+    let max_y = if max_y_raw > min_y { max_y_raw } else { min_y }
+    (clamp_f32(next_x, min_x, max_x), clamp_f32(next_y, min_y, max_y))
+}

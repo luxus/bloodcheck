@@ -145,6 +145,8 @@ pub fn ItemCat.trade_category_id(category: ItemCat) -> Option<str> {
         .SkillGem => .Some("gem.activegem")
         .SupportGem => .Some("gem.supportgem")
         .MetaGem => .Some("gem.metagem")
+        .UncutGem => .Some("gem")
+        .Relic => .Some("sanctum.relic")
         .Currency | .Rune | .SoulCore | .Unknown => .None
     }
 }

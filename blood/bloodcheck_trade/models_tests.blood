@@ -142,8 +142,7 @@ test "encodes craft of exile poe2 url and caps oversized input" {
     assert craft_of_exile_poe2_url("   ") == "https://beta.craftofexile.com/?game=poe2"
     let url = craft_of_exile_poe2_url("Item Class: Belts\r\nRarity: Rare\r\n+40 to Life")
     assert url.starts_with("https://beta.craftofexile.com/?game=poe2&eimport=")
-    assert url.contains("Item%20Class%3A%20Belts%0ARarity%3A%20Rare%0A%2B40%20to%20Life")
-    assert !url.contains("%0D%0A")
+    assert url.contains("Item%20Class%3A%20Belts%0D%0ARarity%3A%20Rare%0D%0A%2B40%20to%20Life")
 
     let huge = repeat_a(7 * 1024)
     assert craft_of_exile_poe2_url(huge) == "https://beta.craftofexile.com/?game=poe2"

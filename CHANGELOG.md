@@ -2,6 +2,19 @@
 
 All notable changes to `bloodcheck` will be documented in this file.
 
+## [0.3.0] - 2026-12-24
+
+### Added
+
+- **Pure Blood Rewrite & Cross-Platform Native Overlay:** Completed the full rewrite into Blood (zero Rust/Cargo) using `pkg/ui`, with Linux Wayland (`zwlr_layer_shell_v1` transparent full-output overlay + click-outside dismiss + Hyprland IPC hotkeys + persistent `/dev/uinput` hover copy + SNI tray icon + native `org.freedesktop.Notifications` startup toast) and Windows D3D12/Win32 support (tray icon, tray balloon notifications, clipboard helpers, Named Pipe IPC).
+- **100% Exiled Exchange 2 Parity Preset & Dual JSON Rules (`ee2_parity.json` / `smart_rules.json`):** Added version 2 declarative rulesets with a live `Rules preset` toggle in **Settings → General** switching between **EE2 Parity** (`ee2_pseudo` / auto-detected `ee2_exact`, capped `ilvl`, `corrupted: false` / `twice_corrupted: false`, `req_lvl` max bound, quality/socket/gem/trial/unidentified-tier thresholds, `pDPS`/`eDPS` share rules, `<= 3` visible Unique auto-enable, constant-roll & rune hiding with `Morior Invictus`/`Darkness Enthroned` exceptions, high-value anointment detection, 8-mod Waystone `# Modifiers` pseudo) and **Bloodcheck Smart** (weighted slot-specific scoring + Sidekick-inspired Magic/Normal base auto-select & `ilvl >= 82` rare base detection).
+- **Overlay & Settings Polish:** Added compact 2-row Chat Commands and Regex Hotkeys cards with mod-style `Auto-send` / `Auto-paste` toggles, hover tooltips, trash icon + confirmation dialog; unified `Corrupted` active chip styling; clickable footer league jump focusing the League input; Craft of Exile PoE 2 beta URL (`https://beta.craftofexile.com/?game=poe2`); clear 1–2–3 Chrome Sync / Browser Bridge setup; and NixOS flake packaging + Linux `.desktop` / hicolor icon registration.
+- **GitHub Releases for Linux & Windows:** Added `.github/workflows/release.yml` publishing `x86_64-unknown-linux-gnu.tar.gz`, `windows-x86_64.zip`, and `bloodcheck-chrome-sync.zip` with SHA-256 checksums.
+
+### Fixed
+
+- **Installed-Layout Data Resolution & Chrome Sync Host Manifest:** Updated `data_search_roots()` and `load_anointment_database()` to resolve exe-relative (`../share/bloodcheck/data`) and `XDG_DATA_DIRS` paths, and fixed `install_chrome_host_manifest()` to point at the sibling `bloodcheck-chrome-sync` binary with the pinned Chrome extension ID.
+
 ## [0.2.4] - 2026-12-23
 
 ### Changed

@@ -59,6 +59,7 @@ pub struct Request {
     pub connect_ms: u64 = 10_000
     pub total_ms: u64 = 20_000
     pub max_bytes: u64 = 4_194_304
+    pub max_redirects: u64 = 0
     pub allowed_hosts: Vec<str> = []
     pub allow_loopback_http: bool = false
 }
@@ -115,9 +116,20 @@ priv fn parse_reply_meta(raw: str) -> Option<ReplyMeta> {
     })
 }
 
+priv fn map_reply_error(kind: str, message: str, max_bytes: u64) -> TradeError {
+    if kind == "invalid_url" {
+        return .InvalidUrl(message.clone())
+    }
+    if kind == "too_large" {
+        return .ResponseTooLarge { max_bytes }
+    }
+    .Network(message.clone())
+}
+
 /// Sends `req` through `bloodcheck_core`'s HTTP/1.1 + TLS 1.3 bridge.
 pub fn send(move req: Request) -> Result<Response, TradeError> needs { http.Client } {
     let url = validate_url(req.url, req.allowed_hosts, req.allow_loopback_http)?
+    let max_bytes = req.max_bytes
     let spec = bloodcheck_core.HttpReqSpec {
         method: req.method
         url: url.clone()
@@ -129,8 +141,8 @@ pub fn send(move req: Request) -> Result<Response, TradeError> needs { http.Clie
         headers_ms: req.total_ms
         total_ms: req.total_ms
         idle_ms: req.total_ms
-        max_bytes: req.max_bytes
-        max_redirects: 0
+        max_bytes: max_bytes
+        max_redirects: req.max_redirects
         allowed_hosts: req.allowed_hosts
         allow_loopback_http: req.allow_loopback_http
     }
@@ -139,10 +151,7 @@ pub fn send(move req: Request) -> Result<Response, TradeError> needs { http.Clie
         return .Err(.Network("HTTP bridge wrote unreadable metadata"))
     }
     if !meta.ok {
-        if meta.kind == "invalid_url" {
-            return .Err(.InvalidUrl(meta.message))
-        }
-        return .Err(.Network(meta.message))
+        return .Err(map_reply_error(meta.kind, meta.message, max_bytes))
     }
     .Ok(Response {
         status: meta.status

@@ -2,6 +2,7 @@ namespace bloodcheck_tool
 
 priv const GGG_STATS_URL: str = "https://www.pathofexile.com/api/trade2/data/stats"
 priv const EE2_STATS_URL: str = "https://raw.githubusercontent.com/Kvan7/Exiled-Exchange-2/master/renderer/public/data/en/stats.ndjson"
+priv const EE2_ITEMS_URL: str = "https://raw.githubusercontent.com/Kvan7/Exiled-Exchange-2/master/renderer/public/data/en/items.ndjson"
 priv const USER_AGENT: str = "bloodcheck/0.1 (stat-sync)"
 
 pub struct AliasRecord {
@@ -265,6 +266,101 @@ pub fn encode_anointments_json(anoints: Map<str, [u64; 3]>) -> str {
     (try b.to_str()).ok() ?? "{}\n"
 }
 
+pub fn extract_lower_better_suffixes(ndjson_text: str) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    let lines = ndjson_text.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line == "" { continue }
+        let doc = (try std.json.decode_value_bytes(line, 64)).ok() ?? continue
+        let better = obj_int(doc, "better") ?? 0
+        if better != -1 { continue }
+        let .Some(trade) = obj_field_view(doc, "trade") else { continue }
+        let .Some(ids) = obj_field_view(trade, "ids") else { continue }
+        let suffixes = collect_suffixes(ids)
+        for j in 0..suffixes.len() {
+            if seen.insert(suffixes[j].clone()) {
+                out.push(suffixes[j].clone())
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+pub fn encode_str_array_json(items: [str]) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_byte('[')
+    for i in 0..items.len() {
+        if i > 0 { b.push_byte(',') }
+        std.json.push_str_with(mut b, items[i], std.json.PutStrOptions {})
+    }
+    b.push_str("]\n")
+    (try b.to_str()).ok() ?? "[]\n"
+}
+
+pub fn compact_items_ndjson(raw_items_ndjson: str) -> (str, u64) {
+    let b = std.bytes.Bytes.with_capacity(raw_items_ndjson.len() / 2 + 64)
+    let count: u64 = 0
+    let lines = raw_items_ndjson.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line == "" { continue }
+        let doc = (try std.json.decode_value_bytes(line, 64)).ok() ?? continue
+        let name = (obj_str(doc, "name") ?? "").trim()
+        if name == "" { continue }
+        let ns_raw = obj_str(doc, "namespace") ?? "ITEM"
+        let ns = match ns_raw {
+            "UNIQUE" => "U"
+            "GEM" => "G"
+            _ => "I"
+        }
+        b.push_str("{\"n\":")
+        std.json.push_str_with(mut b, name, std.json.PutStrOptions {})
+        b.push_str(",\"ns\":\"$ns\"")
+        if obj_field_view(doc, "craftable") is .Some(craft) {
+            if obj_str(craft, "category") is .Some(cat) && cat.trim() != "" {
+                b.push_str(",\"c\":")
+                std.json.push_str_with(mut b, cat.trim(), std.json.PutStrOptions {})
+            }
+        }
+        if obj_field_view(doc, "unique") is .Some(uniq) {
+            if obj_str(uniq, "base") is .Some(ub) && ub.trim() != "" {
+                b.push_str(",\"u\":")
+                std.json.push_str_with(mut b, ub.trim(), std.json.PutStrOptions {})
+            }
+        }
+        if obj_str(doc, "icon") is .Some(icon) {
+            let ic = icon.trim()
+            if ic != "" && ic != "%NOT_FOUND%" {
+                b.push_str(",\"i\":")
+                std.json.push_str_with(mut b, ic, std.json.PutStrOptions {})
+            }
+        }
+        if obj_field_view(doc, "tags") is .Some(std.json.Value.List { items: tags }) {
+            if tags.len() > 0 {
+                let wrote_tag = false
+                for j in 0..tags.len() {
+                    if tags.get(j) is std.json.Value.Str { value: tv } {
+                        if !wrote_tag {
+                            b.push_str(",\"t\":[")
+                            wrote_tag = true
+                        } else {
+                            b.push_byte(',')
+                        }
+                        std.json.push_str_with(mut b, tv, std.json.PutStrOptions {})
+                    }
+                }
+                if wrote_tag { b.push_byte(']') }
+            }
+        }
+        b.push_str("}\n")
+        count += 1
+    }
+    ((try b.to_str()).ok() ?? "", count)
+}
+
 priv fn count_trade2_entries(raw_json: str) -> Result<u64, str> {
     let doc = match (try std.json.decode_value_bytes(raw_json, 64)) {
         .Ok(d) => d
@@ -302,9 +398,55 @@ priv fn fetch_https(url: str) -> Result<str, str> needs { std.sys.Process } {
     }
 }
 
+pub fn write_ee2_derived_data(data_dir: str, raw_ee2_stats: str, raw_ee2_items: Option<str>, mut msgs: Vec<str>) -> Result<(), str> needs { std.sys.Fs } {
+    let aliases = extract_aliases(raw_ee2_stats)
+    if aliases.len() < 100 {
+        return .Err("refusing unexpectedly small alias set (${aliases.len()} aliases)")
+    }
+    let alias_path = std.path.join(data_dir, "stat_aliases.json")
+    match (try std.sys.write_text(alias_path, encode_aliases_json(aliases.view_of()))) {
+        .Ok(_) => ()
+        .Err(_) => return .Err("failed to write $alias_path")
+    }
+    msgs.push("updated blood/bloodcheck_app/data/stat_aliases.json (${aliases.len()} aliases)")
+
+    let anoints = extract_anointments(raw_ee2_stats)
+    if anoints.len() < 20 {
+        return .Err("refusing unexpectedly small anointment set (${anoints.len()})")
+    }
+    let anoint_path = std.path.join(data_dir, "anointments.json")
+    match (try std.sys.write_text(anoint_path, encode_anointments_json(anoints))) {
+        .Ok(_) => ()
+        .Err(_) => return .Err("failed to write $anoint_path")
+    }
+    msgs.push("updated blood/bloodcheck_app/data/anointments.json (${anoints.len()} anointments)")
+
+    let lower_better = extract_lower_better_suffixes(raw_ee2_stats)
+    let lb_path = std.path.join(data_dir, "lower_better_stats.json")
+    match (try std.sys.write_text(lb_path, encode_str_array_json(lower_better.view_of()))) {
+        .Ok(_) => ()
+        .Err(_) => return .Err("failed to write $lb_path")
+    }
+    msgs.push("updated blood/bloodcheck_app/data/lower_better_stats.json (${lower_better.len()} lower-is-better stats)")
+
+    if raw_ee2_items is .Some(raw_items) {
+        let (compact, item_count) = compact_items_ndjson(raw_items)
+        if item_count < 500 {
+            return .Err("refusing unexpectedly small item DB ($item_count entries)")
+        }
+        let items_path = std.path.join(data_dir, "items.ndjson")
+        match (try std.sys.write_text(items_path, compact)) {
+            .Ok(_) => ()
+            .Err(_) => return .Err("failed to write $items_path")
+        }
+        msgs.push("updated blood/bloodcheck_app/data/items.ndjson ($item_count items)")
+    }
+    .Ok(())
+}
+
 pub fn sync_stats(root: str, aliases_only: bool) -> Result<Vec<str>, str> needs { std.sys.Fs, std.sys.Process } {
     let msgs: Vec<str> = []
-    let data_dir = std.path.join(root, "crates/bloodcheck-parser/data")
+    let data_dir = std.path.join(root, "blood/bloodcheck_app/data")
     if !aliases_only {
         let raw_ggg = fetch_https(GGG_STATS_URL)?
         let total = count_trade2_entries(raw_ggg)?
@@ -320,29 +462,35 @@ pub fn sync_stats(root: str, aliases_only: bool) -> Result<Vec<str>, str> needs 
             .Ok(_) => ()
             .Err(_) => return .Err("failed to write $out_path")
         }
-        msgs.push("updated crates/bloodcheck-parser/data/trade2_stats.json ($total entries)")
+        msgs.push("updated blood/bloodcheck_app/data/trade2_stats.json ($total entries)")
     }
     let raw_ee2 = fetch_https(EE2_STATS_URL)?
-    let aliases = extract_aliases(raw_ee2)
-    if aliases.len() < 100 {
-        return .Err("refusing unexpectedly small alias set (${aliases.len()} aliases)")
-    }
-    let alias_path = std.path.join(data_dir, "stat_aliases.json")
-    match (try std.sys.write_text(alias_path, encode_aliases_json(aliases.view_of()))) {
-        .Ok(_) => ()
-        .Err(_) => return .Err("failed to write $alias_path")
-    }
-    msgs.push("updated crates/bloodcheck-parser/data/stat_aliases.json (${aliases.len()} aliases)")
+    let raw_items_opt: Option<str> = if aliases_only { .None } else { fetch_https(EE2_ITEMS_URL).ok() }
+    write_ee2_derived_data(data_dir, raw_ee2, raw_items_opt, mut msgs)?
+    .Ok(move msgs)
+}
 
-    let anoints = extract_anointments(raw_ee2)
-    if anoints.len() < 20 {
-        return .Err("refusing unexpectedly small anointment set (${anoints.len()})")
+pub fn sync_ee2_local(root: str, ee2_dir: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
+    let msgs: Vec<str> = []
+    let data_dir = std.path.join(root, "blood/bloodcheck_app/data")
+    let stats_path = std.path.join(ee2_dir, "stats.ndjson")
+    let items_path = std.path.join(ee2_dir, "items.ndjson")
+    let raw_stats: Option<str> = try {
+        .Some(std.sys.Fs.read_text(stats_path)?)
+    } catch {
+        _ => .None
     }
-    let anoint_path = std.path.join(data_dir, "anointments.json")
-    match (try std.sys.write_text(anoint_path, encode_anointments_json(anoints))) {
-        .Ok(_) => ()
-        .Err(_) => return .Err("failed to write $anoint_path")
+    let .Some(raw_stats) = raw_stats else {
+        return .Err("failed to read $stats_path")
     }
-    msgs.push("updated crates/bloodcheck-parser/data/anointments.json (${anoints.len()} anointments)")
+    let raw_items: Option<str> = try {
+        .Some(std.sys.Fs.read_text(items_path)?)
+    } catch {
+        _ => .None
+    }
+    let .Some(raw_items) = raw_items else {
+        return .Err("failed to read $items_path")
+    }
+    write_ee2_derived_data(data_dir, raw_stats, .Some(raw_items), mut msgs)?
     .Ok(move msgs)
 }

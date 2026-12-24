@@ -5,6 +5,8 @@ namespace bloodcheck_core
 
 pub const PSEUDO_EMPTY_PREFIX_ID: str = "pseudo.pseudo_number_of_empty_prefix_mods"
 pub const PSEUDO_EMPTY_SUFFIX_ID: str = "pseudo.pseudo_number_of_empty_suffix_mods"
+pub const PSEUDO_EMPTY_ANY_ID: str = "pseudo.pseudo_number_of_empty_mods"
+pub const PSEUDO_EXPLICIT_MODS_ID: str = "pseudo.pseudo_number_of_explicit_mods"
 pub const PSEUDO_TOTAL_ELE_RES_ID: str = "pseudo.pseudo_total_elemental_resistance"
 pub const PSEUDO_TOTAL_ALL_ELE_RES_ID: str = "pseudo.pseudo_total_all_elemental_resistances"
 pub const PSEUDO_TOTAL_CHAOS_RES_ID: str = "pseudo.pseudo_total_chaos_resistance"
@@ -294,6 +296,8 @@ pub enum ItemCat {
     SkillGem
     SupportGem
     MetaGem
+    UncutGem
+    Relic
     Currency
     Rune
     SoulCore
@@ -371,6 +375,8 @@ pub fn cat_from_item_class(raw: str) -> ItemCat {
         "skill gems" => .SkillGem
         "support gems" => .SupportGem
         "meta gems" => .MetaGem
+        "uncut skill gems" | "uncut support gems" | "uncut spirit gems" => .UncutGem
+        "relics" | "relic" => .Relic
         "stackable currency" | "currency" => .Currency
         "socketable" | "runes" | "augment" => .Rune
         "soul cores" => .SoulCore
@@ -419,6 +425,8 @@ pub fn cat_serde_name(c: ItemCat) -> str {
         .SkillGem => "SkillGem"
         .SupportGem => "SupportGem"
         .MetaGem => "MetaGem"
+        .UncutGem => "UncutGem"
+        .Relic => "Relic"
         .Currency => "Currency"
         .Rune => "Rune"
         .SoulCore => "SoulCore"
@@ -467,6 +475,8 @@ pub fn cat_from_serde_name(s: str) -> ItemCat {
         "SkillGem" => .SkillGem
         "SupportGem" => .SupportGem
         "MetaGem" => .MetaGem
+        "UncutGem" => .UncutGem
+        "Relic" => .Relic
         "Currency" => .Currency
         "Rune" => .Rune
         "SoulCore" => .SoulCore
@@ -519,6 +529,8 @@ pub fn cat_from_code(code: i32) -> Option<ItemCat> {
         40 => .Some(.Rune)
         41 => .Some(.SoulCore)
         42 => .Some(.Unknown)
+        43 => .Some(.UncutGem)
+        44 => .Some(.Relic)
         _ => .None
     }
 }
@@ -645,6 +657,7 @@ pub struct ParsedModifier {
     pub alt_stat_ids: Vec<str> = []
     pub stat_text: Option<str> = .None
     pub unscalable: bool = false
+    pub lower_is_better: bool = false
 }
 
 pub fn mod_has_variable_roll(m: ParsedModifier) -> bool {
@@ -694,6 +707,7 @@ pub struct ArmourStats {
     pub armour: Option<u32> = .None
     pub evasion: Option<u32> = .None
     pub energy_shield: Option<u32> = .None
+    pub runic_ward: Option<u32> = .None
     pub block_chance: Option<f64> = .None
     pub spirit: Option<u32> = .None
 }
@@ -733,6 +747,7 @@ pub struct StackSize {
 @derive(Copy)
 pub struct ItemFlags {
     pub corrupted: bool = false
+    pub twice_corrupted: bool = false
     pub mirrored: bool = false
     pub sanctified: bool = false
     pub unidentified: bool = false
@@ -750,6 +765,7 @@ pub struct ParsedItem {
     pub quality: Option<u32> = .None
     pub item_level: Option<u32> = .None
     pub area_level: Option<u32> = .None
+    pub unidentified_tier: Option<u32> = .None
     pub augment_sockets: Option<u32> = .None
     pub price_note: Option<str> = .None
     pub requirements: Requirements = Requirements {}
@@ -768,17 +784,34 @@ pub struct ParsedItem {
 }
 
 pub fn item_max_affix_slots(item: ParsedItem) -> Option<(u32, u32)> {
-    match item.rarity {
+    let base: Option<(u32, u32)> = match item.rarity {
         .Some(.Magic) => .Some((1u32, 1u32))
-        .Some(.Rare) => {
-            if item.category is .Some(.Jewel) {
-                .Some((2u32, 2u32))
-            } else {
-                .Some((3u32, 3u32))
-            }
+        .Some(.Rare) => match item.category {
+            .Some(.Jewel) | .Some(.Tablet) | .Some(.Relic) => .Some((2u32, 2u32))
+            _ => .Some((3u32, 3u32))
         }
         _ => .None
     }
+    let .Some((max_pre, max_suf)) = base else { return .None }
+    for i in 0..item.modifiers.len() {
+        let lower = ascii_lower_str(item.modifiers[i].text)
+        let v: i32 = if item.modifiers[i].values.len() > 0 {
+            std.f64.round(item.modifiers[i].values[0].value).to_i32()
+        } else {
+            0
+        }
+        if v != 0 {
+            if lower.contains("prefix modifier allowed") || lower.contains("prefix modifiers allowed") {
+                let adj = max_pre.to_i32() + v
+                max_pre = if adj > 0 { adj.to_u32() } else { 0u32 }
+            }
+            if lower.contains("suffix modifier allowed") || lower.contains("suffix modifiers allowed") {
+                let adj = max_suf.to_i32() + v
+                max_suf = if adj > 0 { adj.to_u32() } else { 0u32 }
+            }
+        }
+    }
+    .Some((max_pre, max_suf))
 }
 
 pub fn item_empty_prefix_count(item: ParsedItem) -> Option<u32> {
@@ -806,6 +839,7 @@ pub struct StatMatch {
     pub template: str
     pub values: Vec<ModValue>
     pub unscalable: bool
+    pub lower_is_better: bool = false
 }
 
 pub struct PseudoModCandidate {
@@ -815,12 +849,19 @@ pub struct PseudoModCandidate {
     pub preselected: bool
     pub affix_slot: Option<AffixSlot>
     pub exact_value: bool
+    pub hidden: bool = false
 }
 
 pub struct PreselectPlan {
     pub selected_indices: Vec<bool>
     pub pseudo_mods: Vec<PseudoModCandidate>
     pub preselect_ilvl: bool
+    pub preselect_base_type: bool = false
+    pub filter_badge: Option<str> = .None
+    pub chase_mod_indices: Vec<bool> = []
+    pub hidden_indices: Vec<bool> = []
+    pub exact_origin_indices: Vec<bool> = []
+    pub use_exact_mode: bool = false
 }
 
 pub struct PreselectOverrides {

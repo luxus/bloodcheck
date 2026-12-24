@@ -1,0 +1,231 @@
+namespace bloodcheck_core
+
+test "ee2_parity.json parses as version 2 with expected preset metadata" {
+    provide { std.sys.SystemFs } {
+        let raw = read_layer_data_file("ee2_parity.json")
+        assert raw.len() > 100
+        let .Ok(rs) = load_smart_rules_json(raw) else { assert false; return }
+        assert rs.version == 2
+        assert rs.id == "ee2_parity"
+        assert rs.preset_mode == "ee2_pseudo"
+        assert rs.item_filters.corrupted_ee2_policy
+        assert rs.item_filters.ilvl_wand_cap == 81
+        assert rs.item_filters.ilvl_staff_cap == 81
+        assert rs.item_filters.ilvl_default_cap == 82
+        assert rs.mod_selection.unique_auto_enable_max_visible == 3
+    }
+}
+
+test "smart_rules.json parses as version 2 scored_smart preset" {
+    provide { std.sys.SystemFs } {
+        let raw = read_layer_data_file("smart_rules.json")
+        assert raw.len() > 100
+        let .Ok(rs) = load_smart_rules_json(raw) else { assert false; return }
+        assert rs.version == 2
+        assert rs.id == "bloodcheck_smart"
+        assert rs.preset_mode == "scored_smart"
+        assert rs.mod_selection.magic_normal_auto_select
+        assert rs.item_filters.rare_ilvl_auto_min == 82
+    }
+}
+
+test "ee2 normal augment sockets and ilvl caps match EE2 tables" {
+    assert normal_augment_sockets(.BodyArmour, .None) == 2
+    assert normal_augment_sockets(.Helmet, .None) == 1
+    assert normal_augment_sockets(.BodyArmour, .Some("Morior Invictus")) == 4
+    assert normal_augment_sockets(.Belt, .Some("Darkness Enthroned")) == 2
+    assert normal_augment_sockets(.Ring, .None) == 0
+
+    let rules = SmartRuleSet.ee2_parity_rules()
+    assert ee2_ilvl_cap(.Wand, rules.item_filters) == 81
+    assert ee2_ilvl_cap(.Staff, rules.item_filters) == 81
+    assert ee2_ilvl_cap(.Relic, rules.item_filters) == 80
+    assert ee2_ilvl_cap(.Jewel, rules.item_filters) == 1
+    assert ee2_ilvl_cap(.Tablet, rules.item_filters) == 1
+    assert ee2_ilvl_cap(.Waystone, rules.item_filters) == 1
+    assert ee2_ilvl_cap(.BodyArmour, rules.item_filters) == 82
+}
+
+test "ee2 trial area-level bracket floors match Djinn Barya and Ultimatum" {
+    assert ee2_trial_area_bracket_floor("Djinn Barya", 78) is .Some(75)
+    assert ee2_trial_area_bracket_floor("Djinn Barya", 65) is .Some(60)
+    assert ee2_trial_area_bracket_floor("Djinn Barya", 50) is .Some(45)
+    assert ee2_trial_area_bracket_floor("Djinn Barya", 20) is .Some(1)
+    assert ee2_trial_area_bracket_floor("Inscribed Ultimatum", 80) is .Some(75)
+    assert ee2_trial_area_bracket_floor("Inscribed Ultimatum", 62) is .Some(60)
+    assert ee2_trial_area_bracket_floor("Slipstrike Vest", 80) is .None
+}
+
+test "ee2_pseudo disables raw explicits and enables Life + Ele Res pseudos" {
+    let rules = SmartRuleSet.ee2_parity_rules()
+    let item = ParsedItem {
+        item_class: "Body Armours"
+        category: .Some(.BodyArmour)
+        rarity: .Some(.Rare)
+        name: .Some("Brood Coat")
+        base_type: .Some("Slipstrike Vest")
+        item_level: .Some(80)
+        modifiers: [
+            ParsedModifier {
+                origin: .Explicit
+                affix_slot: .Some(.Prefix)
+                text: "+42 to maximum Life"
+                values: [ModValue { value: 42.0 }]
+                stat_id: .Some("explicit.stat_3299347043")
+            }
+            ParsedModifier {
+                origin: .Explicit
+                affix_slot: .Some(.Suffix)
+                text: "+24% to Fire Resistance"
+                values: [ModValue { value: 24.0 }]
+                stat_id: .Some("explicit.stat_3372524247")
+            }
+            ParsedModifier {
+                origin: .Explicit
+                affix_slot: .Some(.Suffix)
+                text: "12% increased Stun Recovery"
+                values: [ModValue { value: 12.0 }]
+                stat_id: .Some("explicit.stat_999999999")
+            }
+        ]
+    }
+    let plan = build_preselect_plan_with_rules(item, .Smart, PreselectOverrides {}, rules, .None)
+    assert !plan.use_exact_mode
+    assert !plan.preselect_ilvl
+    assert !plan.selected_indices[0]
+    assert !plan.selected_indices[1]
+    assert !plan.selected_indices[2]
+    let saw_life = false
+    let saw_ele = false
+    for i in 0..plan.pseudo_mods.len() {
+        let pm = plan.pseudo_mods[i]
+        if pm.stat_id == PSEUDO_TOTAL_LIFE_ID && pm.preselected { saw_life = true }
+        if pm.stat_id == PSEUDO_TOTAL_ELE_RES_ID && pm.preselected { saw_ele = true }
+    }
+    assert saw_life
+    assert saw_ele
+}
+
+test "ee2 unique hides constant rolls and auto-enables when <= 3 visible mods" {
+    let rules = SmartRuleSet.ee2_parity_rules()
+    let item = ParsedItem {
+        item_class: "Belts"
+        category: .Some(.Belt)
+        rarity: .Some(.Unique)
+        name: .Some("Test Belt")
+        base_type: .Some("Wide Belt")
+        has_advanced_mods: true
+        modifiers: [
+            ParsedModifier {
+                origin: .Explicit
+                text: "+30 to Strength"
+                values: [ModValue { value: 30.0, min: .Some(20.0), max: .Some(40.0) }]
+                stat_id: .Some("explicit.stat_4080418644")
+            }
+            ParsedModifier {
+                origin: .Explicit
+                text: "+50 to maximum Life"
+                values: [ModValue { value: 50.0, min: .Some(50.0), max: .Some(50.0) }]
+                stat_id: .Some("explicit.stat_3299347043")
+            }
+        ]
+    }
+    let plan = build_preselect_plan_with_rules(item, .Smart, PreselectOverrides {}, rules, .None)
+    assert plan.selected_indices[0]
+    assert !plan.hidden_indices[0]
+    assert !plan.selected_indices[1]
+    assert plan.hidden_indices[1]
+}
+
+test "ee2 hides chaos res pseudo when sole source is rune" {
+    let rules = SmartRuleSet.ee2_parity_rules()
+    let item = ParsedItem {
+        item_class: "Helmets"
+        category: .Some(.Helmet)
+        rarity: .Some(.Rare)
+        modifiers: [
+            ParsedModifier {
+                origin: .Rune
+                text: "+10% to Chaos Resistance"
+                values: [ModValue { value: 10.0 }]
+                stat_id: .Some("rune.stat_2923486259")
+            }
+        ]
+    }
+    let (pseudos, _) = build_aggregate_pseudos_with_rules(item, true, rules)
+    let saw_chaos = false
+    for i in 0..pseudos.len() {
+        if pseudos[i].stat_id == PSEUDO_TOTAL_CHAOS_RES_ID {
+            saw_chaos = true
+            assert pseudos[i].hidden
+            assert !pseudos[i].preselected
+        }
+    }
+    assert saw_chaos
+}
+
+test "ee2 8-mod waystone emits exact # Modifiers pseudo and hides explicit mods" {
+    let rules = SmartRuleSet.ee2_parity_rules()
+    let mods: Vec<ParsedModifier> = []
+    for i in 0..8 {
+        mods.push(ParsedModifier {
+            origin: .Explicit
+            text: "Waystone mod $i"
+            values: [ModValue { value: 10.0 }]
+            stat_id: .Some("explicit.stat_1000$i")
+        })
+    }
+    let item = ParsedItem {
+        item_class: "Waystones"
+        category: .Some(.Waystone)
+        rarity: .Some(.Rare)
+        modifiers: mods
+    }
+    let plan = build_preselect_plan_with_rules(item, .Smart, PreselectOverrides {}, rules, .None)
+    assert plan.use_exact_mode
+    assert plan.hidden_indices[0]
+    let saw_8mod = false
+    for i in 0..plan.pseudo_mods.len() {
+        if plan.pseudo_mods[i].stat_id == PSEUDO_EXPLICIT_MODS_ID {
+            saw_8mod = plan.pseudo_mods[i].preselected && plan.pseudo_mods[i].exact_value && plan.pseudo_mods[i].value == 8.0
+        }
+    }
+    assert saw_8mod
+}
+
+test "ee2 high-value anoint auto-enables and low-value hides on modifiable amulet" {
+    let rules = SmartRuleSet.ee2_parity_rules()
+    let high = ParsedItem {
+        item_class: "Amulets"
+        category: .Some(.Amulet)
+        rarity: .Some(.Rare)
+        modifiers: [
+            ParsedModifier {
+                origin: .Enchant
+                text: "Allocates Concentrated Liquid Isolation"
+                values: []
+                stat_id: .Some("enchant.stat_2954116742")
+            }
+        ]
+    }
+    let p_high = build_preselect_plan_with_rules(high, .Smart, PreselectOverrides {}, rules, .None)
+    assert p_high.selected_indices[0]
+    assert !p_high.hidden_indices[0]
+
+    let low = ParsedItem {
+        item_class: "Amulets"
+        category: .Some(.Amulet)
+        rarity: .Some(.Rare)
+        modifiers: [
+            ParsedModifier {
+                origin: .Enchant
+                text: "Allocates Cheap Passive"
+                values: []
+                stat_id: .Some("enchant.stat_2954116742")
+            }
+        ]
+    }
+    let p_low = build_preselect_plan_with_rules(low, .Smart, PreselectOverrides {}, rules, .None)
+    assert !p_low.selected_indices[0]
+    assert p_low.hidden_indices[0]
+}

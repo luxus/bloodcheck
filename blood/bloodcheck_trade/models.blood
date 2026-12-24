@@ -104,6 +104,7 @@ pub struct EquipmentFilters {
     @std.Json(omit_empty: true) pub ar: Option<FilterRange> = .None
     @std.Json(omit_empty: true) pub ev: Option<FilterRange> = .None
     @std.Json(omit_empty: true) pub es: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub ward: Option<FilterRange> = .None
     @std.Json(omit_empty: true) pub block: Option<FilterRange> = .None
     @std.Json(omit_empty: true) pub spirit: Option<FilterRange> = .None
     @std.Json(omit_empty: true) pub rune_sockets: Option<FilterRange> = .None
@@ -128,6 +129,7 @@ pub struct MapFilters {
     @std.Json(omit_empty: true) pub map_bonus: Option<FilterRange> = .None
     @std.Json(omit_empty: true) pub map_magic_monsters: Option<FilterRange> = .None
     @std.Json(omit_empty: true) pub map_rare_monsters: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub ultimatum_hint: Option<FilterOption> = .None
 }
 
 /// Miscellaneous item state filters.
@@ -140,6 +142,9 @@ pub struct MiscFilters {
     @std.Json(omit_empty: true) pub identified: Option<FilterOption> = .None
     @std.Json(omit_empty: true) pub fractured_item: Option<FilterOption> = .None
     @std.Json(omit_empty: true) pub gem_level: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub gem_sockets: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub area_level: Option<FilterRange> = .None
+    @std.Json(omit_empty: true) pub unidentified_tier: Option<FilterRange> = .None
 }
 
 /// Response from `POST /api/trade2/search/{league}`.
@@ -248,6 +253,7 @@ pub struct PriceDistribution {
     pub median: f64
     pub p75: f64
     pub max: f64
+    pub typical: f64 = 0.0
 }
 
 /// Combined outcome of a `search` + `fetch` price check.
@@ -305,14 +311,14 @@ pub fn poe2db_url(name: str) -> str {
     "https://poe2db.tw/us/search?q=${encode_path_segment(name.trim())}"
 }
 
-/// Builds the Craft of Exile (PoE 2 beta) import URL for a raw clipboard item text.
+/// Builds the Craft of Exile (PoE 2) import URL for a raw clipboard item text.
 pub fn craft_of_exile_poe2_url(raw_item_text: str) -> str {
     let base = "https://beta.craftofexile.com/?game=poe2"
     let trimmed = raw_item_text.trim()
     if trimmed.is_empty() {
         return base
     }
-    let normalized = trimmed.replace("\r\n", "\n")
+    let normalized = trimmed.replace("\r\n", "\n").replace("\n", "\r\n")
     let encoded = encode_path_segment(normalized)
     if encoded.len() > 6144 {
         return base
@@ -446,7 +452,48 @@ pub fn summarize_listings_preferred(
         median: percentile(prices, 0.50)
         p75: percentile(prices, 0.75)
         max: prices[n - 1]
+        typical: compute_typical_price(prices)
     })
+}
+
+/// Estimates the realistic asking price near the lower market cluster, skipping single lowball
+/// outliers and avoiding high-end median skew.
+pub fn compute_typical_price(sorted: [f64]) -> f64 {
+    let n = sorted.len()
+    if n == 0 {
+        return 0.0
+    }
+    if n <= 2 {
+        return sorted[0]
+    }
+    let start: u64 = if n >= 4 && sorted[0] < sorted[1] * 0.65 { 1u64 } else { 0u64 }
+    let end: u64 = (n * 65 + 99) / 100
+    if end < 2 { end = 2 }
+    if end > n { end = n }
+    if start >= end { start = 0 }
+
+    let best_count: u64 = 0
+    let best_price: f64 = sorted[start]
+    for i in start..end {
+        let anchor = sorted[i]
+        let tol = if anchor > 0.0 { anchor * 0.08 } else { 0.0 }
+        let lo = anchor - tol
+        let hi = anchor + tol
+        let cnt: u64 = 0
+        for j in start..n {
+            if sorted[j] >= lo && sorted[j] <= hi {
+                cnt += 1
+            }
+        }
+        if cnt > best_count {
+            best_count = cnt
+            best_price = anchor
+        }
+    }
+    if best_count >= 2 {
+        return best_price
+    }
+    percentile(sorted, 0.25)
 }
 
 priv fn count_currency(listings: [TradeListing], currency: str) -> u64 {

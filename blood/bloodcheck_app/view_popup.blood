@@ -1,0 +1,869 @@
+namespace bloodcheck_app
+
+/// Returns `true` when the trade results pane should be expanded (collapsed while `ManualReady`).
+pub fn is_results_expanded(check: bloodcheck_overlay.ActiveCheck) -> bool {
+    !(check.outcome is .ManualReady { .. })
+}
+
+/// Desired scrollable height for the modifier list based on parsed modifier count.
+pub fn desired_mods_height(mod_count: u64) -> f32 {
+    if mod_count == 0 {
+        return 42.0
+    }
+    let raw = mod_count.to_f32() * 30.0 + 8.0
+    if raw < 64.0 {
+        64.0
+    } else if raw > 268.0 {
+        268.0
+    } else {
+        raw
+    }
+}
+
+/// Renders the price-check popup screen dispatched from `model.phase`.
+pub fn render_popup(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    match model.phase {
+        .Hidden => {
+            render_empty_popup(model, p, mut v)
+        }
+        .NoItem { detail } => {
+            render_mini_toast(detail, p, mut v)
+        }
+        .GameNotFocused { active_class } => {
+            render_status_popup(
+                "bloodcheck",
+                .Warning,
+                "Path of Exile 2 is not focused",
+                "Active window: $active_class. Ctrl+C skipped.",
+                false,
+                p,
+                mut v,
+            )
+        }
+        .Error { message } => {
+            render_status_popup(
+                "Price check error",
+                .Danger,
+                "Unable to check item",
+                message,
+                true,
+                p,
+                mut v,
+            )
+        }
+        .ItemSearch { .. } => {
+            let st = overlay_style(mut v, p, 12.0, 12.0)
+            v.col("popup_search_fallback", ui.Box { w: .Fill, h: .Fill, gap: 8.0, style: st }) { mut v =>
+                label_muted(mut v, "msg", "Item Search open in Search tab.", p)
+                btn_primary(mut v, "open_search", "Open Search", p, .Go(.Search))
+            }
+        }
+        .Active { check } => {
+            render_active_popup(model, check, p, mut v)
+        }
+    }
+}
+
+priv fn render_empty_popup(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let root_st = v.style(ui.Style {
+        bg: .Some(p.bg_deep)
+        pad: ui.Insets.xy(14.0, 12.0)
+        color: .Some(p.text_base)
+    })
+    let card_st = card_style(mut v, p, 24.0, 20.0)
+    v.col("popup_empty", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0, style: root_st }) { mut v =>
+        v.row("empty_head", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.row("empty_drag", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                attach_window_drag(mut v)
+                draw_icon(mut v, "eh_ic", .Scale, 16.0, gold_ink(p))
+                v.text("eh_title", "Price Check", text_style(mut v, font_headline(), p.text_base))
+                v.spacer("eh_sp", .Fill, .Fixed { pt: 1.0 })
+            }
+            nav_switcher(mut v, model.screen, p)
+        }
+        v.col("empty_card", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, justify: .Center, style: card_st }) { mut v =>
+            draw_icon(mut v, "ec_ic", .Scale, 28.0, gold_ink(p))
+            v.text("ec_title", "Ready to Price Check", text_style(mut v, font_strong(), p.text_base))
+            v.text("ec_hint", "Press Ctrl+D in PoE 2, or paste an item with Ctrl+V.", text_style(mut v, font_desc(), p.text_muted))
+            v.row("ec_acts", ui.Box { w: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                btn_with_kbd(mut v, "ec_paste", "Paste Clipboard", "Ctrl+V", true, p, .PasteClipboard)
+                btn_neutral(mut v, "ec_search", "Item Search", p, .Go(.Search))
+            }
+        }
+        v.row("empty_foot", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+            v.text("ef_hint", "Ctrl+D Toggle · Ctrl+V Paste · Drag header to move", text_style(mut v, font_meta(), p.text_faint))
+            v.spacer("ef_sp", .Fill, .Fixed { pt: 1.0 })
+            footer_league_btn(mut v, "ef_league", model.settings.league.clone(), model.league_confirm_armed, p)
+            kbd_btn(mut v, "ef_esc", "Esc", p, .DismissPopup)
+        }
+    }
+}
+
+pub fn render_mini_toast(detail: str, p: Palette, mut v: ui.View<Msg>) {
+    let pill_st = v.style(ui.Style {
+        bg: .Some(p.bg_deep)
+        border: .Some(p.border_base)
+        border_w: 1.0
+        corners: .Capsule
+    })
+    let dot_st = v.style(ui.Style { bg: .Some(p.warning), corners: .Circle })
+    let label = if detail.trim().is_empty() { "No item under cursor" } else { detail }
+    v.col("toast_root", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.row(
+            "toast_pill",
+            ui.Box {
+                w: .Fill
+                h: .Fill
+                gap: 8.0
+                align: .Center
+                justify: .Start
+                pad: ui.Insets.xy(12.0, 8.0)
+                style: pill_st
+            },
+        ) { mut v =>
+            v.on_click(.DismissPopup)
+            v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: dot_st })
+            v.text("msg", bloodcheck_overlay.clip_line(label, 48), text_style(mut v, font_strong(), p.text_base))
+        }
+    }
+}
+
+priv fn render_status_popup(
+    title: str,
+    tone: Tone,
+    callout_title: str,
+    callout_desc: str,
+    show_settings: bool,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let root_st = overlay_style(mut v, p, 14.0, 14.0)
+    v.col("status_popup", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.text("title", title, text_style(mut v, font_strong(), p.text_base))
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+            close_button(mut v, "status_close_x", p)
+        }
+        callout_box(mut v, "status_callout", tone, .Warning, callout_title, callout_desc, p)
+        v.spacer("grow", .Fill, .Fill)
+        v.row("actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+            if show_settings {
+                btn_neutral(mut v, "status_settings", "Settings", p, .Go(.Settings))
+            }
+            btn_ghost(mut v, "status_close", "Close", p, .DismissPopup)
+        }
+    }
+}
+
+priv fn render_active_popup(
+    model: Model,
+    check: bloodcheck_overlay.ActiveCheck,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let pure_currency = is_pure_currency(check)
+    let root_st = v.style(ui.Style {
+        bg: .Some(p.bg_deep)
+        pad: ui.Insets.xy(14.0, 12.0)
+        color: .Some(p.text_base)
+    })
+
+    if pure_currency {
+        v.col("popup_active", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0, style: root_st }) { mut v =>
+            render_header_bar(model, check, p, mut v)
+            if check.economy is .Some(entry) {
+                render_currency_economy_card(model, entry, check.primary_currency, p, mut v)
+            }
+            render_outcome_tray(model, check, true, false, p, mut v)
+            if model.recent_whisper is .Some(whisper) {
+                render_whisper_strip(whisper, p, mut v)
+            }
+            render_footer_bar(model, check, true, p, mut v)
+        }
+        return
+    }
+
+    let expanded = is_results_expanded(check)
+    let pos = bloodcheck_platform.normalize_results_position(model.settings.results_position.clone())
+
+    // Collapsed while nothing has been searched yet (`ManualReady`); expands Left / Right / Bottom on search.
+    v.col("popup_active", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0, style: root_st }) { mut v =>
+        render_header_bar(model, check, p, mut v)
+        if !expanded {
+            render_left_tray(model, check, p, mut v)
+        } else if pos == "left" {
+            v.row("popup_split", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0 }) { mut v =>
+                render_outcome_tray(model, check, false, false, p, mut v)
+                render_left_tray(model, check, p, mut v)
+            }
+        } else if pos == "bottom" {
+            v.col("popup_split", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0 }) { mut v =>
+                render_left_tray(model, check, p, mut v)
+                render_outcome_tray(model, check, false, true, p, mut v)
+            }
+        } else {
+            v.row("popup_split", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0 }) { mut v =>
+                render_left_tray(model, check, p, mut v)
+                render_outcome_tray(model, check, false, false, p, mut v)
+            }
+        }
+        if model.recent_whisper is .Some(whisper) {
+            render_whisper_strip(whisper, p, mut v)
+        }
+        render_footer_bar(model, check, false, p, mut v)
+    }
+}
+
+priv fn render_left_tray(
+    model: Model,
+    check: bloodcheck_overlay.ActiveCheck,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let tray_st = card_style(mut v, p, 0.0, 0.0)
+    let inc_count = check.included_mod_count()
+    let exc_count = check.excluded_mod_count()
+    let total_count = check.mods.len()
+    let hidden_count: u64 = 0
+    for hi in 0..total_count {
+        if check.mods[hi].hidden { hidden_count += 1 }
+    }
+    let visible_count = total_count - hidden_count
+    let shown_count = if check.show_hidden_mods { total_count } else { visible_count }
+    let title = if exc_count > 0 {
+        "Modifiers (+$inc_count / -$exc_count of $shown_count)"
+    } else if total_count > 0 {
+        "Modifiers ($inc_count/$shown_count)"
+    } else {
+        "Base search"
+    }
+    let pct = check.item_filters.range_percent()
+    let fill_label = if check.item_filters.exact_values { "Exact" } else { "±$pct%" }
+    let status_lbl = bloodcheck_overlay.listing_status_label(check.item_filters.listing_status)
+    let pane_active = model.popup_focus_pane == 0u8
+
+    v.col("pane_left", ui.Box { w: .Fill, min_w: 0.0, h: .Fill, min_h: 0.0, gap: 0.0, style: tray_st }) { mut v =>
+        render_item_filters_block(check, p, mut v)
+        divider_h(mut v, "left_div_top", p)
+
+        if total_count > 0 {
+            v.row("mod_header", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 4.0 } }) { mut v =>
+                v.text("title", title, text_style(mut v, font_section(), if pane_active { p.text_base } else { p.text_muted }))
+                v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                if hidden_count > 0 {
+                    let h_lbl = if check.show_hidden_mods { "Hide ($hidden_count)" } else { "Hidden ($hidden_count)" }
+                    btn_ghost(mut v, "toggle_hidden", h_lbl, p, .ToggleHiddenMods)
+                }
+                quiet_toggle(mut v, "toggle_exact", fill_label, check.item_filters.exact_values, p, .ToggleExactValues)
+            }
+            scroll_box(mut v, "mods_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 2.0, pad: ui.Insets { left: 6.0, top: 2.0, right: 2.0, bottom: 6.0 } }, p) { mut v =>
+                for i in 0..total_count {
+                    if check.mods[i].hidden && !check.show_hidden_mods {
+                        continue
+                    }
+                    let focused = pane_active && i == model.popup_mod_cursor
+                    render_mod_row(i, check.mods[i], focused, p, mut v)
+                }
+            }
+        } else {
+            v.col("em_body", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+                draw_icon(mut v, "em_ic", .Sparkle, 18.0, p.text_faint)
+                v.text("em_t", "Base item search", text_style(mut v, font_strong(), p.text_base))
+                v.text("em_d", "No explicit modifiers — filtering by base type, rarity, and item level.", text_style(mut v, font_desc(), p.text_muted))
+            }
+        }
+
+        divider_h(mut v, "mod_foot_div", p)
+        v.row("mod_actions", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 9.0) }) { mut v =>
+            btn_with_kbd(mut v, "mod_search", "Search", "S", true, p, .TriggerSearch)
+            btn_with_kbd(mut v, "mod_browser", "Open in Browser", "B", false, p, .OpenBrowser)
+            v.spacer("ma_sp", .Fill, .Fixed { pt: 1.0 })
+            btn_neutral(mut v, "mod_status", status_lbl, p, .CycleListingStatus)
+        }
+    }
+}
+
+priv fn render_currency_economy_card(
+    model: Model,
+    entry: bloodcheck_trade.EconomyEntry,
+    primary_currency: str,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let ((primary_cur, primary_amount), equivalents) = economy_price_parts(entry, primary_currency)
+    let trend_positive = (entry.change_pct ?? 0.0) >= 0.0
+    let trend_color = if trend_positive { p.success } else { p.danger }
+    let card_st = card_style(mut v, p, 12.0, 14.0)
+
+    v.row("economy_card", ui.Box { w: .Fill, gap: 10.0, align: .Center, style: card_st }) { mut v =>
+        v.col("econ_left", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+            v.row("price_line", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                currency_amount(
+                    mut v,
+                    "primary_price",
+                    model.icons,
+                    primary_cur,
+                    primary_amount,
+                    22.0,
+                    font_ui(22.0, ui.FACE_SEMIBOLD, .Left),
+                    p.text_base,
+                )
+                if !equivalents.is_empty() {
+                    v.row("eq_row", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                        v.text("approx", "≈", text_style(mut v, font_meta(), p.text_faint))
+                        for i in 0..equivalents.len() {
+                            if i > 0 {
+                                v.text("sep_$i", "·", text_style(mut v, font_meta(), p.text_faint))
+                            }
+                            let (cur_id, amt) = equivalents[i]
+                            currency_amount(
+                                mut v,
+                                "eq_$i",
+                                model.icons,
+                                cur_id,
+                                amt,
+                                14.0,
+                                font_meta(),
+                                p.text_muted,
+                            )
+                        }
+                    }
+                }
+            }
+            if entry.volume is .Some(vol) {
+                let vol_text = bloodcheck_overlay.format_compact_count(vol)
+                let vol_label = if entry.source is .Poe2Scout {
+                    "$vol_text listed"
+                } else if entry.volume_currency is .Some(cur) {
+                    "$vol_text ${bloodcheck_overlay.short_currency(cur)}/h traded"
+                } else {
+                    "$vol_text traded/h"
+                }
+                v.text("vol", vol_label, text_style(mut v, font_meta(), p.text_faint))
+            }
+        }
+        v.spacer("econ_sp", .Fill, .Fixed { pt: 1.0 })
+        v.row("econ_right", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            if entry.sparkline.len() >= 2 {
+                draw_sparkline(mut v, "spark", entry.sparkline.view_of(), 108.0, 26.0, trend_positive, p)
+            }
+            if entry.change_pct is .Some(pct) {
+                let days = entry.sparkline_days ?? 7u16
+                v.col("trend", ui.Box { w: .Fixed { pt: 62.0 }, gap: 1.0, align: .End }) { mut v =>
+                    v.text("pct", format_signed_pct(pct), text_style(mut v, font_ui(13.0, ui.FACE_SEMIBOLD, .Right), trend_color))
+                    v.text("days", "${days}d trend", text_style(mut v, font_meta(), p.text_faint))
+                }
+            }
+        }
+    }
+}
+
+/// Computes primary and equivalent economy display strings (reused by header inline unique summary).
+pub fn economy_price_parts(
+    entry: bloodcheck_trade.EconomyEntry,
+    primary_currency: str,
+) -> ((str, str), Vec<(str, str)>) {
+    if entry.divine_value >= 0.8 {
+        let eq: Vec<(str, str)> = []
+        if entry.chaos_value > 0.0 && entry.exalted_value > 0.0 {
+            eq.push(("chaos", bloodcheck_overlay.format_compact_count(entry.chaos_value)))
+            eq.push(("exalted", bloodcheck_overlay.format_compact_count(entry.exalted_value)))
+        }
+        return (("divine", bloodcheck_overlay.format_amount(entry.divine_value)), eq)
+    }
+    if primary_currency == "chaos" && entry.chaos_value > 0.0 {
+        let eq: Vec<(str, str)> = []
+        if entry.exalted_value > 0.0 {
+            eq.push(("exalted", bloodcheck_overlay.format_amount(entry.exalted_value)))
+            eq.push(("divine", format_small_div(entry.divine_value)))
+        }
+        return (("chaos", bloodcheck_overlay.format_amount(entry.chaos_value)), eq)
+    }
+    let eq: Vec<(str, str)> = []
+    if entry.chaos_value > 0.0 {
+        eq.push(("chaos", bloodcheck_overlay.format_amount(entry.chaos_value)))
+        eq.push(("divine", format_small_div(entry.divine_value)))
+    }
+    (("exalted", bloodcheck_overlay.format_amount(entry.exalted_value)), eq)
+}
+
+priv fn format_small_div(val: f64) -> str {
+    if val >= 0.1 { format_fixed(val, 2) } else { format_fixed(val, 3) }
+}
+
+pub fn format_signed_pct(pct: f64) -> str {
+    let body = format_fixed(pct, 1)
+    if pct >= 0.0 { "+$body%" } else { "$body%" }
+}
+
+priv fn format_fixed(value: f64, decimals: u32) -> str {
+    if !std.f64.is_finite(value) { return "0" }
+    let neg = value < 0.0
+    let mag = if neg { -value } else { value }
+    let scale = if decimals == 3 { 1000.0 } else if decimals == 2 { 100.0 } else { 10.0 }
+    let divisor: u64 = if decimals == 3 { 1000u64 } else if decimals == 2 { 100u64 } else { 10u64 }
+    let scaled = std.f64.round(mag * scale).to_u64()
+    let whole = scaled / divisor
+    let frac = scaled % divisor
+    let frac_str = if decimals == 3 {
+        if frac < 10 { "00$frac" } else if frac < 100 { "0$frac" } else { "$frac" }
+    } else if decimals == 2 {
+        if frac < 10 { "0$frac" } else { "$frac" }
+    } else {
+        "$frac"
+    }
+    if neg && scaled > 0 { "-$whole.$frac_str" } else { "$whole.$frac_str" }
+}
+
+priv fn render_mod_row(
+    idx: u64,
+    m: bloodcheck_overlay.ModFilterRow,
+    focused: bool,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let can_toggle = m.stat_id is .Some(_)
+    let (glyph, check_tone, text_color) = if can_toggle {
+        match m.mode {
+            .Include => ("+", Tone.Accent, p.text_base)
+            .Exclude => ("−", Tone.Danger, p.danger)
+            .Off => (" ", Tone.Muted, p.text_muted)
+        }
+    } else {
+        ("?", Tone.Muted, p.text_faint)
+    }
+
+    let (badge_label, _) = bloodcheck_overlay.origin_badge_label(m.origin, m.affix_slot)
+    let max_chars: u64 = if m.tier is .Some(_) && m.danger_tag is .Some(_) {
+        38
+    } else if m.danger_tag is .Some(_) {
+        42
+    } else if m.tier is .Some(_) {
+        48
+    } else {
+        54
+    }
+
+    let clip_st = v.style(ui.Style { clip_children: true })
+    let row_st = interactive_row_style(mut v, p, focused)
+    let min_empty = m.min_text.trim().is_empty()
+    let max_empty = m.max_text.trim().is_empty()
+    let min_st = bound_field_style_opt(mut v, min_empty, p)
+    let max_st = bound_field_style_opt(mut v, max_empty, p)
+
+    v.row("mod_$idx", ui.Box { w: .Fill, min_h: 28.0, gap: 6.0, align: .Center, style: row_st }) { mut v =>
+        mod_toggle(mut v, "chk", glyph, check_tone, !can_toggle, p, .CycleMod(idx))
+        if m.is_origin_toggleable() {
+            filter_chip(mut v, "orig", badge_label, .Warning, !m.match_exact_origin, p, .ToggleModOrigin(idx))
+        } else {
+            origin_tag(mut v, "badge", badge_label, m.origin, p)
+        }
+        if m.tier is .Some(t) {
+            tier_badge(mut v, "tier", t.to_u8(), p)
+        }
+        if m.filter_chase {
+            status_pill(mut v, "chase", "Chase", .Warning, p)
+        }
+        if m.danger_tag is .Some((d_label, d_sev)) {
+            let d_tone: Tone = if d_sev is .High { .Danger } else { .Warning }
+            status_pill(mut v, "danger", d_label, d_tone, p)
+        }
+        v.col("txt", ui.Box { w: .Fill, min_w: 0.0, gap: 1.0, style: clip_st }) { mut v =>
+            let clipped = bloodcheck_overlay.clip_line(m.text, max_chars)
+            v.text("line", clipped, text_style(mut v, font_desc(), text_color))
+            if m.anoint_summary is .Some(anoint) {
+                v.text("anoint", "↳ $anoint", text_style(mut v, font_meta(), p.text_accent))
+            }
+        }
+        if !m.has_value {
+            let pill_label = match m.mode {
+                .Exclude => "NOT"
+                .Include => "Has"
+                .Off => "Fixed"
+            }
+            let pill_color = match m.mode {
+                .Exclude => p.danger
+                .Include => p.text_accent
+                .Off => p.text_faint
+            }
+            v.text("bool", pill_label, text_style(mut v, font_meta(), pill_color))
+        } else if m.fixed_roll && m.mode is .Off {
+            v.text("fixed", "Fixed", text_style(mut v, font_meta(), p.text_faint))
+        } else {
+            v.row("bounds", ui.Box { w: .Hug, gap: 3.0, align: .Center }) { mut v =>
+                v.field(
+                    "min",
+                    "",
+                    m.min_text,
+                    ui.FieldSpec { w: .Fixed { pt: if min_empty { 28.0 } else { 44.0 } }, h: .Fixed { pt: 22.0 }, style: min_st },
+                    |move text| .SetModMin(idx, move text),
+                )
+                v.field(
+                    "max",
+                    "",
+                    m.max_text,
+                    ui.FieldSpec { w: .Fixed { pt: if max_empty { 28.0 } else { 44.0 } }, h: .Fixed { pt: 22.0 }, style: max_st },
+                    |move text| .SetModMax(idx, move text),
+                )
+            }
+        }
+    }
+}
+
+priv fn render_outcome_tray(
+    model: Model,
+    check: bloodcheck_overlay.ActiveCheck,
+    pure_currency: bool,
+    bottom_layout: bool,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let tray_st = card_style(mut v, p, 0.0, 0.0)
+    let w_mode: ui.Sizing = if pure_currency || bottom_layout { .Fill } else { .Fixed { pt: 364.0 } }
+    let h_mode: ui.Sizing = if pure_currency { .Hug } else if bottom_layout { .Fixed { pt: 296.0 } } else { .Fill }
+    v.col("pane_right", ui.Box { w: w_mode, h: h_mode, min_h: 0.0, gap: 0.0, style: tray_st }) { mut v =>
+        match check.outcome {
+            .Waiting { delay_ms, .. } => {
+                let secs = format_fixed(delay_ms.to_f64() / 1000.0, 1)
+                let dot_st = v.style(ui.Style { bg: .Some(p.text_accent), corners: .Circle })
+                v.col("wait_wrap", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                    v.row("wait_row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: dot_st })
+                        v.text("msg", "Searching in ${secs}s…", text_style(mut v, font_desc(), p.text_base))
+                    }
+                    btn_primary(mut v, "wait_now", "Search now", p, .TriggerSearch)
+                }
+            }
+            .ManualReady { .. } => {
+                if pure_currency {
+                    let ninja_url: Option<str> = match check.economy {
+                        .Some(entry) => entry.details_url.clone()
+                        .None => .None
+                    }
+                    v.col("curr_ready", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets.xy(14.0, 12.0) }) { mut v =>
+                        label_muted(
+                            mut v,
+                            "ange_note",
+                            "Trade currency via Ange's Currency Exchange in-game (instant market rates).",
+                            p,
+                        )
+                        v.row("curr_actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                            if ninja_url is .Some(url) {
+                                btn_neutral(mut v, "open_ninja", "Open on poe.ninja", p, .OpenNinja(url))
+                            }
+                            btn_primary(mut v, "search_trade2", "Search trade2", p, .TriggerSearch)
+                        }
+                    }
+                } else {
+                    let inc = check.included_mod_count()
+                    let status_lbl = bloodcheck_overlay.listing_status_label(check.item_filters.listing_status)
+                    v.col("manual_box", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, justify: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+                        draw_icon(mut v, "m_ic", .Scale, 22.0, gold_ink(p))
+                        v.text("m_title", "Ready to check trade2", text_style(mut v, font_strong(), p.text_base))
+                        v.text("m_meta", "${check.league} · $status_lbl · $inc filter(s)", text_style(mut v, font_meta(), p.text_muted))
+                        v.row("m_acts", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            btn_primary(mut v, "m_search", "Search trade2", p, .TriggerSearch)
+                            btn_neutral(mut v, "m_browser", "Browser", p, .OpenBrowser)
+                        }
+                    }
+                }
+            }
+            .Searching { .. } => {
+                let dot_st = v.style(ui.Style { bg: .Some(p.text_accent), corners: .Circle })
+                v.row("searching", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.all(14.0) }) { mut v =>
+                    v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: dot_st })
+                    v.text("msg", "Searching GGG trade2…", text_style(mut v, font_strong(), p.text_base))
+                }
+            }
+            .Results { result } => {
+                render_results_panel(model, check, result, p, mut v)
+            }
+            .CloudflareChallenge { .. } => {
+                v.col("cf_wrap", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                    callout_box(mut v, "cf_banner", .Warning, .Warning, "Verification required (HTTP 403)", "In your browser: F12 → Network → Copy as cURL, then click Paste cURL.", p)
+                    render_auth_banner_actions(p, mut v)
+                }
+            }
+            .SessionExpired { .. } => {
+                v.col("auth_wrap", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                    callout_box(mut v, "auth_banner", .Danger, .Warning, "Session expired (HTTP 401)", "In your browser: F12 → Network → Copy as cURL, then click Paste cURL.", p)
+                    render_auth_banner_actions(p, mut v)
+                }
+            }
+            .RateLimited { retry_after_secs, .. } => {
+                v.col("rl_wrap", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                    callout_box(mut v, "rl_banner", .Warning, .Warning, "Rate limited (wait ${retry_after_secs}s)", "Retry shortly or open this search directly in your browser.", p)
+                    render_retry_banner_actions(p, mut v)
+                }
+            }
+            .Failed { message, .. } => {
+                v.col("err_wrap", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                    callout_box(mut v, "err_banner", .Danger, .Warning, "Trade search failed", message, p)
+                    render_retry_banner_actions(p, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn render_auth_banner_actions(p: Palette, mut v: ui.View<Msg>) {
+    v.row("auth_actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        btn_primary(mut v, "paste_curl", "Paste cURL", p, .PasteCurl)
+        btn_neutral(mut v, "open_browser", "Open in Browser", p, .OpenBrowser)
+        btn_ghost(mut v, "settings", "Settings", p, .Go(.Settings))
+    }
+}
+
+priv fn render_retry_banner_actions(p: Palette, mut v: ui.View<Msg>) {
+    v.row("retry_actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        btn_primary(mut v, "open_browser", "Open in Browser", p, .OpenBrowser)
+        btn_neutral(mut v, "retry", "Retry", p, .TriggerSearch)
+    }
+}
+
+priv fn indexed_age_label(raw: Option<str>) -> str {
+    match raw {
+        .Some("1day") => "1d"
+        .Some("3days") => "3d"
+        .Some("1week") => "1w"
+        _ => "Any age"
+    }
+}
+
+priv fn render_results_panel(
+    model: Model,
+    check: bloodcheck_overlay.ActiveCheck,
+    result: bloodcheck_trade.PriceCheckResult,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let collapse = check.item_filters.collapse_sellers
+    let indexed = check.item_filters.indexed_age
+    let has_any_hideout = false
+    for i in 0..result.listings.len() {
+        let l = result.listings[i]
+        if l.hideout_token is .Some(_) || l.has_buyout {
+            has_any_hideout = true
+            break
+        }
+    }
+
+    // Top flat summary header (no nested card border!)
+    if result.distribution is .Some(dist) {
+        let headline_val = if dist.typical > 0.0 { dist.typical } else { dist.p25 }
+        v.col("dist_head_block", ui.Box { w: .Fill, gap: 4.0, pad: ui.Insets { left: 14.0, top: 12.0, right: 14.0, bottom: 10.0 } }) { mut v =>
+            v.row("dist_head", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                currency_amount(
+                    mut v,
+                    "typical",
+                    model.icons,
+                    dist.currency,
+                    bloodcheck_overlay.format_amount(headline_val),
+                    22.0,
+                    font_ui(22.0, ui.FACE_SEMIBOLD, .Left),
+                    p.text_base,
+                )
+                v.text("typ_lbl", "typical", text_style(mut v, font_meta(), p.text_muted))
+                v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                v.text("dist_cnt", "${dist.count} / ${result.total}", text_style(mut v, font_meta(), p.text_faint))
+            }
+            let min_s = bloodcheck_overlay.format_amount(dist.min)
+            let med_s = bloodcheck_overlay.format_amount(dist.median)
+            let max_s = bloodcheck_overlay.format_amount(dist.max)
+            v.text("dist_range", "floor $min_s · med $med_s · max $max_s", text_style(mut v, font_meta(), p.text_faint))
+        }
+        divider_h(mut v, "dist_div", p)
+    }
+
+    // Listings sub-header with quiet understated filter toggles
+    v.row("listings_subhdr", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: 14.0, top: 7.0, right: 10.0, bottom: 5.0 } }) { mut v =>
+        v.text("lh_t", "Listings", text_style(mut v, font_ui(11.5, ui.FACE_SEMIBOLD, .Left), p.text_muted))
+        v.spacer("lh_sp", .Fill, .Fixed { pt: 1.0 })
+        let col_lbl = if collapse { "1/seller" } else { "All sellers" }
+        quiet_toggle(mut v, "collapse", col_lbl, collapse, p, .ToggleCollapseSellers)
+        let idx_lbl = indexed_age_label(indexed)
+        quiet_toggle(mut v, "indexed", idx_lbl, indexed is .Some(_), p, .CycleIndexedAge)
+    }
+
+    render_travel_status_banner(check.travel_status, result, model.has_poesessid, p, mut v)
+
+    scroll_box(mut v, "results_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 2.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 2.0, bottom: 8.0 } }, p) { mut v =>
+        if result.listings.is_empty() {
+            callout_box(mut v, "no_listings", .Muted, .Search, "No matching listings", "Try disabling a modifier filter or lowering min rolls.", p)
+        } else {
+            let right_focused = model.popup_focus_pane == 1u8
+            for i in 0..result.listings.len() {
+                let row_focused = right_focused && i == model.popup_listing_cursor
+                render_listing_row(model, i, result.listings[i], check.travel_status, has_any_hideout, row_focused, p, mut v)
+            }
+        }
+    }
+}
+
+priv fn render_travel_status_banner(
+    travel: bloodcheck_overlay.TravelStatus,
+    result: bloodcheck_trade.PriceCheckResult,
+    has_poesessid: bool,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    match travel {
+        .NeedsAuth => {
+            let msg = if has_poesessid && !result.session_authenticated {
+                "Saved POESESSID rejected — sign in, Copy as cURL, then Paste cURL"
+            } else if has_poesessid && result.session_authenticated {
+                "No hideout token returned for this listing — open in Browser"
+            } else {
+                "Hideout travel needs POESESSID — Paste cURL or connect Chrome Sync"
+            }
+            v.col("travel_auth", ui.Box { w: .Fill, gap: 5.0, pad: ui.Insets.xy(14.0, 4.0) }) { mut v =>
+                v.text_box("msg", msg, .Fill, .Hug, text_style(mut v, font_meta(), p.warning))
+                v.row("acts", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                    btn_primary(mut v, "curl", "Paste cURL", p, .PasteCurl)
+                    btn_neutral(mut v, "settings", "Settings", p, .Go(.Settings))
+                    btn_neutral(mut v, "browser", "Browser", p, .OpenBrowser)
+                }
+            }
+        }
+        .Failed { message, .. } => {
+            let clipped = bloodcheck_overlay.clip_line(message, 56)
+            v.text("travel_err", "Hideout failed: $clipped", text_style(mut v, font_meta(), p.danger))
+        }
+        _ => {}
+    }
+}
+
+priv fn render_listing_row(
+    model: Model,
+    idx: u64,
+    listing: bloodcheck_trade.TradeListing,
+    travel: bloodcheck_overlay.TravelStatus,
+    has_any_hideout: bool,
+    focused: bool,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let row_st = interactive_row_style(mut v, p, focused)
+    let age_str = bloodcheck_trade.format_relative_age(listing.indexed, model.now_unix)
+    let show_hideout = listing.hideout_token is .Some(_) || listing.has_buyout
+
+    v.row("listing_$idx", ui.Box { w: .Fill, min_h: 28.0, gap: 6.0, align: .Center, style: row_st }) { mut v =>
+        v.row("price_cell", ui.Box { w: .Fixed { pt: 52.0 }, gap: 4.0, align: .Center, justify: .End }) { mut v =>
+            let amt_str = bloodcheck_overlay.format_amount(listing.amount)
+            let img_opt = model.icons.currency_image(listing.currency)
+            if img_opt is .Some(img_id) {
+                v.text_box("amt", amt_str, .Fill, .Hug, text_style(mut v, font_tabular(12.5, .Right), p.text_base))
+                v.image("orb", ui.Size { w: 16.0, h: 16.0 }, img_id)
+            } else {
+                let short = bloodcheck_overlay.short_currency(listing.currency)
+                v.text_box("amt", "$amt_str $short", .Fill, .Hug, text_style(mut v, font_tabular(12.0, .Right), p.text_base))
+            }
+        }
+        v.text_box(
+            "seller",
+            bloodcheck_overlay.clip_line(listing.account_name, 16),
+            .Fill,
+            .Hug,
+            text_style(mut v, font_desc(), p.text_muted),
+        )
+        if listing.listed_times > 1 {
+            v.text("dup", "×${listing.listed_times}", text_style(mut v, font_meta(), p.text_faint))
+        }
+        v.text("age", age_str, text_style(mut v, font_meta(), p.text_faint))
+        if show_hideout {
+            v.row("act", ui.Box { w: .Fixed { pt: 62.0 }, justify: .End, align: .Center }) { mut v =>
+                let is_sent = match travel {
+                    .Sent { listing_id } => listing_id == listing.id
+                    _ => false
+                }
+                let is_pending = match travel {
+                    .Pending { listing_id } => listing_id == listing.id
+                    _ => false
+                }
+                let is_failed = match travel {
+                    .Failed { listing_id, .. } => listing_id == listing.id
+                    _ => false
+                }
+                if is_sent {
+                    btn_primary(mut v, "travel", "Sent", p, .TravelHideout(idx))
+                } else if is_pending {
+                    v.text("travel_wait", "…", text_style(mut v, font_meta(), p.text_faint))
+                } else if is_failed {
+                    btn_small(mut v, "travel", "Retry", p, .TravelHideout(idx))
+                } else {
+                    btn_small(mut v, "travel", "Hideout", p, .TravelHideout(idx))
+                }
+            }
+        } else if has_any_hideout {
+            v.spacer("act_pad", .Fixed { pt: 62.0 }, .Fixed { pt: 1.0 })
+        }
+    }
+}
+
+priv fn render_whisper_strip(
+    whisper: bloodcheck_overlay.WhisperNotice,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let templates = bloodcheck_core.whisper_reply_templates(whisper.from)
+    let strip_st = card_style(mut v, p, 8.0, 12.0)
+    v.col("whisper_strip", ui.Box { w: .Fill, gap: 4.0, style: strip_st }) { mut v =>
+        v.row("wh_head", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            v.text("wh_badge", "Whisper", text_style(mut v, font_tag(), p.text_accent))
+            v.text("sender", bloodcheck_overlay.clip_line(whisper.from, 22), text_style(mut v, font_strong(), p.text_base))
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+            btn_ghost(mut v, "wh_dismiss", "×", p, .DismissWhisper)
+        }
+        v.text("wh_msg", bloodcheck_overlay.clip_line(whisper.message, 74), text_style(mut v, font_desc(), p.text_muted))
+        v.row("wh_tpls", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+            for i in 0..templates.len() {
+                let (label, reply) = templates[i]
+                btn_small(mut v, "wtpl_$i", label, p, .CopyWhisperReply(reply.clone()))
+            }
+        }
+    }
+}
+
+priv fn render_footer_bar(
+    model: Model,
+    check: bloodcheck_overlay.ActiveCheck,
+    pure_currency: bool,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let hide_status = pure_currency && (check.outcome is .ManualReady { .. })
+    let source_prefix = match check.economy {
+        .Some(entry) => "${entry.source.label()} · "
+        .None => ""
+    }
+    let ms_text = match check.search_ms {
+        .Some(ms) => "${check.copy_ms}ms+${ms}ms"
+        .None => "${check.copy_ms}ms"
+    }
+    v.row("footer_bar", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+        if pure_currency {
+            btn_with_kbd(mut v, "ftr_browser", "Open in Browser", "B", false, p, .OpenBrowser)
+            if !hide_status {
+                let status_lbl = bloodcheck_overlay.listing_status_label(check.item_filters.listing_status)
+                btn_neutral(mut v, "ftr_status", status_lbl, p, .CycleListingStatus)
+            }
+        } else {
+            let narrow = !is_results_expanded(check) || bloodcheck_platform.normalize_results_position(model.settings.results_position.clone()) == "bottom"
+            let hints = if narrow {
+                "↑↓ · ↵ Toggle · S Search · B Browser"
+            } else {
+                "↑↓ Move · ←→ Pane · ↵ Toggle · S Search · B Browser · F5"
+            }
+            v.text("hints", hints, text_style(mut v, font_meta(), p.text_faint))
+        }
+        v.spacer("ftr_sp", .Fill, .Fixed { pt: 1.0 })
+        if !source_prefix.is_empty() {
+            v.text("src", source_prefix, text_style(mut v, font_meta(), p.text_faint))
+        }
+        footer_league_btn(mut v, "ftr_league", check.league.clone(), model.league_confirm_armed, p)
+        v.text("dot", "·", text_style(mut v, font_meta(), p.text_faint))
+        v.text("timing", ms_text, text_style(mut v, font_meta(), p.text_faint))
+        kbd_btn(mut v, "esc_cap", "Esc", p, .DismissPopup)
+    }
+}

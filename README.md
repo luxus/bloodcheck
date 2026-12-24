@@ -34,6 +34,18 @@ window. It is **not** a `zwlr_layer_shell_v1` surface yet, so the compositor
 places it and click-through is not available; Linux global hotkeys and the tray
 are tracked in `docs/blood-ui-gaps.md`.
 
+## NixOS / Flake Install
+
+```nix
+# In your NixOS flake inputs:
+bloodcheck.url = "github:luxus/bloodcheck/v0.3.0";
+
+# In environment.systemPackages or home.packages:
+inputs.bloodcheck.packages.${pkgs.system}.default
+```
+
+Installs `bloodcheck`, `bloodcheck-chrome-sync`, bundled `data/` (including `ee2_parity.json` and `smart_rules.json`), fonts, Chrome sync extension, `share/applications/bloodcheck.desktop`, and hicolor icons.
+
 ## Build
 
 Requirements:

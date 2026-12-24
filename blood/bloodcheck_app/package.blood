@@ -10,6 +10,7 @@ Package {
         Dep {
             name: "bloodcheck_trade"
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+            allow_ffi: true
         }
         Dep {
             name: "bloodcheck_platform"
@@ -22,14 +23,22 @@ Package {
         }
         Dep { name: "ui", allow_ffi: true }
         Dep {
+            name: "image"
+            source: .Git {
+                url: "https://github.com/anomalyco/blood.git"
+                rev: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
+                path: "pkg/image"
+            }
+        }
+        Dep {
             name: "http"
             source: .Git {
                 url: "https://github.com/anomalyco/blood.git"
-                rev: "28cf1fb0a1b4e1d68d63a56fdfe5940a277268ca"
+                rev: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
                 path: "pkg/http"
             }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
         }
     ]
-    ffi: Ffi { symbols: ["blood_ui_*", "bloodcheck_platform_fs_*"] }
+    ffi: Ffi { symbols: ["blood_ui_*", "blood_linux_*", "bloodcheck_platform_*", "bloodcheck_trade_fs_*"] }
 }

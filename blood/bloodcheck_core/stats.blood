@@ -47,6 +47,16 @@ pub struct StatDatabase {
     pub by_singular: Map<str, u64>
     pub template_buckets: Vec<Vec<IndexedStatEntry>>
     pub singular_buckets: Vec<Vec<IndexedStatEntry>>
+    pub lower_better_suffixes: Set<str> = Set.new()
+}
+
+/// Returns `true` when `stat_id`'s `stat_*` suffix is marked `better: -1` in EE2 stats metadata.
+pub fn StatDatabase.is_lower_better(db: StatDatabase, stat_id: str) -> bool {
+    let suffix = match str_split_once(stat_id, ".") {
+        .Some((_, rest)) => rest
+        .None => stat_id.clone()
+    }
+    db.lower_better_suffixes.contains(suffix)
 }
 
 pub fn stats_template_count(db: StatDatabase) -> u64 {
@@ -330,7 +340,34 @@ pub fn load_stat_database(stats_json: [u8], aliases_json: [u8]) -> Option<StatDa
         aliases_json,
     )
 
-    .Some(StatDatabase { by_template, by_singular, template_buckets, singular_buckets })
+    .Some(StatDatabase { by_template, by_singular, template_buckets, singular_buckets, lower_better_suffixes: Set.new() })
+}
+
+priv fn parse_lower_better_set(json_bytes: [u8]) -> Set<str> {
+    let out: Set<str> = Set.new()
+    if json_bytes.len() == 0 { return out }
+    let root = std.json.Cursor.new(json_bytes)
+    if !((try root.kind()) is .Ok(.Array)) { return out }
+    let it = root
+    while (try it.next_elem()) is .Ok(.Some(el)) {
+        if (try el.as_str()) is .Ok(sfx) {
+            if sfx != "" {
+                let _ = out.insert(sfx)
+            }
+        }
+    }
+    out
+}
+
+/// Loads `StatDatabase` plus EE2 `lower_better_stats.json` polarity suffixes.
+pub fn load_stat_database_with_polarity(
+    stats_json: [u8],
+    aliases_json: [u8],
+    lower_better_json: [u8],
+) -> Option<StatDatabase> {
+    let db = load_stat_database(stats_json, aliases_json)?
+    db.lower_better_suffixes = parse_lower_better_set(lower_better_json)
+    .Some(db)
 }
 
 priv fn strip_trailing_max_level(input: str) -> Option<str> {
@@ -551,6 +588,7 @@ priv fn pack_rank(kind_r: u8, direct_r: u8, ctx_r: u8, qual_r: u8) -> u32 {
 priv fn pick_stat_match(
     index: Map<str, u64>,
     buckets: Vec<Vec<IndexedStatEntry>>,
+    lower_better: Set<str>,
     key: str,
     preferred_kind: str,
     category: Option<ItemCat>,
@@ -578,6 +616,7 @@ priv fn pick_stat_match(
         }
     }
     let chosen = entries[best_idx]
+    let lower_is_better = !chosen.negate && db_is_lower_better_set(lower_better, chosen.id)
     let alt_ids: Vec<str> = []
     for i in 0..entries.len() {
         if ranks[i] == best_rank && entries[i].id != chosen.id && !alt_ids.contains(entries[i].id) {
@@ -614,7 +653,17 @@ priv fn pick_stat_match(
         template: chosen.text.clone()
         values
         unscalable
+        lower_is_better
     })
+}
+
+priv fn db_is_lower_better_set(lower_better: Set<str>, stat_id: str) -> bool {
+    if lower_better.len() == 0 { return false }
+    let suffix = match str_split_once(stat_id, ".") {
+        .Some((_, rest)) => rest
+        .None => stat_id.clone()
+    }
+    lower_better.contains(suffix)
 }
 
 priv fn mask_list(n: u64) -> Vec<u8> {
@@ -641,7 +690,7 @@ priv fn lookup_template_passes(
         let mask = masks[i]
         let candidate = render_candidate_mask(template, captured, mask)
         let key = normalize_template(candidate)
-        if pick_stat_match(db.by_template, db.template_buckets, key, preferred_kind, category, captured, mask, unscalable) is .Some(m) {
+        if pick_stat_match(db.by_template, db.template_buckets, db.lower_better_suffixes, key, preferred_kind, category, captured, mask, unscalable) is .Some(m) {
             return .Some(m)
         }
     }
@@ -649,7 +698,7 @@ priv fn lookup_template_passes(
         let mask = masks[i]
         let candidate = render_candidate_mask(template, captured, mask)
         let key = singularize_template(normalize_template(candidate))
-        if pick_stat_match(db.by_singular, db.singular_buckets, key, preferred_kind, category, captured, mask, unscalable) is .Some(m) {
+        if pick_stat_match(db.by_singular, db.singular_buckets, db.lower_better_suffixes, key, preferred_kind, category, captured, mask, unscalable) is .Some(m) {
             return .Some(m)
         }
     }
@@ -709,6 +758,7 @@ pub fn match_mod_text_with_context(
                     neg_vals.push(ModValue { value: -v.value, min: nmin, max: nmax, is_decimal: v.is_decimal })
                 }
                 m.values = neg_vals
+                m.lower_is_better = !m.lower_is_better
                 return .Some(m)
             }
         }

@@ -1,0 +1,224 @@
+namespace bloodcheck_core
+
+priv fn read_layer_data_file(name: str) -> Vec<u8> needs { std.sys.Fs } {
+    let p1 = "bloodcheck_app/data/$name"
+    if (try std.sys.Fs.read(p1)) is .Ok(b) {
+        return b
+    }
+    let p2 = "../blood/bloodcheck_app/data/$name"
+    if (try std.sys.Fs.read(p2)) is .Ok(b) {
+        return b
+    }
+    []
+}
+
+test "layer 1 item_db loads compact and full EE2 entries with O(1) lookup" {
+    let sample = """
+{"n":"Slipstrike Vest","ns":"I","c":"Body Armour","t":["dex_int_armour"]}
+{"n":"Byrnabas","ns":"U","u":"Wide Belt","i":"https://web.poecdn.com/gen/image/test.png","t":["belt"]}
+{"name":"Spark","namespace":"GEM","craftable":{"category":"Active Skill Gem"},"icon":"https://web.poecdn.com/gen/image/spark.png","tags":[]}
+{"n":"Ab Aeterno","ns":"U","u":"Runemastered Grand Cuisses","t":["runeforged"]}
+{"n":"Ab Aeterno","ns":"U","u":"Grand Cuisses","i":"https://web.poecdn.com/gen/image/ab.png","t":["str_dex_int_armour"]}
+"""
+    let .Some(db) = load_item_database(sample) else { assert false; return }
+    assert db.entry_count() == 5
+
+    let .Some(vest) = db.lookup_base("slipstrike vest") else { assert false; return }
+    assert vest.category == .BodyArmour && vest.kind == .Item
+
+    let .Some(belt) = db.lookup_unique("BYRNABAS") else { assert false; return }
+    assert belt.unique_base is .Some("Wide Belt")
+    assert belt.icon_url is .Some("https://web.poecdn.com/gen/image/test.png")
+
+    let .Some(gem) = db.lookup_gem("Spark") else { assert false; return }
+    assert gem.category == .SkillGem
+
+    // Prefers entry with icon and without runeforged tag.
+    let .Some(ab) = db.lookup_unique("Ab Aeterno") else { assert false; return }
+    assert ab.unique_base is .Some("Grand Cuisses")
+    assert ab.icon_url is .Some("https://web.poecdn.com/gen/image/ab.png")
+
+    let stats_json = "{\"result\":[{\"id\":\"explicit\",\"entries\":[{\"id\":\"explicit.stat_99\",\"text\":\"+#% increased Mana Cost\",\"type\":\"explicit\"}]}]}"
+    let .Some(sdb) = load_stat_database_with_polarity(stats_json, "[]", "[\"stat_99\"]") else { assert false; return }
+    assert sdb.is_lower_better("explicit.stat_99")
+    assert !sdb.is_lower_better("explicit.stat_123")
+
+    let raw_item = """
+Item Class: Unknown Class
+Rarity: Unique
+Byrnabas
+--------
+Item Level: 80
+"""
+    let .Ok(parsed) = parse_item_with_db(raw_item, sdb, .Some(db.clone())) else { assert false; return }
+    assert parsed.base_type is .Some("Wide Belt")
+
+    let raw_cost = """
+Item Class: Rings
+Rarity: Rare
+Test Band
+Gold Ring
+--------
+Item Level: 70
+--------
+12% increased Mana Cost
+"""
+    let .Ok(cost_item) = parse_item_with_db(raw_cost, sdb, .Some(db)) else { assert false; return }
+    assert cost_item.modifiers.len() == 1
+    assert cost_item.modifiers[0].lower_is_better
+}
+
+test "layer 1 real generated items.ndjson and lower_better_stats.json load cleanly" {
+    provide { std.sys.SystemFs } {
+        let items_bytes = read_layer_data_file("items.ndjson")
+        assert items_bytes.len() > 10000
+        let .Some(idb) = load_item_database(items_bytes) else { assert false; return }
+        assert idb.entry_count() >= 3000
+        assert idb.lookup_unique("Byrnabas") is .Some(_)
+        assert idb.lookup_base("Slipstrike Vest") is .Some(e) && e.category == .BodyArmour
+
+        let lb_bytes = read_layer_data_file("lower_better_stats.json")
+        let stats_bytes = read_layer_data_file("trade2_stats.json")
+        let aliases_bytes = read_layer_data_file("stat_aliases.json")
+        let .Some(sdb) = load_stat_database_with_polarity(stats_bytes, aliases_bytes, lb_bytes) else { assert false; return }
+        assert sdb.lower_better_suffixes.len() >= 10
+    }
+}
+
+test "layer 2 smart_rules.json parses, validates version, and matches compiled defaults" {
+    provide { std.sys.SystemFs } {
+        let raw = read_layer_data_file("smart_rules.json")
+        assert raw.len() > 100
+        let .Ok(loaded) = load_smart_rules_json(raw) else { assert false; return }
+        let defaults = SmartRuleSet.default_rules()
+        assert loaded.scoring.max_picks == defaults.scoring.max_picks
+        assert loaded.scoring.rules.len() == defaults.scoring.rules.len()
+        assert loaded.pseudos.len() == defaults.pseudos.len()
+    }
+    assert load_smart_rules_json("{\"version\": 99}") is .Err(_)
+    assert load_smart_rules_json("not json") is .Err(_)
+
+    let custom_json = """
+{
+  "version": 1,
+  "scoring": {
+    "max_picks": 2,
+    "min_score": 3,
+    "rules": [
+      { "id": "custom_thorns", "categories": ["*"], "patterns": ["thorns"], "weight": 8 }
+    ]
+  }
+}
+"""
+    let .Ok(custom) = load_smart_rules_json(custom_json) else { assert false; return }
+    let m = ModInput {
+        origin: .Explicit
+        text: "12 to Thorns damage"
+        has_stat_id: true
+        is_skill: false
+        first_val: 12.0
+        has_values: true
+        has_variable_roll: true
+        unscalable: false
+        tier: .Some(3)
+        covered_by_pseudo: false
+    }
+    assert score_modifier_with_rules(m, .BodyArmour, false, custom.scoring) == 8
+    assert score_modifier(m, .BodyArmour, false) == -2
+}
+
+test "layer 3 loot_filter parses NeverSink rules, skips junk, and boosts preselection" {
+    let fixture = """
+# VERSION: 1.0.3
+# TYPE: Very Strict
+# [[0200]] Exotic Bases
+Show # %D8 $$type->exoticbases $$tier->kalandrabases
+\tRarity Normal Magic Rare
+\tBaseType == "Dusk Amulet" "Tenebrous Ring"
+\tPlayAlertSound 3 300
+
+# [[0400]] IDENTIFIED MODS: RECOMBINATOR MODS
+Show # %D6 $$type->exoticmods $$tier->cmboots
+\tRarity Normal Magic Rare
+\tClass == "Boots"
+\tHasExplicitMod >=1 "Hellion's"
+
+Show # %D6 $$type->exoticmods $$tier->cmranged
+\tRarity Normal Magic Rare
+\tClass == "Bows" "Crossbows"
+\tHasExplicitMod >=1 "Merciless" "of Many"
+
+# [[0700]] Economy Crafting Bases
+Show # %D9 $$type->endgame->normalcraft->economy $$tier->group1t1
+\tItemLevel >= 82
+\tRarity Normal
+\tBaseType == "Slipstrike Vest"
+
+# Decorator with Continue must be ignored
+Show # $$type->endgame->normalcraft->decorator $$tier->normal82
+\tItemLevel >= 82
+\tRarity Normal Magic
+\tBaseType == "Should Be Ignored"
+\tContinue
+
+# Hide block must be ignored
+Hide # $$type->hide
+\tBaseType == "Hidden Trash"
+
+# [[2000]] Jewels
+Show # vowel hack
+\tClass == "Jewels"
+\tHasExplicitMod >=5 "a" "o" "e" "u" "i" "y"
+"""
+    let profile = parse_loot_filter(fixture, "test.filter")
+    assert profile.filter_title == "NeverSink 1.0.3 · Very Strict"
+    assert profile.bases.get_cloned("dusk amulet") is .Some(b1) && b1.tier_rank == 1u8 && b1.label == "Exotic Base"
+    assert profile.bases.get_cloned("slipstrike vest") is .Some(b2) && b2.min_ilvl == 82 && b2.label == "Craft T1"
+    assert profile.bases.get_cloned("should be ignored") is .None
+    assert profile.bases.get_cloned("hidden trash") is .None
+    assert profile.chase_mods.get_cloned("a") is .None
+    assert profile.chase_mods.get_cloned("hellion's") is .Some(_)
+    assert profile.chase_mods.get_cloned("merciless") is .Some(_)
+
+    let craft_base = ParsedItem {
+        item_class: "Body Armours"
+        category: .Some(.BodyArmour)
+        rarity: .Some(.Normal)
+        base_type: .Some("Slipstrike Vest")
+        item_level: .Some(82)
+    }
+    let m_base = evaluate_loot_filter(profile, craft_base)
+    assert m_base.boost_base_type && m_base.boost_ilvl && m_base.base_tier is .Some("Craft T1")
+
+    // Below min_ilvl should not trigger Craft T1 boost.
+    let low_base = ParsedItem {
+        item_class: "Body Armours"
+        category: .Some(.BodyArmour)
+        rarity: .Some(.Normal)
+        base_type: .Some("Slipstrike Vest")
+        item_level: .Some(70)
+    }
+    assert !evaluate_loot_filter(profile, low_base).boost_base_type
+
+    // Chase affix "Hellion's" on Boots gets boosted into Smart preselect!
+    let boots = ParsedItem {
+        item_class: "Boots"
+        category: .Some(.Boots)
+        rarity: .Some(.Rare)
+        base_type: .Some("Some Boots")
+        item_level: .Some(82)
+        modifiers: [
+            ParsedModifier {
+                origin: .Prefix
+                affix_slot: .Some(.Prefix)
+                name: .Some("Hellion's")
+                text: "Some custom mod line"
+                stat_id: .Some("explicit.stat_555")
+                values: [ModValue { value: 10.0, min: .Some(5.0), max: .Some(12.0) }]
+            }
+        ]
+    }
+    let plan = build_preselect_plan_with_rules(boots, .Smart, PreselectOverrides {}, SmartRuleSet.default_rules(), .Some(profile))
+    assert plan.chase_mod_indices.len() == 1 && plan.chase_mod_indices[0]
+    assert plan.selected_indices.len() == 1 && plan.selected_indices[0]
+}

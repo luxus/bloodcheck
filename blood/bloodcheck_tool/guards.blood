@@ -6,7 +6,10 @@ priv const RUNE_REPO_MARKER: str = "anomalyco/rune"
 priv const ALLOWED_HOME_USERS: [str; 5] = ["player", "user", "runner", "builder", "example"]
 pub const LIBRARY_CRATES: [str; 3] = ["bloodcheck-parser", "bloodcheck-trade", "bloodcheck-platform"]
 pub const ALL_CRATES: [str; 4] = ["bloodcheck-parser", "bloodcheck-trade", "bloodcheck-platform", "bloodcheck-overlay"]
-priv const BLOOD_PACKAGES: [str; 4] = ["bloodcheck_tool", "bloodcheck_core", "bloodcheck_chrome_sync", "promo_video"]
+priv const BLOOD_PACKAGES: [str; 8] = [
+    "bloodcheck_tool", "bloodcheck_core", "bloodcheck_trade", "bloodcheck_platform",
+    "bloodcheck_overlay", "bloodcheck_app", "bloodcheck_chrome_sync", "promo_video",
+]
 
 priv const BLOCKING_NEEDLES: [str; 8] = [
     "File::open(",
@@ -602,6 +605,26 @@ pub fn check_windows_gui_subsystem(root: str) -> Vec<str> needs { std.sys.Fs } {
     []
 }
 
+pub fn check_blood_file_sizes(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    for i in 0..BLOOD_PACKAGES.len() {
+        let pkg_dir = join_path(root, "blood/${BLOOD_PACKAGES[i]}")
+        if !is_dir(pkg_dir) { continue }
+        let files: Vec<str> = []
+        collect_files_rec(pkg_dir, ".blood", mut files)
+        collect_files_rec(pkg_dir, ".c", mut files)
+        for path in files {
+            let text = read_text_opt(path) ?? continue
+            let line_count = count_lines(text)
+            if line_count > FILE_SIZE_LIMIT {
+                let rel = std.path.relative(root, path)
+                errors.push("$rel: $line_count lines exceeds limit $FILE_SIZE_LIMIT")
+            }
+        }
+    }
+    errors
+}
+
 pub fn run_all_checks(root: str) -> Vec<str> needs { std.sys.Fs } {
     let errors: Vec<str> = []
     if is_file(join_path(root, "Cargo.toml")) {
@@ -610,13 +633,8 @@ pub fn run_all_checks(root: str) -> Vec<str> needs { std.sys.Fs } {
     if is_dir(join_path(root, "crates")) {
         errors.push("crates/ must not exist: bloodcheck is Blood-only")
     }
-    let packages: Vec<str> = [
-        "bloodcheck_tool", "bloodcheck_core", "bloodcheck_trade",
-        "bloodcheck_platform", "bloodcheck_overlay", "bloodcheck_app",
-        "bloodcheck_chrome_sync", "promo_video",
-    ]
-    for i in 0..packages.len() {
-        let rel = "blood/${packages[i]}/package.blood"
+    for i in 0..BLOOD_PACKAGES.len() {
+        let rel = "blood/${BLOOD_PACKAGES[i]}/package.blood"
         if !is_file(join_path(root, rel)) {
             errors.push("$rel: missing Blood package manifest")
         }
@@ -625,5 +643,6 @@ pub fn run_all_checks(root: str) -> Vec<str> needs { std.sys.Fs } {
         errors.push("blood/vendor/ui/package.blood: missing vendored pkg/ui")
     }
     Vec.append_move(mut errors, move check_private_strings(root))
+    Vec.append_move(mut errors, move check_blood_file_sizes(root))
     errors
 }

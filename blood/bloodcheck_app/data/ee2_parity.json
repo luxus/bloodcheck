@@ -1,0 +1,225 @@
+{
+  "version": 2,
+  "id": "ee2_parity",
+  "name": "Exiled Exchange 2 (Parity)",
+  "preset_mode": "ee2_pseudo",
+  "item_filters": {
+    "omit_category_when_exact_base": true,
+    "magic_jewel_exact_rarity": true,
+    "corrupted_ee2_policy": true,
+    "ilvl_enabled_in_pseudo": false,
+    "ilvl_enabled_in_exact": true,
+    "ilvl_default_cap": 82,
+    "ilvl_wand_cap": 81,
+    "ilvl_staff_cap": 81,
+    "ilvl_relic_cap": 80,
+    "req_lvl_as_max": true,
+    "req_lvl_show_max": 75,
+    "quality_flask_min_enable": 21,
+    "quality_charm_min_enable": 10,
+    "quality_gear_min_enable": 21,
+    "quality_gear_disable_on_rare": true,
+    "quality_gem_min_enable": 16,
+    "gem_level_min_enable": 19,
+    "gem_sockets_min_enable": 3,
+    "uncut_bracket_max_level": 17,
+    "unidentified_tier_min_enable": 5,
+    "edps_min_share": 0.15,
+    "hide_edps_below_share": true,
+    "pdps_min_share": 0.67,
+    "hide_pdps_below_share": true,
+    "enable_total_dps_when_pure_phys": false,
+    "strip_local_defence_mods": true,
+    "strip_local_weapon_mods": true,
+    "waystone_hide_explicit_mods": true,
+    "waystone_min_mods_pseudo": 8,
+    "rare_ilvl_auto_min": 0
+  },
+  "mod_selection": {
+    "exact_explicit_max_tier": 2,
+    "exact_fractured_only_on_fractured": true,
+    "exact_origin_for_fractured": true,
+    "magic_normal_auto_select": false,
+    "unique_hide_const_rolls": true,
+    "unique_auto_enable_max_visible": 3,
+    "hide_runes_on_uniques": true,
+    "run_pseudos_on_uniques_without_sockets": true,
+    "hide_skill_grant_below_min": true,
+    "hide_low_value_anoints": true,
+    "empty_mod_enable_in_exact": true,
+    "empty_mod_hide_in_pseudo": true,
+    "exact_tolerance_max_pct": 2.0,
+    "tablet_relic_exact_tolerance": true,
+    "high_value_anoint_oils": [
+      "Concentrated Liquid Isolation",
+      "Potent Liquid Ferocity",
+      "Potent Liquid Contempt"
+    ],
+    "hide_runes_except_names": [
+      "Morior Invictus",
+      "Darkness Enthroned"
+    ]
+  },
+  "pseudos": [
+    {
+      "id": "pseudo.pseudo_total_elemental_resistance",
+      "label": "+#% total Elemental Resistance",
+      "group": "ele_res",
+      "preselect_min": 1,
+      "require_non_rune": false,
+      "sources": [
+        { "suffix": "stat_2901986750", "mult": 3 },
+        { "suffix": "stat_2915988346", "mult": 2 },
+        { "suffix": "stat_3441501978", "mult": 2 },
+        { "suffix": "stat_4277795662", "mult": 2 },
+        { "suffix": "stat_3372524247", "mult": 1 },
+        { "suffix": "stat_4220027924", "mult": 1 },
+        { "suffix": "stat_1671376347", "mult": 1 },
+        { "suffix": "stat_378817135", "mult": 1 },
+        { "suffix": "stat_3393628375", "mult": 1 },
+        { "suffix": "stat_3465022881", "mult": 1 }
+      ]
+    },
+    {
+      "id": "pseudo.pseudo_total_all_elemental_resistances",
+      "label": "+#% total to all Elemental Resistances",
+      "group": "all_ele_res",
+      "hidden_by_default": true,
+      "sources": [
+        { "suffix": "stat_2901986750", "mult": 1 }
+      ]
+    },
+    {
+      "id": "pseudo.pseudo_total_chaos_resistance",
+      "label": "+#% total to Chaos Resistance",
+      "group": "chaos_res",
+      "preselect_min": 1,
+      "require_non_rune": true,
+      "hide_if_only_rune": true,
+      "sources": [
+        { "suffix": "stat_2923486259", "mult": 1 },
+        { "suffix": "stat_378817135", "mult": 1 },
+        { "suffix": "stat_3393628375", "mult": 1 },
+        { "suffix": "stat_3465022881", "mult": 1 }
+      ]
+    },
+    {
+      "id": "pseudo.pseudo_total_life",
+      "label": "+# total maximum Life",
+      "group": "life",
+      "preselect_min": 1,
+      "require_non_rune": false,
+      "sources": [
+        { "suffix": "stat_3299347043", "mult": 1, "required": true },
+        { "suffix": "stat_4080418644", "mult": 2 },
+        { "suffix": "stat_538848803", "mult": 2 },
+        { "suffix": "stat_1535626285", "mult": 2 },
+        { "suffix": "stat_1379411836", "mult": 2 },
+        { "suffix": "stat_2897413282", "mult": 2 }
+      ]
+    },
+    {
+      "id": "pseudo.pseudo_total_mana",
+      "label": "+# total maximum Mana",
+      "group": "mana",
+      "sources": [
+        { "suffix": "stat_1050105434", "mult": 1, "required": true },
+        { "suffix": "stat_328541901", "mult": 2 },
+        { "suffix": "stat_1535626285", "mult": 2 },
+        { "suffix": "stat_2300185227", "mult": 2 },
+        { "suffix": "stat_1379411836", "mult": 2 },
+        { "suffix": "stat_2897413282", "mult": 2 }
+      ]
+    },
+    {
+      "id": "pseudo.pseudo_total_energy_shield",
+      "label": "+# total maximum Energy Shield",
+      "group": "es",
+      "exclude_armour": true,
+      "sources": [
+        { "suffix": "stat_3489782002", "mult": 1 }
+      ]
+    },
+    {
+      "id": "pseudo.pseudo_increased_energy_shield",
+      "label": "#% total increased maximum Energy Shield",
+      "group": "inc_es",
+      "sources": [
+        { "suffix": "stat_2482852589", "mult": 1 }
+      ]
+    },
+    {
+      "id": "pseudo.pseudo_increased_movement_speed",
+      "label": "#% increased Movement Speed",
+      "group": "ms",
+      "preselect_min": 1,
+      "require_non_implicit": true,
+      "sources": [
+        { "suffix": "stat_2250533757", "mult": 1 }
+      ]
+    },
+    {
+      "id": "pseudo.pseudo_total_all_attributes",
+      "label": "+# total to all Attributes",
+      "group": "all_attrs",
+      "sources": [
+        { "suffix": "stat_1379411836", "mult": 1 },
+        { "suffix": "stat_2897413282", "mult": 1 }
+      ]
+    },
+    {
+      "id": "pseudo.pseudo_total_strength",
+      "label": "+# total to Strength",
+      "group": "str",
+      "sources": [
+        { "suffix": "stat_4080418644", "mult": 1 },
+        { "suffix": "stat_538848803", "mult": 1 },
+        { "suffix": "stat_1535626285", "mult": 1 },
+        { "suffix": "stat_1379411836", "mult": 1 },
+        { "suffix": "stat_2897413282", "mult": 1 }
+      ]
+    },
+    {
+      "id": "pseudo.pseudo_total_dexterity",
+      "label": "+# total to Dexterity",
+      "group": "dex",
+      "sources": [
+        { "suffix": "stat_3261801346", "mult": 1 },
+        { "suffix": "stat_538848803", "mult": 1 },
+        { "suffix": "stat_2300185227", "mult": 1 },
+        { "suffix": "stat_1379411836", "mult": 1 },
+        { "suffix": "stat_2897413282", "mult": 1 }
+      ]
+    },
+    {
+      "id": "pseudo.pseudo_total_intelligence",
+      "label": "+# total to Intelligence",
+      "group": "int",
+      "sources": [
+        { "suffix": "stat_328541901", "mult": 1 },
+        { "suffix": "stat_1535626285", "mult": 1 },
+        { "suffix": "stat_2300185227", "mult": 1 },
+        { "suffix": "stat_1379411836", "mult": 1 },
+        { "suffix": "stat_2897413282", "mult": 1 }
+      ]
+    },
+    {
+      "id": "pseudo.pseudo_number_of_uses_remaining",
+      "label": "# uses remaining",
+      "group": "tablet_uses",
+      "only_category": "Tablet",
+      "exact_value": true,
+      "preselect_min": 1,
+      "sources": [
+        { "suffix": "stat_4041853756", "mult": 1 },
+        { "suffix": "stat_2219129443", "mult": 1 },
+        { "suffix": "stat_3879011313", "mult": 1 },
+        { "suffix": "stat_3376302538", "mult": 1 },
+        { "suffix": "stat_1714888636", "mult": 1 },
+        { "suffix": "stat_3166002380", "mult": 1 },
+        { "suffix": "stat_2369421690", "mult": 1 },
+        { "suffix": "stat_3035440454", "mult": 1 }
+      ]
+    }
+  ]
+}

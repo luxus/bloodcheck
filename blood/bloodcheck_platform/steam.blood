@@ -104,3 +104,36 @@ priv fn read_vdf_libraries(vdf_paths: [str]) -> Vec<str> needs { std.sys.Fs } {
     }
     libraries
 }
+
+/// Derives candidate PoE 2 loot filter directories for the current OS.
+pub fn poe2_loot_filter_dirs() -> Vec<str> needs { std.sys.Env } {
+    if std.os.target_os() == 2u8 {
+        let .Some(profile) = std.sys.Env.var("USERPROFILE") else { return [] }
+        return ["$profile\\Documents\\My Games\\Path of Exile 2"]
+    }
+    let .Some(home) = std.sys.Env.var("HOME") else { return [] }
+    [
+        "$home/.local/share/Steam/steamapps/compatdata/$POE2_APP_ID/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2",
+        "$home/.steam/steam/steamapps/compatdata/$POE2_APP_ID/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2",
+    ]
+}
+
+/// Discovers `*.filter` files inside standard PoE 2 filter directories, sorted deterministically.
+pub fn discover_poe2_loot_filters() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let dirs = poe2_loot_filter_dirs()
+    let found: Vec<str> = []
+    for i in 0..dirs.len() {
+        let dir = dirs[i]
+        let entries = (try std.sys.Fs.list(dir)).ok() ?? continue
+        for entry in entries {
+            if entry.kind is .File && entry.name.ends_with(".filter") {
+                let full = std.path.join(dir, entry.name)
+                if !found.contains(full) {
+                    found.push(full)
+                }
+            }
+        }
+    }
+    found.sort()
+    found
+}

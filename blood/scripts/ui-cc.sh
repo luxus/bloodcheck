@@ -11,6 +11,7 @@ wgpu="${BLOODCHECK_WGPU_PREFIX:-$HOME/.local/wgpu-native}"
 flags="${NIX_CFLAGS_COMPILE:-}"
 libs=""
 
+if [ -z "${NIX_BUILD_TOP:-}" ]; then
 for dir in /nix/store/*-libxcb-*-dev/include; do
     [ -f "$dir/xcb/xcb.h" ] && flags="$flags -isystem $dir" && break
 done
@@ -42,6 +43,7 @@ for dir in /nix/store/*-vulkan-loader-*/lib; do
         break
     fi
 done
+fi
 
 if [ -f "$wgpu/include/webgpu/webgpu.h" ]; then
     flags="$flags -DUI_LINUX_HAS_WGPU=1 -isystem $wgpu/include"
