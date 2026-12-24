@@ -103,15 +103,7 @@ jobs:
           install -m644 blood/bloodcheck_app/data/*.json blood/bloodcheck_app/data/*.ndjson "$stage/share/bloodcheck/data/"
           install -m644 blood/bloodcheck_app/assets/fonts/*.ttf "$stage/share/bloodcheck/fonts/"
           (cd "$RUNNER_TEMP" && LD_LIBRARY_PATH="$HOME/.local/wgpu-native/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-            "$stage/bin/bloodcheck" parse <<<"Item Class: Body Armours
-Rarity: Rare
-Brood Coat
-Slipstrike Vest
---------
-Quality: +20% (augmented)
-Item Level: 79
---------
-+112(100-119) to maximum Life" >/dev/null)
+            bash -c 'printf "Item Class: Body Armours\nRarity: Rare\nBrood Coat\nSlipstrike Vest\n--------\nQuality: +20%% (augmented)\nItem Level: 79\n--------\n+112(100-119) to maximum Life\n" | "$1" parse >/dev/null' _ "$stage/bin/bloodcheck")
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
