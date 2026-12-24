@@ -7,6 +7,7 @@ Package {
             "vein_fs_mkdir_private",
             "vein_fs_write_atomic_private",
             "vein_fs_read_private",
+            "vein_stdio_set_binary",
         ]
         linux: Link {
             c_sources: ["unix_ipc.c"]

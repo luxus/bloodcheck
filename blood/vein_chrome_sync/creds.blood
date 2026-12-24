@@ -13,6 +13,7 @@ pub struct Credentials {
     pub poesessid: Option<str> = .None
     pub cf_clearance: Option<str> = .None
     pub user_agent: str = DEFAULT_USER_AGENT
+    pub source: Option<str> = .None
 }
 
 pub fn has_forbidden_ctl(s: str) -> bool {
@@ -69,7 +70,12 @@ pub fn merge_credentials(
             if existing.user_agent.trim() == "" { DEFAULT_USER_AGENT } else { existing.user_agent.clone() }
         }
     }
-    Credentials { poesessid: merged_sess, cf_clearance: merged_cf, user_agent: merged_ua }
+    Credentials {
+        poesessid: merged_sess
+        cf_clearance: merged_cf
+        user_agent: merged_ua
+        source: .Some("chrome_sync")
+    }
 }
 
 pub fn encode_credentials_json(c: Credentials) -> str {
@@ -86,6 +92,11 @@ pub fn encode_credentials_json(c: Credentials) -> str {
     }
     b.push_str(",\n  \"user_agent\": ")
     std.json.push_str_with(mut b, c.user_agent, std.json.PutStrOptions {})
+    b.push_str(",\n  \"source\": ")
+    match c.source {
+        .Some(v) => std.json.push_str_with(mut b, v, std.json.PutStrOptions {})
+        .None => b.push_str("null")
+    }
     b.push_str("\n}\n")
     (try b.to_str()).ok() ?? "{}\n"
 }
@@ -107,12 +118,28 @@ pub fn parse_credentials_json(raw: str) -> Result<Credentials, str> {
         poesessid: non_empty_opt(json_str_field(doc, "poesessid")),
         cf_clearance: non_empty_opt(json_str_field(doc, "cf_clearance")),
         user_agent: non_empty_opt(json_str_field(doc, "user_agent")) ?? DEFAULT_USER_AGENT,
+        source: non_empty_opt(json_str_field(doc, "source")),
     }
     validate_credentials(creds)?
     .Ok(creds)
 }
 
 pub fn resolve_state_dir() -> Result<str, str> needs { std.sys.Env } {
+    if std.os.target_os() == 2u8 {
+        if std.sys.Env.var("APPDATA") is .Some(appdata) {
+            let trimmed = appdata.trim()
+            if trimmed != "" {
+                return .Ok("${trimmed.replace("/", "\\")}\\vein")
+            }
+        }
+        if std.sys.Env.var("LOCALAPPDATA") is .Some(local) {
+            let trimmed = local.trim()
+            if trimmed != "" {
+                return .Ok("${trimmed.replace("/", "\\")}\\vein")
+            }
+        }
+        return .Err("neither APPDATA nor LOCALAPPDATA is set")
+    }
     if std.sys.Env.var("XDG_STATE_HOME") is .Some(xdg) {
         if xdg.trim() != "" {
             return .Ok(std.path.join(xdg, "vein"))

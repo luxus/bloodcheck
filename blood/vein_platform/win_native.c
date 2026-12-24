@@ -260,6 +260,66 @@ int32_t vein_platform_win_is_poe2_foreground(void) {
     return match;
 }
 
+// Must match win_hotkeys.c so the WH_KEYBOARD_LL hook ignores only Vein's own synthetic input.
+#define VEIN_SENDINPUT_TAG ((ULONG_PTR)0x5645494Eu)
+
+typedef struct {
+    DWORD pid;
+    HWND hwnd;
+} OwnWindowFind;
+
+static BOOL CALLBACK find_own_window_proc(HWND hwnd, LPARAM lp) {
+    OwnWindowFind *find = (OwnWindowFind *)lp;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != find->pid || !IsWindowVisible(hwnd)) {
+        return TRUE;
+    }
+    wchar_t cls[64];
+    int n = GetClassNameW(hwnd, cls, 64);
+    if (n > 0 && wcscmp(cls, L"BloodUiWindowClass") == 0) {
+        find->hwnd = hwnd;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+int32_t vein_platform_win_focus_own_window(void) {
+    OwnWindowFind find;
+    find.pid = GetCurrentProcessId();
+    find.hwnd = NULL;
+    EnumWindows(find_own_window_proc, (LPARAM)&find);
+    HWND hwnd = find.hwnd;
+    if (!hwnd) {
+        return 0;
+    }
+    HWND fg = GetForegroundWindow();
+    if (fg == hwnd) {
+        SetFocus(hwnd);
+        return 1;
+    }
+    DWORD cur_tid = GetCurrentThreadId();
+    DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, NULL) : 0;
+    BOOL attached = FALSE;
+    if (fg_tid != 0 && fg_tid != cur_tid) {
+        attached = AttachThreadInput(cur_tid, fg_tid, TRUE);
+    }
+    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    BringWindowToTop(hwnd);
+    SetForegroundWindow(hwnd);
+    SetActiveWindow(hwnd);
+    SetFocus(hwnd);
+    if (attached) {
+        AttachThreadInput(cur_tid, fg_tid, FALSE);
+    }
+    if (GetForegroundWindow() != hwnd) {
+        SwitchToThisWindow(hwnd, TRUE);
+        SetForegroundWindow(hwnd);
+        SetFocus(hwnd);
+    }
+    return GetForegroundWindow() == hwnd ? 1 : 0;
+}
+
 int32_t vein_platform_win_send_vk(int32_t vk, int32_t extended, int32_t pressed) {
     if (vk <= 0 || vk > 0xFFFF) {
         return -1;
@@ -268,7 +328,9 @@ int32_t vein_platform_win_send_vk(int32_t vk, int32_t extended, int32_t pressed)
     memset(&in, 0, sizeof(in));
     in.type = INPUT_KEYBOARD;
     in.ki.wVk = (WORD)vk;
+    in.ki.wScan = (WORD)MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_VSC);
     in.ki.dwFlags = (extended ? KEYEVENTF_EXTENDEDKEY : 0) | (pressed ? 0 : KEYEVENTF_KEYUP);
+    in.ki.dwExtraInfo = VEIN_SENDINPUT_TAG;
     UINT sent = SendInput(1, &in, (int)sizeof(INPUT));
     return sent == 1 ? 0 : -1;
 }
@@ -318,6 +380,11 @@ int32_t vein_platform_win_register_chrome_host(const char *host_name, const char
     wchar_t wmanifest[4096];
     if (utf8_to_wide(host_name, whost, 256) < 0 || utf8_to_wide(manifest_path, wmanifest, 4096) < 0) {
         return -1;
+    }
+    for (wchar_t *p = wmanifest; *p != L'\0'; p++) {
+        if (*p == L'/') {
+            *p = L'\\';
+        }
     }
     const wchar_t *manifest_clean = wmanifest;
     if (wcsncmp(manifest_clean, L"\\\\?\\", 4) == 0) {
@@ -972,6 +1039,18 @@ int32_t vein_platform_linux_notify(const char *summary, const char *body, int32_
 
 // --- Win32 clipboard helpers ---
 
+// Remote clipboard listeners (e.g. rdpclip.exe) and PoE 2 briefly hold OpenClipboard;
+// retry instead of failing immediately on fast Ctrl+D presses.
+static BOOL win_open_clipboard_retry(void) {
+    for (int attempt = 0; attempt < 20; attempt++) {
+        if (OpenClipboard(NULL)) {
+            return TRUE;
+        }
+        Sleep(5);
+    }
+    return FALSE;
+}
+
 int32_t vein_platform_win_clip_write(const uint8_t *data, size_t len) {
     if (!data && len > 0) return -1;
     int wlen = len == 0 ? 1 : MultiByteToWideChar(CP_UTF8, 0, (const char *)data, (int)len, NULL, 0) + 1;
@@ -990,7 +1069,7 @@ int32_t vein_platform_win_clip_write(const uint8_t *data, size_t len) {
         dst[written > 0 ? written : 0] = L'\0';
     }
     GlobalUnlock(mem);
-    if (!OpenClipboard(NULL)) {
+    if (!win_open_clipboard_retry()) {
         GlobalFree(mem);
         return -1;
     }
@@ -1006,7 +1085,7 @@ int32_t vein_platform_win_clip_write(const uint8_t *data, size_t len) {
 
 int32_t vein_platform_win_clip_read(uint8_t *out_buf, size_t out_cap) {
     if (!out_buf || out_cap == 0) return -1;
-    if (!OpenClipboard(NULL)) return -1;
+    if (!win_open_clipboard_retry()) return -1;
     HANDLE h = GetClipboardData(CF_UNICODETEXT);
     if (!h) {
         CloseClipboard();

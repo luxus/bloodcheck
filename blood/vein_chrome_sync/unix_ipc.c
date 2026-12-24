@@ -4,6 +4,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <fcntl.h>
+#include <io.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -194,7 +196,14 @@ int vein_unix_send(const char *sock_path, const uint8_t *payload, size_t payload
     return ok ? 0 : -1;
 }
 
+void vein_stdio_set_binary(void) {
+    (void)_setmode(_fileno(stdin), _O_BINARY);
+    (void)_setmode(_fileno(stdout), _O_BINARY);
+}
+
 #else
+
+void vein_stdio_set_binary(void) {}
 
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>

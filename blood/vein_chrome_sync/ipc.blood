@@ -2,6 +2,7 @@ namespace vein_chrome_sync
 
 extern service UnixIpc {
     fn send(sock_path: std.ffi.CStr, payload: [u8]) -> i32 = "vein_unix_send"
+    fn set_stdio_binary() = "vein_stdio_set_binary"
 }
 
 pub fn resolve_socket_path() -> Option<str> needs { std.sys.Env } {

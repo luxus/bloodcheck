@@ -170,55 +170,9 @@ priv fn headless() -> u8 needs { std.sys.Clock, std.sys.Host, std.sys.Stdio, htt
     if err_text.is_empty() { 0u8 } else { 1u8 }
 }
 
-priv fn bind_windows_hotkey(mut sh: ui.Window, id: u32, raw: Option<str>) needs { ui.WindowHost } {
-    if raw is .Some(spec_str) {
-        if vein_platform.parse_hotkey_spec(spec_str) is .Some(b) {
-            if vein_platform.hotkey_key_to_win32_vk(b.key) is .Some(vk) {
-                let mods = ui.Mods { cmd: b.ctrl, shift: b.shift, opt: b.alt, ctrl: b.super_key }
-                let _ = sh.register_hotkey(id, vk, mods)
-            }
-        }
-    }
-}
-
-priv fn register_windows_hotkeys(mut sh: ui.Window, settings: vein_platform.AppSettings) needs { ui.WindowHost } {
-    if !(std.os.target() is .Windows) {
-        return
-    }
-    bind_windows_hotkey(mut sh, 1u32, settings.hotkey_hold.clone())
-    bind_windows_hotkey(mut sh, 2u32, settings.hotkey_locked.clone())
-    bind_windows_hotkey(mut sh, 3u32, settings.hotkey_item_search.clone())
-    bind_windows_hotkey(mut sh, 4u32, settings.hotkey_settings.clone())
-    for i in 0..settings.chat_commands.len() {
-        bind_windows_hotkey(mut sh, 100u32 + i.to_u32(), settings.chat_commands[i].hotkey.clone())
-    }
-    for i in 0..settings.regex_hotkeys.len() {
-        bind_windows_hotkey(mut sh, 200u32 + i.to_u32(), settings.regex_hotkeys[i].hotkey.clone())
-    }
-}
-
-priv fn hotkey_id_to_trigger(id: u32, settings: vein_platform.AppSettings) -> Option<vein_platform.TriggerCommand> {
-    if id == 1u32 { return .Some(.PriceCheckHold) }
-    if id == 2u32 { return .Some(.PriceCheckLocked) }
-    if id == 3u32 { return .Some(.ItemSearch) }
-    if id == 4u32 { return .Some(.Settings) }
-    if id >= 100u32 && id < 200u32 {
-        let idx = (id - 100u32).to_u64()
-        if idx < settings.chat_commands.len() {
-            return .Some(.ChatCommand(settings.chat_commands[idx].id.clone()))
-        }
-    }
-    if id >= 200u32 && id < 300u32 {
-        let idx = (id - 200u32).to_u64()
-        if idx < settings.regex_hotkeys.len() {
-            return .Some(.RegexHotkey(settings.regex_hotkeys[idx].id.clone()))
-        }
-    }
-    .None
-}
-
 priv fn dispatch_trigger_command(
     command: vein_platform.TriggerCommand,
+    held_override: Vec<vein_platform.ModifierKey>,
     mut model: Model,
     cmd_tx: std.sync.Sink<WorkerCmd>,
     mut sh: ui.Window,
@@ -226,7 +180,8 @@ priv fn dispatch_trigger_command(
     mut is_visible: bool,
     mut pending_deadline_ms: Option<u64>,
     mut mini_toast_deadline_ms: Option<u64>,
-) -> bool needs { ui.WindowHost } {
+    mut copy_in_flight: bool,
+) -> bool needs { ui.WindowHost, vein_platform.WindowsNative } {
     let should_quit = false
     match command {
         .PriceCheck | .PriceCheckLocked | .PriceCheckHold => {
@@ -240,14 +195,23 @@ priv fn dispatch_trigger_command(
                     should_quit = true
                 }
             } else {
-                // Keep PoE 2 focused while the worker sends Ctrl+Alt+C via uinput and reads the clipboard.
-                let spec = if command is .PriceCheckHold {
-                    model.settings.hotkey_hold.clone()
-                } else {
-                    model.settings.hotkey_locked.clone()
+                let is_hotkey = !held_override.is_empty() || command is .PriceCheckHold || command is .PriceCheckLocked
+                if std.os.target() is .Windows && is_hotkey && is_visible && !vein_platform.win_is_poe2_foreground() {
+                    return false
                 }
-                let held = held_modifiers_for_spec(spec)
+                // Keep PoE 2 focused while the worker injects Ctrl+Alt+C and reads the clipboard.
+                let held = if !held_override.is_empty() {
+                    held_override
+                } else {
+                    let spec = if command is .PriceCheckHold {
+                        model.settings.hotkey_hold.clone()
+                    } else {
+                        model.settings.hotkey_locked.clone()
+                    }
+                    held_modifiers_for_spec(spec)
+                }
                 model.active_request_seq += 1
+                copy_in_flight = true
                 let _ = cmd_tx.try_send(.CopyAndCheckItem {
                     settings: model.settings.clone()
                     held_modifiers: held
@@ -381,11 +345,12 @@ priv fn drain_effects(
     mut is_visible: bool,
     mut pending_deadline_ms: Option<u64>,
     mut mini_toast_deadline_ms: Option<u64>,
+    mut copy_in_flight: bool,
     hypr_client: Option<vein_platform.HyprlandClient>,
     my_pid: Option<i64>,
     mut win_x: f32,
     mut win_y: f32,
-) -> (bool, bool) needs { ui.WindowHost, vein_platform.LinuxNative } {
+) -> (bool, bool) needs { ui.WindowHost, vein_platform.LinuxNative, vein_platform.WindowsNative } {
     let effects = std.mem.replace(mut model.pending_effects, [])
     let should_quit = false
     let scroll_changed = false
@@ -403,7 +368,7 @@ priv fn drain_effects(
             }
             .DispatchHotkey(id) => {
                 if hotkey_id_to_trigger(id, model.settings.clone()) is .Some(cmd) {
-                    if dispatch_trigger_command(cmd, mut model, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms) {
+                    if dispatch_trigger_command(cmd, [], mut model, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
                         should_quit = true
                     }
                 }
@@ -480,6 +445,7 @@ priv fn drain_effects(
                     poesessid: if poesessid.trim().is_empty() { .None } else { .Some(poesessid.trim().clone()) }
                     cf_clearance: if cf_clearance.trim().is_empty() { .None } else { .Some(cf_clearance.trim().clone()) }
                     user_agent: if user_agent.trim().is_empty() { vein_trade.DEFAULT_USER_AGENT } else { user_agent.trim().clone() }
+                    source: .Some("manual")
                 }
                 let _ = cmd_tx.try_send(.SaveCredentials { creds })
             }
@@ -547,9 +513,11 @@ priv fn apply_worker_events(
     cmd_tx: std.sync.Sink<WorkerCmd>,
     mut pending_deadline_ms: Option<u64>,
     mut mini_toast_deadline_ms: Option<u64>,
+    mut copy_in_flight: bool,
+    mut settings_reloaded: bool,
     is_resident: bool,
     mut is_visible: bool,
-) -> (bool, bool) needs { ui.WindowHost, std.sys.Clock } {
+) -> (bool, bool) needs { ui.WindowHost, std.sys.Clock, vein_platform.WindowsNative } {
     let changed = false
     let should_quit = false
     let now_ms = std.sys.Clock.now() / 1_000_000
@@ -560,6 +528,7 @@ priv fn apply_worker_events(
                 changed = true
                 match move ev {
                     .ItemChecked { check, seq } | .CopiedItemReady { check, seq } => {
+                        copy_in_flight = false
                         if seq >= model.active_request_seq {
                             mini_toast_deadline_ms = .None
                             let fetch_urls: Vec<str> = []
@@ -609,6 +578,7 @@ priv fn apply_worker_events(
                         }
                     }
                     .CopyFailed { detail } => {
+                        copy_in_flight = false
                         pending_deadline_ms = .None
                         model.screen = .Popup
                         model.phase = .NoItem { detail }
@@ -676,23 +646,30 @@ priv fn apply_worker_events(
                             }
                         }
                     }
-                    .CredentialsUpdated { has_poesessid, poesessid, cf, ua, status, toast } => {
+                    .CredentialsUpdated { has_poesessid, from_chrome_sync, poesessid, cf, ua, status, toast } => {
                         model.has_poesessid = has_poesessid
+                        model.creds_from_chrome_sync = from_chrome_sync
                         model.creds_poesessid = poesessid
                         model.creds_cf = cf
                         model.creds_ua = ua
                         model.creds_status = status
                         model.toast = toast
                     }
-                    .SettingsSaved { toast, .. } => {
+                    .SettingsSaved { ok, toast } => {
                         model.toast = toast
+                        if ok {
+                            settings_reloaded = true
+                        }
                     }
                     .UpdateChecked { status } => {
                         model.update_status = status
                     }
-                    .ChromeHostUpdated { status, toast } => {
+                    .ChromeHostUpdated { registered, status, toast } => {
+                        model.chrome_host_registered = registered
                         model.chrome_host_status = status
-                        model.toast = toast
+                        if !toast.is_empty() {
+                            model.toast = toast
+                        }
                     }
                     .LogEvent { event } => {
                         match move event {
@@ -706,7 +683,7 @@ priv fn apply_worker_events(
                         }
                     }
                     .TriggerReceived { command } => {
-                        if dispatch_trigger_command(command, mut model, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms) {
+                        if dispatch_trigger_command(command, [], mut model, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
                             should_quit = true
                         }
                     }
@@ -813,7 +790,7 @@ priv fn open_overlay_window(
     }
     let mode = ui.SurfaceMode.FloatingPanel {
         start_hidden
-        focus: .NonActivating
+        focus: .Activating
         ignores_mouse: false
         min_w_pt: 240.0
         min_h_pt: 40.0
@@ -900,7 +877,16 @@ priv fn run_app() -> u8 needs {
         let _ = sh.set_window_level(ui.WindowLevel.Floating)
         let _ = sh.set_min_size(240.0, 40.0)
     }
-    register_windows_hotkeys(mut sh, settings.clone())
+    let win_hotkeys: Option<vein_platform.WindowsHotkeyListener> = if std.os.target() is .Windows {
+        vein_platform.WindowsHotkeyListener.start()
+    } else {
+        .None
+    }
+    if win_hotkeys is .Some(wh) {
+        sync_windows_hook_hotkeys(wh, settings.clone())
+    } else {
+        register_windows_hotkeys(mut sh, settings.clone())
+    }
     let is_visible = !start_hidden
 
     // On Linux, watch trigger socket and evdev keyboard descriptors directly via `Window.watch_fd`.
@@ -975,6 +961,9 @@ priv fn run_app() -> u8 needs {
         }
     }
     defer {
+        if std.mem.replace(mut win_hotkeys, .None) is .Some(wh) {
+            wh.stop()
+        }
         if std.mem.replace(mut server_wake, .None) is .Some(w) {
             w.close()
         }
@@ -1003,10 +992,14 @@ priv fn run_app() -> u8 needs {
     } else {
         "Syncing economy..."
     }
-    let comp_label = match vein_platform.detect_compositor() {
-        .Hyprland => "Hyprland IPC"
-        .LayerShellGeneric => "Wayland (manual/evdev)"
-        .Unknown => "Manual"
+    let comp_label = if std.os.target() is .Windows {
+        if win_hotkeys is .Some(_) { "Win32 Hook (WH_KEYBOARD_LL)" } else { "Win32 RegisterHotKey" }
+    } else {
+        match vein_platform.detect_compositor() {
+            .Hyprland => "Hyprland IPC"
+            .LayerShellGeneric => "Wayland (manual/evdev)"
+            .Unknown => "Manual"
+        }
     }
     let model = Model {
         screen
@@ -1018,6 +1011,7 @@ priv fn run_app() -> u8 needs {
         economy_snapshot: cached_economy.clone()
         economy_status: econ_status
         has_poesessid
+        creds_from_chrome_sync: has_poesessid && (creds.source is .Some("chrome_sync"))
         manual_session_expanded: !has_poesessid
         creds_poesessid: creds.poesessid.clone() ?? ""
         creds_cf: creds.cf_clearance.clone() ?? ""
@@ -1128,6 +1122,9 @@ priv fn run_app() -> u8 needs {
             }
 
         let _ = cmd_tx.try_send(.RefreshEconomy { league: init_league, force: false })
+        if std.os.target() is .Windows {
+            let _ = cmd_tx.try_send(.AutoRegisterChromeHost)
+        }
 
         let scene = ui.Scene.open<Msg>(1024u64, canvas_w, canvas_h)
         let text_sys = ui.OutlineText {}
@@ -1136,6 +1133,8 @@ priv fn run_app() -> u8 needs {
         let hud_ev_buf = std.buf.filled<ui.engine.HostEvent>(8u64, empty_ev)
         let pending_deadline_ms: Option<u64> = .None
         let mini_toast_deadline_ms: Option<u64> = .None
+        let copy_in_flight = false
+        let win_hk_paused = false
         let running = true
         while running {
             let was_visible = is_visible
@@ -1195,7 +1194,7 @@ priv fn run_app() -> u8 needs {
                 }
             }
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 32u64)
-            let wait_ms: u64 = if active || pending_deadline_ms is .Some(_) || mini_toast_deadline_ms is .Some(_) || startup_hud_until_ms > 0 { 16u64 } else { 100u64 }
+            let wait_ms: u64 = if active || copy_in_flight || pending_deadline_ms is .Some(_) || mini_toast_deadline_ms is .Some(_) || startup_hud_until_ms > 0 { 16u64 } else { 100u64 }
             if !sh.poll_inputs_with(wait_ms, mut into, mut scene, mut state, text_sys, draw_live, on_live) {
                 if is_resident && sh.is_open() && !scene.quit {
                     pending_deadline_ms = .None
@@ -1211,15 +1210,40 @@ priv fn run_app() -> u8 needs {
             let typing_now = field_has_keys(scene)
             let focus_changed = typing_now != cur.typing_field
             cur.typing_field = typing_now
-            let (worker_changed, worker_quit) = apply_worker_events(mut cur, ev_ch, mut sh, cmd_tx, mut pending_deadline_ms, mut mini_toast_deadline_ms, is_resident, mut is_visible)
+            let settings_reloaded = false
+            let (worker_changed, worker_quit) = apply_worker_events(mut cur, ev_ch, mut sh, cmd_tx, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight, mut settings_reloaded, is_resident, mut is_visible)
             let fd_changed = false
             let fd_quit = false
+            if std.mem.replace(mut win_hotkeys, .None) is .Some(wh) {
+                loop {
+                    match wh.poll_event() {
+                        .None => break
+                        .Some(ev) => {
+                            if hotkey_id_to_trigger(ev.id, cur.settings.clone()) is .Some(cmd) {
+                                fd_changed = true
+                                if dispatch_trigger_command(cmd, ev.held_modifiers, mut cur, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
+                                    fd_quit = true
+                                }
+                            }
+                        }
+                    }
+                }
+                let want_pause = cur.recording_hotkey is .Some(_)
+                if want_pause != win_hk_paused {
+                    win_hk_paused = want_pause
+                    wh.set_paused(want_pause)
+                }
+                if settings_reloaded {
+                    sync_windows_hook_hotkeys(wh, cur.settings.clone())
+                }
+                win_hotkeys = .Some(wh)
+            }
             if std.mem.replace(mut linux_server, .None) is .Some(srv) {
                 loop {
                     match srv.poll_command() {
                         .Ok(.Some(cmd)) => {
                             fd_changed = true
-                            if dispatch_trigger_command(cmd, mut cur, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms) {
+                            if dispatch_trigger_command(cmd, [], mut cur, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
                                 fd_quit = true
                             }
                         }
@@ -1237,7 +1261,7 @@ priv fn run_app() -> u8 needs {
                         .None => break
                         .Some(.Activate) | .Some(.ToggleOverlay) => {
                             fd_changed = true
-                            if dispatch_trigger_command(.ToggleOverlay, mut cur, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms) {
+                            if dispatch_trigger_command(.ToggleOverlay, [], mut cur, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
                                 fd_quit = true
                             }
                         }
@@ -1298,7 +1322,7 @@ priv fn run_app() -> u8 needs {
                     }
                     if mapped is .Some(cmd) {
                         fd_changed = true
-                        if dispatch_trigger_command(cmd, mut cur, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms) {
+                        if dispatch_trigger_command(cmd, [], mut cur, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
                             fd_quit = true
                         }
                     }
@@ -1308,7 +1332,7 @@ priv fn run_app() -> u8 needs {
             for wi in 0..evdev_wakes.len() {
                 let _ = evdev_wakes[wi].rearm()
             }
-            let (quit_req, scroll_dragged) = drain_effects(mut cur, cmd_tx, mut sh, mut scene, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, hypr_client.clone(), .None, mut win_x, mut win_y)
+            let (quit_req, scroll_dragged) = drain_effects(mut cur, cmd_tx, mut sh, mut scene, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight, hypr_client.clone(), .None, mut win_x, mut win_y)
             let now_ms_tick = std.sys.Clock.now() / 1_000_000
             if use_canvas {
                 let vw = scene.slab.v.vw
@@ -1330,6 +1354,7 @@ priv fn run_app() -> u8 needs {
                     }
                 }
             }
+            let focus_needed = is_visible && !(cur.phase is .NoItem { .. }) && (!was_visible || cur.screen != last_screen)
             let (want_w, want_h) = desired_window_size(cur)
             if !was_visible && is_visible {
                 if startup_hud_until_ms > 0 {
@@ -1418,6 +1443,9 @@ priv fn run_app() -> u8 needs {
                         }
                     }
                 }
+            }
+            if std.os.target() is .Windows && focus_needed {
+                let _ = vein_platform.win_focus_own_window()
             }
             if worker_changed || fd_changed || focus_changed || toast_changed || size_changed || scrolls_changed || (!was_visible && is_visible) {
                 scene.invalidate()

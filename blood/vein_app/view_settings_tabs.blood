@@ -278,8 +278,9 @@ priv fn account_step_badge(mut v: ui.View<Msg>, key: str, num: str, done: bool, 
 /// Renders the `PoE 2 Account` settings tab: why connecting matters, a clear 3-step Chrome Sync
 /// setup flow (compact when connected), and collapsible `Manual Session` fallback below.
 pub fn render_account_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
-    let chrome_connected = model.has_poesessid && !model.chrome_host_status.is_empty()
-    let bridge_ready = !model.chrome_host_status.is_empty()
+    let chrome_connected = model.has_poesessid && model.creds_from_chrome_sync
+    let bridge_ready = model.chrome_host_registered
+    let manual_connected = model.has_poesessid && !model.creds_from_chrome_sync
     let manual_open = model.manual_session_expanded || !model.has_poesessid
 
     v.col("tab_account", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
@@ -337,6 +338,8 @@ pub fn render_account_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
                             "Enable Browser Bridge",
                             if bridge_ready {
                                 "Bridge active — ${model.chrome_host_status}"
+                            } else if !model.chrome_host_status.is_empty() {
+                                "Bridge setup failed: ${model.chrome_host_status}"
                             } else {
                                 "Lets the Chrome extension send your PoE 2 session cookie directly to Vein locally (no manual copy-paste). Click once to enable for Chrome, Chromium & Brave."
                             },
@@ -375,12 +378,20 @@ pub fn render_account_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
             v.row("sess_toggle", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: hdr_st }) { mut v =>
                 v.on_click(.ToggleManualSession)
                 draw_icon(mut v, "ic_chev", if manual_open { .ChevronDown } else { .ChevronRight }, 13.0, p.text_muted)
-                draw_icon(mut v, "ic_key", .Key, 13.5, p.text_muted)
+                if manual_connected {
+                    draw_icon(mut v, "ic_ok_m", .Check, 14.0, p.success)
+                } else {
+                    draw_icon(mut v, "ic_key", .Key, 13.5, p.text_muted)
+                }
                 settings_row_copy(
                     mut v,
                     "st_c",
                     "Manual Session",
-                    if model.has_poesessid && !manual_open {
+                    if manual_connected && !manual_open {
+                        "Connected via manual cURL / cookie · mode 0600"
+                    } else if manual_connected {
+                        "Active manual session · mode 0600"
+                    } else if model.has_poesessid && !manual_open {
                         "Configured — only needed if Chrome Sync isn't used."
                     } else {
                         "Cookie / cURL fallback when Chrome Sync isn't used."

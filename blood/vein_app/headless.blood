@@ -67,6 +67,8 @@ priv fn build_preview_model(view: str, hide_topbar: bool) -> Model needs { std.s
         economy_status: "645 economy · 511 uniques · updated just now (auto: start & 24h)"
         has_poesessid: true
         creds_status: "Session stored (mode 0600)"
+        creds_from_chrome_sync: true
+        chrome_host_registered: true
         chrome_host_status: "Registered 3 browser target(s)"
         hotkey_backend_label: "Hyprland IPC"
         detected_client_txt: .Some("/home/player/.local/share/Steam/steamapps/common/Path of Exile 2/logs/Client.txt")
@@ -204,6 +206,8 @@ priv fn build_preview_model(view: str, hide_topbar: bool) -> Model needs { std.s
             model.screen = .Settings
             model.settings_tab = .Account
             model.has_poesessid = false
+            model.creds_from_chrome_sync = false
+            model.chrome_host_registered = false
             model.chrome_host_status = ""
             model.manual_session_expanded = true
         }

@@ -27,7 +27,11 @@ priv fn handle_sync(doc: view std.json.Value) -> str needs { std.sys.Env, Native
         .Ok(d) => d
         .Err(e) => return json_err(e)
     }
-    let file_path = std.path.join(dir_path, "credentials.json")
+    let file_path = if std.os.target_os() == 2u8 {
+        "${dir_path}\\credentials.json"
+    } else {
+        std.path.join(dir_path, "credentials.json")
+    }
     let existing = load_credentials_private(file_path).ok() ?? Credentials {}
     let merged = merge_credentials(existing, poesessid, cf_clearance, user_agent)
     if save_credentials_private(dir_path, file_path, merged) is .Err(e) {
@@ -48,7 +52,7 @@ pub fn handle_message_json(raw: str) -> str needs { std.sys.Env, NativeFs, UnixI
     match msg_str(doc, "type") {
         .Some("ping") => {
             let alive = if send_daemon_command("ping") { "true" } else { "false" }
-            "{\"ok\":true,\"version\":\"0.4.0\",\"engine\":\"blood\",\"daemon_running\":$alive}"
+            "{\"ok\":true,\"version\":\"0.4.1\",\"engine\":\"blood\",\"daemon_running\":$alive}"
         }
         .Some("sync") => handle_sync(doc)
         _ => json_err("unsupported message type")
@@ -56,9 +60,12 @@ pub fn handle_message_json(raw: str) -> str needs { std.sys.Env, NativeFs, UnixI
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
-    let response = match read_native_message() {
-        .Ok(msg) => provide { NativeFs, UnixIpc } { handle_message_json(msg) }
-        .Err(err) => json_err(err)
+    let response = provide { NativeFs, UnixIpc } {
+        UnixIpc.set_stdio_binary()
+        match read_native_message() {
+            .Ok(msg) => handle_message_json(msg)
+            .Err(err) => json_err(err)
+        }
     }
     match write_native_response(response) {
         .Ok(_) => 0

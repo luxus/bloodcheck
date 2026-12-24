@@ -75,14 +75,20 @@ test "credential json round trips and redacts secrets" {
         poesessid: .Some("secret")
         cf_clearance: .None
         user_agent: "custom-agent"
+        source: .Some("chrome_sync")
     }
     let encoded = encode_credentials_json(creds)
     assert encoded.contains("\"poesessid\": \"secret\"")
     assert encoded.contains("\"cf_clearance\": null")
+    assert encoded.contains("\"source\": \"chrome_sync\"")
     let .Ok(parsed) = parse_credentials_json(encoded) else { assert false }
     assert parsed.poesessid is .Some("secret")
     assert parsed.cf_clearance is .None
     assert parsed.user_agent == "custom-agent"
+    assert parsed.source is .Some("chrome_sync")
+
+    let .Ok(legacy) = parse_credentials_json("{\"poesessid\":\"s\",\"user_agent\":\"ua\"}") else { assert false }
+    assert legacy.source is .None
 
     let rendered = std.text.show(creds)
     assert !rendered.contains("secret")

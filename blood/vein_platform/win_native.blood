@@ -21,4 +21,11 @@ pub shareable extern service WindowsNative {
     fn tray_notify(handle: i64, title: std.ffi.CStr, body: std.ffi.CStr) -> i32 = "vein_platform_win_notify"
     fn clip_write(data: [u8]) -> i32 = "vein_platform_win_clip_write"
     fn clip_read(mut out_buf: [u8]) -> i32 = "vein_platform_win_clip_read"
+    fn focus_own_window() -> i32 = "vein_platform_win_focus_own_window"
+    fn hotkey_start() -> i64 = "vein_platform_win_hotkey_start"
+    fn hotkey_clear(handle: i64) = "vein_platform_win_hotkey_clear"
+    fn hotkey_add(handle: i64, id: i32, vk: i32, mods_mask: i32, scope: i32) -> i32 = "vein_platform_win_hotkey_add"
+    fn hotkey_set_paused(handle: i64, paused: i32) = "vein_platform_win_hotkey_set_paused"
+    fn hotkey_poll(handle: i64, mut out_id: NativeI32, mut out_mods_mask: NativeI32) -> i32 = "vein_platform_win_hotkey_poll"
+    fn hotkey_stop(handle: i64) = "vein_platform_win_hotkey_stop"
 }

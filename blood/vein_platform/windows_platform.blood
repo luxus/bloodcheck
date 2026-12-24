@@ -145,6 +145,104 @@ pub fn win_is_poe2_foreground() -> bool needs { WindowsNative } {
     WindowsNative.is_poe2_foreground() != 0
 }
 
+/// Brings the visible Vein overlay window to the foreground and grants it keyboard focus on Windows.
+pub fn win_focus_own_window() -> bool needs { WindowsNative } {
+    WindowsNative.focus_own_window() != 0
+}
+
+pub const WIN_HOTKEY_SCOPE_POE2_ONLY: i32 = 0
+pub const WIN_HOTKEY_SCOPE_POE2_OR_SELF: i32 = 1
+pub const WIN_HOTKEY_SCOPE_GLOBAL: i32 = 2
+
+/// Encodes a `HotkeyBinding`'s logical modifiers into the `win_hotkeys.c` bitmask (`1=Ctrl, 2=Alt, 4=Shift, 8=Super`).
+pub fn win_binding_mods_mask(binding: HotkeyBinding) -> i32 {
+    let mask: i32 = 0
+    if binding.ctrl { mask = mask | 1 }
+    if binding.alt { mask = mask | 2 }
+    if binding.shift { mask = mask | 4 }
+    if binding.super_key { mask = mask | 8 }
+    mask
+}
+
+/// Decodes the 8-bit physical modifier mask from `win_hotkeys.c` in deterministic order.
+pub fn win_phys_mods_from_mask(mask: i32) -> Vec<ModifierKey> {
+    let out: Vec<ModifierKey> = []
+    if (mask & 1) != 0 { out.push(.LeftCtrl) }
+    if (mask & 2) != 0 { out.push(.RightCtrl) }
+    if (mask & 4) != 0 { out.push(.LeftAlt) }
+    if (mask & 8) != 0 { out.push(.RightAlt) }
+    if (mask & 16) != 0 { out.push(.LeftShift) }
+    if (mask & 32) != 0 { out.push(.RightShift) }
+    if (mask & 64) != 0 { out.push(.LeftMeta) }
+    if (mask & 128) != 0 { out.push(.RightMeta) }
+    out
+}
+
+/// Fired hotkey event polled from `WindowsHotkeyListener`.
+pub struct WindowsHotkeyEvent {
+    pub id: u32
+    pub held_modifiers: Vec<ModifierKey>
+}
+
+/// Dedicated Win32 `WH_KEYBOARD_LL` hotkey hook wrapper consuming matched chords before PoE 2 sees them.
+pub struct WindowsHotkeyListener {
+    priv handle: i64
+}
+
+pub fn WindowsHotkeyListener.start() -> Option<WindowsHotkeyListener> needs { WindowsNative } {
+    let h = WindowsNative.hotkey_start()
+    if h == 0 { .None } else { .Some(WindowsHotkeyListener { handle: h }) }
+}
+
+pub fn WindowsHotkeyListener.clear(listener: WindowsHotkeyListener) needs { WindowsNative } {
+    if listener.handle != 0 {
+        WindowsNative.hotkey_clear(listener.handle)
+    }
+}
+
+pub fn WindowsHotkeyListener.add_binding(
+    listener: WindowsHotkeyListener,
+    id: u32,
+    raw: Option<str>,
+    scope: i32,
+) -> bool needs { WindowsNative } {
+    if listener.handle == 0 { return false }
+    let .Some(spec_str) = raw else { return false }
+    let .Some(binding) = parse_hotkey_spec(spec_str) else { return false }
+    let .Some(vk) = hotkey_key_to_win32_vk(binding.key) else { return false }
+    WindowsNative.hotkey_add(listener.handle, id.to_i32(), vk.to_i32(), win_binding_mods_mask(binding), scope) != 0
+}
+
+pub fn WindowsHotkeyListener.set_paused(listener: WindowsHotkeyListener, paused: bool) needs { WindowsNative } {
+    if listener.handle != 0 {
+        WindowsNative.hotkey_set_paused(listener.handle, if paused { 1 } else { 0 })
+    }
+}
+
+pub fn WindowsHotkeyListener.poll_event(listener: WindowsHotkeyListener) -> Option<WindowsHotkeyEvent> needs { WindowsNative } {
+    if listener.handle == 0 { return .None }
+    let out_id = NativeI32 {}
+    let out_mods = NativeI32 {}
+    if WindowsNative.hotkey_poll(listener.handle, mut out_id, mut out_mods) == 0 {
+        return .None
+    }
+    if out_id.value <= 0 {
+        return .None
+    }
+    .Some(WindowsHotkeyEvent {
+        id: out_id.value.to_u32()
+        held_modifiers: win_phys_mods_from_mask(out_mods.value)
+    })
+}
+
+pub fn WindowsHotkeyListener.stop(mut listener: WindowsHotkeyListener) needs { WindowsNative } {
+    if listener.handle != 0 {
+        let h = listener.handle
+        listener.handle = 0
+        WindowsNative.hotkey_stop(h)
+    }
+}
+
 /// Opens an already-allowlisted URL via `ShellExecuteW` on Windows.
 pub fn win_open_url(url: str) -> bool needs { WindowsNative } {
     let ok: bool = provide { std.mem.Arena } {
@@ -248,7 +346,7 @@ pub fn WindowsTriggerServer.close(mut server: WindowsTriggerServer) needs { Wind
     }
 }
 
-/// Win32 `SendInput` synthetic keyboard injector reusing `build_*_sequence`.
+/// Win32 `SendInput` synthetic keyboard injector reusing `build_*_sequence_with_ctrl`.
 pub struct WindowsInputInjector {}
 
 pub fn WindowsInputInjector.send_copy(
@@ -256,9 +354,9 @@ pub fn WindowsInputInjector.send_copy(
     timing: CopyTiming,
     restore_modifiers: bool,
 ) -> Result<(), PlatformError> needs { WindowsNative, std.sys.Clock } {
-    let eff = effective_win_modifiers(held_modifiers)
-    let actions = build_copy_sequence(eff.view_of(), restore_modifiers)
-    emit_win_actions(actions.view_of(), eff.len(), choose_copy_ctrl_key(eff.view_of()), timing)
+    let (release, ctrl) = plan_win_injection(held_modifiers)
+    let actions = build_copy_sequence_with_ctrl(release.view_of(), ctrl, restore_modifiers)
+    emit_win_actions(actions.view_of(), release.len(), ctrl, timing)
 }
 
 pub fn WindowsInputInjector.send_advanced_copy(
@@ -266,18 +364,18 @@ pub fn WindowsInputInjector.send_advanced_copy(
     timing: CopyTiming,
     restore_modifiers: bool,
 ) -> Result<(), PlatformError> needs { WindowsNative, std.sys.Clock } {
-    let eff = effective_win_modifiers(held_modifiers)
-    let actions = build_advanced_copy_sequence(eff.view_of(), restore_modifiers)
-    emit_win_actions(actions.view_of(), eff.len(), choose_copy_ctrl_key(eff.view_of()), timing)
+    let (release, ctrl) = plan_win_injection(held_modifiers)
+    let actions = build_advanced_copy_sequence_with_ctrl(release.view_of(), ctrl, restore_modifiers)
+    emit_win_actions(actions.view_of(), release.len(), ctrl, timing)
 }
 
 pub fn WindowsInputInjector.send_paste(
     held_modifiers: [ModifierKey],
     timing: CopyTiming,
 ) -> Result<(), PlatformError> needs { WindowsNative, std.sys.Clock } {
-    let eff = effective_win_modifiers(held_modifiers)
-    let actions = build_paste_sequence(eff.view_of(), false)
-    emit_win_actions(actions.view_of(), eff.len(), choose_copy_ctrl_key(eff.view_of()), timing)
+    let (release, ctrl) = plan_win_injection(held_modifiers)
+    let actions = build_paste_sequence_with_ctrl(release.view_of(), ctrl, false)
+    emit_win_actions(actions.view_of(), release.len(), ctrl, timing)
 }
 
 pub fn WindowsInputInjector.send_chat_command(
@@ -285,19 +383,13 @@ pub fn WindowsInputInjector.send_chat_command(
     submit: bool,
     timing: CopyTiming,
 ) -> Result<(), PlatformError> needs { WindowsNative, std.sys.Clock } {
-    let eff = effective_win_modifiers(held_modifiers)
-    let actions = build_chat_sequence(eff.view_of(), submit)
-    emit_win_actions(actions.view_of(), eff.len(), choose_copy_ctrl_key(eff.view_of()), timing)
+    let (release, ctrl) = plan_win_injection(held_modifiers)
+    let actions = build_chat_sequence_with_ctrl(release.view_of(), ctrl, submit)
+    emit_win_actions(actions.view_of(), release.len(), ctrl, timing)
 }
 
-priv fn effective_win_modifiers(held: [ModifierKey]) -> Vec<ModifierKey> needs { WindowsNative } {
+priv fn current_down_win_modifiers() -> Vec<ModifierKey> needs { WindowsNative } {
     let out: Vec<ModifierKey> = []
-    if held.len() > 0 {
-        for i in 0..held.len() {
-            out.push(held[i])
-        }
-        return out
-    }
     let all: [ModifierKey; 8] = [
         .LeftCtrl, .RightCtrl, .LeftAlt, .RightAlt, .LeftShift, .RightShift, .LeftMeta, .RightMeta,
     ]
@@ -308,6 +400,21 @@ priv fn effective_win_modifiers(held: [ModifierKey]) -> Vec<ModifierKey> needs {
         }
     }
     out
+}
+
+priv fn plan_win_injection(held_modifiers: [ModifierKey]) -> (Vec<ModifierKey>, ModifierKey) needs { WindowsNative } {
+    let release = current_down_win_modifiers()
+    let avoid: Vec<ModifierKey> = []
+    for i in 0..held_modifiers.len() {
+        avoid.push(held_modifiers[i])
+    }
+    for i in 0..release.len() {
+        if !avoid.contains(release[i]) {
+            avoid.push(release[i])
+        }
+    }
+    let ctrl = choose_copy_ctrl_key(avoid.view_of())
+    (release, ctrl)
 }
 
 priv fn emit_win_actions(

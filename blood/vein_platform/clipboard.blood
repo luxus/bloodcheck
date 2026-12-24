@@ -229,9 +229,9 @@ pub fn copy_poe2_item_windows(
             return .Err(err)
         }
     }
+    let retried = false
     let outcome: Result<CopyOutcome, PlatformError> = loop {
         match windows_clipboard_read() {
-            .Err(err) => break .Err(err)
             .Ok(.Some(current)) if current != sentinel => {
                 if looks_like_poe2_item(current) {
                     break .Ok(CopyOutcome {
@@ -241,12 +241,17 @@ pub fn copy_poe2_item_windows(
                 }
                 break .Err(.NoItemCopied)
             }
-            .Ok(_) => {}
+            .Ok(_) | .Err(_) => {}
         }
-        if timer.elapsed_ms() >= 450 {
+        let elapsed = timer.elapsed_ms()
+        if !retried && elapsed >= 200 {
+            retried = true
+            let _ = WindowsInputInjector.send_advanced_copy([], CopyTiming {}, false)
+        }
+        if elapsed >= 550 {
             break .Err(.Timeout)
         }
-        std.time.sleep(std.time.millis(15))
+        std.time.sleep(std.time.millis(12))
     }
     if previous is .Some(prev) {
         let _ = windows_clipboard_write(prev)

@@ -2,6 +2,16 @@
 
 All notable changes to `vein` will be documented in this file.
 
+## [0.4.1] - 2026-12-24
+
+### Fixed
+
+- **Consuming Windows Hotkey Hook (`WH_KEYBOARD_LL`):** Replaced `RegisterHotKey` on Windows with a dedicated low-level keyboard hook (`blood/vein_platform/win_hotkeys.c`) so pressing `Ctrl+D` no longer leaks `D` (moving right) into Path of Exile 2, while never consuming modifier edges and keeping `RegisterHotKey` as fallback.
+- **Quick `Ctrl+D` Reliability on Remote Connections:** Ignored only Vein's own tagged `SendInput` events (`VEIN_SENDINPUT_TAG`) instead of blanket-skipping `LLKHF_INJECTED` so RDP/Parsec/Sunshine/Moonlight/Steam Remote Play inputs still fire; added `wScan` via `MapVirtualKeyW`, `OpenClipboard` retry (`20 × 5ms`), split release-vs-avoid modifier selection (`RightCtrl` on `LeftCtrl` collision without redundant releases), `12ms`/`550ms` copy polling with a single `200ms` retry, and `16ms` UI loop wait while copying.
+- **Overlay Keyboard Focus on Windows:** Switched Windows popup windows to `focus: .Activating`, added `vein_platform_win_focus_own_window` (`AttachThreadInput` + `SetForegroundWindow` + `SetFocus` with `SwitchToThisWindow` fallback) on reveal/screen transitions (skipping `NoItem` mini-toasts), and added `ui.Mods { cmd: true }` bindings alongside `ctrl: true` to match `shell_win.c`'s `VK_CONTROL` mapping.
+- **Windows Chrome Native Messaging Host (`io.vein.sync`):** Normalized forward slashes to backslashes in HKCU registry values and manifest paths (preferring `APPDATA`), resolved sibling `vein-chrome-sync.exe` reliably (failing honestly if missing), auto-registered silently on Windows startup, resolved `APPDATA`/`LOCALAPPDATA` in `vein_chrome_sync`, and switched Windows `stdin`/`stdout` to `_O_BINARY` so 4-byte framing is not corrupted by CRLF translation.
+- **Honest Chrome Sync vs. Manual Session Status:** Tracked credential `source` (`"chrome_sync"` vs. `"manual"`) and actual `chrome_host_registered` state so pasting a manual cURL command turns `Manual Session` green instead of falsely marking `Chrome Extension Sync` connected.
+
 ## [0.4.0] - 2026-12-24
 
 ### Added

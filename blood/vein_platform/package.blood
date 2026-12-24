@@ -44,12 +44,19 @@ Package {
             "vein_platform_linux_clip_read",
             "vein_platform_win_clip_write",
             "vein_platform_win_clip_read",
+            "vein_platform_win_focus_own_window",
+            "vein_platform_win_hotkey_start",
+            "vein_platform_win_hotkey_clear",
+            "vein_platform_win_hotkey_add",
+            "vein_platform_win_hotkey_set_paused",
+            "vein_platform_win_hotkey_poll",
+            "vein_platform_win_hotkey_stop",
         ]
         linux: Link {
             c_sources: ["fs_private.c", "linux_native.c", "linux_tray.c"]
         }
         windows: Link {
-            c_sources: ["win_native.c"]
+            c_sources: ["win_native.c", "win_hotkeys.c"]
             libs: ["user32", "gdi32", "advapi32", "shell32"]
         }
     }

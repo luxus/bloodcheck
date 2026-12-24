@@ -19,7 +19,7 @@
   outputs =
     { self, nixpkgs }:
     let
-      version = "0.4.0";
+      version = "0.4.1";
       bloodVersion = "0.0.22";
       bloodRev = "0d07ddcf89721ce27cff19f8a346029fc0f28937";
       wgpuVersion = "v29.0.1.1";

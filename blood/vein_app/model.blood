@@ -80,6 +80,8 @@ pub struct Model {
     pub show_poesessid: bool = false
     pub show_cf: bool = false
     pub creds_status: str = ""
+    pub creds_from_chrome_sync: bool = false
+    pub chrome_host_registered: bool = false
     pub chrome_host_status: str = ""
     pub theme_selector: vein_overlay.ThemeSelectorState = vein_overlay.ThemeSelectorState {}
     pub onboarding_open: bool = false

@@ -578,6 +578,21 @@ int32_t vein_platform_win_notify(int64_t handle, const char *title, const char *
     (void)handle; (void)title; (void)body;
     return 0;
 }
+int32_t vein_platform_win_focus_own_window(void) { return 0; }
+int64_t vein_platform_win_hotkey_start(void) { return 0; }
+void vein_platform_win_hotkey_clear(int64_t handle) { (void)handle; }
+int32_t vein_platform_win_hotkey_add(int64_t handle, int32_t id, int32_t vk, int32_t mods_mask, int32_t scope) {
+    (void)handle; (void)id; (void)vk; (void)mods_mask; (void)scope;
+    return 0;
+}
+void vein_platform_win_hotkey_set_paused(int64_t handle, int32_t paused) {
+    (void)handle; (void)paused;
+}
+int32_t vein_platform_win_hotkey_poll(int64_t handle, int32_t *out_id, int32_t *out_mods_mask) {
+    (void)handle; (void)out_id; (void)out_mods_mask;
+    return 0;
+}
+void vein_platform_win_hotkey_stop(int64_t handle) { (void)handle; }
 
 // --- Hidden-window Wayland / X11 clipboard helpers (wl-copy / wl-paste / xclip) ---
 

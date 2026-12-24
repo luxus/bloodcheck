@@ -54,9 +54,8 @@ pub fn choose_copy_ctrl_key(held_modifiers: [ModifierKey]) -> ModifierKey {
     }
 }
 
-/// Builds a modifier-clean copy sequence (`Ctrl+C`) and optionally restores held modifiers.
-pub fn build_copy_sequence(held_modifiers: [ModifierKey], restore_modifiers: bool) -> Vec<KeyAction> {
-    let ctrl = choose_copy_ctrl_key(held_modifiers)
+/// Builds a modifier-clean copy sequence (`Ctrl+C`) using an explicit `ctrl` key.
+pub fn build_copy_sequence_with_ctrl(held_modifiers: [ModifierKey], ctrl: ModifierKey, restore_modifiers: bool) -> Vec<KeyAction> {
     let actions: Vec<KeyAction> = []
     release_held(held_modifiers, mut actions)
     actions.push(KeyAction { key: .Modifier(ctrl), pressed: true })
@@ -69,9 +68,13 @@ pub fn build_copy_sequence(held_modifiers: [ModifierKey], restore_modifiers: boo
     actions
 }
 
-/// Builds a modifier-clean `Ctrl+Alt+C` sequence so PoE 2 copies advanced mod roll ranges.
-pub fn build_advanced_copy_sequence(held_modifiers: [ModifierKey], restore_modifiers: bool) -> Vec<KeyAction> {
-    let ctrl = choose_copy_ctrl_key(held_modifiers)
+/// Builds a modifier-clean copy sequence (`Ctrl+C`) and optionally restores held modifiers.
+pub fn build_copy_sequence(held_modifiers: [ModifierKey], restore_modifiers: bool) -> Vec<KeyAction> {
+    build_copy_sequence_with_ctrl(held_modifiers, choose_copy_ctrl_key(held_modifiers), restore_modifiers)
+}
+
+/// Builds a modifier-clean `Ctrl+Alt+C` sequence using an explicit `ctrl` key.
+pub fn build_advanced_copy_sequence_with_ctrl(held_modifiers: [ModifierKey], ctrl: ModifierKey, restore_modifiers: bool) -> Vec<KeyAction> {
     let actions: Vec<KeyAction> = []
     release_held(held_modifiers, mut actions)
     actions.push(KeyAction { key: .Modifier(ctrl), pressed: true })
@@ -86,9 +89,13 @@ pub fn build_advanced_copy_sequence(held_modifiers: [ModifierKey], restore_modif
     actions
 }
 
-/// Builds a modifier-clean `Ctrl+V` sequence for pasting regex or chat text.
-pub fn build_paste_sequence(held_modifiers: [ModifierKey], restore_modifiers: bool) -> Vec<KeyAction> {
-    let ctrl = choose_copy_ctrl_key(held_modifiers)
+/// Builds a modifier-clean `Ctrl+Alt+C` sequence so PoE 2 copies advanced mod roll ranges.
+pub fn build_advanced_copy_sequence(held_modifiers: [ModifierKey], restore_modifiers: bool) -> Vec<KeyAction> {
+    build_advanced_copy_sequence_with_ctrl(held_modifiers, choose_copy_ctrl_key(held_modifiers), restore_modifiers)
+}
+
+/// Builds a modifier-clean `Ctrl+V` sequence using an explicit `ctrl` key.
+pub fn build_paste_sequence_with_ctrl(held_modifiers: [ModifierKey], ctrl: ModifierKey, restore_modifiers: bool) -> Vec<KeyAction> {
     let actions: Vec<KeyAction> = []
     release_held(held_modifiers, mut actions)
     actions.push(KeyAction { key: .Modifier(ctrl), pressed: true })
@@ -101,9 +108,13 @@ pub fn build_paste_sequence(held_modifiers: [ModifierKey], restore_modifiers: bo
     actions
 }
 
-/// Builds a modifier-clean chat macro sequence: `Enter`, `Ctrl+V`, and optionally `Enter`.
-pub fn build_chat_sequence(held_modifiers: [ModifierKey], submit: bool) -> Vec<KeyAction> {
-    let ctrl = choose_copy_ctrl_key(held_modifiers)
+/// Builds a modifier-clean `Ctrl+V` sequence for pasting regex or chat text.
+pub fn build_paste_sequence(held_modifiers: [ModifierKey], restore_modifiers: bool) -> Vec<KeyAction> {
+    build_paste_sequence_with_ctrl(held_modifiers, choose_copy_ctrl_key(held_modifiers), restore_modifiers)
+}
+
+/// Builds a modifier-clean chat macro sequence using an explicit `ctrl` key.
+pub fn build_chat_sequence_with_ctrl(held_modifiers: [ModifierKey], ctrl: ModifierKey, submit: bool) -> Vec<KeyAction> {
     let actions: Vec<KeyAction> = []
     release_held(held_modifiers, mut actions)
     actions.push(KeyAction { key: .Enter, pressed: true })
@@ -117,6 +128,11 @@ pub fn build_chat_sequence(held_modifiers: [ModifierKey], submit: bool) -> Vec<K
         actions.push(KeyAction { key: .Enter, pressed: false })
     }
     actions
+}
+
+/// Builds a modifier-clean chat macro sequence: `Enter`, `Ctrl+V`, and optionally `Enter`.
+pub fn build_chat_sequence(held_modifiers: [ModifierKey], submit: bool) -> Vec<KeyAction> {
+    build_chat_sequence_with_ctrl(held_modifiers, choose_copy_ctrl_key(held_modifiers), submit)
 }
 
 priv fn release_held(held_modifiers: [ModifierKey], mut actions: Vec<KeyAction>) {

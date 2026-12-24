@@ -661,3 +661,39 @@ test "tray helpers map action codes and format tooltips cleanly" {
     assert format_tray_tooltip("Standard", .Some("Clearfell Encampment")) == "Vein (Standard · Clearfell Encampment)"
     assert format_tray_tooltip("  ", .Some("  ")) == "Vein (Standard)"
 }
+
+test "windows hotkey modifier masks encode and decode deterministically" {
+    let .Some(b1) = parse_hotkey_spec("ctrl+d") else { assert false }
+    assert win_binding_mods_mask(b1) == 1
+    let .Some(b2) = parse_hotkey_spec("ctrl+alt+shift+super+f5") else { assert false }
+    assert win_binding_mods_mask(b2) == 15
+    let .Some(b3) = parse_hotkey_spec("f5") else { assert false }
+    assert win_binding_mods_mask(b3) == 0
+
+    let decoded = win_phys_mods_from_mask(255)
+    assert decoded.len() == 8
+    assert decoded[0] == .LeftCtrl
+    assert decoded[1] == .RightCtrl
+    assert decoded[2] == .LeftAlt
+    assert decoded[3] == .RightAlt
+    assert decoded[4] == .LeftShift
+    assert decoded[5] == .RightShift
+    assert decoded[6] == .LeftMeta
+    assert decoded[7] == .RightMeta
+
+    let empty = win_phys_mods_from_mask(0)
+    assert empty.is_empty()
+}
+
+test "advanced copy sequence with explicit ctrl avoids redundant release" {
+    let ctrl = choose_copy_ctrl_key([.LeftCtrl])
+    assert ctrl == .RightCtrl
+    let actions = build_advanced_copy_sequence_with_ctrl([], ctrl, false)
+    assert actions.len() == 6
+    assert actions[0].key == .Modifier(.RightCtrl) && actions[0].pressed
+    assert actions[1].key == .Modifier(.LeftAlt) && actions[1].pressed
+    assert actions[2].key == .C && actions[2].pressed
+    assert actions[3].key == .C && !actions[3].pressed
+    assert actions[4].key == .Modifier(.LeftAlt) && !actions[4].pressed
+    assert actions[5].key == .Modifier(.RightCtrl) && !actions[5].pressed
+}

@@ -21,8 +21,9 @@ test "credentials validation rejects control characters and merges safely" {
     assert merged.poesessid is .Some("sess2")
     assert merged.cf_clearance is .Some("cf1")
     assert merged.user_agent == "OldUA"
+    assert merged.source is .Some("chrome_sync")
 
     let json = encode_credentials_json(merged)
     let parsed = parse_credentials_json(json)
-    assert parsed is .Ok(p) && p.poesessid is .Some("sess2") && p.cf_clearance is .Some("cf1")
+    assert parsed is .Ok(p) && p.poesessid is .Some("sess2") && p.cf_clearance is .Some("cf1") && p.source is .Some("chrome_sync")
 }

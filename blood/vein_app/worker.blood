@@ -14,6 +14,7 @@ pub enum WorkerCmd {
     PasteCurl { raw: str }
     CheckUpdates
     RegisterChromeHost
+    AutoRegisterChromeHost
     OpenUrl { url: str }
     ReloadCredentials
     InjectChat { text: str, label: str, submit: bool }
@@ -33,10 +34,10 @@ pub enum WorkerEvent {
     EconomyLoaded { snapshot: vein_trade.EconomySnapshot, status: str }
     EconomyStatus { status: str }
     IconDecoded { url: str, rgba: Vec<u8>, w: u64, h: u64 }
-    CredentialsUpdated { has_poesessid: bool, poesessid: str, cf: str, ua: str, status: str, toast: str }
+    CredentialsUpdated { has_poesessid: bool, from_chrome_sync: bool, poesessid: str, cf: str, ua: str, status: str, toast: str }
     SettingsSaved { ok: bool, toast: str }
     UpdateChecked { status: vein_overlay.UpdateStatus }
-    ChromeHostUpdated { status: str, toast: str }
+    ChromeHostUpdated { registered: bool, status: str, toast: str }
     LogEvent { event: vein_core.ClientLogEvent }
     TriggerReceived { command: vein_platform.TriggerCommand }
     LootFilterLoaded { summary: str, ok: bool, toast: str }
@@ -355,25 +356,78 @@ pub fn execute_trade_search(
 
 priv const DEFAULT_CHROME_EXTENSION_ID: str = "njojiklbnfmncafiljlmjdgdamanbmhf"
 
-priv fn resolve_chrome_sync_binary(override_opt: Option<str>, is_windows: bool) -> str needs { std.sys.Fs, std.sys.Process } {
-    if override_opt is .Some(p) && !p.trim().is_empty() {
-        return p.trim().clone()
+priv fn win_normalize_slashes(s: str) -> str {
+    s.replace("/", "\\")
+}
+
+priv fn win_parent_dir(path: str) -> Option<str> {
+    let norm = win_normalize_slashes(path)
+    let bytes: [u8] = norm
+    let last: Option<u64> = .None
+    for i in 0..bytes.len() {
+        if bytes[i] == '\\' {
+            last = .Some(i)
+        }
     }
-    let bin_name = if is_windows { "vein-chrome-sync.exe" } else { "vein-chrome-sync" }
+    let .Some(idx) = last else { return .None }
+    if idx == 0 { return .None }
+    .Some(norm[0..idx].clone())
+}
+
+priv fn win_join(dir: str, leaf: str) -> str {
+    let clean_dir = win_normalize_slashes(dir)
+    if clean_dir.ends_with("\\") {
+        "${clean_dir}${leaf}"
+    } else {
+        "${clean_dir}\\${leaf}"
+    }
+}
+
+priv fn resolve_chrome_sync_binary(override_opt: Option<str>, is_windows: bool) -> Result<str, str> needs { std.sys.Fs, std.sys.Process, vein_platform.WindowsNative } {
+    if override_opt is .Some(p) && !p.trim().is_empty() {
+        let trimmed = p.trim().clone()
+        return .Ok(if is_windows {
+            win_normalize_slashes(vein_platform.normalize_windows_verbatim_path(trimmed))
+        } else {
+            trimmed
+        })
+    }
+    if is_windows {
+        let exe_raw = match vein_platform.win_exe_path() {
+            .Ok(p) => p
+            .Err(_) => try { std.sys.Process.self_path()? } catch { _ => "" }
+        }
+        let exe = win_normalize_slashes(vein_platform.normalize_windows_verbatim_path(exe_raw))
+        if !exe.is_empty() {
+            if win_parent_dir(exe) is .Some(dir) {
+                let sibling = win_join(dir, "vein-chrome-sync.exe")
+                let exists = try {
+                    let st = std.sys.Fs.stat(sibling.clone())?
+                    st.kind is .File
+                } catch {
+                    _ => false
+                }
+                if exists {
+                    return .Ok(sibling)
+                }
+            }
+        }
+        return .Err("vein-chrome-sync.exe not found next to vein.exe")
+    }
     let exe = try { std.sys.Process.self_path()? } catch { _ => "" }
     if !exe.is_empty() {
         if (try std.path.parent(exe)) is .Ok(dir) {
-            let sibling = std.path.join(dir, bin_name)
+            let sibling = std.path.join(dir, "vein-chrome-sync")
             let exists = try {
                 let st = std.sys.Fs.stat(sibling.clone())?
                 st.kind is .File
             } catch {
                 _ => false
             }
-            if exists { return sibling }
+            if exists { return .Ok(sibling) }
         }
     }
-    bin_name
+    .Ok("vein-chrome-sync")
 }
 
 /// Installs the Chrome Native Messaging host manifest (`io.vein.sync.json`).
@@ -384,12 +438,19 @@ pub fn install_chrome_host_manifest(extension_id: Option<str>, binary_override: 
     }
     let origins = "[\"chrome-extension://${ext_id}/\"]"
     if std.os.target() is .Windows {
-        let local_app = std.sys.Env.var("LOCALAPPDATA") ?? return .Err("LOCALAPPDATA is not set")
-        let exe_raw = resolve_chrome_sync_binary(binary_override, true)
-        let exe = vein_platform.normalize_windows_verbatim_path(exe_raw).replace("\\", "\\\\")
-        let body = "{\n  \"name\": \"io.vein.sync\",\n  \"description\": \"vein Chrome session sync host\",\n  \"path\": \"${exe}\",\n  \"type\": \"stdio\",\n  \"allowed_origins\": ${origins}\n}\n"
-        let dir = std.path.join(local_app, "vein")
-        let manifest_path = std.path.join(dir, "io.vein.sync.json")
+        let base_raw = match std.sys.Env.var("APPDATA") {
+            .Some(v) if !v.trim().is_empty() => v.trim().clone()
+            _ => match std.sys.Env.var("LOCALAPPDATA") {
+                .Some(v) if !v.trim().is_empty() => v.trim().clone()
+                _ => return .Err("APPDATA/LOCALAPPDATA is not set")
+            }
+        }
+        let base = win_normalize_slashes(vein_platform.normalize_windows_verbatim_path(base_raw))
+        let exe_path = resolve_chrome_sync_binary(binary_override, true)?
+        let exe_json = exe_path.replace("\\", "\\\\")
+        let body = "{\n  \"name\": \"io.vein.sync\",\n  \"description\": \"vein Chrome session sync host\",\n  \"path\": \"${exe_json}\",\n  \"type\": \"stdio\",\n  \"allowed_origins\": ${origins}\n}\n"
+        let dir = win_join(base, "vein")
+        let manifest_path = win_join(dir, "io.vein.sync.json")
         let wrote = try {
             std.sys.Fs.make_dir_all(dir)?
             std.sys.write_text(manifest_path, body)?
@@ -406,7 +467,7 @@ pub fn install_chrome_host_manifest(extension_id: Option<str>, binary_override: 
         }
     }
     let home = std.sys.Env.var("HOME") ?? return .Err("HOME is not set")
-    let exe = resolve_chrome_sync_binary(binary_override, false)
+    let exe = resolve_chrome_sync_binary(binary_override, false)?
     let body = "{\n  \"name\": \"io.vein.sync\",\n  \"description\": \"vein Chrome session sync host\",\n  \"path\": \"${exe}\",\n  \"type\": \"stdio\",\n  \"allowed_origins\": ${origins}\n}\n"
     let dirs: Vec<str> = [
         std.path.join(home, ".config/google-chrome/NativeMessagingHosts"),
@@ -686,12 +747,14 @@ pub fn run_worker_loop(
                 })
             }
             .SaveCredentials { creds: next } => {
+                next.source = .Some("manual")
                 match vein_trade.save_default(next.clone()) {
                     .Ok(_) => {
                         creds = next.clone()
                         let has = if next.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
                         let _ = ev_tx.try_send(.CredentialsUpdated {
                             has_poesessid: has
+                            from_chrome_sync: false
                             poesessid: next.poesessid ?? ""
                             cf: next.cf_clearance ?? ""
                             ua: next.user_agent
@@ -707,11 +770,13 @@ pub fn run_worker_loop(
             .PasteCurl { raw } => {
                 match vein_trade.parse_curl_credentials(raw) {
                     .Ok(parsed) => {
+                        parsed.source = .Some("manual")
                         let _ = vein_trade.save_default(parsed.clone())
                         creds = parsed.clone()
                         let has = if parsed.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
                         let _ = ev_tx.try_send(.CredentialsUpdated {
                             has_poesessid: has
+                            from_chrome_sync: false
                             poesessid: parsed.poesessid ?? ""
                             cf: parsed.cf_clearance ?? ""
                             ua: parsed.user_agent
@@ -733,11 +798,11 @@ pub fn run_worker_loop(
                     }
                     .Dev => {
                         let _ = ev_tx.try_send(.UpdateChecked {
-                            status: .UpToDate { version: "0.4.0 (dev)" }
+                            status: .UpToDate { version: "0.4.1 (dev)" }
                         })
                     }
                     .Swap(_) => {
-                        match vein_trade.fetch_latest_release("0.4.0") {
+                        match vein_trade.fetch_latest_release("0.4.1") {
                             .Ok(.Some(rel)) => {
                                 let _ = ev_tx.try_send(.UpdateChecked {
                                     status: .Available {
@@ -748,7 +813,7 @@ pub fn run_worker_loop(
                             }
                             .Ok(.None) => {
                                 let _ = ev_tx.try_send(.UpdateChecked {
-                                    status: .UpToDate { version: "0.4.0" }
+                                    status: .UpToDate { version: "0.4.1" }
                                 })
                             }
                             .Err(err) => {
@@ -762,8 +827,13 @@ pub fn run_worker_loop(
             }
             .RegisterChromeHost => {
                 match install_chrome_host_manifest(.None, .None) {
-                    .Ok(msg) => { let _ = ev_tx.try_send(.ChromeHostUpdated { status: msg.clone(), toast: msg }) }
-                    .Err(msg) => { let _ = ev_tx.try_send(.ChromeHostUpdated { status: msg.clone(), toast: msg }) }
+                    .Ok(msg) => { let _ = ev_tx.try_send(.ChromeHostUpdated { registered: true, status: msg.clone(), toast: msg }) }
+                    .Err(msg) => { let _ = ev_tx.try_send(.ChromeHostUpdated { registered: false, status: msg.clone(), toast: msg }) }
+                }
+            }
+            .AutoRegisterChromeHost => {
+                if install_chrome_host_manifest(.None, .None) is .Ok(msg) {
+                    let _ = ev_tx.try_send(.ChromeHostUpdated { registered: true, status: msg, toast: "" })
                 }
             }
             .OpenUrl { url } => {
@@ -775,8 +845,10 @@ pub fn run_worker_loop(
                 let next = load_credentials_or_default()
                 creds = next.clone()
                 let has = if next.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
+                let from_chrome = has && (next.source is .Some("chrome_sync"))
                 let _ = ev_tx.try_send(.CredentialsUpdated {
                     has_poesessid: has
+                    from_chrome_sync: from_chrome
                     poesessid: next.poesessid ?? ""
                     cf: next.cf_clearance ?? ""
                     ua: next.user_agent
