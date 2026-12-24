@@ -48,7 +48,7 @@ Run before reporting a change complete:
 - `just blood-check` (`blood check` + `blood lint`)
 - `just blood-test` (`blood test`, including `pkg/verify` proofs)
 - `just blood-guards` (guardrails + dependency budget)
-- `just blood-app` when touching the UI host or `pkg/ui` (requires wgpu-native)
+- `just vein-app` when touching the UI host or `pkg/ui` (requires wgpu-native)
 
 UI host changes must additionally be verified live on a real Wayland (Hyprland)
 or Windows desktop; the current build environment is headless and cannot open a

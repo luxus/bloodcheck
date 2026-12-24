@@ -33,7 +33,7 @@ in
 
   enterShell = ''
     echo "Vein — PoE 2 Price Checker written in Blood"
-    echo "just blood-app   — build the overlay (needs wgpu-native v29)"
+    echo "just vein-app    — build the overlay (needs wgpu-native v29)"
     echo "just ci          — check, test, guards"
   '';
 }

@@ -270,7 +270,7 @@
               export LD_LIBRARY_PATH="${dlopenPath}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
               echo "Vein — PoE 2 Price Checker written in Blood"
               echo "just ci        — check, test, guards"
-              echo "just blood-app — build the overlay"
+              echo "just vein-app  — build the overlay"
             '';
           };
         }

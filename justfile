@@ -23,12 +23,12 @@ blood-guards:
 
 # Build the native Blood overlay (`pkg/ui`). Needs Clang 19+, wgpu-native v29, and
 # the Wayland/XCB/xkbcommon/FreeType/Fontconfig development packages.
-blood-app:
+vein-app:
     mkdir -p blood/target
     cd blood && BLOOD_HOST_CC="${BLOOD_HOST_CC:-${BLOOD_CC:-clang}}" BLOOD_CC="$PWD/scripts/ui-cc.sh" blood build vein_app.main -o target/vein
 
 # Build and run the overlay.
-run: blood-app
+run: vein-app
     ./blood/target/vein
 
 # Sync stat aliases using the Blood tool.
@@ -38,7 +38,7 @@ sync-stats *args:
     ./blood/target/vein-tool sync-stats {{args}}
 
 # Build the standalone Blood Chrome Native Messaging host.
-blood-chrome-sync:
+vein-chrome-sync:
     mkdir -p blood/target
     cd blood && BLOOD_HOST_CC="${BLOOD_HOST_CC:-${BLOOD_CC:-clang}}" BLOOD_CC="$PWD/cc.sh" blood build vein_chrome_sync.main -o target/vein-chrome-sync
 

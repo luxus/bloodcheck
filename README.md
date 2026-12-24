@@ -61,7 +61,7 @@ Requirements:
   `include/webgpu/webgpu.h` and `lib/libwgpu_native.so`).
 
 ```sh
-just blood-app      # -> blood/target/vein
+just vein-app       # -> blood/target/vein
 just run
 ./blood/target/vein --settings   # open a screen directly
 ./blood/target/vein --search
