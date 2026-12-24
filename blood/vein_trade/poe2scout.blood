@@ -1,0 +1,87 @@
+namespace vein_trade
+
+pub const DEFAULT_POE2SCOUT_BASE_URL: str = "https://api.poe2scout.com"
+priv fn allowed_scout_hosts() -> Vec<str> {
+    ["api.poe2scout.com"]
+}
+priv const MAX_SCOUT_BYTES: u64 = 2 * 1024 * 1024
+priv const USER_AGENT: str = "vein/0.3 (+https://github.com/luxus/vein)"
+
+/// Single price-history point returned by `api.poe2scout.com`.
+@derive(std.Json)
+pub struct ScoutHistoryLog {
+    pub price: f64
+    pub time: str
+    @std.Json(omit_empty: true) pub quantity: Option<f64> = .None
+}
+
+/// History payload returned for a specific PoE 2 item and reference currency.
+@derive(std.Json)
+pub struct ScoutHistoryResponse {
+    @std.Json(omit_empty: true) pub logs: Vec<ScoutHistoryLog> = []
+}
+
+/// HTTPS client for `api.poe2scout.com`.
+pub struct Poe2ScoutClient {
+    pub base_url: str
+    pub allow_loopback_http: bool
+}
+
+pub fn Poe2ScoutClient.new() -> Poe2ScoutClient {
+    Poe2ScoutClient.build(DEFAULT_POE2SCOUT_BASE_URL, false)
+}
+
+/// Creates a client targeting a loopback mock server for tests.
+pub fn Poe2ScoutClient.with_base_url_for_loopback(base_url: str) -> Result<Poe2ScoutClient, TradeError> {
+    let _ = validate_url(base_url, allowed_scout_hosts(), true)?
+    .Ok(Poe2ScoutClient.build(trim_trailing_slash(base_url), true))
+}
+
+priv fn Poe2ScoutClient.build(base_url: str, allow_loopback_http: bool) -> Poe2ScoutClient {
+    Poe2ScoutClient { base_url: base_url.clone(), allow_loopback_http }
+}
+
+
+/// Fetches recent price history for `item_id` in `league` relative to `reference_currency`.
+pub fn Poe2ScoutClient.fetch_item_history(
+    client: Poe2ScoutClient,
+    league: str,
+    item_id: u64,
+    reference_currency: str,
+    log_count: u32,
+) -> Result<ScoutHistoryResponse, TradeError> needs { http.Client } {
+    let raw_url = "${client.base_url}/poe2/Leagues/${league}/Items/${item_id}/History?logCount=${log_count}&referenceCurrency=${reference_currency}"
+    let url = validate_url(raw_url, allowed_scout_hosts(), client.allow_loopback_http)?
+    let headers: Vec<(str, str)> = [("User-Agent", USER_AGENT)]
+    let resp = send(Request {
+        method: "GET"
+        url: url
+        headers: headers
+        connect_ms: 5_000
+        total_ms: 10_000
+        max_bytes: MAX_SCOUT_BYTES
+        allowed_hosts: allowed_scout_hosts()
+        allow_loopback_http: client.allow_loopback_http
+    })?
+    if resp.is_redirection() {
+        return .Err(.InvalidUrl("refused HTTP redirect (${resp.status}) from poe2scout"))
+    }
+    let body = resp.text()?
+    if !resp.is_success() {
+        return .Err(.ApiError {
+            status: resp.status
+            code: .None
+            message: first_chars(body, 160)
+        })
+    }
+    try {
+        .Ok(std.json.decode<ScoutHistoryResponse>(body)?)
+    } catch {
+        std.json.Bad { .. } => .Err(.ApiError {
+            status: 200
+            code: .None
+            message: "invalid poe2scout JSON"
+        })
+    }
+}
+

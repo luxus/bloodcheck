@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Vein
+GenericName=Path of Exile 2 Price Checker
+Comment=Native Path of Exile 2 price checker written in Blood
+Exec=vein
+Icon=vein
+Terminal=false
+StartupNotify=false
+Categories=Game;Utility;
+Keywords=Path of Exile;PoE2;Trade;Price Checker;
+StartupWMClass=vein

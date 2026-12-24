@@ -1,0 +1,452 @@
+namespace vein_core
+
+priv const SAMPLE_TEXTS: [str; 12] = [
+    "+100 to maximum Life",
+    "+40 to Spirit",
+    "30% increased Movement Speed",
+    "+3 to Level of all Spell Skills",
+    "15% increased Light Radius",
+    "95% increased Armour and Evasion",
+    "140% increased Physical Damage",
+    "Adds 20 to 40 Fire Damage",
+    "20% increased Cast Speed",
+    "+25 to Strength",
+    "Grants Skill: Level 19 Fireball",
+    "30% increased Rarity of Items found",
+]
+
+priv const SAMPLE_ORIGINS: [ModOrigin; 6] = [
+    .Explicit,
+    .Implicit,
+    .Rune,
+    .Fractured,
+    .Prefix,
+    .Suffix,
+]
+
+priv const SAMPLE_CATS: [ItemCat; 8] = [
+    .BodyArmour,
+    .Boots,
+    .Amulet,
+    .Ring,
+    .Belt,
+    .Bow,
+    .Staff,
+    .Waystone,
+]
+
+priv const SAMPLE_RARITIES: [Rarity; 5] = [
+    .Normal,
+    .Magic,
+    .Rare,
+    .Unique,
+    .Currency,
+]
+
+priv const SAMPLE_KEYWORDS: [str; 4] = [
+    "light radius",
+    "spirit",
+    "rarity",
+    "life",
+]
+
+priv fn gen_input(mut t: std.Tape) -> PreselectInput {
+    let category = SAMPLE_CATS[t.pick(SAMPLE_CATS.len())]
+    let rarity = SAMPLE_RARITIES[t.pick(SAMPLE_RARITIES.len())]
+    let item_level: Option<u32> = if t.bool() { .Some((t.pick(40) + 50).to_u32()) } else { .None }
+    let has_advanced_mods = t.bool()
+    let fractured = t.bool()
+    let has_weapon_dps = t.bool()
+    let preselected_pseudos = t.pick(5)
+    let always_include: Vec<str> = []
+    let always_ignore: Vec<str> = []
+    let inc_k = t.pick(3)
+    for _ in 0..inc_k {
+        always_include.push(SAMPLE_KEYWORDS[t.pick(SAMPLE_KEYWORDS.len())].clone())
+    }
+    let ign_k = t.pick(3)
+    for _ in 0..ign_k {
+        always_ignore.push(SAMPLE_KEYWORDS[t.pick(SAMPLE_KEYWORDS.len())].clone())
+    }
+    let n = t.pick(8)
+    let mods: Vec<ModInput> = []
+    for _ in 0..n {
+        let origin = SAMPLE_ORIGINS[t.pick(SAMPLE_ORIGINS.len())]
+        let text = SAMPLE_TEXTS[t.pick(SAMPLE_TEXTS.len())].clone()
+        let has_stat_id = t.pick(6) != 0
+        let is_skill = text.starts_with("Grants Skill:")
+        let has_values = t.pick(8) != 0
+        let first_val = (t.pick(30) + 1).to_f64()
+        let has_variable_roll = t.bool()
+        let unscalable = t.pick(6) == 0
+        let tier: Option<u32> = match t.pick(6) {
+            0 => .None
+            k => .Some(k.to_u32())
+        }
+        let covered_by_pseudo = t.pick(5) == 0
+        mods.push(ModInput {
+            origin,
+            text,
+            has_stat_id,
+            is_skill,
+            first_val,
+            has_values,
+            has_variable_roll,
+            unscalable,
+            tier,
+            covered_by_pseudo,
+        })
+    }
+    PreselectInput {
+        category,
+        rarity,
+        item_level,
+        has_advanced_mods,
+        fractured,
+        has_weapon_dps,
+        preselected_pseudos,
+        always_include,
+        always_ignore,
+        mods,
+    }
+}
+
+priv fn kw_match(text: str, kws: Vec<str>) -> bool {
+    let low = std.bytes.Bytes.with_capacity(text.len())
+    let raw: [u8] = text
+    for i in 0..raw.len() {
+        let ch = raw[i]
+        low.push_byte(if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch })
+    }
+    let lower = (try low.to_str()).ok() ?? ""
+    let matched = false
+    for i in 0..kws.len() {
+        if kws[i] != "" && lower.contains(kws[i]) {
+            matched = true
+            break
+        }
+    }
+    matched
+}
+
+test "preselect length, unresolved, covered, and None mode invariants" {
+    verify.property(.{ name: "preselect_structural", seed: 101, trials: 350 }) { mut t =>
+        let inp = gen_input(mut t)
+        let r_none = plan_preselect(inp, .None)
+        let r_all = plan_preselect(inp, .All)
+        let r_smart = plan_preselect(inp, .Smart)
+        if r_none.selected.len() != inp.mods.len() || r_all.selected.len() != inp.mods.len() || r_smart.selected.len() != inp.mods.len() {
+            return false
+        }
+        if r_none.preselect_ilvl {
+            return false
+        }
+        for i in 0..inp.mods.len() {
+            let m = inp.mods[i]
+            if r_none.selected[i] {
+                return false
+            }
+            if !m.has_stat_id && (r_all.selected[i] || r_smart.selected[i]) {
+                return false
+            }
+            if m.covered_by_pseudo && inp.rarity != .Unique && r_smart.selected[i] {
+                return false
+            }
+        }
+        true
+    }
+}
+
+test "preselect smart override precedence across all rarities and categories" {
+    verify.property(.{ name: "preselect_overrides", seed: 202, trials: 400 }) { mut t =>
+        let inp = gen_input(mut t)
+        let r = plan_preselect(inp, .Smart)
+        for i in 0..inp.mods.len() {
+            let m = inp.mods[i]
+            if !m.has_stat_id || (m.covered_by_pseudo && inp.rarity != .Unique) {
+                continue
+            }
+            let ignored = kw_match(m.text, inp.always_ignore)
+            let included = kw_match(m.text, inp.always_include)
+            if ignored && r.selected[i] {
+                return false
+            }
+            if !ignored && included && !r.selected[i] {
+                return false
+            }
+        }
+        true
+    }
+}
+
+test "preselect smart auto-pick cap, scoring, and ilvl rules" {
+    verify.property(.{ name: "preselect_cap_and_ilvl", seed: 303, trials: 400 }) { mut t =>
+        let inp = gen_input(mut t)
+        let r = plan_preselect(inp, .Smart)
+        let expected_ilvl = if inp.rarity == .Unique || inp.category == .Waystone {
+            false
+        } else {
+            match (inp.rarity, inp.item_level) {
+                (.Normal, .Some(_)) => true
+                (.Magic, .Some(lvl)) => lvl >= 78
+                _ => false
+            }
+        }
+        if r.preselect_ilvl != expected_ilvl {
+            return false
+        }
+        if inp.rarity == .Unique {
+            for i in 0..inp.mods.len() {
+                let m = inp.mods[i]
+                let ignored = kw_match(m.text, inp.always_ignore)
+                let included = kw_match(m.text, inp.always_include)
+                if r.selected[i] && !(m.has_stat_id && !ignored && (included || (!m.unscalable && m.has_variable_roll && m.origin != .Rune && !(m.origin == .Implicit && cat_is_jewellery(inp.category))))) {
+                    return false
+                }
+            }
+            return true
+        }
+        if inp.category == .Waystone {
+            for i in 0..inp.mods.len() {
+                let m = inp.mods[i]
+                let included = kw_match(m.text, inp.always_include)
+                if r.selected[i] && !included {
+                    return false
+                }
+            }
+            return true
+        }
+        let max_auto: u64 = if inp.preselected_pseudos >= 3 { 0 } else { 3 - inp.preselected_pseudos }
+        let min_score: i32 = if inp.fractured { 5 } else { 3 }
+        let auto_count: u64 = 0
+        for i in 0..inp.mods.len() {
+            let m = inp.mods[i]
+            let included = kw_match(m.text, inp.always_include)
+            if r.selected[i] && !included {
+                auto_count += 1
+                if score_modifier(m, inp.category, inp.has_weapon_dps) < min_score {
+                    return false
+                }
+                if m.origin == .Rune || (m.origin == .Implicit && cat_is_jewellery(inp.category)) {
+                    return false
+                }
+            }
+        }
+        auto_count <= max_auto
+    }
+}
+
+test "is_negative_better_mod invariants" {
+    assert is_negative_better_mod("anything", -0.5)
+    assert is_negative_better_mod("Reload Time: 1.4 seconds", 1.4)
+    assert is_negative_better_mod("12% increased Damage taken", 12.0)
+    assert is_negative_better_mod("15% increased Mana Cost", 15.0)
+    assert !is_negative_better_mod("+100 to maximum Life", 100.0)
+    assert !is_negative_better_mod("15% reduced Attribute Requirements", 15.0)
+}
+
+// Finite model + mutation gates catching the 2 real override bugs and cap regression.
+@derive(Copy, Eq, Hash)
+priv struct PsState {
+    checked: bool
+    waystone_ok: bool
+    unique_ok: bool
+    cap_ok: bool
+}
+
+@derive(Copy, Eq)
+priv enum PsAct {
+    Eval
+}
+
+@derive(Copy)
+priv struct PsModel {
+    bug_mode: u8 = 0
+}
+
+priv fn ps_flags(bug_mode: u8) -> PreselectBugFlags {
+    match bug_mode {
+        1 => PreselectBugFlags { waystone_skip_ignore: true }
+        2 => PreselectBugFlags { unique_skip_overrides: true }
+        3 => PreselectBugFlags { ignore_pseudo_cap: true }
+        _ => PreselectBugFlags {}
+    }
+}
+
+priv fn eval_ps_case(bug_mode: u8) -> PsState {
+    let flags = ps_flags(bug_mode)
+    let ws_in = PreselectInput {
+        category: .Waystone
+        rarity: .Rare
+        item_level: .Some(80)
+        has_advanced_mods: false
+        fractured: false
+        has_weapon_dps: false
+        preselected_pseudos: 0
+        always_include: ["rarity"]
+        always_ignore: ["rarity"]
+        mods: [ModInput {
+            origin: .Explicit
+            text: "30% increased Rarity of Items found"
+            has_stat_id: true
+            is_skill: false
+            first_val: 30.0
+            has_values: true
+            has_variable_roll: true
+            unscalable: false
+            tier: .Some(1)
+            covered_by_pseudo: false
+        }]
+    }
+    let ws_res = plan_preselect_with_flags(ws_in, .Smart, flags)
+
+    let uq_in = PreselectInput {
+        category: .Belt
+        rarity: .Unique
+        item_level: .Some(80)
+        has_advanced_mods: true
+        fractured: false
+        has_weapon_dps: false
+        preselected_pseudos: 0
+        always_include: ["spirit"]
+        always_ignore: ["life"]
+        mods: [
+            ModInput {
+                origin: .Explicit
+                text: "+100 to maximum Life"
+                has_stat_id: true
+                is_skill: false
+                first_val: 100.0
+                has_values: true
+                has_variable_roll: true
+                unscalable: false
+                tier: .None
+                covered_by_pseudo: false
+            },
+            ModInput {
+                origin: .Explicit
+                text: "+20 to Spirit"
+                has_stat_id: true
+                is_skill: false
+                first_val: 20.0
+                has_values: true
+                has_variable_roll: false
+                unscalable: false
+                tier: .None
+                covered_by_pseudo: false
+            },
+        ]
+    }
+    let uq_res = plan_preselect_with_flags(uq_in, .Smart, flags)
+
+    let cap_in = PreselectInput {
+        category: .Staff
+        rarity: .Rare
+        item_level: .Some(80)
+        has_advanced_mods: false
+        fractured: false
+        has_weapon_dps: false
+        preselected_pseudos: 2
+        always_include: []
+        always_ignore: []
+        mods: [
+            ModInput {
+                origin: .Explicit
+                text: "+4 to Level of all Spell Skills"
+                has_stat_id: true
+                is_skill: false
+                first_val: 4.0
+                has_values: true
+                has_variable_roll: true
+                unscalable: false
+                tier: .Some(1)
+                covered_by_pseudo: false
+            },
+            ModInput {
+                origin: .Explicit
+                text: "20% increased Cast Speed"
+                has_stat_id: true
+                is_skill: false
+                first_val: 20.0
+                has_values: true
+                has_variable_roll: true
+                unscalable: false
+                tier: .Some(1)
+                covered_by_pseudo: false
+            },
+            ModInput {
+                origin: .Explicit
+                text: "35% more Spell Damage"
+                has_stat_id: true
+                is_skill: false
+                first_val: 35.0
+                has_values: true
+                has_variable_roll: true
+                unscalable: false
+                tier: .Some(1)
+                covered_by_pseudo: false
+            },
+        ]
+    }
+    let cap_res = plan_preselect_with_flags(cap_in, .Smart, flags)
+    let cap_count: u64 = 0
+    for i in 0..cap_res.selected.len() {
+        if cap_res.selected[i] { cap_count += 1 }
+    }
+
+    PsState {
+        checked: true
+        waystone_ok: !ws_res.selected[0]
+        unique_ok: !uq_res.selected[0] && uq_res.selected[1]
+        cap_ok: cap_count <= 1
+    }
+}
+
+impl verify.Named<PsAct> for PsModel {
+    fn action_name(_m: Self, _a: PsAct) -> str { "eval" }
+}
+
+impl verify.Model<PsState, PsAct> for PsModel {
+    fn init(_m: Self, mut out: Vec<PsState>) {
+        out.push(PsState { checked: false, waystone_ok: true, unique_ok: true, cap_ok: true })
+    }
+
+    fn actions(_m: Self, s: PsState, mut out: Vec<PsAct>) {
+        if !s.checked { out.push(.Eval) }
+    }
+
+    fn step(m: Self, s: PsState, _a: PsAct) -> Option<PsState> {
+        if s.checked { return .None }
+        .Some(eval_ps_case(m.bug_mode))
+    }
+
+    fn check(_m: Self, s: PsState, mut broken: Vec<verify.FailureId>) {
+        if !s.waystone_ok {
+            broken.push(verify.FailureId.invariant("waystone_ignore_precedence", .Custom("ignored_selected")))
+        }
+        if !s.unique_ok {
+            broken.push(verify.FailureId.invariant("unique_overrides", .Custom("override_missed")))
+        }
+        if !s.cap_ok {
+            broken.push(verify.FailureId.invariant("pseudo_cap", .Custom("exceeded_auto_cap")))
+        }
+    }
+}
+
+test "preselect mutation gates catch override and cap bugs" {
+    let clean = verify.spec<PsModel, PsState, PsAct>(PsModel { bug_mode: 0 })
+        .explore(.{ name: "preselect_clean", deadlock: false })
+    assert clean.is_exhausted()
+
+    let m1 = verify.spec<PsModel, PsState, PsAct>(PsModel { bug_mode: 1 })
+        .try_explore(.{ name: "preselect_bug_ws", deadlock: false }).verdict
+    let m2 = verify.spec<PsModel, PsState, PsAct>(PsModel { bug_mode: 2 })
+        .try_explore(.{ name: "preselect_bug_uq", deadlock: false }).verdict
+    let m3 = verify.spec<PsModel, PsState, PsAct>(PsModel { bug_mode: 3 })
+        .try_explore(.{ name: "preselect_bug_cap", deadlock: false }).verdict
+    verify.assert_all_break([
+        verify.breaks("waystone_ignores_always_ignore", m1, op: .Some("waystone_ignore_precedence"), kind: .Some(.Custom("ignored_selected"))),
+        verify.breaks("unique_skips_overrides", m2, op: .Some("unique_overrides"), kind: .Some(.Custom("override_missed"))),
+        verify.breaks("auto_cap_ignores_pseudos", m3, op: .Some("pseudo_cap"), kind: .Some(.Custom("exceeded_auto_cap"))),
+    ])
+}

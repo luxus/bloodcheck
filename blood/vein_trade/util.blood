@@ -1,0 +1,57 @@
+namespace vein_trade
+
+priv fn join_with(parts: [str], sep: str) -> str {
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 {
+            out.push(sep)
+        }
+        out.push(parts[i])
+    }
+    out
+}
+
+priv fn trim_trailing_slash(raw: str) -> str {
+    let out = raw.clone()
+    while out.ends_with("/") {
+        out = out[0..out.len() - 1].clone()
+    }
+    out
+}
+
+priv fn first_chars(text: str, max: u64) -> str {
+    if text.len() <= max {
+        return text.clone()
+    }
+    let out = ""
+    for c in text.chars() {
+        if out.len() >= max {
+            break
+        }
+        out.push_char(c)
+    }
+    out
+}
+
+/// Merges `extra` headers over `base` with case-insensitive replacement.
+priv fn merge_headers(base: [(str, str)], extra: [(str, str)]) -> Vec<(str, str)> {
+    if extra.is_empty() {
+        return base.to_vec()
+    }
+    let out = base.to_vec()
+    for i in 0..extra.len() {
+        let (key, value) = extra[i]
+        let replaced = false
+        for j in 0..out.len() {
+            if out[j].0.eq_ignore_ascii_case(key) {
+                out[j] = (key.clone(), value.clone())
+                replaced = true
+                break
+            }
+        }
+        if !replaced {
+            out.push((key.clone(), value.clone()))
+        }
+    }
+    out
+}

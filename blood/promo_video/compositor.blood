@@ -256,8 +256,8 @@ pub fn render_frame_into(
     // Left hero branding (persistent across all 5 shots).
     let brand_alpha = timeline.ease_window(t_ns, 0, timeline.ms(350))
     blit_rgba_alpha(mut fb, WIDTH, HEIGHT, assets.emblem.pixels.view_of(), assets.emblem.width, assets.emblem.height, 118, 128, brand_alpha)
-    draw_text_rgba(mut fb, WIDTH, HEIGHT, "BLOODCHECK", 210, 144, 6, 244, 214, 142, brand_alpha)
-    fill_rect_alpha(mut fb, WIDTH, HEIGHT, 120, 226, 540, 2, 212, 162, 74, brand_alpha * 0.65)
+    draw_text_rgba(mut fb, WIDTH, HEIGHT, "VEIN", 210, 144, 6, 255, 90, 103, brand_alpha)
+    fill_rect_alpha(mut fb, WIDTH, HEIGHT, 120, 226, 540, 2, 229, 35, 56, brand_alpha * 0.75)
 
     // Scene pill + keycap / tag via SVG surface.
     let text_shift = ((1.0 - enter_pose.x) * 28.0).to_i64()
@@ -282,7 +282,7 @@ pub fn render_frame_into(
     }
 
     // Footer tagline.
-    draw_text_rgba(mut fb, WIDTH, HEIGHT, "NO ELECTRON  /  PURE RUST + BLOOD", 120, 968, 2, 138, 118, 92, brand_alpha)
+    draw_text_rgba(mut fb, WIDTH, HEIGHT, "POE 2 PRICE CHECKER  /  WRITTEN IN BLOOD", 120, 968, 2, 178, 120, 128, brand_alpha)
 
     // Right screenshot showcase with spring pop + gentle drift + drop shadow.
     let img = assets.shots[idx]

@@ -1,0 +1,473 @@
+namespace vein_app
+
+/// Monochrome 16x16 vector icon catalog ported from `bargain_poe2/src/icons.rs`.
+@derive(Copy, Eq)
+pub enum IconKind {
+    Sliders
+    Keyboard
+    Message
+    Search
+    UserShield
+    Globe
+    Download
+    Terminal
+    Key
+    Puzzle
+    Book
+    Power
+    SidebarCollapse
+    SidebarExpand
+    Settings
+    Warning
+    Check
+    Close
+    Sparkle
+    Scale
+    Palette
+    ChevronRight
+    ChevronDown
+    Trash
+}
+
+priv fn pt(x: f32, y: f32, s: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x * s, y * s)
+}
+
+priv fn stroke(ink: ui.Color, w: f32, s: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle {
+        width: w * s
+        ink
+        caps: ui.CAP_ROUND
+    }
+}
+
+priv fn stroke_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, st: ui.canvas.StrokeStyle, s: f32) {
+    c.line(pt(x, y, s), pt(x + w, y, s), st)
+    c.line(pt(x + w, y, s), pt(x + w, y + h, s), st)
+    c.line(pt(x + w, y + h, s), pt(x, y + h, s), st)
+    c.line(pt(x, y + h, s), pt(x, y, s), st)
+}
+
+/// Draws a crisp vector icon at `(size x size)` points using proportional stroke weights (`crypt` style).
+pub fn draw_icon<Msg>(mut v: ui.View<Msg>, key: str, kind: IconKind, size: f32, color: ui.Color) {
+    let s = size / 16.0
+    let w_norm = std.num.max<f32>(1.15, size * 0.092) / s
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        let st = stroke(color, w_norm, s)
+        let thin = stroke(color, w_norm * 0.88, s)
+        let tau = 6.2831853f32
+        match kind {
+            .Sliders => {
+                c.line(pt(2.0, 4.0, s), pt(5.0, 4.0, s), st)
+                c.line(pt(8.0, 4.0, s), pt(14.0, 4.0, s), st)
+                c.arc(pt(6.5, 4.0, s), 1.5 * s, 0.0, tau, thin)
+                c.line(pt(2.0, 8.0, s), pt(9.0, 8.0, s), st)
+                c.line(pt(12.0, 8.0, s), pt(14.0, 8.0, s), st)
+                c.arc(pt(10.5, 8.0, s), 1.5 * s, 0.0, tau, thin)
+                c.line(pt(2.0, 12.0, s), pt(6.0, 12.0, s), st)
+                c.line(pt(9.0, 12.0, s), pt(14.0, 12.0, s), st)
+                c.arc(pt(7.5, 12.0, s), 1.5 * s, 0.0, tau, thin)
+            }
+            .Keyboard => {
+                stroke_rect(mut c, 1.5, 3.5, 13.0, 9.0, st, s)
+                c.line(pt(4.0, 6.5, s), pt(5.0, 6.5, s), st)
+                c.line(pt(7.5, 6.5, s), pt(8.5, 6.5, s), st)
+                c.line(pt(11.0, 6.5, s), pt(12.0, 6.5, s), st)
+                c.line(pt(4.5, 9.5, s), pt(11.5, 9.5, s), st)
+            }
+            .Message => {
+                c.line(pt(2.0, 3.5, s), pt(14.0, 3.5, s), st)
+                c.line(pt(14.0, 3.5, s), pt(14.0, 11.0, s), st)
+                c.line(pt(14.0, 11.0, s), pt(7.0, 11.0, s), st)
+                c.line(pt(7.0, 11.0, s), pt(3.5, 14.0, s), st)
+                c.line(pt(3.5, 14.0, s), pt(3.5, 11.0, s), st)
+                c.line(pt(3.5, 11.0, s), pt(2.0, 11.0, s), st)
+                c.line(pt(2.0, 11.0, s), pt(2.0, 3.5, s), st)
+                c.line(pt(4.8, 6.4, s), pt(11.2, 6.4, s), thin)
+                c.line(pt(4.8, 8.7, s), pt(8.8, 8.7, s), thin)
+            }
+            .Search => {
+                c.arc(pt(7.0, 7.0, s), 4.5 * s, 0.0, tau, st)
+                c.line(pt(10.3, 10.3, s), pt(13.8, 13.8, s), stroke(color, 1.6, s))
+            }
+            .UserShield => {
+                c.arc(pt(7.0, 5.2, s), 2.5 * s, 0.0, tau, st)
+                c.arc(pt(6.2, 14.2, s), 4.5 * s, 3.3, 5.2, st)
+                c.line(pt(12.2, 8.2, s), pt(14.4, 9.0, s), thin)
+                c.line(pt(14.4, 9.0, s), pt(14.0, 11.6, s), thin)
+                c.line(pt(14.0, 11.6, s), pt(12.2, 13.4, s), thin)
+                c.line(pt(12.2, 13.4, s), pt(10.4, 11.6, s), thin)
+                c.line(pt(10.4, 11.6, s), pt(10.0, 9.0, s), thin)
+                c.line(pt(10.0, 9.0, s), pt(12.2, 8.2, s), thin)
+            }
+            .Globe => {
+                c.arc(pt(8.0, 8.0, s), 6.0 * s, 0.0, tau, st)
+                c.line(pt(2.2, 8.0, s), pt(13.8, 8.0, s), thin)
+                c.quad_bezier(pt(8.0, 2.0, s), pt(4.0, 8.0, s), pt(8.0, 14.0, s), thin)
+                c.quad_bezier(pt(8.0, 2.0, s), pt(12.0, 8.0, s), pt(8.0, 14.0, s), thin)
+            }
+            .Download => {
+                c.line(pt(8.0, 2.5, s), pt(8.0, 10.0, s), st)
+                c.line(pt(5.2, 7.4, s), pt(8.0, 10.2, s), st)
+                c.line(pt(8.0, 10.2, s), pt(10.8, 7.4, s), st)
+                c.line(pt(2.5, 11.5, s), pt(2.5, 13.2, s), st)
+                c.line(pt(2.5, 13.2, s), pt(13.5, 13.2, s), st)
+                c.line(pt(13.5, 13.2, s), pt(13.5, 11.5, s), st)
+            }
+            .Terminal => {
+                stroke_rect(mut c, 1.5, 2.5, 13.0, 11.0, st, s)
+                c.line(pt(4.2, 6.2, s), pt(6.4, 8.0, s), st)
+                c.line(pt(6.4, 8.0, s), pt(4.2, 9.8, s), st)
+                c.line(pt(7.8, 10.2, s), pt(11.3, 10.2, s), st)
+            }
+            .Key => {
+                c.arc(pt(5.5, 9.5, s), 3.0 * s, 0.0, tau, st)
+                c.line(pt(7.7, 7.3, s), pt(13.5, 2.0, s), st)
+                c.line(pt(11.0, 4.4, s), pt(13.0, 6.4, s), st)
+                c.line(pt(9.2, 6.1, s), pt(10.7, 7.6, s), st)
+            }
+            .Puzzle => {
+                c.line(pt(6.0, 2.5, s), pt(6.0, 5.3, s), st)
+                c.line(pt(10.0, 2.5, s), pt(10.0, 5.3, s), st)
+                c.line(pt(4.0, 5.3, s), pt(12.0, 5.3, s), st)
+                c.arc(pt(8.0, 8.3, s), 3.8 * s, 0.0, 3.1415926f32, st)
+                c.line(pt(4.2, 5.3, s), pt(4.2, 8.3, s), st)
+                c.line(pt(11.8, 5.3, s), pt(11.8, 8.3, s), st)
+                c.line(pt(8.0, 12.1, s), pt(8.0, 14.2, s), st)
+            }
+            .Book => {
+                stroke_rect(mut c, 2.5, 2.0, 11.0, 12.0, st, s)
+                c.line(pt(5.5, 2.2, s), pt(5.5, 13.8, s), thin)
+                c.line(pt(8.0, 6.0, s), pt(11.0, 6.0, s), thin)
+                c.line(pt(8.0, 8.8, s), pt(11.0, 8.8, s), thin)
+            }
+            .Power => {
+                c.line(pt(8.0, 2.2, s), pt(8.0, 7.4, s), st)
+                c.arc(pt(8.0, 8.6, s), 4.7 * s, -0.85, 4.0, st)
+            }
+            .SidebarCollapse => {
+                stroke_rect(mut c, 1.8, 2.5, 12.4, 11.0, st, s)
+                c.line(pt(5.6, 2.8, s), pt(5.6, 13.2, s), st)
+                c.line(pt(3.7, 3.5, s), pt(3.7, 12.5, s), stroke(color, 2.0, s))
+            }
+            .SidebarExpand => {
+                stroke_rect(mut c, 1.8, 2.5, 12.4, 11.0, st, s)
+                c.line(pt(5.6, 2.8, s), pt(5.6, 13.2, s), st)
+                c.line(pt(8.7, 6.3, s), pt(10.5, 8.0, s), thin)
+                c.line(pt(10.5, 8.0, s), pt(8.7, 9.7, s), thin)
+            }
+            .Settings => {
+                c.arc(pt(8.0, 8.0, s), 2.2 * s, 0.0, tau, st)
+                c.arc(pt(8.0, 8.0, s), 4.6 * s, 0.0, tau, thin)
+                c.line(pt(8.0, 1.5, s), pt(8.0, 3.4, s), st)
+                c.line(pt(8.0, 12.6, s), pt(8.0, 14.5, s), st)
+                c.line(pt(1.5, 8.0, s), pt(3.4, 8.0, s), st)
+                c.line(pt(12.6, 8.0, s), pt(14.5, 8.0, s), st)
+                c.line(pt(3.4, 3.4, s), pt(4.75, 4.75, s), st)
+                c.line(pt(11.25, 11.25, s), pt(12.6, 12.6, s), st)
+                c.line(pt(12.6, 3.4, s), pt(11.25, 4.75, s), st)
+                c.line(pt(4.75, 11.25, s), pt(3.4, 12.6, s), st)
+            }
+            .Warning => {
+                c.line(pt(8.0, 2.3, s), pt(14.0, 13.2, s), st)
+                c.line(pt(14.0, 13.2, s), pt(2.0, 13.2, s), st)
+                c.line(pt(2.0, 13.2, s), pt(8.0, 2.3, s), st)
+                c.line(pt(8.0, 6.2, s), pt(8.0, 9.6, s), st)
+                c.line(pt(8.0, 11.2, s), pt(8.0, 11.4, s), stroke(color, 1.8, s))
+            }
+            .Check => {
+                c.line(pt(3.0, 8.5, s), pt(6.5, 12.0, s), stroke(color, 1.7, s))
+                c.line(pt(6.5, 12.0, s), pt(13.0, 4.5, s), stroke(color, 1.7, s))
+            }
+            .Close => {
+                c.line(pt(4.0, 4.0, s), pt(12.0, 12.0, s), st)
+                c.line(pt(12.0, 4.0, s), pt(4.0, 12.0, s), st)
+            }
+            .Sparkle => {
+                c.line(pt(8.0, 2.0, s), pt(8.0, 14.0, s), thin)
+                c.line(pt(2.0, 8.0, s), pt(14.0, 8.0, s), thin)
+                c.line(pt(4.5, 4.5, s), pt(11.5, 11.5, s), thin)
+                c.line(pt(11.5, 4.5, s), pt(4.5, 11.5, s), thin)
+            }
+            .Scale => {
+                // Crisp balance scale (trade / price check icon).
+                c.line(pt(8.0, 2.8, s), pt(8.0, 13.5, s), st)
+                c.line(pt(4.8, 13.5, s), pt(11.2, 13.5, s), st)
+                c.line(pt(2.6, 5.0, s), pt(13.4, 5.0, s), st)
+                c.line(pt(3.4, 5.0, s), pt(1.8, 9.6, s), thin)
+                c.line(pt(3.4, 5.0, s), pt(5.0, 9.6, s), thin)
+                c.arc(pt(3.4, 9.4, s), 1.8 * s, 0.2, 2.94, thin)
+                c.line(pt(12.6, 5.0, s), pt(11.0, 9.6, s), thin)
+                c.line(pt(12.6, 5.0, s), pt(14.2, 9.6, s), thin)
+                c.arc(pt(12.6, 9.4, s), 1.8 * s, 0.2, 2.94, thin)
+            }
+            .Palette => {
+                // Minimal 3-swatch appearance icon (crisp at 14pt).
+                c.arc(pt(8.0, 4.4, s), 2.1 * s, 0.0, tau, st)
+                c.arc(pt(4.6, 10.6, s), 2.1 * s, 0.0, tau, st)
+                c.arc(pt(11.4, 10.6, s), 2.1 * s, 0.0, tau, st)
+            }
+            .ChevronRight => {
+                c.line(pt(6.0, 3.8, s), pt(10.4, 8.0, s), st)
+                c.line(pt(10.4, 8.0, s), pt(6.0, 12.2, s), st)
+            }
+            .ChevronDown => {
+                c.line(pt(4.0, 6.2, s), pt(8.0, 10.4, s), st)
+                c.line(pt(8.0, 10.4, s), pt(12.0, 6.2, s), st)
+            }
+            .Trash => {
+                c.line(pt(6.0, 2.2, s), pt(10.0, 2.2, s), st)
+                c.line(pt(6.0, 2.2, s), pt(5.6, 4.0, s), thin)
+                c.line(pt(10.0, 2.2, s), pt(10.4, 4.0, s), thin)
+                c.line(pt(2.6, 4.0, s), pt(13.4, 4.0, s), st)
+                c.line(pt(4.0, 4.0, s), pt(4.8, 13.4, s), st)
+                c.line(pt(12.0, 4.0, s), pt(11.2, 13.4, s), st)
+                c.line(pt(4.8, 13.4, s), pt(11.2, 13.4, s), st)
+                c.line(pt(6.8, 6.6, s), pt(7.0, 11.2, s), thin)
+                c.line(pt(9.2, 6.6, s), pt(9.0, 11.2, s), thin)
+            }
+        }
+    }
+}
+
+/// Draws a trend sparkline polyline inside `(w x h)` points using `v.canvas_static`.
+pub fn draw_sparkline<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    points: [f64],
+    w: f32,
+    h: f32,
+    positive: bool,
+    p: Palette,
+) {
+    let color = if positive { p.success } else { p.danger }
+    let count = points.len()
+    v.canvas_static(key, ui.Size { w, h }) { mut c =>
+        let st = ui.canvas.StrokeStyle {
+            width: 1.8
+            ink: color
+            caps: ui.CAP_ROUND
+        }
+        if count < 2 {
+            let mid = h * 0.5
+            c.line(ui.canvas.Pt.new(2.0, mid), ui.canvas.Pt.new(w - 2.0, mid), st)
+            return
+        }
+        let lo = points[0]
+        let hi = points[0]
+        for i in 1..count {
+            let val = points[i]
+            if std.f64.is_finite(val) {
+                if val < lo { lo = val }
+                if val > hi { hi = val }
+            }
+        }
+        let span = hi - lo
+        let pad_y: f32 = 2.5
+        let pad_x: f32 = 2.0
+        let draw_w = w - pad_x * 2.0
+        let draw_h = h - pad_y * 2.0
+        let denom = (count - 1).to_f32()
+        let prev_x = pad_x
+        let prev_y = if span > 1e-9 {
+            pad_y + draw_h * (1.0 - ((points[0] - lo) / span).to_f32())
+        } else {
+            h * 0.5
+        }
+        let limit = if count > 120 { 120u64 } else { count }
+        for i in 1..limit {
+            let x = pad_x + draw_w * (i.to_f32() / denom)
+            let y = if span > 1e-9 {
+                let raw = ((points[i] - lo) / span).to_f32()
+                let clamped = if raw < 0.0 { 0.0 } else if raw > 1.0 { 1.0 } else { raw }
+                pad_y + draw_h * (1.0 - clamped)
+            } else {
+                h * 0.5
+            }
+            c.line(ui.canvas.Pt.new(prev_x, prev_y), ui.canvas.Pt.new(x, y), st)
+            prev_x = x
+            prev_y = y
+        }
+    }
+}
+
+/// GPU image registry mapping currency IDs and CDN icon URLs to uploaded `ui.ImageId`s.
+pub struct IconGpuStore {
+    pub ids: Map<str, ui.ImageId> = Map.new()
+}
+
+pub fn IconGpuStore.new() -> IconGpuStore {
+    IconGpuStore { ids: Map.new() }
+}
+
+pub fn IconGpuStore.get(store: IconGpuStore, key: str) -> Option<ui.ImageId> {
+    store.ids.get_cloned(key)
+}
+
+pub fn IconGpuStore.insert(mut store: IconGpuStore, key: str, id: ui.ImageId) {
+    if !id.is_none() {
+        store.ids.insert(key.clone(), id)
+    }
+}
+
+/// Resolves a currency ID (`"exalted"`, `"ex"`, `"chaos"`, `"divine"`, `"div"`) to a cached `ImageId`.
+pub fn IconGpuStore.currency_image(store: IconGpuStore, currency: str) -> Option<ui.ImageId> {
+    let key = match std.text.ascii_lower_str(currency.trim()) {
+        "ex" | "exalted" | "exalted orb" => "currency:exalted"
+        "div" | "divine" | "divine orb" => "currency:divine"
+        "c" | "chaos" | "chaos orb" => "currency:chaos"
+        "regal" | "regal orb" => "currency:regal"
+        "alch" | "alchemy" | "orb of alchemy" => "currency:alchemy"
+        other => "currency:$other"
+    }
+    store.ids.get_cloned(key)
+}
+
+/// Generates a 32x32 radial-shaded RGBA orb matching `bargain_poe2/src/preview.rs::sample_orb_pixels`.
+pub fn generate_orb_rgba(r: u8, g: u8, b: u8) -> Vec<u8> {
+    let side: u64 = 32
+    let rgba: Vec<u8> = Vec.with_capacity(side * side * 4)
+    for y in 0..side {
+        for x in 0..side {
+            let dx = x.to_f32() - 15.5
+            let dy = y.to_f32() - 15.5
+            let dist = std.f32.sqrt(dx * dx + dy * dy) / 14.0
+            if dist <= 1.0 {
+                let shade_raw = 1.18 - dist * 0.68
+                let shade = if shade_raw < 0.35 { 0.35 } else if shade_raw > 1.15 { 1.15 } else { shade_raw }
+                let rim: f32 = if dist > 0.82 { 0.62 } else { 1.0 }
+                let mul = shade * rim
+                rgba.push(clamp_u8(r.to_f32() * mul))
+                rgba.push(clamp_u8(g.to_f32() * mul))
+                rgba.push(clamp_u8(b.to_f32() * mul))
+                let alpha = if dist > 0.93 { clamp_u8((1.0 - dist) / 0.07 * 255.0) } else { 255u8 }
+                rgba.push(alpha)
+            } else {
+                rgba.push(0u8)
+                rgba.push(0u8)
+                rgba.push(0u8)
+                rgba.push(0u8)
+            }
+        }
+    }
+    rgba
+}
+
+priv fn clamp_u8(v: f32) -> u8 {
+    if v <= 0.0 { 0u8 } else if v >= 255.0 { 255u8 } else { v.to_u8() }
+}
+
+/// Uploads procedural currency & demo item orb textures into `sh` and registers them in `store`.
+pub fn seed_orb_images(mut sh: ui.Window, mut store: IconGpuStore) needs { ui.WindowHost } {
+    let presets: Vec<(str, u8, u8, u8)> = [
+        ("currency:exalted", 215u8, 185u8, 125u8)
+        ("currency:chaos", 158u8, 134u8, 202u8)
+        ("currency:divine", 238u8, 202u8, 96u8)
+        ("currency:regal", 112u8, 165u8, 224u8)
+        ("currency:alchemy", 214u8, 152u8, 72u8)
+        ("demo:byrnabas", 185u8, 110u8, 60u8)
+        ("demo:astramentis", 140u8, 200u8, 240u8)
+        ("demo:fracturing", 195u8, 155u8, 85u8)
+        ("demo:jeweller", 160u8, 175u8, 220u8)
+        ("demo:essence", 105u8, 185u8, 240u8)
+        ("demo:greater-electricity", 105u8, 185u8, 240u8)
+        ("demo:artificer", 204u8, 179u8, 128u8)
+        ("demo:divine", 238u8, 202u8, 96u8)
+        ("demo:exalted", 215u8, 185u8, 125u8)
+        ("demo:chaos", 158u8, 134u8, 202u8)
+    ]
+    for i in 0..presets.len() {
+        let (key, r, g, b) = presets[i]
+        let rgba = generate_orb_rgba(r, g, b)
+        let id = sh.upload_image(rgba.view_of(), 32u64, 32u64)
+        store.insert(key, id)
+    }
+}
+
+/// Seeds procedural fallback orbs, then overrides currency & item keys with real cached PNG/WebP icons from disk.
+pub fn seed_cached_icons(
+    mut sh: ui.Window,
+    mut store: IconGpuStore,
+    extra_urls: [str],
+) needs { ui.WindowHost, std.sys.Env, std.sys.Fs } {
+    seed_orb_images(mut sh, mut store)
+    let core: [(str, str); 3] = [
+        ("currency:exalted", "https://assets.poe.ninja/poe2/items/stackablecurrency/currencyaddmodtorare.webp"),
+        ("currency:chaos", "https://assets.poe.ninja/poe2/items/stackablecurrency/currencyrerollrare.webp"),
+        ("currency:divine", "https://assets.poe.ninja/poe2/items/stackablecurrency/currencymodvalues.webp"),
+    ]
+    for ci in 0..core.len() {
+        let (cur_key, url) = core[ci]
+        if vein_trade.IconCacheStore.load_cached(url) is .Some(bytes) {
+            if decode_icon_rgba(bytes.view_of()) is .Some((rgba, w, h)) {
+                let id = sh.upload_image(rgba.view_of(), w, h)
+                store.insert(cur_key, id)
+                store.insert(url, id)
+            }
+        }
+    }
+    for i in 0..extra_urls.len() {
+        let url = extra_urls[i]
+        if store.get(url) is .Some(_) {
+            continue
+        }
+        if vein_trade.IconCacheStore.load_cached(url) is .Some(bytes) {
+            if decode_icon_rgba(bytes.view_of()) is .Some((rgba, w, h)) {
+                let id = sh.upload_image(rgba.view_of(), w, h)
+                store.insert(url, id)
+            }
+        }
+    }
+}
+
+/// Draws the Vein obsidian-and-crimson V-fissure brand emblem at `(size x size)` points.
+pub fn draw_vein_logo<Msg>(mut v: ui.View<Msg>, key: str, size: f32, p: Palette) {
+    let s = size / 24.0
+    let bg_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x120B0Eu32, 1.0))
+        border: .Some(ui.Color.from_rgb(0x7A1826u32, 0.9))
+        border_w: 1.0
+        radius: size * 0.24
+        corners: .Squircle
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: bg_st }) { mut v =>
+        v.canvas_static("vl_c", ui.Size { w: size, h: size }) { mut c =>
+            let glow = stroke(ui.Color.from_rgb(0x9E1122u32, 0.65), 4.0, s)
+            let mid = stroke(ui.Color.from_rgb(0xE52338u32, 1.0), 2.35, s)
+            let core = stroke(ui.Color.from_rgb(0xFF7A86u32, 0.96), 0.95, s)
+            let crack = stroke(ui.Color.from_rgb(0xC81D2Eu32, 0.68), 0.65, s)
+            // Outer abyssal crimson glow
+            c.line(pt(5.8, 6.2, s), pt(12.0, 18.6, s), glow)
+            c.line(pt(18.2, 6.2, s), pt(12.0, 18.6, s), glow)
+            // Subtle branching micro-veins
+            c.line(pt(9.3, 13.0, s), pt(6.8, 15.2, s), crack)
+            c.line(pt(14.7, 13.0, s), pt(17.2, 15.0, s), crack)
+            c.line(pt(12.0, 18.4, s), pt(12.0, 20.6, s), crack)
+            // Arterial crimson V fissure
+            c.line(pt(5.8, 6.2, s), pt(12.0, 18.6, s), mid)
+            c.line(pt(18.2, 6.2, s), pt(12.0, 18.6, s), mid)
+            // Bright inner pulsing core
+            c.line(pt(6.2, 6.8, s), pt(12.0, 18.2, s), core)
+            c.line(pt(17.8, 6.8, s), pt(12.0, 18.2, s), core)
+        }
+    }
+    let _ = p
+}
+
+/// Decodes raw PNG or WebP icon bytes into straight-alpha RGBA8 pixels using `pkg/image`.
+pub fn decode_icon_rgba(bytes: [u8]) -> Option<(Vec<u8>, u64, u64)> {
+    let caps = image.Caps {
+        max_pixels: 262_144u64
+        max_chunks: 1024u64
+    }
+    let decoded = match (try image.decode(bytes, caps)) {
+        .Ok(img) => img
+        .Err(_) => return .None
+    }
+    let w = decoded.w.to_u64()
+    let h = decoded.h.to_u64()
+    if w == 0 || h == 0 || decoded.pixels.len() < w * h * 4 {
+        return .None
+    }
+    .Some((move decoded.pixels, w, h))
+}

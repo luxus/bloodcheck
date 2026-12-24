@@ -1,0 +1,56 @@
+Package {
+    name: "vein_platform"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random]
+    ffi: Ffi {
+        symbols: [
+            "vein_platform_fs_mkdir_private",
+            "vein_platform_fs_write_atomic_private",
+            "vein_platform_fs_append",
+            "vein_platform_unix_request",
+            "vein_platform_unix_server_bind",
+            "vein_platform_unix_server_poll",
+            "vein_platform_unix_close",
+            "vein_platform_uinput_writable",
+            "vein_platform_uinput_open",
+            "vein_platform_uinput_emit",
+            "vein_platform_uinput_close",
+            "vein_platform_evdev_count_keyboards",
+            "vein_platform_evdev_open_all",
+            "vein_platform_evdev_poll",
+            "vein_platform_evdev_close_all",
+            "vein_platform_win_cursor_pos",
+            "vein_platform_win_is_poe2_foreground",
+            "vein_platform_win_send_vk",
+            "vein_platform_win_key_down",
+            "vein_platform_win_open_url",
+            "vein_platform_win_exe_path",
+            "vein_platform_win_register_chrome_host",
+            "vein_platform_win_pipe_send",
+            "vein_platform_win_pipe_server_open",
+            "vein_platform_win_pipe_server_poll",
+            "vein_platform_win_pipe_server_close",
+            "vein_platform_linux_tray_start",
+            "vein_platform_linux_tray_fd",
+            "vein_platform_linux_tray_poll",
+            "vein_platform_linux_tray_update",
+            "vein_platform_linux_tray_close",
+            "vein_platform_linux_notify",
+            "vein_platform_win_tray_start",
+            "vein_platform_win_tray_poll",
+            "vein_platform_win_tray_update",
+            "vein_platform_win_tray_close",
+            "vein_platform_win_notify",
+            "vein_platform_linux_clip_write",
+            "vein_platform_linux_clip_read",
+            "vein_platform_win_clip_write",
+            "vein_platform_win_clip_read",
+        ]
+        linux: Link {
+            c_sources: ["fs_private.c", "linux_native.c", "linux_tray.c"]
+        }
+        windows: Link {
+            c_sources: ["win_native.c"]
+            libs: ["user32", "gdi32", "advapi32", "shell32"]
+        }
+    }
+}

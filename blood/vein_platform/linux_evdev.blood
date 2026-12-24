@@ -1,0 +1,218 @@
+namespace vein_platform
+
+priv const MAX_EVDEV_FDS: u64 = 32
+priv const MAX_POLL_EVENTS_PER_TICK: u64 = 64
+
+/// Returns `true` if at least one non-self keyboard `/dev/input/event*` device is readable.
+pub fn check_evdev_keyboards_readable() -> bool needs { LinuxNative } {
+    LinuxNative.evdev_count_keyboards() > 0
+}
+
+/// Maps a Linux evdev `KEY_*` code (`<linux/input-event-codes.h>`) to a `HotkeyInput`.
+pub fn evdev_to_hotkey_input(code: u16) -> Option<HotkeyInput> {
+    match code {
+        29 => .Some(.Modifier(.LeftCtrl))
+        97 => .Some(.Modifier(.RightCtrl))
+        56 => .Some(.Modifier(.LeftAlt))
+        100 => .Some(.Modifier(.RightAlt))
+        42 => .Some(.Modifier(.LeftShift))
+        54 => .Some(.Modifier(.RightShift))
+        125 => .Some(.Modifier(.LeftMeta))
+        126 => .Some(.Modifier(.RightMeta))
+        30 => .Some(.Key(.A))
+        48 => .Some(.Key(.B))
+        46 => .Some(.Key(.C))
+        32 => .Some(.Key(.D))
+        18 => .Some(.Key(.E))
+        33 => .Some(.Key(.F))
+        34 => .Some(.Key(.G))
+        35 => .Some(.Key(.H))
+        23 => .Some(.Key(.I))
+        36 => .Some(.Key(.J))
+        37 => .Some(.Key(.K))
+        38 => .Some(.Key(.L))
+        50 => .Some(.Key(.M))
+        49 => .Some(.Key(.N))
+        24 => .Some(.Key(.O))
+        25 => .Some(.Key(.P))
+        16 => .Some(.Key(.Q))
+        19 => .Some(.Key(.R))
+        31 => .Some(.Key(.S))
+        20 => .Some(.Key(.T))
+        22 => .Some(.Key(.U))
+        47 => .Some(.Key(.V))
+        17 => .Some(.Key(.W))
+        45 => .Some(.Key(.X))
+        21 => .Some(.Key(.Y))
+        44 => .Some(.Key(.Z))
+        11 => .Some(.Key(.Digit0))
+        2 => .Some(.Key(.Digit1))
+        3 => .Some(.Key(.Digit2))
+        4 => .Some(.Key(.Digit3))
+        5 => .Some(.Key(.Digit4))
+        6 => .Some(.Key(.Digit5))
+        7 => .Some(.Key(.Digit6))
+        8 => .Some(.Key(.Digit7))
+        9 => .Some(.Key(.Digit8))
+        10 => .Some(.Key(.Digit9))
+        59 => .Some(.Key(.F1))
+        60 => .Some(.Key(.F2))
+        61 => .Some(.Key(.F3))
+        62 => .Some(.Key(.F4))
+        63 => .Some(.Key(.F5))
+        64 => .Some(.Key(.F6))
+        65 => .Some(.Key(.F7))
+        66 => .Some(.Key(.F8))
+        67 => .Some(.Key(.F9))
+        68 => .Some(.Key(.F10))
+        87 => .Some(.Key(.F11))
+        88 => .Some(.Key(.F12))
+        183 => .Some(.Key(.F13))
+        184 => .Some(.Key(.F14))
+        185 => .Some(.Key(.F15))
+        186 => .Some(.Key(.F16))
+        187 => .Some(.Key(.F17))
+        188 => .Some(.Key(.F18))
+        189 => .Some(.Key(.F19))
+        190 => .Some(.Key(.F20))
+        191 => .Some(.Key(.F21))
+        192 => .Some(.Key(.F22))
+        193 => .Some(.Key(.F23))
+        194 => .Some(.Key(.F24))
+        1 => .Some(.Key(.Escape))
+        28 => .Some(.Key(.Enter))
+        57 => .Some(.Key(.Space))
+        15 => .Some(.Key(.Tab))
+        14 => .Some(.Key(.Backspace))
+        111 => .Some(.Key(.Delete))
+        110 => .Some(.Key(.Insert))
+        102 => .Some(.Key(.Home))
+        107 => .Some(.Key(.End))
+        104 => .Some(.Key(.PageUp))
+        109 => .Some(.Key(.PageDown))
+        105 => .Some(.Key(.Left))
+        106 => .Some(.Key(.Right))
+        103 => .Some(.Key(.Up))
+        108 => .Some(.Key(.Down))
+        99 => .Some(.Key(.PrintScreen))
+        12 => .Some(.Key(.Minus))
+        13 => .Some(.Key(.Equal))
+        51 => .Some(.Key(.Comma))
+        52 => .Some(.Key(.Period))
+        53 => .Some(.Key(.Slash))
+        39 => .Some(.Key(.Semicolon))
+        40 => .Some(.Key(.Apostrophe))
+        26 => .Some(.Key(.LeftBracket))
+        27 => .Some(.Key(.RightBracket))
+        43 => .Some(.Key(.Backslash))
+        41 => .Some(.Key(.Grave))
+        _ => .None
+    }
+}
+
+/// Non-blocking passive reader over all readable keyboard `/dev/input/event*` nodes.
+pub struct EvdevHotkeyListener {
+    priv fds: Vec<i32>
+    priv matcher: HotkeyMatcher
+}
+
+/// Opens all readable keyboard devices (excluding `vein`'s own virtual keyboard).
+pub fn EvdevHotkeyListener.open(move config: HotkeyConfig) -> Result<EvdevHotkeyListener, PlatformError> needs { LinuxNative } {
+    let fds = open_keyboard_fds()
+    if fds.is_empty() {
+        return .Err(.UinputPermissionDenied)
+    }
+    .Ok(EvdevHotkeyListener {
+        fds: fds
+        matcher: HotkeyMatcher.new(move config)
+    })
+}
+
+/// Number of currently monitored keyboard devices.
+pub fn EvdevHotkeyListener.device_count(listener: EvdevHotkeyListener) -> u64 {
+    listener.fds.len()
+}
+
+/// Returns a copy of open `/dev/input/event*` descriptors for `Window.watch_fd`.
+pub fn EvdevHotkeyListener.raw_fds(listener: EvdevHotkeyListener) -> Vec<i32> {
+    listener.fds.clone()
+}
+
+/// Hot-reloads shortcut bindings without restarting the listener or grabbing devices.
+pub fn EvdevHotkeyListener.set_config(mut listener: EvdevHotkeyListener, move config: HotkeyConfig) -> Option<HotkeyEvent> {
+    listener.matcher.set_config(move config)
+}
+
+/// Drains pending non-blocking key events from all open keyboard devices.
+pub fn EvdevHotkeyListener.poll_events(mut listener: EvdevHotkeyListener) -> Vec<HotkeyEvent> needs { LinuxNative } {
+    let events: Vec<HotkeyEvent> = []
+    let code = NativeI32 {}
+    let value = NativeI32 {}
+    for _ in 0..MAX_POLL_EVENTS_PER_TICK {
+        if listener.fds.is_empty() {
+            break
+        }
+        let rc = LinuxNative.evdev_poll(listener.fds.view_of(), mut code, mut value)
+        if rc == 0 || rc == -1 {
+            break
+        }
+        if rc < -1 {
+            let idx = (-rc - 2).to_u64()
+            if idx < listener.fds.len() {
+                let dead = listener.fds[idx]
+                let single: Vec<i32> = [dead]
+                LinuxNative.evdev_close_all(single.view_of())
+                listener.fds[idx] = -1
+            }
+            continue
+        }
+        if code.value >= 0 && code.value <= 65535 {
+            if evdev_to_hotkey_input(code.value.to_u16()) is .Some(input) {
+                if listener.matcher.handle_input(input, value.value == 1) is .Some(ev) {
+                    events.push(ev)
+                }
+            }
+        }
+    }
+    compact_fds(mut listener.fds)
+    events
+}
+
+/// Closes all open `/dev/input/event*` keyboard descriptors.
+pub fn EvdevHotkeyListener.close(mut listener: EvdevHotkeyListener) needs { LinuxNative } {
+    if !listener.fds.is_empty() {
+        LinuxNative.evdev_close_all(listener.fds.view_of())
+        listener.fds.clear()
+    }
+}
+
+priv fn open_keyboard_fds() -> Vec<i32> needs { LinuxNative } {
+    let buf: Vec<i32> = Vec.with_capacity(MAX_EVDEV_FDS)
+    for _ in 0..MAX_EVDEV_FDS {
+        buf.push(-1i32)
+    }
+    let count = LinuxNative.evdev_open_all(mut buf.items.slice_mut(0, MAX_EVDEV_FDS))
+    if count <= 0 {
+        return []
+    }
+    let out: Vec<i32> = []
+    let n = count.to_u64()
+    for i in 0..n {
+        if buf[i] >= 0 {
+            out.push(buf[i])
+        }
+    }
+    out
+}
+
+priv fn compact_fds(mut fds: Vec<i32>) {
+    let keep: Vec<i32> = []
+    for i in 0..fds.len() {
+        if fds[i] >= 0 {
+            keep.push(fds[i])
+        }
+    }
+    if keep.len() != fds.len() {
+        fds = keep
+    }
+}

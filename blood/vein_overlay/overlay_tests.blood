@@ -1,0 +1,213 @@
+namespace vein_overlay
+
+priv fn empty_test_db() -> Option<vein_core.StatDatabase> {
+    let stats = std.bytes.of_str("{\"result\":[]}")
+    let aliases = std.bytes.of_str("{}")
+    vein_core.load_stat_database(stats.view_of(), aliases.view_of())
+}
+
+test "item_search ranks matches in 5 tiers, filters categories, and builds trade urls" {
+    let now = 1_760_000_000u64
+    let snap = sample_item_search_snapshot("Standard", now)
+    assert snap.entries.len() == 8
+    assert ITEM_SEARCH_WIDTH == 740.0
+    assert ITEM_SEARCH_HEIGHT == 580.0
+    assert ITEM_SEARCH_CATEGORIES.len() == 7
+
+    // Empty query sorts by descending divine_value (Astramentis 60.0 first, Fracturing Orb 1.67 second, Divine Orb 1.0 third).
+    let all = search_economy_entry_indices(snap, "", 0)
+    assert all.len() == 8
+    assert snap.entries[all[0]].name == "Astramentis"
+    assert snap.entries[all[1]].name == "Fracturing Orb"
+    assert snap.entries[all[2]].name == "Divine Orb"
+
+    // Uniques category (index 2) matches Poe2Scout / unique* entries.
+    let uniques = search_economy_entry_indices(snap, "", 2)
+    assert uniques.len() == 2
+    assert snap.entries[uniques[0]].name == "Astramentis"
+    assert snap.entries[uniques[1]].name == "Byrnabas"
+
+    // Essences category (index 5).
+    let essences = search_economy_entry_indices(snap, "", 5)
+    assert essences.len() == 1
+    assert snap.entries[essences[0]].name == "Greater Essence of Electricity"
+
+    // Exact match ranks ahead of prefix and substring.
+    let exact = search_economy_entry_indices(snap, "chaos orb", 0)
+    assert exact.len() == 1
+    assert snap.entries[exact[0]].name == "Chaos Orb"
+
+    // Base-type match ("wide belt" -> tier 3 prefix on Byrnabas).
+    let by_base = search_economy_entry_indices(snap, "wide", 0)
+    assert by_base.len() == 1
+    assert snap.entries[by_base[0]].name == "Byrnabas"
+
+    // Substring match ("orb" -> matches all Orb items, sorted by divine_value desc).
+    let orbs = search_economy_entry_indices(snap, "orb", 0)
+    assert orbs.len() == 5
+    assert snap.entries[orbs[0]].name == "Fracturing Orb"
+
+    // unique_trade_url produces trade2 URL containing league, securable status, name, and base type.
+    let url = unique_trade_url(snap.entries[1], "Conquerors of Wraeclast")
+    assert url.starts_with("https://www.pathofexile.com/trade2/search/poe2/Conquerors%20of%20Wraeclast?q=")
+    assert url.contains("Byrnabas")
+    assert url.contains("Wide")
+    assert url.contains("securable")
+}
+
+test "demo_fixtures parse cleanly and populate expected fields, mods, dangers, and economy" {
+    let now = 1_760_000_000u64
+    let .Some(db) = empty_test_db() else { assert false }
+
+    let rare = sample_demo_rare("Standard", "securable", db.clone(), now)
+    assert rare.item.name is .Some("Brood Coat")
+    assert rare.item.base_type is .Some("Slipstrike Vest")
+    assert rare.item.modifiers.len() >= 4
+    assert rare.item_filters.armour.mode is .Exclude
+    let .Some(rare_res) = match rare.outcome {
+        .Results { result } => .Some(result)
+        _ => .None
+    } else { assert false }
+    assert rare_res.listings.len() == 6
+    assert rare_res.total == 42
+
+    let curr = sample_demo_currency("Standard", db.clone())
+    assert curr.is_pure_currency()
+    assert curr.economy is .Some(_)
+    let .Some(curr_econ) = curr.economy else { assert false }
+    assert curr_econ.name == "Artificer's Orb"
+    assert curr_econ.icon_url is .Some("https://assets.poe.ninja/poe2/items/stackablecurrency/currencyaddequipmentsocket.webp")
+
+    let uniq = sample_demo_unique("Standard", "securable", db.clone(), now)
+    assert uniq.item.name is .Some("Byrnabas")
+    assert uniq.item.flags.corrupted
+    assert uniq.economy is .Some(_)
+    let .Some(uniq_res) = match uniq.outcome {
+        .Results { result } => .Some(result)
+        _ => .None
+    } else { assert false }
+    assert uniq_res.listings.len() == 3
+
+    let ws = sample_demo_waystone("Standard", db.clone())
+    assert ws.item.waystone.tier is .Some(15)
+    assert ws.waystone_dangers.len() == 4
+
+    let frac = sample_demo_fractured("Standard", db.clone())
+    assert frac.item.flags.fractured
+    assert frac.item.name is .Some("Fate Shell")
+
+    let base = sample_demo_base("Standard", db)
+    assert base.item.rarity is .Some(.Normal)
+    assert base.item.item_level is .Some(82)
+    assert base.item_filters.ilvl.mode is .Include
+}
+
+test "ActiveCheck filter mutations, counts, tolerance, and ThemeSelectorState filtering" {
+    let item = vein_core.ParsedItem {
+        rarity: .Some(.Rare)
+        category: .Some(.BodyArmour)
+        base_type: .Some("Slipstrike Vest")
+        item_level: .Some(80)
+        modifiers: [
+            vein_core.ParsedModifier {
+                origin: .Fractured
+                affix_slot: .Some(.Prefix)
+                text: "+100 to maximum Life"
+                stat_id: .Some("fractured.stat_life")
+                values: [vein_core.ModValue { value: 100.0, min: .Some(90.0), max: .Some(110.0) }]
+                tier: .Some(1)
+            }
+            vein_core.ParsedModifier {
+                origin: .Suffix
+                affix_slot: .Some(.Suffix)
+                text: "+30% to Fire Resistance"
+                stat_id: .Some("explicit.stat_fire")
+                values: [vein_core.ModValue { value: 30.0, min: .Some(25.0), max: .Some(35.0) }]
+                tier: .Some(2)
+            }
+        ]
+    }
+    let check = ActiveCheck.new(
+        item,
+        "raw",
+        "Standard",
+        10,
+        0.9,
+        "securable",
+        "exalted",
+        .All,
+        vein_core.PreselectOverrides {},
+        .None,
+        .None,
+    )
+    assert !check.is_pure_currency()
+    assert check.included_mod_count() == 2
+    assert check.excluded_mod_count() == 0
+
+    check.apply_mod_cycle(0)
+    assert check.included_mod_count() == 1
+    assert check.excluded_mod_count() == 1
+    check.apply_mod_cycle(0)
+    assert check.included_mod_count() == 1
+    assert check.excluded_mod_count() == 0
+    check.apply_mod_exclude(0)
+    assert check.excluded_mod_count() == 1
+
+    // Fractured modifiers now start with exact-origin matching enabled.
+    assert check.mods[0].match_exact_origin
+    let req_excl = check.build_request()
+    assert req_excl.query.stats[1].group_type == "not"
+    assert req_excl.query.stats[1].filters[0].id == "fractured.stat_life"
+    check.apply_mod_exclude(0)
+    check.apply_mod_cycle(0)
+    assert check.build_request().query.stats[0].filters[0].id == "fractured.stat_life"
+    check.toggle_all_fractured()
+    assert !check.mods[0].match_exact_origin
+    check.toggle_all_fractured()
+    assert check.mods[0].match_exact_origin
+    check.toggle_all_fractured()
+    assert !check.mods[0].match_exact_origin
+
+    check.set_tolerance(true, 10)
+    assert check.item_filters.exact_values
+    assert check.mods[0].min_text == "100"
+    check.set_tolerance(false, 20)
+    assert !check.item_filters.exact_values
+    assert check.item_filters.range_percent() == 20
+
+    // demo_iso_ago formats epoch-relative UTC timestamps cleanly.
+    let ts = demo_iso_ago(1_760_000_000u64, 60u64)
+    assert ts.len() == 20
+    assert ts.ends_with("Z")
+
+    // ThemeSelectorState filtering.
+    assert filtered_theme_indices("").len() == 48
+    let cat_hits = filtered_theme_indices("catppuccin")
+    assert cat_hits.len() == 3
+    let vein_hits = filtered_theme_indices("vein")
+    assert vein_hits.len() == 1
+    assert vein_hits[0] == 0
+    let oc_hits = filtered_theme_indices("oc-2")
+    assert oc_hits.len() == 1
+    assert oc_hits[0] == 1
+}
+
+test "item_has_wiki_db_links excludes normal, magic, and rare items" {
+    let normal = vein_core.ParsedItem { rarity: .Some(.Normal), base_type: .Some("Slipstrike Vest") }
+    let magic = vein_core.ParsedItem { rarity: .Some(.Magic), base_type: .Some("Slipstrike Vest") }
+    let rare = vein_core.ParsedItem { rarity: .Some(.Rare), name: .Some("Brood Coat"), base_type: .Some("Slipstrike Vest") }
+    assert !item_has_wiki_db_links(normal)
+    assert item_wiki_db_query(normal) is .None
+    assert !item_has_wiki_db_links(magic)
+    assert item_wiki_db_query(magic) is .None
+    assert !item_has_wiki_db_links(rare)
+    assert item_wiki_db_query(rare) is .None
+
+    let unique = vein_core.ParsedItem { rarity: .Some(.Unique), name: .Some("Byrnabas"), base_type: .Some("Wide Belt") }
+    assert item_has_wiki_db_links(unique)
+    assert item_wiki_db_query(unique) is .Some("Byrnabas")
+
+    let curr = vein_core.ParsedItem { rarity: .Some(.Currency), base_type: .Some("Divine Orb") }
+    assert item_has_wiki_db_links(curr)
+    assert item_wiki_db_query(curr) is .Some("Divine Orb")
+}

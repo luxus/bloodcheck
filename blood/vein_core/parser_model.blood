@@ -1,0 +1,870 @@
+namespace vein_core
+
+// Shared PoE 2 item, modifier, stat, pseudo, and preselect types mirroring
+// crates/vein-parser/src/model.rs and companion structs.
+
+pub const PSEUDO_EMPTY_PREFIX_ID: str = "pseudo.pseudo_number_of_empty_prefix_mods"
+pub const PSEUDO_EMPTY_SUFFIX_ID: str = "pseudo.pseudo_number_of_empty_suffix_mods"
+pub const PSEUDO_EMPTY_ANY_ID: str = "pseudo.pseudo_number_of_empty_mods"
+pub const PSEUDO_EXPLICIT_MODS_ID: str = "pseudo.pseudo_number_of_explicit_mods"
+pub const PSEUDO_TOTAL_ELE_RES_ID: str = "pseudo.pseudo_total_elemental_resistance"
+pub const PSEUDO_TOTAL_ALL_ELE_RES_ID: str = "pseudo.pseudo_total_all_elemental_resistances"
+pub const PSEUDO_TOTAL_CHAOS_RES_ID: str = "pseudo.pseudo_total_chaos_resistance"
+pub const PSEUDO_TOTAL_LIFE_ID: str = "pseudo.pseudo_total_life"
+pub const PSEUDO_TOTAL_MANA_ID: str = "pseudo.pseudo_total_mana"
+pub const PSEUDO_TOTAL_STR_ID: str = "pseudo.pseudo_total_strength"
+pub const PSEUDO_TOTAL_DEX_ID: str = "pseudo.pseudo_total_dexterity"
+pub const PSEUDO_TOTAL_INT_ID: str = "pseudo.pseudo_total_intelligence"
+pub const PSEUDO_TOTAL_ALL_ATTRS_ID: str = "pseudo.pseudo_total_all_attributes"
+pub const PSEUDO_TOTAL_ES_ID: str = "pseudo.pseudo_total_energy_shield"
+pub const PSEUDO_INC_ES_ID: str = "pseudo.pseudo_increased_energy_shield"
+pub const PSEUDO_INC_MS_ID: str = "pseudo.pseudo_increased_movement_speed"
+pub const PSEUDO_USES_REMAINING_ID: str = "pseudo.pseudo_number_of_uses_remaining"
+
+pub fn is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+pub fn is_ascii_alpha(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+pub fn is_ascii_alnum(b: u8) -> bool { is_ascii_alpha(b) || is_ascii_digit(b) }
+pub fn is_ascii_ws(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+pub fn ascii_lower_str(s: str) -> str {
+    let raw: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        let ch = raw[i]
+        if ch >= 'A' && ch <= 'Z' {
+            out.push_byte(ch + 32)
+        } else {
+            out.push_byte(ch)
+        }
+    }
+    (try out.to_str()).ok() ?? s.clone()
+}
+
+pub fn ascii_eq_ci(a: str, b: str) -> bool {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    if ab.len() != bb.len() { return false }
+    for i in 0..ab.len() {
+        let x = if ab[i] >= 'A' && ab[i] <= 'Z' { ab[i] + 32 } else { ab[i] }
+        let y = if bb[i] >= 'A' && bb[i] <= 'Z' { bb[i] + 32 } else { bb[i] }
+        if x != y { return false }
+    }
+    true
+}
+
+pub fn str_slice_owned(s: str, lo: u64, hi: u64) -> str {
+    let n = s.len()
+    let a = if lo > n { n } else { lo }
+    let b = if hi > n { n } else { hi }
+    if b <= a { return "" }
+    let v: view str = s[a..b]
+    v.to_owned()
+}
+
+pub fn str_strip_prefix(s: str, prefix: str) -> Option<str> {
+    if s.starts_with(prefix) {
+        .Some(str_slice_owned(s, prefix.len(), s.len()))
+    } else {
+        .None
+    }
+}
+
+pub fn str_strip_suffix(s: str, suffix: str) -> Option<str> {
+    if s.ends_with(suffix) && s.len() >= suffix.len() {
+        .Some(str_slice_owned(s, 0, s.len() - suffix.len()))
+    } else {
+        .None
+    }
+}
+
+pub fn str_trim_end_ws(s: str) -> str {
+    let raw: [u8] = s
+    let end = raw.len()
+    while end > 0 && is_ascii_ws(raw[end - 1]) {
+        end -= 1
+    }
+    str_slice_owned(s, 0, end)
+}
+
+pub fn str_replace_all(s: str, needle: str, repl: str) -> str {
+    if needle == "" { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let pos: u64 = 0
+    while pos < s.len() {
+        let rest = str_slice_owned(s, pos, s.len())
+        match (try rest.find(needle)) {
+            .Ok(rel) => {
+                let seg: view str = rest[0..rel]
+                out.push_str(seg)
+                out.push_str(repl)
+                pos += rel + needle.len()
+            }
+            .Err(_) => {
+                out.push_str(rest)
+                break
+            }
+        }
+    }
+    (try out.to_str()).ok() ?? s.clone()
+}
+
+pub fn split_ws_tokens(s: str) -> Vec<str> {
+    let raw: [u8] = s
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        while i < raw.len() && is_ascii_ws(raw[i]) {
+            i += 1
+        }
+        let start = i
+        while i < raw.len() && !is_ascii_ws(raw[i]) {
+            i += 1
+        }
+        if i > start {
+            out.push(str_slice_owned(s, start, i))
+        }
+    }
+    out
+}
+
+pub fn str_split_once(s: str, sep: str) -> Option<(str, str)> {
+    let idx = (try s.find(sep)).ok()?
+    .Some((str_slice_owned(s, 0, idx), str_slice_owned(s, idx + sep.len(), s.len())))
+}
+
+pub fn str_split_lines_trim_crlf(s: str) -> Vec<str> {
+    let raw: [u8] = s
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == '\n' {
+            let end = if i > start && raw[i - 1] == '\r' { i - 1 } else { i }
+            out.push(str_slice_owned(s, start, end))
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < raw.len() {
+        let end = if raw[raw.len() - 1] == '\r' { raw.len() - 1 } else { raw.len() }
+        out.push(str_slice_owned(s, start, end))
+    }
+    out
+}
+
+pub fn f64_abs(x: f64) -> f64 { if x < 0.0 { -x } else { x } }
+
+pub fn f64_round_int(x: f64) -> f64 { std.f64.round(x) }
+
+pub fn format_f64_fixed0(x: f64) -> str {
+    let r = std.f64.round(x)
+    if r < 0.0 {
+        let n = (-r).to_u64()
+        "-$n"
+    } else {
+        let n = r.to_u64()
+        "$n"
+    }
+}
+
+pub fn parse_f64_quiet(s: str) -> Option<f64> {
+    let t = s.trim()
+    if t == "" { return .None }
+    let tb: [u8] = t
+    let start: u64 = 0
+    if tb[0] == '+' || tb[0] == '-' {
+        start = 1
+    }
+    if start >= tb.len() { return .None }
+    let has_digit = false
+    let saw_dot = false
+    for i in start..tb.len() {
+        let c = tb[i]
+        if is_ascii_digit(c) {
+            has_digit = true
+        } else if c == '.' && !saw_dot {
+            saw_dot = true
+        } else {
+            return .None
+        }
+    }
+    if !has_digit { return .None }
+    // std.num.parse_f64 rejects a leading '+'.
+    let norm = if tb[0] == '+' { str_slice_owned(t, 1, t.len()) } else { t }
+    let val = (try std.num.parse_f64(norm)).ok()?
+    if std.f64.is_finite(val) { .Some(val) } else { .None }
+}
+
+pub fn parse_u32_quiet(s: str) -> Option<u32> {
+    let v = (try std.num.parse_u64(s)).ok()?
+    if v <= std.u32.MAX.to_u64() { .Some(v.to_u32()) } else { .None }
+}
+
+@derive(Copy, Eq)
+pub enum Rarity {
+    Normal
+    Magic
+    Rare
+    Unique
+    Currency
+    Gem
+    DivinationCard
+    Quest
+    Unknown
+}
+
+pub fn rarity_from_label(label: str) -> Rarity {
+    match ascii_lower_str(label.trim()) {
+        "normal" => .Normal
+        "magic" => .Magic
+        "rare" => .Rare
+        "unique" => .Unique
+        "currency" => .Currency
+        "gem" => .Gem
+        "divination card" => .DivinationCard
+        "quest" => .Quest
+        _ => .Unknown
+    }
+}
+
+pub fn rarity_serde_name(r: Rarity) -> str {
+    match r {
+        .Normal => "Normal"
+        .Magic => "Magic"
+        .Rare => "Rare"
+        .Unique => "Unique"
+        .Currency => "Currency"
+        .Gem => "Gem"
+        .DivinationCard => "DivinationCard"
+        .Quest => "Quest"
+        .Unknown => "Unknown"
+    }
+}
+
+pub fn rarity_from_serde_name(s: str) -> Rarity {
+    match s {
+        "Normal" => .Normal
+        "Magic" => .Magic
+        "Rare" => .Rare
+        "Unique" => .Unique
+        "Currency" => .Currency
+        "Gem" => .Gem
+        "DivinationCard" => .DivinationCard
+        "Quest" => .Quest
+        _ => .Unknown
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ItemCat {
+    BodyArmour
+    Helmet
+    Gloves
+    Boots
+    TowerShield
+    Targe
+    CrestShield
+    Buckler
+    Focus
+    Quiver
+    Bow
+    Crossbow
+    OneHandedMace
+    TwoHandedMace
+    Quarterstaff
+    Spear
+    Flail
+    OneHandedSword
+    TwoHandedSword
+    OneHandedAxe
+    TwoHandedAxe
+    Claw
+    Dagger
+    Wand
+    Staff
+    Sceptre
+    Talisman
+    Amulet
+    Ring
+    Belt
+    Jewel
+    Flask
+    Charm
+    Waystone
+    Tablet
+    MapFragment
+    SkillGem
+    SupportGem
+    MetaGem
+    UncutGem
+    Relic
+    Currency
+    Rune
+    SoulCore
+    Unknown
+}
+
+pub fn cat_is_armour_or_shield(c: ItemCat) -> bool {
+    match c {
+        .BodyArmour | .Helmet | .Gloves | .Boots | .TowerShield | .Targe | .CrestShield | .Buckler | .Focus => true
+        _ => false
+    }
+}
+
+pub fn cat_is_shield(c: ItemCat) -> bool {
+    match c {
+        .TowerShield | .Targe | .CrestShield | .Buckler => true
+        _ => false
+    }
+}
+
+pub fn cat_is_weapon(c: ItemCat) -> bool {
+    match c {
+        .Bow | .Crossbow | .OneHandedMace | .TwoHandedMace | .Quarterstaff | .Spear | .Flail
+        | .OneHandedSword | .TwoHandedSword | .OneHandedAxe | .TwoHandedAxe | .Claw | .Dagger
+        | .Wand | .Staff | .Sceptre | .Talisman => true
+        _ => false
+    }
+}
+
+pub fn cat_is_jewellery(c: ItemCat) -> bool {
+    match c {
+        .Amulet | .Ring | .Belt => true
+        _ => false
+    }
+}
+
+pub fn cat_from_item_class(raw: str) -> ItemCat {
+    match ascii_lower_str(raw.trim()) {
+        "body armours" | "body armour" => .BodyArmour
+        "helmets" | "helmet" => .Helmet
+        "gloves" => .Gloves
+        "boots" => .Boots
+        "shields" | "tower shields" => .TowerShield
+        "targes" => .Targe
+        "crest shields" => .CrestShield
+        "bucklers" | "buckler" => .Buckler
+        "foci" | "focus" => .Focus
+        "quivers" | "quiver" => .Quiver
+        "bows" | "bow" => .Bow
+        "crossbows" | "crossbow" => .Crossbow
+        "one hand maces" => .OneHandedMace
+        "two hand maces" => .TwoHandedMace
+        "quarterstaves" | "quarterstaff" | "warstaves" => .Quarterstaff
+        "spears" | "spear" => .Spear
+        "flails" | "flail" => .Flail
+        "one hand swords" => .OneHandedSword
+        "two hand swords" => .TwoHandedSword
+        "one hand axes" => .OneHandedAxe
+        "two hand axes" => .TwoHandedAxe
+        "claws" | "claw" => .Claw
+        "daggers" | "dagger" => .Dagger
+        "wands" | "wand" => .Wand
+        "staves" | "staff" => .Staff
+        "sceptres" | "sceptre" => .Sceptre
+        "talismans" | "talisman" => .Talisman
+        "amulets" | "amulet" => .Amulet
+        "rings" | "ring" => .Ring
+        "belts" | "belt" => .Belt
+        "jewels" | "jewel" => .Jewel
+        "life flasks" | "mana flasks" | "hybrid flasks" | "flasks" => .Flask
+        "charms" | "charm" => .Charm
+        "waystones" | "waystone" => .Waystone
+        "tablets" | "tablet" => .Tablet
+        "map fragments" => .MapFragment
+        "skill gems" => .SkillGem
+        "support gems" => .SupportGem
+        "meta gems" => .MetaGem
+        "uncut skill gems" | "uncut support gems" | "uncut spirit gems" => .UncutGem
+        "relics" | "relic" => .Relic
+        "stackable currency" | "currency" => .Currency
+        "socketable" | "runes" | "augment" => .Rune
+        "soul cores" => .SoulCore
+        _ => .Unknown
+    }
+}
+
+pub fn cat_serde_name(c: ItemCat) -> str {
+    match c {
+        .BodyArmour => "BodyArmour"
+        .Helmet => "Helmet"
+        .Gloves => "Gloves"
+        .Boots => "Boots"
+        .TowerShield => "TowerShield"
+        .Targe => "Targe"
+        .CrestShield => "CrestShield"
+        .Buckler => "Buckler"
+        .Focus => "Focus"
+        .Quiver => "Quiver"
+        .Bow => "Bow"
+        .Crossbow => "Crossbow"
+        .OneHandedMace => "OneHandedMace"
+        .TwoHandedMace => "TwoHandedMace"
+        .Quarterstaff => "Quarterstaff"
+        .Spear => "Spear"
+        .Flail => "Flail"
+        .OneHandedSword => "OneHandedSword"
+        .TwoHandedSword => "TwoHandedSword"
+        .OneHandedAxe => "OneHandedAxe"
+        .TwoHandedAxe => "TwoHandedAxe"
+        .Claw => "Claw"
+        .Dagger => "Dagger"
+        .Wand => "Wand"
+        .Staff => "Staff"
+        .Sceptre => "Sceptre"
+        .Talisman => "Talisman"
+        .Amulet => "Amulet"
+        .Ring => "Ring"
+        .Belt => "Belt"
+        .Jewel => "Jewel"
+        .Flask => "Flask"
+        .Charm => "Charm"
+        .Waystone => "Waystone"
+        .Tablet => "Tablet"
+        .MapFragment => "MapFragment"
+        .SkillGem => "SkillGem"
+        .SupportGem => "SupportGem"
+        .MetaGem => "MetaGem"
+        .UncutGem => "UncutGem"
+        .Relic => "Relic"
+        .Currency => "Currency"
+        .Rune => "Rune"
+        .SoulCore => "SoulCore"
+        .Unknown => "Unknown"
+    }
+}
+
+pub fn cat_from_serde_name(s: str) -> ItemCat {
+    match s {
+        "BodyArmour" => .BodyArmour
+        "Helmet" => .Helmet
+        "Gloves" => .Gloves
+        "Boots" => .Boots
+        "TowerShield" => .TowerShield
+        "Targe" => .Targe
+        "CrestShield" => .CrestShield
+        "Buckler" => .Buckler
+        "Focus" => .Focus
+        "Quiver" => .Quiver
+        "Bow" => .Bow
+        "Crossbow" => .Crossbow
+        "OneHandedMace" => .OneHandedMace
+        "TwoHandedMace" => .TwoHandedMace
+        "Quarterstaff" => .Quarterstaff
+        "Spear" => .Spear
+        "Flail" => .Flail
+        "OneHandedSword" => .OneHandedSword
+        "TwoHandedSword" => .TwoHandedSword
+        "OneHandedAxe" => .OneHandedAxe
+        "TwoHandedAxe" => .TwoHandedAxe
+        "Claw" => .Claw
+        "Dagger" => .Dagger
+        "Wand" => .Wand
+        "Staff" => .Staff
+        "Sceptre" => .Sceptre
+        "Talisman" => .Talisman
+        "Amulet" => .Amulet
+        "Ring" => .Ring
+        "Belt" => .Belt
+        "Jewel" => .Jewel
+        "Flask" => .Flask
+        "Charm" => .Charm
+        "Waystone" => .Waystone
+        "Tablet" => .Tablet
+        "MapFragment" => .MapFragment
+        "SkillGem" => .SkillGem
+        "SupportGem" => .SupportGem
+        "MetaGem" => .MetaGem
+        "UncutGem" => .UncutGem
+        "Relic" => .Relic
+        "Currency" => .Currency
+        "Rune" => .Rune
+        "SoulCore" => .SoulCore
+        _ => .Unknown
+    }
+}
+
+pub fn cat_from_code(code: i32) -> Option<ItemCat> {
+    match code {
+        0 => .Some(.BodyArmour)
+        1 => .Some(.Helmet)
+        2 => .Some(.Gloves)
+        3 => .Some(.Boots)
+        4 => .Some(.TowerShield)
+        5 => .Some(.Targe)
+        6 => .Some(.CrestShield)
+        7 => .Some(.Buckler)
+        8 => .Some(.Focus)
+        9 => .Some(.Quiver)
+        10 => .Some(.Bow)
+        11 => .Some(.Crossbow)
+        12 => .Some(.OneHandedMace)
+        13 => .Some(.TwoHandedMace)
+        14 => .Some(.Quarterstaff)
+        15 => .Some(.Spear)
+        16 => .Some(.Flail)
+        17 => .Some(.OneHandedSword)
+        18 => .Some(.TwoHandedSword)
+        19 => .Some(.OneHandedAxe)
+        20 => .Some(.TwoHandedAxe)
+        21 => .Some(.Claw)
+        22 => .Some(.Dagger)
+        23 => .Some(.Wand)
+        24 => .Some(.Staff)
+        25 => .Some(.Sceptre)
+        26 => .Some(.Talisman)
+        27 => .Some(.Amulet)
+        28 => .Some(.Ring)
+        29 => .Some(.Belt)
+        30 => .Some(.Jewel)
+        31 => .Some(.Flask)
+        32 => .Some(.Charm)
+        33 => .Some(.Waystone)
+        34 => .Some(.Tablet)
+        35 => .Some(.MapFragment)
+        36 => .Some(.SkillGem)
+        37 => .Some(.SupportGem)
+        38 => .Some(.MetaGem)
+        39 => .Some(.Currency)
+        40 => .Some(.Rune)
+        41 => .Some(.SoulCore)
+        42 => .Some(.Unknown)
+        43 => .Some(.UncutGem)
+        44 => .Some(.Relic)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq)
+pub enum AffixSlot {
+    Prefix
+    Suffix
+}
+
+pub fn affix_serde_name(a: AffixSlot) -> str {
+    match a {
+        .Prefix => "Prefix"
+        .Suffix => "Suffix"
+    }
+}
+
+pub fn affix_from_serde_name(s: str) -> Option<AffixSlot> {
+    match s {
+        "Prefix" => .Some(.Prefix)
+        "Suffix" => .Some(.Suffix)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ModOrigin {
+    Implicit
+    Explicit
+    Prefix
+    Suffix
+    Enchant
+    Rune
+    Fractured
+    Desecrated
+    Crafted
+    Mutated
+    Corrupted
+    Pseudo
+}
+
+pub fn origin_stat_bucket(o: ModOrigin) -> str {
+    match o {
+        .Implicit => "implicit"
+        .Enchant | .Corrupted => "enchant"
+        .Rune => "rune"
+        .Fractured => "fractured"
+        .Desecrated => "desecrated"
+        .Pseudo => "pseudo"
+        .Explicit | .Prefix | .Suffix | .Crafted | .Mutated => "explicit"
+    }
+}
+
+pub fn origin_from_code(code: i32) -> ModOrigin {
+    match code {
+        0 => .Implicit
+        1 => .Explicit
+        2 => .Prefix
+        3 => .Suffix
+        4 => .Enchant
+        5 => .Rune
+        6 => .Fractured
+        7 => .Desecrated
+        8 => .Crafted
+        9 => .Mutated
+        10 => .Corrupted
+        11 => .Pseudo
+        _ => .Explicit
+    }
+}
+
+pub fn origin_serde_name(o: ModOrigin) -> str {
+    match o {
+        .Implicit => "Implicit"
+        .Explicit => "Explicit"
+        .Prefix => "Prefix"
+        .Suffix => "Suffix"
+        .Enchant => "Enchant"
+        .Rune => "Rune"
+        .Fractured => "Fractured"
+        .Desecrated => "Desecrated"
+        .Crafted => "Crafted"
+        .Mutated => "Mutated"
+        .Corrupted => "Corrupted"
+        .Pseudo => "Pseudo"
+    }
+}
+
+pub fn origin_from_serde_name(s: str) -> ModOrigin {
+    match s {
+        "Implicit" => .Implicit
+        "Explicit" => .Explicit
+        "Prefix" => .Prefix
+        "Suffix" => .Suffix
+        "Enchant" => .Enchant
+        "Rune" => .Rune
+        "Fractured" => .Fractured
+        "Desecrated" => .Desecrated
+        "Crafted" => .Crafted
+        "Mutated" => .Mutated
+        "Corrupted" => .Corrupted
+        "Pseudo" => .Pseudo
+        _ => .Explicit
+    }
+}
+
+@derive(Copy)
+pub struct ModValue {
+    pub value: f64 = 0.0
+    pub min: Option<f64> = .None
+    pub max: Option<f64> = .None
+    pub is_decimal: bool = false
+}
+
+pub struct ParsedModifier {
+    pub origin: ModOrigin = .Explicit
+    pub affix_slot: Option<AffixSlot> = .None
+    pub text: str = ""
+    pub template: str = ""
+    pub values: Vec<ModValue> = []
+    pub tier: Option<u32> = .None
+    pub name: Option<str> = .None
+    pub stat_id: Option<str> = .None
+    pub alt_stat_ids: Vec<str> = []
+    pub stat_text: Option<str> = .None
+    pub unscalable: bool = false
+    pub lower_is_better: bool = false
+}
+
+pub fn mod_has_variable_roll(m: ParsedModifier) -> bool {
+    for i in 0..m.values.len() {
+        let v = m.values[i]
+        if v.min is .Some(lo) && v.max is .Some(hi) {
+            if f64_abs(hi - lo) > std.f64.EPSILON {
+                break true
+            }
+        }
+    } else {
+        false
+    }
+}
+
+pub struct WeaponStats {
+    pub physical_damage: Option<(f64, f64)> = .None
+    pub elemental_damage: Vec<(f64, f64)> = []
+    pub chaos_damage: Option<(f64, f64)> = .None
+    pub crit_chance: Option<f64> = .None
+    pub attacks_per_second: Option<f64> = .None
+    pub reload_time: Option<f64> = .None
+}
+
+pub fn weapon_total_dps(w: WeaponStats) -> Option<f64> {
+    let .Some(aps) = w.attacks_per_second else { return .None }
+    let total = 0.0
+    let any = false
+    if w.physical_damage is .Some((lo, hi)) {
+        total += (lo + hi) * 0.5
+        any = true
+    }
+    for i in 0..w.elemental_damage.len() {
+        let (lo, hi) = w.elemental_damage[i]
+        total += (lo + hi) * 0.5
+        any = true
+    }
+    if w.chaos_damage is .Some((lo, hi)) {
+        total += (lo + hi) * 0.5
+        any = true
+    }
+    if any { .Some(total * aps) } else { .None }
+}
+
+@derive(Copy)
+pub struct ArmourStats {
+    pub armour: Option<u32> = .None
+    pub evasion: Option<u32> = .None
+    pub energy_shield: Option<u32> = .None
+    pub runic_ward: Option<u32> = .None
+    pub block_chance: Option<f64> = .None
+    pub spirit: Option<u32> = .None
+}
+
+pub struct WaystoneStats {
+    pub tier: Option<u32> = .None
+    pub monster_level: Option<u32> = .None
+    pub revives: Option<u32> = .None
+    pub pack_size: Option<u32> = .None
+    pub magic_monsters: Option<u32> = .None
+    pub rare_monsters: Option<u32> = .None
+    pub item_rarity: Option<u32> = .None
+    pub item_quantity: Option<u32> = .None
+    pub waystone_drop_chance: Option<u32> = .None
+}
+
+@derive(Copy)
+pub struct Requirements {
+    pub level: Option<u32> = .None
+    pub strength: Option<u32> = .None
+    pub dexterity: Option<u32> = .None
+    pub intelligence: Option<u32> = .None
+}
+
+@derive(Copy)
+pub struct GemStats {
+    pub level: Option<u32> = .None
+    pub spirit_cost: Option<u32> = .None
+}
+
+@derive(Copy)
+pub struct StackSize {
+    pub current: u32 = 0
+    pub max: u32 = 0
+}
+
+@derive(Copy)
+pub struct ItemFlags {
+    pub corrupted: bool = false
+    pub twice_corrupted: bool = false
+    pub mirrored: bool = false
+    pub sanctified: bool = false
+    pub unidentified: bool = false
+    pub fractured: bool = false
+    pub desecrated: bool = false
+    pub foil: bool = false
+}
+
+pub struct ParsedItem {
+    pub item_class: str = ""
+    pub category: Option<ItemCat> = .None
+    pub rarity: Option<Rarity> = .None
+    pub name: Option<str> = .None
+    pub base_type: Option<str> = .None
+    pub quality: Option<u32> = .None
+    pub item_level: Option<u32> = .None
+    pub area_level: Option<u32> = .None
+    pub unidentified_tier: Option<u32> = .None
+    pub augment_sockets: Option<u32> = .None
+    pub price_note: Option<str> = .None
+    pub requirements: Requirements = Requirements {}
+    pub weapon: WeaponStats = WeaponStats {}
+    pub armour: ArmourStats = ArmourStats {}
+    pub waystone: WaystoneStats = WaystoneStats {}
+    pub gem: GemStats = GemStats {}
+    pub stack_size: Option<StackSize> = .None
+    pub flags: ItemFlags = ItemFlags {}
+    pub has_advanced_mods: bool = false
+    pub prefix_count: Option<u32> = .None
+    pub suffix_count: Option<u32> = .None
+    pub modifiers: Vec<ParsedModifier> = []
+    pub unparsed: Vec<str> = []
+    pub sections: Vec<str> = []
+}
+
+pub fn item_max_affix_slots(item: ParsedItem) -> Option<(u32, u32)> {
+    let base: Option<(u32, u32)> = match item.rarity {
+        .Some(.Magic) => .Some((1u32, 1u32))
+        .Some(.Rare) => match item.category {
+            .Some(.Jewel) | .Some(.Tablet) | .Some(.Relic) => .Some((2u32, 2u32))
+            _ => .Some((3u32, 3u32))
+        }
+        _ => .None
+    }
+    let .Some((max_pre, max_suf)) = base else { return .None }
+    for i in 0..item.modifiers.len() {
+        let lower = ascii_lower_str(item.modifiers[i].text)
+        let v: i32 = if item.modifiers[i].values.len() > 0 {
+            std.f64.round(item.modifiers[i].values[0].value).to_i32()
+        } else {
+            0
+        }
+        if v != 0 {
+            if lower.contains("prefix modifier allowed") || lower.contains("prefix modifiers allowed") {
+                let adj = max_pre.to_i32() + v
+                max_pre = if adj > 0 { adj.to_u32() } else { 0u32 }
+            }
+            if lower.contains("suffix modifier allowed") || lower.contains("suffix modifiers allowed") {
+                let adj = max_suf.to_i32() + v
+                max_suf = if adj > 0 { adj.to_u32() } else { 0u32 }
+            }
+        }
+    }
+    .Some((max_pre, max_suf))
+}
+
+pub fn item_empty_prefix_count(item: ParsedItem) -> Option<u32> {
+    let .Some((max_pre, _)) = item_max_affix_slots(item) else { return .None }
+    let .Some(used) = item.prefix_count else { return .None }
+    .Some(if max_pre > used { max_pre - used } else { 0u32 })
+}
+
+pub fn item_empty_suffix_count(item: ParsedItem) -> Option<u32> {
+    let .Some((_, max_suf)) = item_max_affix_slots(item) else { return .None }
+    let .Some(used) = item.suffix_count else { return .None }
+    .Some(if max_suf > used { max_suf - used } else { 0u32 })
+}
+
+pub struct StatEntry {
+    pub id: str
+    pub text: str
+    pub kind: str
+}
+
+pub struct StatMatch {
+    pub id: str
+    pub alt_ids: Vec<str>
+    pub text: str
+    pub template: str
+    pub values: Vec<ModValue>
+    pub unscalable: bool
+    pub lower_is_better: bool = false
+}
+
+pub struct PseudoModCandidate {
+    pub stat_id: str
+    pub text: str
+    pub value: f64
+    pub preselected: bool
+    pub affix_slot: Option<AffixSlot>
+    pub exact_value: bool
+    pub hidden: bool = false
+}
+
+pub struct PreselectPlan {
+    pub selected_indices: Vec<bool>
+    pub pseudo_mods: Vec<PseudoModCandidate>
+    pub preselect_ilvl: bool
+    pub preselect_base_type: bool = false
+    pub filter_badge: Option<str> = .None
+    pub chase_mod_indices: Vec<bool> = []
+    pub hidden_indices: Vec<bool> = []
+    pub exact_origin_indices: Vec<bool> = []
+    pub use_exact_mode: bool = false
+}
+
+pub struct PreselectOverrides {
+    pub always_include: Vec<str> = []
+    pub always_ignore: Vec<str> = []
+}

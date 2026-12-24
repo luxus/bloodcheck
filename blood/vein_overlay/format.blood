@@ -1,0 +1,206 @@
+namespace vein_overlay
+
+/// Allowlisted HTTPS hostnames that the overlay may open in the user's browser.
+pub const ALLOWED_BROWSER_HOSTS: [str; 9] = [
+    "www.pathofexile.com",
+    "poe2scout.com",
+    "poe.ninja",
+    "www.craftofexile.com",
+    "beta.craftofexile.com",
+    "craftofexile.com",
+    "www.poe2wiki.net",
+    "poe2db.tw",
+    "github.com",
+]
+
+/// Returns `true` when `url` is a valid HTTPS URL on `ALLOWED_BROWSER_HOSTS`.
+pub fn is_allowed_browser_url(url: str) -> bool {
+    let hosts: Vec<str> = []
+    for i in 0..ALLOWED_BROWSER_HOSTS.len() {
+        hosts.push(ALLOWED_BROWSER_HOSTS[i].clone())
+    }
+    vein_trade.validate_url(url, hosts, false) is .Ok(_)
+}
+
+/// Abbreviates common GGG currency IDs for compact display in listing rows.
+pub fn short_currency(currency: str) -> str {
+    match currency {
+        "exalted" => "ex"
+        "divine" => "div"
+        "chaos" => "chaos"
+        "regal" => "regal"
+        "alchemy" => "alch"
+        "transmute" => "trans"
+        "aug" => "aug"
+        "mirror" => "mirror"
+        other => other.clone()
+    }
+}
+
+priv fn format_fixed0(value: f64) -> str {
+    let r = std.f64.round(value)
+    if r == 0.0 {
+        return "0"
+    }
+    if r < 0.0 {
+        let n = (-r).to_u64()
+        "-$n"
+    } else {
+        let n = r.to_u64()
+        "$n"
+    }
+}
+
+priv fn format_fixed1(value: f64) -> str {
+    let scaled = std.f64.round(value * 10.0)
+    if scaled == 0.0 {
+        return "0.0"
+    }
+    let neg = scaled < 0.0
+    let mag = (if neg { -scaled } else { scaled }).to_u64()
+    let whole = mag / 10
+    let frac = mag % 10
+    if neg {
+        "-$whole.$frac"
+    } else {
+        "$whole.$frac"
+    }
+}
+
+priv fn format_fixed2(value: f64) -> str {
+    let scaled = std.f64.round(value * 100.0)
+    if scaled == 0.0 {
+        return "0.00"
+    }
+    let neg = scaled < 0.0
+    let mag = (if neg { -scaled } else { scaled }).to_u64()
+    let whole = mag / 100
+    let frac = mag % 100
+    let frac_str = if frac < 10 { "0$frac" } else { "$frac" }
+    if neg {
+        "-$whole.$frac_str"
+    } else {
+        "$whole.$frac_str"
+    }
+}
+
+/// Formats numeric prices or filter bounds cleanly without trailing `.0`.
+pub fn format_amount(value: f64) -> str {
+    if !std.f64.is_finite(value) {
+        return ""
+    }
+    if std.f64.abs(value) > 9000000000000000.0 {
+        return ""
+    }
+    let rounded = std.f64.round(value)
+    if std.f64.abs(value - rounded) < 0.005 {
+        format_fixed0(rounded)
+    } else if std.f64.abs(value * 10.0 - std.f64.round(value * 10.0)) < 0.01 {
+        format_fixed1(value)
+    } else {
+        format_fixed2(value)
+    }
+}
+
+/// Formats large volume counts compactly (`1.2k`, `250.0k`, `1.5M`).
+pub fn format_compact_count(value: f64) -> str {
+    if !std.f64.is_finite(value) {
+        return ""
+    }
+    let abs_val = std.f64.abs(value)
+    if abs_val >= 1000000.0 {
+        let scaled = format_fixed1(value / 1000000.0)
+        "${scaled}M"
+    } else if abs_val >= 1000.0 {
+        let scaled = format_fixed1(value / 1000.0)
+        "${scaled}k"
+    } else {
+        format_amount(value)
+    }
+}
+
+/// Truncates a string to at most `max_chars` Unicode scalars, appending `…` when clipped.
+pub fn clip_line(s: str, max_chars: u64) -> str {
+    let total: u64 = 0
+    for _ in s.chars() {
+        total += 1
+    }
+    if total <= max_chars {
+        return s.clone()
+    }
+    if max_chars == 0 {
+        return ""
+    }
+    let keep = max_chars - 1
+    let out = ""
+    let taken: u64 = 0
+    for c in s.chars() {
+        if taken >= keep {
+            break
+        }
+        out.push_char(c)
+        taken += 1
+    }
+    out.push("…")
+    out
+}
+
+/// Returns the short UI label for a `trade2` listing status code.
+pub fn listing_status_label(raw: str) -> str {
+    match raw {
+        "available" => "Instant Buyout & In Person"
+        "onlineleague" => "In Person (Online in League)"
+        "online" => "In Person (Online)"
+        "any" => "Any"
+        _ => "Instant Buyout"
+    }
+}
+
+/// Returns the exact official GGG PoE 2 `trade2` label for a listing status code.
+pub fn listing_status_full_label(raw: str) -> str {
+    match raw {
+        "available" => "Instant Buyout and In Person"
+        "onlineleague" => "In Person (Online in League)"
+        "online" => "In Person (Online)"
+        "any" => "Any"
+        _ => "Instant Buyout"
+    }
+}
+
+/// Cycles `trade2` listing status through all 5 official PoE 2 options.
+pub fn next_listing_status(raw: str) -> str {
+    match raw {
+        "securable" => "available"
+        "available" => "onlineleague"
+        "onlineleague" => "online"
+        "online" => "any"
+        _ => "securable"
+    }
+}
+
+/// Returns a short origin badge label and semantic tone name (`accent`, `muted`, `success`, `warning`, `danger`).
+pub fn origin_badge_label(
+    origin: vein_core.ModOrigin,
+    affix_slot: Option<vein_core.AffixSlot>,
+) -> (str, str) {
+    match (origin, affix_slot) {
+        (.Pseudo, .Some(.Prefix)) => ("PRE", "muted")
+        (.Pseudo, .Some(.Suffix)) => ("SUF", "muted")
+        (.Pseudo, .None) => ("PSDO", "accent")
+        (.Prefix, _) => ("PRE", "accent")
+        (.Suffix, _) => ("SUF", "success")
+        (.Fractured, .Some(.Prefix)) => ("FRAC·P", "warning")
+        (.Fractured, .Some(.Suffix)) => ("FRAC·S", "warning")
+        (.Fractured, .None) => ("FRAC", "warning")
+        (.Desecrated, .Some(.Prefix)) => ("DESC·P", "success")
+        (.Desecrated, .Some(.Suffix)) => ("DESC·S", "success")
+        (.Desecrated, .None) => ("DESC", "success")
+        (.Crafted, .Some(.Prefix)) => ("CRFT·P", "muted")
+        (.Crafted, .Some(.Suffix)) => ("CRFT·S", "muted")
+        (.Crafted, .None) => ("CRFT", "muted")
+        (.Implicit, _) => ("IMP", "accent")
+        (.Rune, _) => ("RUNE", "accent")
+        (.Enchant | .Corrupted, _) => ("ENCH", "danger")
+        (.Explicit | .Mutated, _) => ("EXP", "muted")
+    }
+}

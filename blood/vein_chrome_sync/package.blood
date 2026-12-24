@@ -1,0 +1,18 @@
+Package {
+    name: "vein_chrome_sync"
+    entry: "vein_chrome_sync.main"
+    ffi: Ffi {
+        symbols: [
+            "vein_unix_send",
+            "vein_fs_mkdir_private",
+            "vein_fs_write_atomic_private",
+            "vein_fs_read_private",
+        ]
+        linux: Link {
+            c_sources: ["unix_ipc.c"]
+        }
+        windows: Link {
+            c_sources: ["unix_ipc.c"]
+        }
+    }
+}

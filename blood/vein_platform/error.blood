@@ -1,0 +1,77 @@
+namespace vein_platform
+
+/// Honest failure causes for desktop, IPC, clipboard, input, and settings prerequisites.
+@derive(Eq)
+pub enum PlatformError {
+    /// Current user cannot write `/dev/uinput` (check the `uinput` group).
+    UinputPermissionDenied
+    /// Opening or writing the `/dev/uinput` virtual device failed.
+    UinputIo(str)
+    /// Hyprland IPC sockets are missing or unreachable.
+    HyprlandUnavailable(str)
+    /// Hyprland IPC returned malformed, oversized, or unexpected JSON.
+    HyprlandProtocol(str)
+    /// Host clipboard backend could not be opened or accessed.
+    ClipboardUnavailable(str)
+    /// Gamescope inner XWayland clipboard bridge failed.
+    GamescopeBridge(str)
+    /// Local trigger IPC socket or named pipe error.
+    IpcSocket(str)
+    /// Native Windows API call failed.
+    WindowsApi(str)
+    /// Target PoE 2 process is elevated while `vein` is not.
+    ElevatedTargetProcess
+    /// A blocking platform operation exceeded its deadline.
+    Timeout
+    /// Clipboard changed after `Ctrl+C`, but did not contain PoE 2 item text.
+    NoItemCopied
+    /// Reading or writing persistent user settings failed.
+    SettingsIo(str)
+}
+
+impl std.Show for PlatformError {
+    fn show(err: Self, mut s: str) {
+        match err {
+            .UinputPermissionDenied => {
+                s.push("no write access to /dev/uinput (verify group membership with `test -w /dev/uinput`)")
+            }
+            .UinputIo(detail) => {
+                s.push("/dev/uinput error: ")
+                s.push(detail)
+            }
+            .HyprlandUnavailable(detail) => {
+                s.push("Hyprland IPC unavailable: ")
+                s.push(detail)
+            }
+            .HyprlandProtocol(detail) => {
+                s.push("Hyprland IPC protocol error: ")
+                s.push(detail)
+            }
+            .ClipboardUnavailable(detail) => {
+                s.push("clipboard unavailable: ")
+                s.push(detail)
+            }
+            .GamescopeBridge(detail) => {
+                s.push("Gamescope X11 bridge error: ")
+                s.push(detail)
+            }
+            .IpcSocket(detail) => {
+                s.push("trigger IPC socket error: ")
+                s.push(detail)
+            }
+            .WindowsApi(detail) => {
+                s.push("Windows API error: ")
+                s.push(detail)
+            }
+            .ElevatedTargetProcess => {
+                s.push("Path of Exile 2 is running as Administrator — restart vein as Administrator")
+            }
+            .Timeout => s.push("platform operation timed out")
+            .NoItemCopied => s.push("clipboard did not contain PoE 2 item text")
+            .SettingsIo(detail) => {
+                s.push("settings I/O error: ")
+                s.push(detail)
+            }
+        }
+    }
+}

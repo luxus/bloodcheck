@@ -1,0 +1,265 @@
+namespace vein_platform
+
+/// Monitor-local logical rectangle for overlay placement.
+@derive(Copy, std.Json)
+pub struct OverlayRect {
+    pub x: f32
+    pub y: f32
+    pub width: f32
+    pub height: f32
+}
+
+/// Global cursor position in compositor-logical pixels (Linux) or physical desktop pixels (Windows).
+@derive(Copy, std.Json)
+pub struct CursorPos {
+    pub x: f32
+    pub y: f32
+}
+
+/// Monitor layout metadata used for cursor-anchored overlay placement and clamping.
+@derive(std.Json)
+pub struct MonitorInfo {
+    pub id: i64
+    pub name: str
+    pub x: i32
+    pub y: i32
+    pub width: u32
+    pub height: u32
+    pub scale: f32
+    pub focused: bool = false
+}
+
+/// Converts a global cursor coordinate into monitor-local coordinates.
+pub fn translate_to_output(
+    global_x: f32,
+    global_y: f32,
+    output_x: f32,
+    output_y: f32,
+    width: f32,
+    height: f32,
+) -> OverlayRect {
+    OverlayRect {
+        x: global_x - output_x
+        y: global_y - output_y
+        width: width
+        height: height
+    }
+}
+
+priv fn normalized_scale(scale: f32) -> f32 {
+    if scale > 0.0 && !(scale != scale) {
+        scale
+    } else {
+        1.0
+    }
+}
+
+priv fn clamp_f32(value: f32, lo: f32, hi: f32) -> f32 {
+    if value < lo {
+        lo
+    } else if value > hi {
+        hi
+    } else {
+        value
+    }
+}
+
+priv fn monitor_contains_logical(mon: MonitorInfo, cursor: CursorPos) -> bool {
+    if mon.width == 0 || mon.height == 0 {
+        return false
+    }
+    let x0 = mon.x.to_f32()
+    let y0 = mon.y.to_f32()
+    let width = mon.width.to_f32()
+    let height = mon.height.to_f32()
+    let scale = normalized_scale(mon.scale)
+    let x1 = x0 + (width / scale)
+    let y1 = y0 + (height / scale)
+    cursor.x >= x0 && cursor.x < x1 && cursor.y >= y0 && cursor.y < y1
+}
+
+priv fn monitor_contains_physical(mon: MonitorInfo, cursor_phys: CursorPos) -> bool {
+    if mon.width == 0 || mon.height == 0 {
+        return false
+    }
+    let x0 = mon.x.to_f32()
+    let y0 = mon.y.to_f32()
+    let width = mon.width.to_f32()
+    let height = mon.height.to_f32()
+    cursor_phys.x >= x0 && cursor_phys.x < x0 + width && cursor_phys.y >= y0 && cursor_phys.y < y0 + height
+}
+
+/// Returns the logical pixel height of the monitor containing `cursor` (logical coords).
+pub fn monitor_logical_height_for(cursor: CursorPos, monitors: [MonitorInfo]) -> Option<f32> {
+    let selected = select_logical(cursor, monitors)
+    let .Some(mon) = selected else { return .None }
+    .Some(mon.height.to_f32() / normalized_scale(mon.scale))
+}
+
+priv fn select_logical(cursor: CursorPos, monitors: [MonitorInfo]) -> Option<MonitorInfo> {
+    for i in 0..monitors.len() {
+        if monitor_contains_logical(monitors[i], cursor) {
+            return .Some(monitors[i].clone())
+        }
+    }
+    for i in 0..monitors.len() {
+        if monitors[i].focused {
+            return .Some(monitors[i].clone())
+        }
+    }
+    if monitors.is_empty() {
+        return .None
+    }
+    .Some(monitors[0].clone())
+}
+
+priv fn select_physical(cursor_phys: CursorPos, monitors: [MonitorInfo]) -> Option<MonitorInfo> {
+    for i in 0..monitors.len() {
+        if monitor_contains_physical(monitors[i], cursor_phys) {
+            return .Some(monitors[i].clone())
+        }
+    }
+    for i in 0..monitors.len() {
+        if monitors[i].focused {
+            return .Some(monitors[i].clone())
+        }
+    }
+    if monitors.is_empty() {
+        return .None
+    }
+    .Some(monitors[0].clone())
+}
+
+/// Selects the monitor under `cursor` and returns its name plus a clamped monitor-local rectangle.
+pub fn placement_for_cursor(
+    cursor: CursorPos,
+    monitors: [MonitorInfo],
+    popup_width: f32,
+    popup_height: f32,
+) -> (Option<str>, OverlayRect) {
+    let .Some(mon) = select_logical(cursor, monitors) else {
+        return (.None, translate_to_output(cursor.x, cursor.y, 0.0, 0.0, popup_width, popup_height))
+    }
+    let origin_x = mon.x.to_f32()
+    let origin_y = mon.y.to_f32()
+    let rect = translate_to_output(cursor.x, cursor.y, origin_x, origin_y, popup_width, popup_height)
+    let scale = normalized_scale(mon.scale)
+    let logical_w = mon.width.to_f32() / scale
+    let logical_h = mon.height.to_f32() / scale
+    if logical_w > 0.0 && logical_h > 0.0 {
+        let max_x = if logical_w > popup_width { logical_w - popup_width } else { 0.0 }
+        let max_y = if logical_h > popup_height { logical_h - popup_height } else { 0.0 }
+        rect.x = clamp_f32(rect.x, 0.0, max_x)
+        rect.y = clamp_f32(rect.y, 0.0, max_y)
+    }
+    (.Some(mon.name.clone()), rect)
+}
+
+/// Selects the monitor under `cursor_phys` (Win32 physical pixels) and returns a logical rectangle.
+pub fn windows_placement_for_cursor(
+    cursor_phys: CursorPos,
+    monitors_phys: [MonitorInfo],
+    popup_width: f32,
+    popup_height: f32,
+) -> (Option<str>, OverlayRect) {
+    let .Some(mon) = select_physical(cursor_phys, monitors_phys) else {
+        return (.None, translate_to_output(cursor_phys.x, cursor_phys.y, 0.0, 0.0, popup_width, popup_height))
+    }
+    let origin_x = mon.x.to_f32()
+    let origin_y = mon.y.to_f32()
+    let scale = normalized_scale(mon.scale)
+    let local_x = (cursor_phys.x - origin_x) / scale
+    let local_y = (cursor_phys.y - origin_y) / scale
+    let logical_w = mon.width.to_f32() / scale
+    let logical_h = mon.height.to_f32() / scale
+    let max_x = if logical_w > popup_width { logical_w - popup_width } else { 0.0 }
+    let max_y = if logical_h > popup_height { logical_h - popup_height } else { 0.0 }
+    (.Some(mon.name.clone()), OverlayRect {
+        x: clamp_f32(local_x, 0.0, max_x)
+        y: clamp_f32(local_y, 0.0, max_y)
+        width: popup_width
+        height: popup_height
+    })
+}
+
+/// Returns the logical pixel height of the monitor containing `cursor_phys` (physical coords).
+pub fn windows_monitor_logical_height_for(cursor_phys: CursorPos, monitors_phys: [MonitorInfo]) -> Option<f32> {
+    let .Some(mon) = select_physical(cursor_phys, monitors_phys) else { return .None }
+    .Some(mon.height.to_f32() / normalized_scale(mon.scale))
+}
+
+/// Expands `current` upward toward `target_height`, anchoring its bottom edge and clamping to screen.
+pub fn expand_rect_upward(
+    current: OverlayRect,
+    target_height: f32,
+    monitor_logical_height: Option<f32>,
+) -> OverlayRect {
+    let screen_margin = 24.0
+    let max_expanded_height = 1040.0
+    let max_h = if monitor_logical_height is .Some(mon_h) {
+        if mon_h > 0.0 && !(mon_h != mon_h) {
+            clamp_f32(mon_h - 2.0 * screen_margin, 480.0, max_expanded_height)
+        } else {
+            max_expanded_height
+        }
+    } else {
+        max_expanded_height
+    }
+    let next_h = clamp_f32(target_height, current.height, max_h)
+    if next_h <= current.height + 0.5 {
+        return current
+    }
+    let bottom = current.y + current.height
+    let next_y = if bottom - next_h > screen_margin { bottom - next_h } else { screen_margin }
+    let clamped_y = if monitor_logical_height is .Some(mon_h) {
+        if mon_h > 0.0 && !(mon_h != mon_h) {
+            clamp_f32(next_y, 0.0, if mon_h - next_h - screen_margin > 0.0 { mon_h - next_h - screen_margin } else { 0.0 })
+        } else {
+            next_y
+        }
+    } else {
+        next_y
+    }
+    OverlayRect {
+        x: current.x
+        y: clamped_y
+        width: current.width
+        height: next_h
+    }
+}
+
+/// Computes a new window `(x, y)` after resizing from `(old_w, old_h)` to `(new_w, new_h)`
+/// so expansion happens in the configured `results_position` direction (`"left"`, `"right"`, `"bottom"`),
+/// clamped inside `mon`'s logical bounds with an `8pt` margin.
+pub fn compute_directional_resize_origin(
+    cur_x: f32,
+    cur_y: f32,
+    old_w: f32,
+    old_h: f32,
+    new_w: f32,
+    new_h: f32,
+    results_position: str,
+    mon: MonitorInfo,
+) -> (f32, f32) {
+    let _ = old_h
+    let pos = normalize_results_position(results_position)
+    let dw = new_w - old_w
+    let next_x = if pos == "left" { cur_x - dw } else { cur_x }
+    let next_y = cur_y
+    let margin = 8.0
+    let scale = normalized_scale(mon.scale)
+    let mon_x = mon.x.to_f32()
+    let mon_y = mon.y.to_f32()
+    let mon_w = mon.width.to_f32() / scale
+    let mon_h = mon.height.to_f32() / scale
+    if mon_w <= 0.0 || mon_h <= 0.0 {
+        return (next_x, next_y)
+    }
+    let min_x = mon_x + margin
+    let max_x_raw = mon_x + mon_w - new_w - margin
+    let max_x = if max_x_raw > min_x { max_x_raw } else { min_x }
+    let min_y = mon_y + margin
+    let max_y_raw = mon_y + mon_h - new_h - margin
+    let max_y = if max_y_raw > min_y { max_y_raw } else { min_y }
+    (clamp_f32(next_x, min_x, max_x), clamp_f32(next_y, min_y, max_y))
+}

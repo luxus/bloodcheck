@@ -1,0 +1,349 @@
+namespace vein_overlay
+
+test "themes_data exposes 48 themes with vein default and fallback" {
+    let themes = opencode_themes()
+    assert themes.len() == 48
+    assert themes[0].id == "vein"
+    assert themes[0].name == "Vein"
+    assert themes[0].has_custom
+    let oc2 = find_theme("oc-2")
+    assert oc2.id == "oc-2"
+    assert oc2.name == "OpenCode"
+    assert !oc2.has_custom
+    assert oc2.dark.bg_base == 0x161618
+    assert oc2.dark.bg_accent == 0x3b82f6
+    assert oc2.dark.danger == 0xf87171
+    assert oc2.light.bg_base == 0xfbfbfc
+    assert oc2.light.bg_accent == 0x2563eb
+    assert oc2.light.danger == 0xdc2626
+
+    let cat = find_theme("catppuccin")
+    assert cat.id == "catppuccin"
+    assert cat.name == "Catppuccin"
+    assert cat.has_custom
+    assert theme_display_name("catppuccin") == "Catppuccin"
+    assert theme_palette("catppuccin", true).bg_base == 0x1E1E2E
+    assert theme_palette("catppuccin", false).bg_base == 0xEFF1F5
+
+    assert theme_display_name("unknown-theme-id") == "Vein"
+    assert theme_palette("unknown-theme-id", true).bg_base == 0x130E10
+    assert theme_palette("zenburn", true).bg_base == 0x3D3D3A
+    assert themes[47].id == "zenburn"
+    for i in 2..themes.len() {
+        assert themes[i].has_custom
+    }
+}
+
+test "format helpers handle currency, amounts, compact counts, utf8 clipping, status, badges, and urls" {
+    assert short_currency("exalted") == "ex"
+    assert short_currency("divine") == "div"
+    assert short_currency("chaos") == "chaos"
+    assert short_currency("custom_orb") == "custom_orb"
+
+    assert format_amount(10.0) == "10"
+    assert format_amount(10.5) == "10.5"
+    assert format_amount(10.25) == "10.25"
+    assert format_amount(0.0) == "0"
+    assert format_amount(-0.0) == "0"
+    assert format_amount(-0.05) == "-0.05"
+    assert format_amount(-12.3) == "-12.3"
+    assert format_amount(1.0 / 0.0) == ""
+
+    assert format_compact_count(42.0) == "42"
+    assert format_compact_count(1200.0) == "1.2k"
+    assert format_compact_count(250000.0) == "250.0k"
+    assert format_compact_count(1500000.0) == "1.5M"
+
+    assert clip_line("hello", 5) == "hello"
+    assert clip_line("hello world", 5) == "hell…"
+    assert clip_line("αβγδε", 5) == "αβγδε"
+    assert clip_line("αβγδεζ", 4) == "αβγ…"
+    assert clip_line("abc", 0) == ""
+
+    assert listing_status_label("securable") == "Instant Buyout"
+    assert listing_status_label("available") == "Instant Buyout & In Person"
+    assert listing_status_label("onlineleague") == "In Person (Online in League)"
+    assert listing_status_label("online") == "In Person (Online)"
+    assert listing_status_label("any") == "Any"
+    assert listing_status_label("bogus") == "Instant Buyout"
+    assert listing_status_full_label("available") == "Instant Buyout and In Person"
+
+    assert next_listing_status("securable") == "available"
+    assert next_listing_status("available") == "onlineleague"
+    assert next_listing_status("onlineleague") == "online"
+    assert next_listing_status("online") == "any"
+    assert next_listing_status("any") == "securable"
+
+    let (lbl1, tone1) = origin_badge_label(.Pseudo, .None)
+    assert lbl1 == "PSDO"
+    assert tone1 == "accent"
+    let (lbl2, tone2) = origin_badge_label(.Fractured, .Some(.Prefix))
+    assert lbl2 == "FRAC·P"
+    assert tone2 == "warning"
+    let (lbl3, tone3) = origin_badge_label(.Enchant, .None)
+    assert lbl3 == "ENCH"
+    assert tone3 == "danger"
+    let (lbl4, tone4) = origin_badge_label(.Desecrated, .Some(.Suffix))
+    assert lbl4 == "DESC·S"
+    assert tone4 == "success"
+    let (lbl5, tone5) = origin_badge_label(.Crafted, .None)
+    assert lbl5 == "CRFT"
+    assert tone5 == "muted"
+
+    assert is_allowed_browser_url("https://www.pathofexile.com/trade2/search/poe2/Standard")
+    assert is_allowed_browser_url("https://poe2db.tw/us/Test")
+    assert is_allowed_browser_url("https://github.com/org/repo")
+    assert !is_allowed_browser_url("http://www.pathofexile.com/trade2")
+    assert !is_allowed_browser_url("https://evil.example/trade2")
+}
+
+test "query_builder preserves exact origin when requested and honors preselect rules" {
+    let item = vein_core.ParsedItem {
+        rarity: .Some(.Rare)
+        base_type: .Some("Ring")
+        item_level: .Some(82)
+        modifiers: [
+            vein_core.ParsedModifier {
+                origin: .Fractured
+                text: "+100 to maximum Life"
+                stat_id: .Some("fractured.stat_life")
+                values: [vein_core.ModValue { value: 100.0, min: .Some(90.0), max: .Some(110.0) }]
+                tier: .Some(1)
+            }
+            vein_core.ParsedModifier {
+                origin: .Explicit
+                text: "10% increased Mana Cost of Skills"
+                stat_id: .Some("explicit.stat_cost")
+                values: [vein_core.ModValue { value: 10.0, min: .Some(5.0), max: .Some(15.0) }]
+            }
+        ]
+    }
+    let exact_spec = ModFilterSpec {
+        stat_id: "fractured.stat_life"
+        mode: .Include
+        min: .Some(90.0)
+        match_exact_origin: true
+    }
+    let norm_spec = ModFilterSpec {
+        stat_id: "fractured.stat_life"
+        mode: .Include
+        min: .Some(90.0)
+        match_exact_origin: false
+    }
+    let req_exact = build_search_request_with_filters(item.clone(), ItemFilterSpec {}, [exact_spec])
+    assert req_exact.query.stats[0].filters[0].id == "fractured.stat_life"
+    let req_norm = build_search_request_with_filters(item.clone(), ItemFilterSpec {}, [norm_spec])
+    assert req_norm.query.stats[0].filters[0].id == "explicit.stat_life"
+
+    let req_pre = build_search_request_preselect_with_status(
+        item.clone(),
+        .All,
+        vein_core.PreselectOverrides {},
+        0.9,
+        "online",
+    )
+    assert req_pre.query.status.option == "online"
+    let .Some(type_sec) = req_pre.query.filters.type_filters else { assert false }
+    let .Some(ilvl) = type_sec.filters.ilvl else { assert false }
+    let .Some(ilvl_min) = ilvl.min else { assert false }
+    assert ilvl_min == 82.0
+    // Negative-better modifier sets max instead of min.
+    let cost_filter = req_pre.query.stats[0].filters[1]
+    assert cost_filter.id == "explicit.stat_cost"
+    let .Some(cost_val) = cost_filter.value else { assert false }
+    assert cost_val.min.is_none()
+    let .Some(cost_max) = cost_val.max else { assert false }
+    assert cost_max >= 11.0
+
+    // Smart mode (Vein Smart / Sidekick idea) enables ilvl >= 82 on Rare crafting bases.
+    let req_smart = build_search_request_preselect_with_status(
+        item,
+        .Smart,
+        vein_core.PreselectOverrides {},
+        0.9,
+        "available",
+    )
+    assert req_smart.query.status.option == "available"
+    let .Some(smart_type) = req_smart.query.filters.type_filters else { assert false }
+    assert smart_type.filters.ilvl.is_some()
+
+    // EE2 parity preset leaves ilvl off on Rare items in pseudo mode.
+    let ee2_chk = ActiveCheck.new_with_layers(
+        item,
+        "",
+        "Standard",
+        0,
+        0.9,
+        "available",
+        "exalted",
+        .Smart,
+        vein_core.PreselectOverrides {},
+        .None,
+        .None,
+        vein_core.SmartRuleSet.ee2_parity_rules(),
+        .None,
+        .None,
+    )
+    let .Some(ee2_type) = ee2_chk.build_request().query.filters.type_filters else { assert false }
+    assert ee2_type.filters.ilvl.is_none()
+
+    // Unique item uses roll-range-relative suggest_unique_min_value.
+    let unique_item = vein_core.ParsedItem {
+        rarity: .Some(.Unique)
+        name: .Some("Test Unique")
+        base_type: .Some("Ring")
+        has_advanced_mods: true
+        modifiers: [
+            vein_core.ParsedModifier {
+                stat_id: .Some("explicit.stat_u")
+                text: "+100 to maximum Life"
+                values: [vein_core.ModValue { value: 100.0, min: .Some(80.0), max: .Some(100.0) }]
+            }
+        ]
+    }
+    let ureq = build_search_request_preselect(
+        unique_item,
+        .Smart,
+        vein_core.PreselectOverrides {},
+        0.9,
+    )
+    let .Some(uval) = ureq.query.stats[0].filters[0].value else { assert false }
+    // At max roll (100 out of 80..100), suggest_unique_min_value keeps exact 100.
+    let .Some(uval_min) = uval.min else { assert false }
+    assert uval_min == 100.0
+}
+
+test "ModFilterRow cycles, toggles origin, steps bounds, and applies tolerance" {
+    let modifier = vein_core.ParsedModifier {
+        origin: .Fractured
+        affix_slot: .Some(.Prefix)
+        text: "+100 to maximum Life"
+        stat_id: .Some("fractured.stat_life")
+        alt_stat_ids: ["fractured.stat_life_alt"]
+        values: [vein_core.ModValue { value: 100.0, min: .Some(90.0), max: .Some(110.0) }]
+    }
+    let row = ModFilterRow.from_parsed(modifier, false, true, 0.9, true, .None, .None)
+    assert row.mode is .Include
+    assert row.min_text == "90"
+    assert row.is_fractured_toggleable()
+    assert row.is_origin_toggleable()
+    assert row.effective_stat_id() is .Some("explicit.stat_life")
+
+    assert row.toggle_origin_only()
+    assert row.match_exact_origin
+    assert row.effective_stat_id() is .Some("fractured.stat_life")
+    let .Some(spec) = row.to_mod_filter_spec() else { assert false }
+    assert spec.match_exact_origin
+    assert spec.stat_id == "fractured.stat_life"
+    assert spec.alt_stat_ids[0] == "fractured.stat_life_alt"
+
+    row.cycle_mode()
+    assert row.mode is .Exclude
+    row.cycle_mode()
+    assert row.mode is .Off
+    row.toggle_exclude()
+    assert row.mode is .Exclude
+    row.toggle_exclude()
+    assert row.mode is .Off
+
+    assert row.step_bound(true, 5)
+    assert row.mode is .Include
+    assert row.min_text == "95"
+    row.apply_tolerance(1.0)
+    assert row.min_text == "100"
+}
+
+test "NumericFilterField and ItemFilterToggles handle ranges, inversion, and rarity clamping" {
+    let def_on = NumericFilterField.new_defence(.Some(200), 0.9)
+    assert def_on.mode is .Include
+    assert def_on.is_range
+    assert def_on.min_text == "180"
+    def_on.toggle(true)
+    assert def_on.mode is .Off
+    def_on.toggle_exclude()
+    assert def_on.mode is .Exclude
+    assert def_on.max_text == "0"
+    let .Some(exc_range) = def_on.to_filter_range() else { assert false }
+    assert exc_range.min.is_none()
+    let .Some(exc_max) = exc_range.max else { assert false }
+    assert exc_max == 0.0
+
+    let reload = NumericFilterField.new_numeric(.Some(1.0), 0.9, true, true, true)
+    assert reload.mode is .Include
+    assert reload.invert_include_as_max
+    let .Some(r_range) = reload.to_filter_range() else { assert false }
+    assert r_range.min.is_none()
+    let .Some(r_max) = r_range.max else { assert false }
+    assert r_max == 1.1
+
+    let item = vein_core.ParsedItem {
+        rarity: .Some(.Rare)
+        category: .Some(.BodyArmour)
+        item_level: .Some(80)
+        quality: .Some(0)
+        armour: vein_core.ArmourStats { armour: .Some(100) }
+    }
+    let toggles = ItemFilterToggles.from_item(item, 0.9, "online")
+    assert toggles.listing_status == "online"
+    assert toggles.q20_normalized
+    assert toggles.range_percent() == 10
+    toggles.cycle_corrupted()
+    assert toggles.corrupted_filter is .Yes
+    toggles.cycle_indexed_age()
+    assert toggles.indexed_age is .Some("1day")
+    toggles.apply_tolerance(1.0)
+    assert toggles.exact_values
+    assert toggles.armour.min_text == "120"
+
+    let p1 = ModFilterRow { origin: .Prefix, affix_slot: .Some(.Prefix), mode: .Include }
+    let p2 = ModFilterRow { origin: .Prefix, affix_slot: .Some(.Prefix), mode: .Include }
+    let imp = ModFilterRow { origin: .Implicit, mode: .Include }
+    let (allow_n0, allow_m0) = allowed_non_unique_rarities([imp])
+    assert allow_n0 && allow_m0
+    assert effective_rarity_filter(.Normal, [p1.clone()]) is .NonUnique
+    assert effective_rarity_filter(.Magic, [p1.clone()]) is .Magic
+    assert effective_rarity_filter(.Magic, [p1, p2]) is .NonUnique
+}
+
+test "build_sorted_mod_rows keeps all pseudos, decodes anoints, classifies waystones, and sorts 0..8" {
+    let anoint_json = "{\"test notable\": [0, 3, 7]}"
+    let .Some(db) = vein_core.load_anointment_db(anoint_json) else { assert false }
+    let item = vein_core.ParsedItem {
+        rarity: .Some(.Rare)
+        category: .Some(.Waystone)
+        modifiers: [
+            vein_core.ParsedModifier { origin: .Explicit, text: "Monsters reflect 15% of Physical Damage" }
+            vein_core.ParsedModifier { origin: .Suffix, affix_slot: .Some(.Suffix), text: "+20% to Fire Resistance" }
+            vein_core.ParsedModifier { origin: .Prefix, affix_slot: .Some(.Prefix), text: "+50 to maximum Life", stat_id: .Some("explicit.stat_life") }
+            vein_core.ParsedModifier { origin: .Rune, text: "Rune mod" }
+            vein_core.ParsedModifier { origin: .Implicit, text: "Implicit mod" }
+            vein_core.ParsedModifier { origin: .Enchant, text: "Allocates Test Notable" }
+        ]
+    }
+    let plan = vein_core.PreselectPlan {
+        selected_indices: [false, false, true, false, false, false]
+        pseudo_mods: [
+            vein_core.PseudoModCandidate { stat_id: "pseudo.res", text: "+20% total Elemental Resistance", value: 20.0, preselected: false, affix_slot: .None, exact_value: false }
+            vein_core.PseudoModCandidate { stat_id: "pseudo.empty_pre", text: "Empty Prefix Modifier", value: 1.0, preselected: false, affix_slot: .Some(.Prefix), exact_value: true }
+            vein_core.PseudoModCandidate { stat_id: "pseudo.empty_suf", text: "Empty Suffix Modifier", value: 1.0, preselected: false, affix_slot: .Some(.Suffix), exact_value: true }
+        ]
+        preselect_ilvl: false
+    }
+    let rows = build_sorted_mod_rows(item, plan, 0.9, .Some(db))
+    assert rows.len() == 9
+    // Rank order: 0 pseudo(none), 1 enchant, 2 implicit, 3 rune, 4 prefix, 5 empty prefix, 6 suffix, 7 empty suffix, 8 explicit
+    assert rows[0].origin is .Pseudo && rows[0].affix_slot.is_none()
+    assert rows[1].origin is .Enchant
+    assert rows[1].anoint_summary is .Some("Diluted Liquid Ire + Liquid Paranoia + Concentrated Liquid Fear")
+    assert rows[2].origin is .Implicit
+    assert rows[3].origin is .Rune
+    assert rows[4].origin is .Prefix
+    assert rows[4].mode is .Include
+    assert rows[5].origin is .Pseudo && rows[5].affix_slot is .Some(.Prefix)
+    assert rows[6].origin is .Suffix
+    assert rows[7].origin is .Pseudo && rows[7].affix_slot is .Some(.Suffix)
+    assert rows[8].origin is .Explicit
+    let .Some((tag, severity)) = rows[8].danger_tag else { assert false }
+    assert tag == "Reflect"
+    assert severity is .High
+}

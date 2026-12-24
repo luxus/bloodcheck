@@ -1,0 +1,980 @@
+namespace vein_app
+
+/// Critically damped spring transition matching `crypt`'s crisp zero-overshoot controls.
+pub fn detent_spring() -> ui.Transition {
+    .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
+}
+
+/// Tier-1 tray card container (`bg_base` / `layer_01`, crisp hairline edge, subtle light contact shadow).
+pub fn card_style(mut v: ui.View<Msg>, p: Palette, pad_v: f32, pad_h: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.bg_base)
+        border: .Some(p.tray_edge)
+        border_w: 1.0
+        radius: R_CARD
+        corners: .Squircle
+        clip_children: true
+        pad: ui.Insets.xy(pad_h, pad_v)
+        color: .Some(p.text_base)
+        shadow_blur: if p.dark { 0.0 } else { 2.0 }
+        shadow_dy: if p.dark { 0.0 } else { 1.0 }
+        shadow_alpha: if p.dark { 0.0 } else { 0.05 }
+    })
+}
+
+/// Recessed well container inside a card or sheet (for grouped static readouts or secondary surfaces).
+pub fn panel_style(mut v: ui.View<Msg>, p: Palette, pad_v: f32, pad_h: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.well_tray)
+        border: .Some(p.well_edge)
+        border_w: 1.0
+        radius: R_WELL
+        corners: .Squircle
+        pad: ui.Insets.xy(pad_h, pad_v)
+        color: .Some(p.text_base)
+    })
+}
+
+/// Tier-2 floating overlay shell container.
+pub fn overlay_style(mut v: ui.View<Msg>, p: Palette, pad_v: f32, pad_h: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.bg_deep)
+        border: .Some(p.float_edge)
+        border_w: 1.0
+        radius: R_FLOAT
+        corners: .Squircle
+        clip_children: true
+        pad: ui.Insets.xy(pad_h, pad_v)
+        color: .Some(p.text_base)
+        shadow_blur: 28.0
+        shadow_dy: 10.0
+        shadow_alpha: if p.dark { 0.44 } else { 0.12 }
+    })
+}
+
+/// Text style bound to `font` and `color`.
+pub fn text_style(mut v: ui.View<Msg>, font: ui.Font, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        font
+        color: .Some(color)
+    })
+}
+
+pub fn label_primary(mut v: ui.View<Msg>, key: str, text: str, p: Palette) {
+    v.text(key, text, text_style(mut v, font_row_title(), p.text_base))
+}
+
+pub fn label_muted(mut v: ui.View<Msg>, key: str, text: str, p: Palette) {
+    v.text(key, text, text_style(mut v, font_desc(), p.text_muted))
+}
+
+pub fn label_meta(mut v: ui.View<Msg>, key: str, text: str, p: Palette) {
+    v.text(key, text, text_style(mut v, font_meta(), p.text_faint))
+}
+
+/// 1pt horizontal hairline divider.
+pub fn divider_h(mut v: ui.View<Msg>, key: str, p: Palette) {
+    let st = v.style(ui.Style { bg: .Some(p.hair) })
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st })
+}
+
+/// 1pt vertical hairline divider.
+pub fn divider_v(mut v: ui.View<Msg>, key: str, height: f32, p: Palette) {
+    let st = v.style(ui.Style { bg: .Some(p.hair) })
+    v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: height }, style: st })
+}
+
+/// Highlight style for keyboard/controller-navigable rows (`lift` fill, no bar down the edge).
+pub fn interactive_row_style(mut v: ui.View<Msg>, p: Palette, focused: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if focused { p.lift } else { ui.Color.clear() })
+        hover_bg: .Some(if focused { p.lift } else { p.hover })
+        radius: R_ROW
+        corners: .Squircle
+        pad: ui.Insets.xy(6.0, 3.0)
+        transition: detent_spring()
+    })
+}
+
+/// No-op focus marker kept only for call-site compatibility (`crypt` uses clean `lift` fills instead of edge bars).
+pub fn focus_bar(mut v: ui.View<Msg>, key: str, focused: bool, height: f32, p: Palette) {
+    let _ = v
+    let _ = key
+    let _ = focused
+    let _ = height
+    let _ = p
+}
+
+/// Primary solid CTA button (`Search`, `Save`, `Add command`). Raised with contact shadow.
+pub fn btn_primary(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: font_ui(12.0, ui.FACE_SEMIBOLD, .Center)
+        bg: .Some(p.bg_inverse)
+        hover_bg: .Some(ui.Color.mix_srgb(p.bg_inverse, p.text_muted, 0.14))
+        pressed_bg: .Some(ui.Color.mix_srgb(p.bg_inverse, p.text_muted, 0.24))
+        border: .Some(if p.dark { p.key_edge } else { p.bg_inverse })
+        border_w: 1.0
+        color: .Some(p.text_inverse)
+        radius: R_KEY
+        pad: ui.Insets.xy(12.0, 5.0)
+        shadow_blur: 1.5
+        shadow_dy: 1.0
+        shadow_alpha: if p.dark { 0.45 } else { 0.12 }
+        transition: detent_spring()
+        focus_for: id
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 28.0 }, st, move msg)
+}
+
+/// Tactile raised button showing a miniature inline shortcut keycap badge (`Search [S]`, `Open in Browser [B]`).
+pub fn btn_with_kbd(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    kbd: str,
+    primary: bool,
+    p: Palette,
+    move msg: Msg,
+) {
+    let id = v.scope_id().child(key)
+    let btn_st = if primary {
+        v.style(ui.Style {
+            bg: .Some(p.bg_inverse)
+            hover_bg: .Some(ui.Color.mix_srgb(p.bg_inverse, p.text_muted, 0.14))
+            pressed_bg: .Some(ui.Color.mix_srgb(p.bg_inverse, p.text_muted, 0.24))
+            border: .Some(if p.dark { p.key_edge } else { p.bg_inverse })
+            border_w: 1.0
+            radius: R_KEY
+            pad: ui.Insets.xy(10.0, 0.0)
+            shadow_blur: 1.5
+            shadow_dy: 1.0
+            shadow_alpha: if p.dark { 0.45 } else { 0.12 }
+            transition: detent_spring()
+            focus_for: id
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(p.key)
+            hover_bg: .Some(p.key_hover)
+            pressed_bg: .Some(p.key_press)
+            border: .Some(p.key_edge)
+            border_w: 1.0
+            radius: R_KEY
+            pad: ui.Insets.xy(10.0, 0.0)
+            shadow_blur: 1.5
+            shadow_dy: 1.0
+            shadow_alpha: if p.dark { 0.45 } else { 0.10 }
+            transition: detent_spring()
+            focus_for: id
+        })
+    }
+    let ink = if primary { p.text_inverse } else { p.text_base }
+    let cap_bg = if primary {
+        ui.Color.mix_srgb(p.bg_inverse, p.text_inverse, 0.16)
+    } else {
+        p.well_tray
+    }
+    let cap_border = if primary {
+        ui.Color.mix_srgb(p.bg_inverse, p.text_inverse, 0.30)
+    } else {
+        p.border_base
+    }
+    let cap_ink = if primary { p.text_inverse } else { p.text_muted }
+    let cap_st = v.style(ui.Style {
+        bg: .Some(cap_bg)
+        border: .Some(cap_border)
+        border_w: 1.0
+        radius: 4.0
+        pad: ui.Insets.xy(4.0, 0.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, style: btn_st }) { mut v =>
+        v.on_click(move msg)
+        v.text("lbl", label, text_style(mut v, font_ui(12.0, if primary { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center), ink))
+        v.row("cap", ui.Box { w: .Hug, min_w: 17.0, h: .Fixed { pt: 17.0 }, align: .Center, justify: .Center, style: cap_st }) { mut v =>
+            v.text("k", kbd, text_style(mut v, font_ui(10.0, ui.FACE_SEMIBOLD, .Center), cap_ink))
+        }
+    }
+}
+
+/// Finds a scroll container's latest measured geometry by node id bits.
+pub fn find_scroll_metric(metrics: [ScrollMetric], key: u64) -> Option<ScrollMetric> {
+    for i in 0..metrics.len() {
+        if metrics[i].key == key {
+            return .Some(metrics[i])
+        }
+    }
+    .None
+}
+
+/// Reusable vertical scroll container with a sleek, draggable `4pt` scrollbar thumb that appears on overflow.
+@inline
+pub fn scroll_box(
+    mut v: ui.View<Msg>,
+    key: str,
+    metrics: [ScrollMetric],
+    b: ui.Box,
+    p: Palette,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    v.row("${key}_frame", ui.Box { w: b.w, min_w: b.min_w, max_w: b.max_w, h: b.h, min_h: b.min_h, max_h: b.max_h, gap: 0.0 }) { mut v =>
+        let g = v.open_scroll(key, ui.Box {
+            w: .Fill
+            min_w: 0.0
+            h: .Fill
+            min_h: 0.0
+            gap: b.gap
+            pad: b.pad
+            style: b.style
+        })
+        let scroll_key: u64 = if v.decl.id.len() > 0 { v.decl.id[v.decl.id.len() - 1].bits } else { 0u64 }
+        if !v.is_probe || ui.engine.probe_enter(v) {
+            body(mut v)
+        }
+        v.end(move g)
+
+        if find_scroll_metric(metrics, scroll_key) is .Some(m) && m.most > 1.0 && m.height > 16.0 {
+            let pad_y: f32 = 4.0
+            let track_h = ui.nonneg_f32(m.height - pad_y * 2.0)
+            let content_h = m.height + m.most
+            let min_thumb: f32 = if track_h < 28.0 { track_h } else { 28.0 }
+            let raw_thumb = track_h * (m.height / content_h)
+            let thumb_h = if raw_thumb < min_thumb { min_thumb } else if raw_thumb > track_h { track_h } else { raw_thumb }
+            let travel = ui.nonneg_f32(track_h - thumb_h)
+            let ratio = ui.clamp01(m.offset / m.most)
+            let top_gap = pad_y + travel * ratio
+
+            let rail_st = v.style(ui.Style {
+                bg: .Some(ui.Color.clear())
+                hover_bg: .Some(p.hover)
+                radius: 5.0
+            })
+            let thumb_st = v.style(ui.Style {
+                bg: .Some(p.border_strong)
+                hover_bg: .Some(p.text_muted)
+                corners: .Capsule
+            })
+            let s_key = scroll_key
+            let s_most = m.most
+            v.col("${key}_sbar", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fill, align: .Center, style: rail_st }) { mut v =>
+                v.on_drag { ev =>
+                    match ev.kind {
+                        .Start | .Move => {
+                            let frac = if travel > 0.0 {
+                                ui.clamp01((ev.y - ev.rect.y - pad_y - thumb_h * 0.5) / travel)
+                            } else {
+                                0.0
+                            }
+                            .Some(.SetScrollOffset(s_key, frac * s_most, s_most))
+                        }
+                        _ => .None
+                    }
+                }
+                v.spacer("sb_top", .Fixed { pt: 1.0 }, .Fixed { pt: top_gap })
+                v.rect("sb_thumb", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: thumb_h }, style: thumb_st })
+            }
+        }
+    }
+}
+
+/// Tactile raised neutral `Key` button (`Browser`, `Load Leagues`, `Paste cURL`).
+pub fn btn_neutral(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: font_ui(12.0, ui.FACE_MEDIUM, .Center)
+        bg: .Some(p.key)
+        hover_bg: .Some(p.key_hover)
+        pressed_bg: .Some(p.key_press)
+        border: .Some(p.key_edge)
+        border_w: 1.0
+        color: .Some(p.text_base)
+        radius: R_KEY
+        pad: ui.Insets.xy(11.0, 5.0)
+        shadow_blur: 1.5
+        shadow_dy: 1.0
+        shadow_alpha: if p.dark { 0.45 } else { 0.10 }
+        transition: detent_spring()
+        focus_for: id
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 28.0 }, st, move msg)
+}
+
+/// Compact raised `Key` button for inline table/listing rows (`Hideout`, `Trade`, `Copy`).
+pub fn btn_small(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: font_ui(11.0, ui.FACE_SEMIBOLD, .Center)
+        bg: .Some(p.key)
+        hover_bg: .Some(p.key_hover)
+        pressed_bg: .Some(p.key_press)
+        border: .Some(p.key_edge)
+        border_w: 1.0
+        color: .Some(p.text_base)
+        radius: R_CELL
+        pad: ui.Insets.xy(9.0, 3.0)
+        shadow_blur: 1.2
+        shadow_dy: 1.0
+        shadow_alpha: if p.dark { 0.40 } else { 0.09 }
+        transition: detent_spring()
+        focus_for: id
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 23.0 }, st, move msg)
+}
+
+/// Quiet ghost action link (`Wiki`, `db`, `CoE`, `Settings`, `×`).
+pub fn btn_ghost(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: font_ui(11.5, ui.FACE_MEDIUM, .Center)
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.hover)
+        pressed_bg: .Some(p.pressed)
+        color: .Some(p.text_muted)
+        hover_color: .Some(p.text_base)
+        radius: R_CELL
+        pad: ui.Insets.xy(7.0, 3.0)
+        transition: detent_spring()
+        focus_for: id
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 23.0 }, st, move msg)
+}
+
+/// Subtle tinted danger `Key` button (`Remove`, `Close completely`).
+pub fn btn_danger(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move msg: Msg) {
+    let tc = p.tone(.Danger)
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: font_ui(11.5, ui.FACE_MEDIUM, .Center)
+        bg: .Some(tc.fill)
+        hover_bg: .Some(ui.Color.over_srgb(p.bg_base, p.danger, 0.25))
+        pressed_bg: .Some(ui.Color.over_srgb(p.bg_base, p.danger, 0.34))
+        border: .Some(tc.border)
+        border_w: 1.0
+        color: .Some(tc.ink)
+        radius: R_CELL
+        pad: ui.Insets.xy(10.0, 4.0)
+        shadow_blur: 1.2
+        shadow_dy: 1.0
+        shadow_alpha: if p.dark { 0.35 } else { 0.08 }
+        transition: detent_spring()
+        focus_for: id
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 25.0 }, st, move msg)
+}
+
+/// Compact `28x28` icon-only danger button (calm muted rest state, red tint on hover).
+pub fn icon_btn_danger(mut v: ui.View<Msg>, key: str, icon: IconKind, p: Palette, move msg: Msg) {
+    let tc = p.tone(.Danger)
+    let id = v.scope_id().child(key)
+    let hovered = v.is_hovered(id)
+    let st = v.style(ui.Style {
+        bg: .Some(if hovered { tc.fill } else { ui.Color.clear() })
+        hover_bg: .Some(tc.fill)
+        pressed_bg: .Some(ui.Color.over_srgb(p.bg_base, p.danger, 0.30))
+        border: .Some(if hovered { tc.border } else { ui.Color.clear() })
+        border_w: 1.0
+        radius: R_KEY
+        transition: detent_spring()
+        focus_for: id
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        draw_icon(mut v, "ic", icon, 14.0, if hovered { tc.ink } else { p.text_muted })
+    }
+}
+
+/// Compact mod-selector-style toggle chip (`[✓] Auto-send` / `[ ] Auto-paste`).
+/// Returns `true` when hovered so the parent view can render a hover tooltip.
+pub fn mod_style_toggle(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    active: bool,
+    p: Palette,
+    move msg: Msg,
+) -> bool {
+    let tc = p.tone(.Accent)
+    let id = v.scope_id().child(key)
+    let hovered = v.is_hovered(id)
+    let st = v.style(ui.Style {
+        bg: .Some(if active { tc.fill } else { p.key })
+        hover_bg: .Some(if active { ui.Color.over_srgb(tc.fill, tc.ink, 0.12) } else { p.key_hover })
+        pressed_bg: .Some(p.key_press)
+        border: .Some(if active { tc.border } else { p.key_edge })
+        border_w: 1.0
+        radius: R_KEY
+        pad: ui.Insets.xy(7.0, 0.0)
+        shadow_blur: 1.2
+        shadow_dy: 1.0
+        shadow_alpha: if p.dark { 0.36 } else { 0.08 }
+        transition: detent_spring()
+        focus_for: id
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        let sq_st = v.style(ui.Style {
+            bg: .Some(if active { p.bg_accent } else { p.well_tray })
+            border: .Some(if active { p.bg_accent } else { p.well_edge })
+            border_w: 1.0
+            radius: 4.0
+        })
+        v.row("sq", ui.Box { w: .Fixed { pt: 15.0 }, h: .Fixed { pt: 15.0 }, align: .Center, justify: .Center, style: sq_st }) { mut v =>
+            if active {
+                draw_icon(mut v, "ck", .Check, 10.0, p.text_inverse)
+            } else {
+                v.text("pl", "+", text_style(mut v, font_ui(10.5, ui.FACE_BOLD, .Center), p.text_faint))
+            }
+        }
+        v.text("lbl", label, text_style(mut v, font_ui(11.5, ui.FACE_MEDIUM, .Left), if active { tc.ink } else { p.text_muted }))
+    }
+    hovered
+}
+
+/// Clickable footer league link shared across popup, empty popup, and economy search.
+/// First click arms `"Press again to change"`; second click jumps to Settings → General (league focused).
+pub fn footer_league_btn(mut v: ui.View<Msg>, key: str, league: str, armed: bool, p: Palette) {
+    let lbl = if armed { "Press again to change" } else { league }
+    let st = v.style(ui.Style {
+        font: font_ui(11.5, if armed { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Right)
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.hover)
+        color: .Some(if armed { p.text_accent } else { p.text_muted })
+        hover_color: .Some(p.text_base)
+        radius: 5.0
+        pad: ui.Insets.xy(6.0, 2.0)
+        transition: detent_spring()
+    })
+    v.button_box(key, lbl, .Hug, .Fixed { pt: 21.0 }, st, .ClickFooterLeague)
+}
+
+/// Clickable `21x21` tri-state toggle `Key` (`+` / `−` / ` ` / `?`).
+/// Disabled (`?`) renders recessed and flat so non-clickable rows are obvious at a glance.
+pub fn mod_toggle(mut v: ui.View<Msg>, key: str, glyph: str, tone: Tone, disabled: bool, p: Palette, move msg: Msg) {
+    if disabled {
+        let _ = move msg
+        let off_st = v.style(ui.Style {
+            bg: .Some(p.well_tray)
+            radius: 5.0
+        })
+        v.row(key, ui.Box { w: .Fixed { pt: 21.0 }, h: .Fixed { pt: 21.0 }, align: .Center, justify: .Center, style: off_st }) { mut v =>
+            v.text("g", glyph, text_style(mut v, font_ui(10.5, ui.FACE_MEDIUM, .Center), p.text_faint))
+        }
+        return
+    }
+    let tc = p.tone(tone)
+    let is_off = tone is .Muted
+    let bg = if is_off { p.key } else { tc.fill }
+    let border = if is_off { p.key_edge } else { tc.border }
+    let ink = if is_off { p.text_muted } else { tc.ink }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: font_ui(12.0, ui.FACE_BOLD, .Center)
+        bg: .Some(bg)
+        hover_bg: .Some(ui.Color.over_srgb(bg, ink, 0.14))
+        pressed_bg: .Some(p.key_press)
+        border: .Some(border)
+        border_w: 1.0
+        color: .Some(ink)
+        radius: 5.0
+        pad: ui.Insets.zero()
+        shadow_blur: 1.2
+        shadow_dy: 1.0
+        shadow_alpha: if p.dark { 0.40 } else { 0.08 }
+        transition: detent_spring()
+        focus_for: id
+    })
+    v.button_box(key, glyph, .Fixed { pt: 21.0 }, .Fixed { pt: 21.0 }, st, move msg)
+}
+
+/// PASSIVE read-only status badge (`Q+20%`, `PSDO`, `PRE`, `SUF`, `T1`, `×2`, `Fixed`, `Saved`).
+/// Deliberately flat, borderless, and shadowless so it never looks like a clickable button.
+pub fn status_pill(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, p: Palette) {
+    let tc = p.tone(tone)
+    let st = v.style(ui.Style {
+        bg: .Some(if tone is .Muted || tone is .Neutral { p.well_tray } else { tc.fill })
+        border_w: 0.0
+        radius: 4.0
+        pad: ui.Insets.xy(5.0, 2.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, style: st }) { mut v =>
+        v.text("t", label, text_style(mut v, font_tag(), if tone is .Muted { p.text_faint } else { tc.ink }))
+    }
+}
+
+/// Interactive raised filter `Key` chip (`ilvl 79`, `Req 65`, `Corrupted`, `1/seller`, `±10%`, category pills).
+/// Clearly bordered with contact shadow and hover lift to communicate clickability.
+pub fn filter_chip(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, quiet_off: bool, p: Palette, move msg: Msg) {
+    let is_active = !quiet_off && !(tone is .Muted) && !(tone is .Neutral)
+    let tc = p.tone(if quiet_off { Tone.Muted } else { tone })
+    let bg = if is_active { tc.fill } else if quiet_off { p.well_tray } else { p.key }
+    let border = if is_active { tc.border } else if quiet_off { p.well_edge } else { p.key_edge }
+    let ink = if is_active { tc.ink } else if quiet_off { p.text_faint } else { p.text_base }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: font_ui(11.0, ui.FACE_MEDIUM, .Center)
+        bg: .Some(bg)
+        hover_bg: .Some(if is_active { ui.Color.over_srgb(bg, ink, 0.12) } else { p.key_hover })
+        pressed_bg: .Some(p.key_press)
+        border: .Some(border)
+        border_w: 1.0
+        color: .Some(ink)
+        radius: R_CELL
+        pad: ui.Insets.xy(8.0, 2.0)
+        shadow_blur: if quiet_off { 0.0 } else { 1.2 }
+        shadow_dy: if quiet_off { 0.0 } else { 1.0 }
+        shadow_alpha: if p.dark { 0.36 } else { 0.08 }
+        transition: detent_spring()
+        focus_for: id
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 22.0 }, st, move msg)
+}
+
+/// Interactive color-coded rarity filter `Key` chip with a `6x6` circular rarity dot.
+pub fn rarity_chip(mut v: ui.View<Msg>, key: str, label: str, rarity: vein_core.Rarity, active: bool, p: Palette, move msg: Msg) {
+    let rcol = p.rarity_color(.Some(rarity))
+    let ink = if active { rcol } else { p.text_faint }
+    let bg = if active { p.key } else { p.well_tray }
+    let border = if active { p.key_edge } else { p.well_edge }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(p.key_hover)
+        border: .Some(border)
+        border_w: 1.0
+        radius: R_CELL
+        pad: ui.Insets.xy(7.0, 2.0)
+        shadow_blur: if active { 1.2 } else { 0.0 }
+        shadow_dy: if active { 1.0 } else { 0.0 }
+        shadow_alpha: if p.dark { 0.36 } else { 0.08 }
+        transition: detent_spring()
+        focus_for: id
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, gap: 5.0, align: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if active { ui.SELECTED } else { ui.SELECTABLE }, label)
+        let dot_st = v.style(ui.Style { bg: .Some(rcol), corners: .Circle })
+        v.rect("d", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot_st })
+        v.text("l", label, text_style(mut v, font_ui(11.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Left), ink))
+    }
+}
+
+/// Tactile `crypt`-style capsule switch: recessed `Well` track + spring accent wash + raised `Key` knob.
+pub fn themed_switch(mut v: ui.View<Msg>, key: str, checked: bool, p: Palette, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let track_st = v.style(ui.Style {
+        bg: .Some(p.well_sheet)
+        border: .Some(p.well_edge)
+        border_w: 1.0
+        corners: .Capsule
+        focus_for: id
+    })
+    v.stack(key, ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 22.0 }, style: track_st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_switch(checked)
+        let tint_st = v.style(ui.Style {
+            bg: .Some(p.bg_accent)
+            corners: .Capsule
+            opacity: if checked { 1.0 } else { 0.0 }
+            transition: detent_spring()
+        })
+        v.rect("tint", ui.Box { w: .Fill, h: .Fill, style: tint_st })
+        let pad_l: f32 = if checked { 18.0 } else { 2.0 }
+        let pad_r: f32 = if checked { 2.0 } else { 18.0 }
+        v.row("rail", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: pad_l, top: 2.0, right: pad_r, bottom: 2.0 } }) { mut v =>
+            let thumb_st = v.style(ui.Style {
+                bg: .Some(if p.dark && checked { rgb(0xF5F7FFu32) } else if p.dark { p.key } else { rgb(0xFFFFFFu32) })
+                border: .Some(if checked { p.bg_accent } else { p.key_edge })
+                border_w: 1.0
+                corners: .Circle
+                shadow_blur: 1.5
+                shadow_dy: 1.0
+                shadow_alpha: if p.dark { 0.50 } else { 0.14 }
+                transition: detent_spring()
+            })
+            v.rect("thumb", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: thumb_st })
+        }
+    }
+}
+
+/// Segment inside a recessed `Well` track; active segment is an elevated `Key` with contact shadow.
+pub fn segment_btn(mut v: ui.View<Msg>, key: str, label: str, active: bool, p: Palette, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: font_ui(11.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center)
+        bg: .Some(if active { p.key } else { ui.Color.clear() })
+        hover_bg: .Some(if active { p.key } else { p.hover })
+        border: .Some(if active { p.key_edge } else { ui.Color.clear() })
+        border_w: if active { 1.0 } else { 0.0 }
+        color: .Some(if active { p.text_base } else { p.text_muted })
+        hover_color: .Some(p.text_base)
+        radius: R_CELL
+        pad: ui.Insets.xy(10.0, 3.0)
+        shadow_blur: if active { 1.5 } else { 0.0 }
+        shadow_dy: if active { 1.0 } else { 0.0 }
+        shadow_alpha: if p.dark { 0.45 } else { 0.10 }
+        transition: detent_spring()
+        focus_for: id
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 23.0 }, st, move msg)
+}
+
+/// Recessed `Well` outer track for segmented controls (`R_WELL` outer, `3pt` pad -> `R_CELL` inner).
+pub fn seg_track_style(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.well_sheet)
+        border: .Some(p.well_edge)
+        border_w: 1.0
+        radius: R_WELL
+        corners: .Squircle
+        pad: ui.Insets.all(3.0)
+    })
+}
+
+/// Recessed text input field style (`well_sheet` floor + crisp rim).
+pub fn field_style(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        font: font_desc()
+        bg: .Some(p.well_sheet)
+        border: .Some(p.well_edge)
+        border_w: 1.0
+        radius: R_KEY
+        color: .Some(p.text_base)
+        pad: ui.Insets.xy(9.0, 4.0)
+    })
+}
+
+/// Recessed compact numeric bound input (`min` / `max`).
+pub fn bound_field_style(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        font: font_tabular(11.5, .Center)
+        bg: .Some(p.well_tray)
+        border: .Some(p.well_edge)
+        border_w: 1.0
+        radius: 5.0
+        color: .Some(p.text_base)
+        pad: ui.Insets.xy(4.0, 2.0)
+    })
+}
+
+/// Raised keyboard/controller keycap (`CTRL+D`, `Esc`, `↑↓`, `F5`).
+pub fn kbd_cap(mut v: ui.View<Msg>, key: str, chord: str, p: Palette) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.key)
+        border: .Some(p.key_edge)
+        border_w: 1.0
+        radius: R_KEYCAP
+        pad: ui.Insets.xy(6.0, 1.5)
+        shadow_blur: 1.0
+        shadow_dy: 1.0
+        shadow_alpha: if p.dark { 0.40 } else { 0.10 }
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 19.0 }, align: .Center, style: st }) { mut v =>
+        v.text("k", chord, text_style(mut v, font_ui(10.0, ui.FACE_SEMIBOLD, .Center), p.text_muted))
+    }
+}
+
+/// Tinted semantic callout box with vector icon, title, and wrapped description.
+pub fn callout_box(
+    mut v: ui.View<Msg>,
+    key: str,
+    tone: Tone,
+    icon: IconKind,
+    title: str,
+    desc: str,
+    p: Palette,
+) {
+    let tc = p.tone(tone)
+    let st = v.style(ui.Style {
+        bg: .Some(tc.fill)
+        border: .Some(tc.border)
+        border_w: 1.0
+        radius: R_WELL
+        corners: .Squircle
+        pad: ui.Insets.xy(11.0, 8.0)
+    })
+    v.row(key, ui.Box { w: .Fill, gap: 9.0, align: .Start, style: st }) { mut v =>
+        draw_icon(mut v, "ic", icon, 14.0, tc.ink)
+        v.col("copy", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.text("title", title, text_style(mut v, font_strong(), tc.ink))
+            if !desc.is_empty() {
+                v.text_box("desc", desc, .Fill, .Hug, text_style(mut v, font_meta(), p.text_muted))
+            }
+        }
+    }
+}
+
+/// Numeric price paired with a real uploaded currency orb image (or text fallback).
+pub fn currency_amount(
+    mut v: ui.View<Msg>,
+    key: str,
+    icons: IconGpuStore,
+    currency: str,
+    amount: str,
+    size: f32,
+    font: ui.Font,
+    color: ui.Color,
+) {
+    let img_opt = icons.currency_image(currency)
+    let icon_sz = if size >= 22.0 { 22.0 } else if size > 18.0 { 19.0 } else { 14.0 }
+    v.row(key, ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        v.text("amt", amount, text_style(mut v, font, color))
+        if img_opt is .Some(id) {
+            v.image("orb", ui.Size { w: icon_sz, h: icon_sz }, id)
+        } else {
+            let short = vein_overlay.short_currency(currency)
+            v.text("cur", short, text_style(mut v, font_meta(), color))
+        }
+    }
+}
+
+/// Compact inline 3-icon recessed-well switcher embedded in every screen's headline.
+/// Balance Scale (Price Check), Magnifier (Economy Search), Cogwheel (Settings).
+pub fn nav_switcher(mut v: ui.View<Msg>, active_screen: Screen, p: Palette) {
+    let well_st = v.style(ui.Style {
+        bg: .Some(p.well_canvas)
+        border: .Some(p.well_edge)
+        border_w: 1.0
+        radius: R_WELL
+        corners: .Squircle
+        pad: ui.Insets.all(2.5)
+    })
+    v.row("nav_switch", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: well_st }) { mut v =>
+        nav_switch_btn(mut v, "ns_price", .Scale, "Price Check (F1)", active_screen is .Popup, gold_ink(p), p, .Go(.Popup))
+        nav_switch_btn(mut v, "ns_search", .Search, "Economy Search (F2)", active_screen is .Search, p.text_accent, p, .Go(.Search))
+        nav_switch_btn(mut v, "ns_settings", .Settings, "Settings (F3)", active_screen is .Settings, p.text_base, p, .Go(.Settings))
+    }
+}
+
+priv fn nav_switch_btn(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: IconKind,
+    desc: str,
+    active: bool,
+    active_tint: ui.Color,
+    p: Palette,
+    move msg: Msg,
+) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        bg: .Some(if active { p.key } else { ui.Color.clear() })
+        hover_bg: .Some(if active { p.key } else { p.hover })
+        pressed_bg: .Some(p.key_press)
+        border: .Some(if active { p.key_edge } else { ui.Color.clear() })
+        border_w: if active { 1.0 } else { 0.0 }
+        radius: R_CELL
+        shadow_blur: if active { 1.2 } else { 0.0 }
+        shadow_dy: if active { 1.0 } else { 0.0 }
+        shadow_alpha: if p.dark { 0.40 } else { 0.09 }
+        transition: detent_spring()
+        focus_for: id
+    })
+    let ink = if active { active_tint } else { p.text_muted }
+    v.row(key, ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if active { ui.SELECTED } else { ui.SELECTABLE }, desc)
+        draw_icon(mut v, "ic", icon, 14.0, ink)
+    }
+}
+
+/// Recessed compact numeric bound input (`min` / `max`), blending into background when empty.
+pub fn bound_field_style_opt(mut v: ui.View<Msg>, empty: bool, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        font: font_tabular(11.5, .Center)
+        bg: .Some(if empty { p.bg_deep } else { p.well_tray })
+        border: .Some(if empty { p.hair } else { p.well_edge })
+        border_w: 1.0
+        radius: 5.0
+        color: .Some(if empty { p.text_faint } else { p.text_base })
+        pad: ui.Insets.xy(3.0, 2.0)
+    })
+}
+
+/// Clickable raised keycap button (`Esc`) that performs an action on click.
+pub fn kbd_btn(mut v: ui.View<Msg>, key: str, chord: str, p: Palette, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: font_ui(10.5, ui.FACE_SEMIBOLD, .Center)
+        bg: .Some(p.key)
+        hover_bg: .Some(p.key_hover)
+        pressed_bg: .Some(p.key_press)
+        border: .Some(p.key_edge)
+        border_w: 1.0
+        color: .Some(p.text_muted)
+        hover_color: .Some(p.text_base)
+        radius: R_KEYCAP
+        pad: ui.Insets.xy(7.0, 2.0)
+        shadow_blur: 1.0
+        shadow_dy: 1.0
+        shadow_alpha: if p.dark { 0.40 } else { 0.10 }
+        transition: detent_spring()
+        focus_for: id
+    })
+    v.button_box(key, chord, .Hug, .Fixed { pt: 21.0 }, st, move msg)
+}
+
+/// Quiet understated inline toggle for secondary filters (`1/seller`, `Listed: Any`).
+pub fn quiet_toggle(mut v: ui.View<Msg>, key: str, label: str, active: bool, p: Palette, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: font_ui(11.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center)
+        bg: .Some(if active { ui.Color.over_srgb(p.bg_base, p.text_accent, 0.10) } else { ui.Color.clear() })
+        hover_bg: .Some(p.hover)
+        pressed_bg: .Some(p.pressed)
+        color: .Some(if active { p.text_accent } else { p.text_muted })
+        hover_color: .Some(p.text_base)
+        radius: 5.0
+        pad: ui.Insets.xy(6.0, 2.0)
+        transition: detent_spring()
+        focus_for: id
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 20.0 }, st, move msg)
+}
+
+/// Quality-ladder modifier tier badge (`T1` warm gold → `T2` silver → `T3` slate → `T4+` faint).
+pub fn tier_badge(mut v: ui.View<Msg>, key: str, tier: u8, p: Palette) {
+    let ink = tier_ink(tier, p)
+    let is_top = tier == 1u8
+    let bg = if is_top {
+        ui.Color.over_srgb(p.bg_base, ink, 0.14)
+    } else {
+        ui.Color.clear()
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        radius: 4.0
+        pad: ui.Insets.xy(if is_top { 5.0 } else { 2.0 }, 1.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, style: st }) { mut v =>
+        v.text("t", "T$tier", text_style(mut v, font_ui(10.5, if is_top { ui.FACE_BOLD } else { ui.FACE_SEMIBOLD }, .Center), ink))
+    }
+}
+
+/// Restrained typographic modifier origin label (`PSDO`, `PRE`, `SUF`, `EXP`, `IMP`, `RUNE`, `FRAC`, `ENCH`).
+pub fn origin_tag(mut v: ui.View<Msg>, key: str, label: str, origin: vein_core.ModOrigin, p: Palette) {
+    let ink = match origin {
+        .Fractured => gold_ink(p)
+        .Enchant => if p.dark { rgb(0xC9B99Au32) } else { rgb(0x7A6642u32) }
+        .Pseudo => p.text_muted
+        _ => p.text_faint
+    }
+    v.row(key, ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Start }) { mut v =>
+        v.text("t", label, text_style(mut v, font_tag(), ink))
+    }
+}
+
+/// Splits a hotkey spec like `"ctrl+alt+d"` into capitalized keycap tokens (`["Ctrl", "Alt", "D"]`).
+pub fn split_hotkey_caps(spec: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let trimmed = spec.trim()
+    if trimmed.is_empty() {
+        return out
+    }
+    let parts = trimmed.split("+")
+    for i in 0..parts.len() {
+        let tok = parts[i].trim()
+        if tok.is_empty() { continue }
+        let pretty = match std.text.ascii_lower_str(tok) {
+            "ctrl" | "control" => "Ctrl"
+            "alt" | "opt" => "Alt"
+            "shift" => "Shift"
+            "super" | "meta" | "cmd" | "win" => "Super"
+            "space" => "Space"
+            "enter" | "return" => "Enter"
+            "esc" | "escape" => "Esc"
+            "tab" => "Tab"
+            "backspace" => "Bksp"
+            "delete" | "del" => "Del"
+            other => ascii_upper_str(other)
+        }
+        out.push(pretty)
+    }
+    out
+}
+
+/// Tactile `bargain_poe2`-style shortcut recorder: displays keycap tokens inside a clickable pill
+/// plus a quiet `Clear` button when bound.
+pub fn shortcut_recorder(
+    mut v: ui.View<Msg>,
+    key: str,
+    spec: str,
+    recording: bool,
+    p: Palette,
+    move start_msg: Msg,
+    move clear_msg: Msg,
+) {
+    let caps = split_hotkey_caps(spec)
+    let has_binding = !caps.is_empty()
+    let id = v.scope_id().child("${key}_btn")
+    let box_st = v.style(ui.Style {
+        bg: .Some(if recording { ui.Color.over_srgb(p.well_sheet, p.text_accent, 0.14) } else { p.well_sheet })
+        hover_bg: .Some(p.key_hover)
+        border: .Some(if recording { p.text_accent } else { p.well_edge })
+        border_w: 1.0
+        radius: R_KEY
+        pad: ui.Insets.xy(6.0, 3.0)
+        transition: detent_spring()
+        focus_for: id
+    })
+    v.row(key, ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        if has_binding && !recording {
+            btn_ghost(mut v, "${key}_clr", "Clear", p, move clear_msg)
+        } else {
+            let _ = move clear_msg
+        }
+        v.row("${key}_btn", ui.Box { w: .Hug, min_w: 76.0, h: .Fixed { pt: 28.0 }, gap: 3.0, align: .Center, justify: .Center, style: box_st }) { mut v =>
+            v.on_click(move start_msg)
+            if recording {
+                v.text("rec_t", "Press keys…", text_style(mut v, font_ui(11.0, ui.FACE_MEDIUM, .Center), p.text_accent))
+            } else if !has_binding {
+                v.text("empty_t", "Click to bind", text_style(mut v, font_ui(11.0, ui.FACE_REGULAR, .Center), p.text_faint))
+            } else {
+                for i in 0..caps.len() {
+                    kbd_cap(mut v, "k_$i", caps[i], p)
+                }
+            }
+        }
+    }
+}
+
+/// Three overlapping 10pt swatch circles for the theme selector.
+pub fn theme_swatch(mut v: ui.View<Msg>, key: str, pal: vein_overlay.ThemePalette) {
+    let bg_st = v.style(ui.Style {
+        bg: .Some(rgb(pal.bg_base))
+        border: .Some(rgb(pal.text_faint))
+        border_w: 1.0
+        corners: .Circle
+    })
+    let acc_st = v.style(ui.Style {
+        bg: .Some(rgb(pal.text_accent))
+        corners: .Circle
+    })
+    let bg_acc_st = v.style(ui.Style {
+        bg: .Some(rgb(pal.bg_accent))
+        corners: .Circle
+    })
+    v.row(key, ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+        v.rect("s0", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 }, style: bg_st })
+        v.rect("s1", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 }, style: acc_st })
+        v.rect("s2", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 }, style: bg_acc_st })
+    }
+}
+
+/// Attaches pointer-drag window movement to a non-interactive header title/spacer container.
+pub fn attach_window_drag(mut v: ui.View<Msg>) {
+    v.on_drag { ev =>
+        if ev.kind is .Start {
+            .Some(.DragWindowStart)
+        } else if ev.kind is .Move {
+            let dx = ev.x - ev.start_x
+            let dy = ev.y - ev.start_y
+            if std.f32.abs(dx) >= 1.0 || std.f32.abs(dy) >= 1.0 {
+                .Some(.DragWindow { dx, dy })
+            } else {
+                .None
+            }
+        } else {
+            .None
+        }
+    }
+}

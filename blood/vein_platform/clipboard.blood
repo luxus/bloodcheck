@@ -1,0 +1,255 @@
+namespace vein_platform
+
+/// Which clipboard backend should be used for copying the hovered item.
+@derive(Eq)
+pub enum ClipboardTarget {
+    /// Host Wayland compositor clipboard via `wayland-data-control`.
+    HostWayland
+    /// Native Windows clipboard.
+    Windows
+    /// Nested Gamescope inner XWayland clipboard reached via `DISPLAY`.
+    GamescopeX11 { display: str }
+}
+
+/// Result of a sentinel-guarded PoE 2 item copy.
+@derive(Eq)
+pub struct CopyOutcome {
+    pub text: str
+    pub elapsed_ms: u64
+}
+
+/// Builds a unique sentinel string written before sending `Ctrl+C`.
+pub fn make_sentinel(nonce: u64) -> str {
+    "__VEIN_SENTINEL_${nonce}__"
+}
+
+/// Returns whether copied clipboard text resembles a PoE 2 item description.
+pub fn looks_like_poe2_item(text: str) -> bool {
+    text.contains("Item Class:") || text.contains("Rarity:")
+}
+
+/// Abstract clipboard read/write seam so sentinel copy logic is testable hermetically.
+pub trait ClipboardBackend {
+    /// Replaces the clipboard contents with `text`.
+    fn write_text(mut b: Self, text: str) -> Result<(), PlatformError>
+    /// Reads the current clipboard text, returning `.Ok(.None)` when empty or non-text.
+    fn read_text(mut b: Self) -> Result<Option<str>, PlatformError>
+}
+
+/// Writes a sentinel, invokes `inject_copy`, polls until the clipboard differs from
+/// the sentinel, validates it looks like an item, and optionally restores the
+/// previous clipboard text.
+pub fn copy_item_with_sentinel<B: ClipboardBackend>(
+    mut backend: B,
+    inject_copy: () -> Result<(), PlatformError>,
+    timeout_ms: u64,
+    poll_interval_ms: u64,
+    restore_previous: bool,
+) -> Result<CopyOutcome, PlatformError> needs { std.sys.Clock } {
+    let timer = std.time.Timer.start()
+    let previous: Option<str> = if restore_previous {
+        match B.read_text(mut backend) {
+            .Ok(opt) => opt
+            .Err(_) => .None
+        }
+    } else {
+        .None
+    }
+
+    let nonce = std.sys.Clock.now()
+    let sentinel = make_sentinel(nonce)
+    match B.write_text(mut backend, sentinel) {
+        .Ok(()) => {}
+        .Err(err) => return .Err(err)
+    }
+
+    match inject_copy() {
+        .Ok(()) => {}
+        .Err(err) => {
+            if previous is .Some(prev) {
+                let _ = B.write_text(mut backend, prev)
+            }
+            return .Err(err)
+        }
+    }
+
+    let outcome: Result<CopyOutcome, PlatformError> = loop {
+        match B.read_text(mut backend) {
+            .Err(err) => break .Err(err)
+            .Ok(opt) => {
+                if opt is .Some(current) && current != sentinel {
+                    if looks_like_poe2_item(current) {
+                        break .Ok(CopyOutcome {
+                            text: current
+                            elapsed_ms: timer.elapsed_ms()
+                        })
+                    }
+                    break .Err(.NoItemCopied)
+                }
+            }
+        }
+        if timer.elapsed_ms() >= timeout_ms {
+            break .Err(.Timeout)
+        }
+        std.time.sleep(std.time.millis(poll_interval_ms.to_i64()))
+    }
+
+    if previous is .Some(prev) {
+        let _ = B.write_text(mut backend, prev)
+    }
+    outcome
+}
+
+priv const MAX_CLIPBOARD_BYTES: u64 = 64 * 1024
+
+/// Writes `text` to the Linux Wayland (or Gamescope X11) clipboard without needing a visible window.
+pub fn linux_clipboard_write(text: str, x11_display: Option<str>) -> Result<(), PlatformError> needs { LinuxNative } {
+    let rc: i32 = provide { std.mem.Arena } {
+        let disp = match x11_display {
+            .Some(d) => (try std.ffi.CStr.from_str(d)).ok() ?? std.ffi.cstr_static("")
+            .None => std.ffi.cstr_static("")
+        }
+        LinuxNative.clip_write(text, disp)
+    }
+    if rc == 0 { .Ok(()) } else { .Err(.ClipboardUnavailable("wl-copy/xclip write failed")) }
+}
+
+/// Reads UTF-8 text from the Linux Wayland (or Gamescope X11) clipboard without needing a visible window.
+pub fn linux_clipboard_read(x11_display: Option<str>) -> Result<Option<str>, PlatformError> needs { LinuxNative } {
+    let buf: Vec<u8> = Vec.with_capacity(MAX_CLIPBOARD_BYTES)
+    for _ in 0..MAX_CLIPBOARD_BYTES {
+        buf.push(0u8)
+    }
+    let rc: i32 = provide { std.mem.Arena } {
+        let disp = match x11_display {
+            .Some(d) => (try std.ffi.CStr.from_str(d)).ok() ?? std.ffi.cstr_static("")
+            .None => std.ffi.cstr_static("")
+        }
+        LinuxNative.clip_read(mut buf.items.slice_mut(0, MAX_CLIPBOARD_BYTES), disp)
+    }
+    if rc < 0 {
+        return .Err(.ClipboardUnavailable("wl-paste/xclip read failed"))
+    }
+    if rc == 0 {
+        return .Ok(.None)
+    }
+    .Ok(.Some(std.text.from_utf8_lossy(buf.view_of()[0..rc.to_u64()])))
+}
+
+/// Writes `text` to the Windows clipboard without needing a focused window.
+pub fn windows_clipboard_write(text: str) -> Result<(), PlatformError> needs { WindowsNative } {
+    let rc = WindowsNative.clip_write(text)
+    if rc == 0 { .Ok(()) } else { .Err(.ClipboardUnavailable("Win32 clipboard write failed")) }
+}
+
+/// Reads UTF-8 text from the Windows clipboard without needing a focused window.
+pub fn windows_clipboard_read() -> Result<Option<str>, PlatformError> needs { WindowsNative } {
+    let buf: Vec<u8> = Vec.with_capacity(MAX_CLIPBOARD_BYTES)
+    for _ in 0..MAX_CLIPBOARD_BYTES {
+        buf.push(0u8)
+    }
+    let rc = WindowsNative.clip_read(mut buf.items.slice_mut(0, MAX_CLIPBOARD_BYTES))
+    if rc < 0 {
+        return .Err(.ClipboardUnavailable("Win32 clipboard read failed"))
+    }
+    if rc == 0 {
+        return .Ok(.None)
+    }
+    .Ok(.Some(std.text.from_utf8_lossy(buf.view_of()[0..rc.to_u64()])))
+}
+
+/// Copies the hovered PoE 2 item on Linux using sentinel-guarded `Ctrl+Alt+C` via `/dev/uinput`.
+pub fn copy_poe2_item_linux(
+    injector: UinputInjector,
+    held_modifiers: [ModifierKey],
+    x11_display: Option<str>,
+    restore_previous: bool,
+) -> Result<CopyOutcome, PlatformError> needs { std.sys.Clock, LinuxNative } {
+    let timer = std.time.Timer.start()
+    let previous: Option<str> = if restore_previous {
+        linux_clipboard_read(x11_display.clone()).ok() ?? .None
+    } else {
+        .None
+    }
+    let sentinel = make_sentinel(std.sys.Clock.now())
+    linux_clipboard_write(sentinel.clone(), x11_display.clone())?
+    match injector.send_advanced_copy(held_modifiers, CopyTiming {}, false) {
+        .Ok(()) => {}
+        .Err(err) => {
+            if previous is .Some(prev) {
+                let _ = linux_clipboard_write(prev, x11_display)
+            }
+            return .Err(err)
+        }
+    }
+    let outcome: Result<CopyOutcome, PlatformError> = loop {
+        match linux_clipboard_read(x11_display.clone()) {
+            .Err(err) => break .Err(err)
+            .Ok(.Some(current)) if current != sentinel => {
+                if looks_like_poe2_item(current) {
+                    break .Ok(CopyOutcome {
+                        text: current
+                        elapsed_ms: timer.elapsed_ms()
+                    })
+                }
+                break .Err(.NoItemCopied)
+            }
+            .Ok(_) => {}
+        }
+        if timer.elapsed_ms() >= 450 {
+            break .Err(.Timeout)
+        }
+        std.time.sleep(std.time.millis(15))
+    }
+    if previous is .Some(prev) {
+        let _ = linux_clipboard_write(prev, x11_display)
+    }
+    outcome
+}
+
+/// Copies the hovered PoE 2 item on Windows using sentinel-guarded `Ctrl+Alt+C` via `SendInput`.
+pub fn copy_poe2_item_windows(
+    held_modifiers: [ModifierKey],
+    restore_previous: bool,
+) -> Result<CopyOutcome, PlatformError> needs { std.sys.Clock, WindowsNative } {
+    let timer = std.time.Timer.start()
+    let previous: Option<str> = if restore_previous {
+        windows_clipboard_read().ok() ?? .None
+    } else {
+        .None
+    }
+    let sentinel = make_sentinel(std.sys.Clock.now())
+    windows_clipboard_write(sentinel.clone())?
+    match WindowsInputInjector.send_advanced_copy(held_modifiers, CopyTiming {}, false) {
+        .Ok(()) => {}
+        .Err(err) => {
+            if previous is .Some(prev) {
+                let _ = windows_clipboard_write(prev)
+            }
+            return .Err(err)
+        }
+    }
+    let outcome: Result<CopyOutcome, PlatformError> = loop {
+        match windows_clipboard_read() {
+            .Err(err) => break .Err(err)
+            .Ok(.Some(current)) if current != sentinel => {
+                if looks_like_poe2_item(current) {
+                    break .Ok(CopyOutcome {
+                        text: current
+                        elapsed_ms: timer.elapsed_ms()
+                    })
+                }
+                break .Err(.NoItemCopied)
+            }
+            .Ok(_) => {}
+        }
+        if timer.elapsed_ms() >= 450 {
+            break .Err(.Timeout)
+        }
+        std.time.sleep(std.time.millis(15))
+    }
+    if previous is .Some(prev) {
+        let _ = windows_clipboard_write(prev)
+    }
+    outcome
+}

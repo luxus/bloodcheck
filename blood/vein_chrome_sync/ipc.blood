@@ -1,0 +1,23 @@
+namespace vein_chrome_sync
+
+extern service UnixIpc {
+    fn send(sock_path: std.ffi.CStr, payload: [u8]) -> i32 = "vein_unix_send"
+}
+
+pub fn resolve_socket_path() -> Option<str> needs { std.sys.Env } {
+    let .Some(rt) = std.sys.Env.var("XDG_RUNTIME_DIR") else { return .None }
+    if rt.trim() == "" { return .None }
+    .Some(std.path.join(rt, "vein.sock"))
+}
+
+pub fn send_daemon_command(cmd: str) -> bool needs { std.sys.Env, UnixIpc } {
+    let .Some(sock) = resolve_socket_path() else { return false }
+    let payload = "$cmd\n"
+    let rc: i32 = provide { std.mem.Arena } {
+        match (try std.ffi.CStr.from_str(sock)) {
+            .Ok(csock) => UnixIpc.send(csock, payload)
+            .Err(_) => -1i32
+        }
+    }
+    rc == 0
+}

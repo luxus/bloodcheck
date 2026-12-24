@@ -1,6 +1,6 @@
 # Blood Rewrite Ledger and `pkg/ui` Platform Gaps
 
-Live status of moving `bloodcheck` to pure Blood (`.blood`). Re-audited and updated
+Live status of moving `vein` to pure Blood (`.blood`). Re-audited and updated
 after upgrading to Blood **`v0.0.22` (`0d07ddcf`)**, adopting Linux `wlr-layer-shell` +
 `Window.watch_fd` + daemon hide/show, adding native Windows Win32 C shims, and adding
 GitHub Actions Linux + Windows CI (2026-12-24).
@@ -8,7 +8,7 @@ GitHub Actions Linux + Windows CI (2026-12-24).
 ## Product scope
 
 - **Windows is first-class.** `pkg/ui/win` provides D3D12 + DirectWrite + Win32/DComp +
-  UIA with zero external DLLs. `bloodcheck` now ships Win32 C shims and Blood wrappers
+  UIA with zero external DLLs. `vein` now ships Win32 C shims and Blood wrappers
   for private atomic writes, Named Pipe IPC, `SendInput`, `ShellExecuteW`, cursor/PoE 2
   foreground detection, HKCU Native Messaging registration, `Window.register_hotkey`,
   and `Window.set_panel_origin`.
@@ -33,24 +33,24 @@ GitHub Actions Linux + Windows CI (2026-12-24).
   and `windows-2025` (official `blood-0.0.22-windows-x86_64.zip`). Actions are
   SHA-pinned (`actions/checkout@v7.0.1`, `actions/upload-artifact@v7.0.2`); Windows
   configures MSVC/Win11 SDK via `Enter-VsDevShell` and provisions LLVM `21.1.8`, and
-  both Linux and Windows artifacts bundle `blood/bloodcheck_app/assets/fonts/*.ttf`.
+  both Linux and Windows artifacts bundle `blood/vein_app/assets/fonts/*.ttf`.
 
 ## Progress
 
 | Area | Blood target | Status | Notes |
 |---|---|---|---|
-| `bloodcheck_core` | `blood/bloodcheck_core` | `done` | Parser (`parse_item_with_db`), Layer 1 `item_db.blood` (`items.ndjson` + `lower_better_stats.json`), Layer 2 `smart_rules.blood` (`smart_rules.json`), Layer 3 `loot_filter.blood` (NeverSink `.filter` booster), stat matcher, pseudo stats, Smart Preselect v2, anointments, waystones, `pkg/verify` proofs |
-| `bloodcheck_trade` | `blood/bloodcheck_trade` | `done` (mock-http tests pending) | models, error, http, client, credentials (`parse_curl_credentials`), `poe2scout`, `economy`, `icons`, `updater` (SHA-256), Linux + Win32 `fs_private.c` |
-| `bloodcheck_platform` | `blood/bloodcheck_platform` | `done` (Linux + Windows) | Linux: IPC, Hyprland, evdev, uinput, clipboard, `/proc` Gamescope walker (`linux_native.c`). Windows: `win_native.c` + `windows_platform.blood` (atomic fs, cursor, foreground, `SendInput`, `ShellExecuteW`, exe path, HKCU registry, Named Pipe IPC) |
-| `bloodcheck_overlay` | `blood/bloodcheck_overlay` | `done` | filter state, 47 OpenCode themes, query builder, item search, demo fixtures, unit tests |
-| `bloodcheck_app` | `blood/bloodcheck_app` | `done` | Headline-integrated 3-icon switcher (`Scale` / `Search` / `Settings` — no separate topbar), `Inter v4.1` bundled TTFs (no `FACE_TABULAR_MONO`), `Detent × Strata` calm two-tray layout, inline Unique economy beside title, `typical` lower-cluster headline price, gold-to-neutral tier ladder (`T1`–`T4+`), dimmed compact empty bound inputs, clickable footer league (2-step confirm) & `Esc` keycap, inline Color theme dropdown inside `Settings → Appearance`, `Setup Guide` at bottom of `General`, tactile `bargain_poe2`-style `shortcut_recorder` across Shortcuts/Chat/Regex (with editable `ChatCommand.description`), Chrome Sync primary + collapsible `Manual Session` fallback, real cached PoE 2 CDN icons (`seed_cached_icons`), transient `"Saved"` toast, keyboard/future-controller `Nav*` navigation (guarded by `field_has_keys`), background worker/watcher, `open_layer` cursor anchoring, `--daemon` hide/show, `Window.watch_fd`, Windows `register_hotkey` + `set_panel_origin`, CLI subcommands, headless `--preview` |
-| `bloodcheck_chrome_sync` | `blood/bloodcheck_chrome_sync` | `done` (Linux + Windows) | Unix socket on Linux, Named Pipe `\\.\pipe\bloodcheck_ipc` on Windows |
-| `bloodcheck_tool`, `promo_video` | same | `done` | `sync_stats.blood` updated to `blood/bloodcheck_app/data` |
+| `vein_core` | `blood/vein_core` | `done` | Parser (`parse_item_with_db`), Layer 1 `item_db.blood` (`items.ndjson` + `lower_better_stats.json`), Layer 2 `smart_rules.blood` (`smart_rules.json`), Layer 3 `loot_filter.blood` (NeverSink `.filter` booster), stat matcher, pseudo stats, Smart Preselect v2, anointments, waystones, `pkg/verify` proofs |
+| `vein_trade` | `blood/vein_trade` | `done` (mock-http tests pending) | models, error, http, client, credentials (`parse_curl_credentials`), `poe2scout`, `economy`, `icons`, `updater` (SHA-256), Linux + Win32 `fs_private.c` |
+| `vein_platform` | `blood/vein_platform` | `done` (Linux + Windows) | Linux: IPC, Hyprland, evdev, uinput, clipboard, `/proc` Gamescope walker (`linux_native.c`). Windows: `win_native.c` + `windows_platform.blood` (atomic fs, cursor, foreground, `SendInput`, `ShellExecuteW`, exe path, HKCU registry, Named Pipe IPC) |
+| `vein_overlay` | `blood/vein_overlay` | `done` | filter state, 47 OpenCode themes, query builder, item search, demo fixtures, unit tests |
+| `vein_app` | `blood/vein_app` | `done` | Headline-integrated 3-icon switcher (`Scale` / `Search` / `Settings` — no separate topbar), `Inter v4.1` bundled TTFs (no `FACE_TABULAR_MONO`), `Detent × Strata` calm two-tray layout, inline Unique economy beside title, `typical` lower-cluster headline price, gold-to-neutral tier ladder (`T1`–`T4+`), dimmed compact empty bound inputs, clickable footer league (2-step confirm) & `Esc` keycap, inline Color theme dropdown inside `Settings → Appearance`, `Setup Guide` at bottom of `General`, tactile `bargain_poe2`-style `shortcut_recorder` across Shortcuts/Chat/Regex (with editable `ChatCommand.description`), Chrome Sync primary + collapsible `Manual Session` fallback, real cached PoE 2 CDN icons (`seed_cached_icons`), transient `"Saved"` toast, keyboard/future-controller `Nav*` navigation (guarded by `field_has_keys`), background worker/watcher, `open_layer` cursor anchoring, `--daemon` hide/show, `Window.watch_fd`, Windows `register_hotkey` + `set_panel_origin`, CLI subcommands, headless `--preview` |
+| `vein_chrome_sync` | `blood/vein_chrome_sync` | `done` (Linux + Windows) | Unix socket on Linux, Named Pipe `\\.\pipe\vein_ipc` on Windows |
+| `vein_tool`, `promo_video` | same | `done` | `sync_stats.blood` updated to `blood/vein_app/data` |
 | CI | `.github/workflows/ci.yml` | `done` | `ubuntu-latest` (check/lint/test/guards/build/headless preview) + `windows-2025` (check/test/D3D12 build/CLI smoke); SHA-pinned `checkout@v7.0.1` + `upload-artifact@v7.0.2`, `Enter-VsDevShell`, LLVM `21.1.8`, bundled fonts in artifacts |
 
 ## Visual design & navigation (2026-12-24)
 
-1. **Bundled `Inter v4.1` typography** (`blood/bloodcheck_app/assets/fonts/`, `fonts.blood`):
+1. **Bundled `Inter v4.1` typography** (`blood/vein_app/assets/fonts/`, `fonts.blood`):
    static TTF weights loaded into `ui.FACE_USER` slots 16–22 on Linux/Windows (`Segoe UI` /
    `sans-serif` fallback); `font_ui` maps standard `ui.FACE_*` constants through `ui_face`
    so macOS keeps native SF Pro. `font_tabular` uses Inter Medium (never `FACE_TABULAR_MONO`;
@@ -91,13 +91,13 @@ GitHub Actions Linux + Windows CI (2026-12-24).
    popup before search) and expands automatically on search in the configured position
    (`results_position`: `left` / `right` / `bottom`) with live `Window.set_logical_size` updates.
 8. **3-layer data-driven intelligence** (`item_db.blood`, `smart_rules.blood`, `loot_filter.blood`, `sync_stats.blood`):
-   - **Layer 1 (EE2 compact NDJSON + Sidekick-style live sync)**: `blood/bloodcheck_app/data/items.ndjson`
+   - **Layer 1 (EE2 compact NDJSON + Sidekick-style live sync)**: `blood/vein_app/data/items.ndjson`
      (4,560 items, zero-copy `std.json.Cursor` O(1) lookup for categories, unique base recovery, and
      icon URLs) + `lower_better_stats.json` (20 `better: -1` suffixes). Regenerated via
-     `bloodcheck-tool sync-stats` (network or `--local-ee2 DIR`).
+     `vein-tool sync-stats` (network or `--local-ee2 DIR`).
    - **Layer 2 (`smart_rules.json`)**: declarative versioned scoring + pseudo-stat rule definitions
-     shipped in `blood/bloodcheck_app/data/smart_rules.json` with optional user override at
-     `$XDG_CONFIG_HOME/bloodcheck/smart_rules.json` and identical compiled defaults.
+     shipped in `blood/vein_app/data/smart_rules.json` with optional user override at
+     `$XDG_CONFIG_HOME/vein/smart_rules.json` and identical compiled defaults.
    - **Layer 3 (NeverSink `.filter` booster)**: parses PoE 2 FilterBlade `.filter` files off the UI
      thread (ignoring `Hide`, `Continue` decorators, and vowel-count rules) to boost valuable
      crafting/exotic `BaseType`s + `ItemLevel` thresholds and `HasExplicitMod` chase affixes, with
@@ -123,6 +123,6 @@ GitHub Actions Linux + Windows CI (2026-12-24).
 
 1. **System tray**: `pkg/ui/desktop` still links `desktop_stub.c` on Linux (`StatusNotifierItem` absent) and does not yet expose `TrayHost` on Windows.
 2. **Live Windows runtime check**: the Windows build compiles via CI against Win32/D3D12, but runtime behavior (`SendInput`, `RegisterHotKey`, Named Pipe IPC, DPI scaling, Chrome HKCU sync) still needs a real Windows desktop smoke check.
-3. **Mock HTTP tests**: add fake `http.Client` integration tests for `bloodcheck_trade`.
+3. **Mock HTTP tests**: add fake `http.Client` integration tests for `vein_trade`.
 4. **Un-vendoring `vendor/ui`**: blocked upstream by external-dep `Cap.Unsafe` policy in `compiler/check/provide/policy.blood`.
 5. **Minor lint advice** (non-fatal): `Palette` `large_copy_struct`, `ModFilterRow.from_parsed` and `NumericFilterField.new_numeric` `bool_param_flag`.

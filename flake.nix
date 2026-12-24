@@ -1,5 +1,5 @@
 {
-  description = "bloodcheck — native Path of Exile 2 price checker for Linux";
+  description = "Vein — native Path of Exile 2 price checker written in Blood";
 
   nixConfig = {
     extra-substituters = [
@@ -63,7 +63,7 @@
           mold
         ];
 
-      mkBloodcheck =
+      mkVein =
         pkgs:
         let
           bloodSrc = pkgs.fetchFromGitHub {
@@ -125,9 +125,9 @@
             python3 - <<'PY'
             import pathlib, re
             for rel in [
-                "blood/bloodcheck_app/package.blood",
-                "blood/bloodcheck_core/package.blood",
-                "blood/bloodcheck_tool/package.blood",
+                "blood/vein_app/package.blood",
+                "blood/vein_core/package.blood",
+                "blood/vein_tool/package.blood",
                 "blood/promo_video/package.blood",
             ]:
                 p = pathlib.Path(rel)
@@ -153,7 +153,7 @@
           binPath = pkgs.lib.makeBinPath [ pkgs.wl-clipboard pkgs.xclip pkgs.xdg-utils ];
         in
         pkgs.stdenv.mkDerivation {
-          pname = "bloodcheck";
+          pname = "vein";
           inherit version;
           src = self;
 
@@ -178,14 +178,14 @@
             export XDG_CACHE_HOME="$TMPDIR/cache"
             export BLOOD_STD_STORE="${bloodToolchain}/bin/std-store"
             export BLOOD_DIRECT_LD=0
-            export BLOODCHECK_WGPU_PREFIX="${wgpuNative}"
+            export VEIN_WGPU_PREFIX="${wgpuNative}"
             export BLOOD_HOST_CC="${pkgs.clang}/bin/clang"
             mkdir -p blood/target
             ${vendorBloodPkgsCmd}
 
             cd blood
-            BLOOD_CC="$PWD/scripts/ui-cc.sh" blood build bloodcheck_app.main -o target/bloodcheck
-            BLOOD_CC="$PWD/cc.sh" blood build bloodcheck_chrome_sync.main -o target/bloodcheck-chrome-sync
+            BLOOD_CC="$PWD/scripts/ui-cc.sh" blood build vein_app.main -o target/vein
+            BLOOD_CC="$PWD/cc.sh" blood build vein_chrome_sync.main -o target/vein-chrome-sync
             cd ..
             runHook postBuild
           '';
@@ -193,9 +193,9 @@
           installPhase = ''
             runHook preInstall
             mkdir -p "$out/bin" "$out/lib" \
-              "$out/share/bloodcheck/data" \
-              "$out/share/bloodcheck/fonts" \
-              "$out/share/bloodcheck/extensions/chrome-sync" \
+              "$out/share/vein/data" \
+              "$out/share/vein/fonts" \
+              "$out/share/vein/extensions/chrome-sync" \
               "$out/share/applications" \
               "$out/share/icons/hicolor/256x256/apps" \
               "$out/share/icons/hicolor/128x128/apps" \
@@ -203,22 +203,22 @@
               "$out/share/icons/hicolor/16x16/apps" \
               "$out/share/pixmaps"
 
-            install -Dm755 blood/target/bloodcheck "$out/bin/bloodcheck"
-            install -Dm755 blood/target/bloodcheck-chrome-sync "$out/bin/bloodcheck-chrome-sync"
+            install -Dm755 blood/target/vein "$out/bin/vein"
+            install -Dm755 blood/target/vein-chrome-sync "$out/bin/vein-chrome-sync"
             install -Dm755 "${wgpuNative}/lib/libwgpu_native.so" "$out/lib/libwgpu_native.so"
-            install -m644 blood/bloodcheck_app/data/*.json blood/bloodcheck_app/data/*.ndjson "$out/share/bloodcheck/data/"
-            install -m644 blood/bloodcheck_app/assets/fonts/*.ttf blood/bloodcheck_app/assets/fonts/LICENSE.txt "$out/share/bloodcheck/fonts/"
-            cp -r extensions/chrome-sync/. "$out/share/bloodcheck/extensions/chrome-sync/"
-            install -Dm644 packaging/bloodcheck.desktop "$out/share/applications/bloodcheck.desktop"
-            install -Dm644 packaging/bloodcheck.png "$out/share/icons/hicolor/256x256/apps/bloodcheck.png"
-            install -Dm644 extensions/chrome-sync/icons/icon128.png "$out/share/icons/hicolor/128x128/apps/bloodcheck.png"
-            install -Dm644 extensions/chrome-sync/icons/icon48.png "$out/share/icons/hicolor/48x48/apps/bloodcheck.png"
-            install -Dm644 extensions/chrome-sync/icons/icon16.png "$out/share/icons/hicolor/16x16/apps/bloodcheck.png"
-            install -Dm644 packaging/bloodcheck.png "$out/share/pixmaps/bloodcheck.png"
+            install -m644 blood/vein_app/data/*.json blood/vein_app/data/*.ndjson "$out/share/vein/data/"
+            install -m644 blood/vein_app/assets/fonts/*.ttf blood/vein_app/assets/fonts/LICENSE.txt "$out/share/vein/fonts/"
+            cp -r extensions/chrome-sync/. "$out/share/vein/extensions/chrome-sync/"
+            install -Dm644 packaging/vein.desktop "$out/share/applications/vein.desktop"
+            install -Dm644 packaging/vein.png "$out/share/icons/hicolor/256x256/apps/vein.png"
+            install -Dm644 extensions/chrome-sync/icons/icon128.png "$out/share/icons/hicolor/128x128/apps/vein.png"
+            install -Dm644 extensions/chrome-sync/icons/icon48.png "$out/share/icons/hicolor/48x48/apps/vein.png"
+            install -Dm644 extensions/chrome-sync/icons/icon16.png "$out/share/icons/hicolor/16x16/apps/vein.png"
+            install -Dm644 packaging/vein.png "$out/share/pixmaps/vein.png"
 
-            patchelf --set-rpath "$out/lib:${libPath}" "$out/bin/bloodcheck"
-            wrapProgram "$out/bin/bloodcheck" \
-              --set-default BLOODCHECK_DATA "$out/share/bloodcheck/data" \
+            patchelf --set-rpath "$out/lib:${libPath}" "$out/bin/vein"
+            wrapProgram "$out/bin/vein" \
+              --set-default VEIN_DATA "$out/share/vein/data" \
               --suffix LD_LIBRARY_PATH : "$out/lib:${libPath}" \
               --suffix PATH : "${binPath}"
             runHook postInstall
@@ -226,28 +226,29 @@
 
           meta = with pkgs.lib; {
             description = "Native Path of Exile 2 price checker written in Blood";
-            homepage = "https://github.com/luxus/bloodcheck";
+            homepage = "https://github.com/luxus/vein";
             license = licenses.mit;
-            mainProgram = "bloodcheck";
+            mainProgram = "vein";
             platforms = [ "x86_64-linux" ];
           };
         };
     in
     {
       packages = forLinux (pkgs: rec {
-        bloodcheck = mkBloodcheck pkgs;
-        default = bloodcheck;
+        vein = mkVein pkgs;
+        default = vein;
       });
 
-      apps = forLinux (pkgs: {
-        default = {
+      apps = forLinux (pkgs: rec {
+        vein = {
           type = "app";
-          program = "${mkBloodcheck pkgs}/bin/bloodcheck";
+          program = "${mkVein pkgs}/bin/vein";
         };
+        default = vein;
       });
 
       overlays.default = final: _prev: {
-        bloodcheck = mkBloodcheck final;
+        vein = mkVein final;
       };
 
       devShells = forAllSystems (
@@ -267,7 +268,7 @@
 
             shellHook = ''
               export LD_LIBRARY_PATH="${dlopenPath}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-              echo "bloodcheck — Blood + pkg/ui"
+              echo "Vein — PoE 2 Price Checker written in Blood"
               echo "just ci        — check, test, guards"
               echo "just blood-app — build the overlay"
             '';

@@ -1,0 +1,587 @@
+namespace vein_platform
+
+priv const HYPRLAND_IPC_TIMEOUT_MS: i32 = 500
+priv const MAX_HYPRLAND_RESPONSE_BYTES: u64 = 256 * 1024
+priv const POE2_STEAM_APP_ID: str = "2694490"
+
+/// Active window metadata returned by Hyprland's `j/activewindow`.
+@derive(std.Json, Eq)
+pub struct ActiveWindow {
+    pub address: str = ""
+    pub class: str = ""
+    pub title: str = ""
+    pub pid: i64 = 0
+    pub monitor: i64 = 0
+    pub xwayland: bool = false
+    pub fullscreen: i64 = 0
+}
+
+/// Client window entry returned by Hyprland's `j/clients`.
+@derive(std.Json, Eq)
+pub struct HyprlandClientInfo {
+    pub address: str = ""
+    pub pid: i64 = 0
+    pub at: Vec<i64> = []
+    pub size: Vec<i64> = []
+    pub monitor: i64 = 0
+    pub floating: bool = false
+    pub pinned: bool = false
+}
+
+/// Returns the current Linux process ID by resolving `/proc/self`.
+pub fn current_process_pid() -> Option<i64> needs { std.sys.Fs } {
+    let raw = (try std.sys.Fs.read_link("/proc/self")).ok() ?? return .None
+    (try std.num.parse_i64(raw.trim())).ok()
+}
+
+/// Direct request client for Hyprland's `.socket.sock`.
+pub struct HyprlandClient {
+    priv socket_path: str
+}
+
+/// Builds a client from `XDG_RUNTIME_DIR` and `HYPRLAND_INSTANCE_SIGNATURE`.
+pub fn HyprlandClient.from_env() -> Result<HyprlandClient, PlatformError> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(rt) = std.sys.Env.var("XDG_RUNTIME_DIR") else {
+        return .Err(.HyprlandUnavailable("XDG_RUNTIME_DIR is unset"))
+    }
+    if rt.trim().is_empty() {
+        return .Err(.HyprlandUnavailable("XDG_RUNTIME_DIR is unset"))
+    }
+    let .Some(sig) = std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE") else {
+        return .Err(.HyprlandUnavailable("HYPRLAND_INSTANCE_SIGNATURE is unset"))
+    }
+    if sig.trim().is_empty() {
+        return .Err(.HyprlandUnavailable("HYPRLAND_INSTANCE_SIGNATURE is unset"))
+    }
+    let path = std.path.join(std.path.join(std.path.join(rt, "hypr"), sig), ".socket.sock")
+    let exists = (try std.sys.Fs.exists(path)).ok() ?? false
+    if !exists {
+        return .Err(.HyprlandUnavailable("socket not found at $path"))
+    }
+    .Ok(HyprlandClient { socket_path: path })
+}
+
+/// Creates a client pointing at an explicit socket path.
+pub fn HyprlandClient.from_socket_path(socket_path: str) -> HyprlandClient {
+    HyprlandClient { socket_path: socket_path.clone() }
+}
+
+/// Returns the socket path this client connects to.
+pub fn HyprlandClient.socket_path(client: HyprlandClient) -> str {
+    client.socket_path.clone()
+}
+
+/// Queries global cursor coordinates via `j/cursorpos`.
+pub fn HyprlandClient.cursor_pos(client: HyprlandClient) -> Result<CursorPos, PlatformError> needs { LinuxNative } {
+    let body = client.request("j/cursorpos")?
+    parse_cursor_pos(body)
+}
+
+/// Queries the currently focused window via `j/activewindow`.
+pub fn HyprlandClient.active_window(client: HyprlandClient) -> Result<Option<ActiveWindow>, PlatformError> needs { LinuxNative } {
+    let body = client.request("j/activewindow")?
+    parse_active_window(body)
+}
+
+/// Queries connected monitors via `j/monitors`.
+pub fn HyprlandClient.monitors(client: HyprlandClient) -> Result<Vec<MonitorInfo>, PlatformError> needs { LinuxNative } {
+    let body = client.request("j/monitors")?
+    parse_monitors(body)
+}
+
+/// Executes a Hyprland `keyword` command (legacy Hyprland <= 0.56 dynamic binds).
+pub fn HyprlandClient.keyword(client: HyprlandClient, expr: str) -> Result<(), PlatformError> needs { LinuxNative } {
+    let reply = client.request("keyword $expr")?
+    let trimmed = reply.trim()
+    if trimmed == "ok" {
+        .Ok(())
+    } else {
+        .Err(.HyprlandProtocol("keyword `$expr` failed: $trimmed"))
+    }
+}
+
+/// Executes a Hyprland Lua snippet via `eval` (Hyprland 0.57+ IPC).
+pub fn HyprlandClient.eval_lua(client: HyprlandClient, script: str) -> Result<(), PlatformError> needs { LinuxNative } {
+    let reply = client.request("eval $script")?
+    let trimmed = reply.trim()
+    if trimmed == "ok" {
+        .Ok(())
+    } else {
+        .Err(.HyprlandProtocol("eval failed: $trimmed"))
+    }
+}
+
+/// Executes a Hyprland dispatcher command via `dispatch <expr>`.
+pub fn HyprlandClient.dispatch(client: HyprlandClient, expr: str) -> Result<(), PlatformError> needs { LinuxNative } {
+    let reply = client.request("dispatch $expr")?
+    let trimmed = reply.trim()
+    if trimmed == "ok" {
+        .Ok(())
+    } else {
+        .Err(.HyprlandProtocol("dispatch `$expr` failed: $trimmed"))
+    }
+}
+
+/// Queries all mapped windows via `j/clients`.
+pub fn HyprlandClient.clients(client: HyprlandClient) -> Result<Vec<HyprlandClientInfo>, PlatformError> needs { LinuxNative } {
+    let body = client.request("j/clients")?
+    try {
+        .Ok(std.json.decode<Vec<HyprlandClientInfo>>(body)?)
+    } catch {
+        std.json.Bad { .. } => .Err(.HyprlandProtocol("clients JSON invalid"))
+    }
+}
+
+/// Finds the first mapped Hyprland client matching `pid`.
+pub fn HyprlandClient.find_window_by_pid(client: HyprlandClient, pid: i64) -> Option<HyprlandClientInfo> needs { LinuxNative } {
+    let list = client.clients().ok() ?? return .None
+    for i in 0..list.len() {
+        if list[i].pid == pid {
+            return .Some(list[i].clone())
+        }
+    }
+    .None
+}
+
+/// Floats, pins, sizes, and positions the overlay window owned by `pid` on Hyprland.
+/// Returns `false` if Hyprland has not mapped the toplevel yet.
+pub fn HyprlandClient.configure_floating_overlay(
+    client: HyprlandClient,
+    pid: i64,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> bool needs { LinuxNative } {
+    let .Some(win) = client.find_window_by_pid(pid) else { return false }
+    if !win.floating {
+        let _ = client.dispatch("setfloating pid:$pid")
+    }
+    if !win.pinned {
+        let _ = client.dispatch("pin pid:$pid")
+    }
+    let _ = client.dispatch("resizewindowpixel exact $w $h,pid:$pid")
+    let _ = client.dispatch("movewindowpixel exact $x $y,pid:$pid")
+    true
+}
+
+/// Resizes and moves the floating overlay window owned by `pid` to exact coordinates.
+pub fn HyprlandClient.resize_and_move_window(
+    client: HyprlandClient,
+    pid: i64,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) needs { LinuxNative } {
+    let _ = client.dispatch("resizewindowpixel exact $w $h,pid:$pid")
+    let _ = client.dispatch("movewindowpixel exact $x $y,pid:$pid")
+}
+
+/// Moves the floating overlay window owned by `pid` by relative `(dx, dy)` pixels.
+pub fn HyprlandClient.move_window_relative(
+    client: HyprlandClient,
+    pid: i64,
+    dx: i32,
+    dy: i32,
+) needs { LinuxNative } {
+    let _ = client.dispatch("movewindowpixel $dx $dy,pid:$pid")
+}
+
+priv fn HyprlandClient.request(client: HyprlandClient, command: str) -> Result<str, PlatformError> needs { LinuxNative } {
+    let cap = MAX_HYPRLAND_RESPONSE_BYTES + 1
+    let buf: Vec<u8> = Vec.with_capacity(cap)
+    for _ in 0..cap {
+        buf.push(0u8)
+    }
+    let path = client.socket_path.clone()
+    let rc: i32 = provide { std.mem.Arena } {
+        let cpath = (try std.ffi.CStr.from_str(path)).ok() ?? return .Err(.HyprlandUnavailable("invalid socket path"))
+        LinuxNative.unix_request(cpath, command, mut buf.items.slice_mut(0, cap), HYPRLAND_IPC_TIMEOUT_MS)
+    }
+    if rc == -2 {
+        return .Err(.Timeout)
+    }
+    if rc < 0 {
+        return .Err(.HyprlandUnavailable("connect ${client.socket_path} failed"))
+    }
+    let n = rc.to_u64()
+    if n > MAX_HYPRLAND_RESPONSE_BYTES {
+        return .Err(.HyprlandProtocol("response exceeded ${MAX_HYPRLAND_RESPONSE_BYTES} byte limit"))
+    }
+    try {
+        .Ok(std.text.from_utf8_slice(buf.view_of()[0..n])?)
+    } catch {
+        std.Malformed { .. } => .Err(.HyprlandProtocol("non-UTF-8 response"))
+    }
+}
+
+/// Parses JSON returned by Hyprland's `j/cursorpos`.
+pub fn parse_cursor_pos(json: str) -> Result<CursorPos, PlatformError> {
+    try {
+        .Ok(std.json.decode<CursorPos>(json)?)
+    } catch {
+        std.json.Bad { .. } => .Err(.HyprlandProtocol("cursorpos JSON invalid"))
+    }
+}
+
+/// Parses JSON returned by Hyprland's `j/activewindow`. Returns `.Ok(.None)` for `{}`.
+pub fn parse_active_window(json: str) -> Result<Option<ActiveWindow>, PlatformError> {
+    let win = try {
+        std.json.decode<ActiveWindow>(json)?
+    } catch {
+        std.json.Bad { .. } => return .Err(.HyprlandProtocol("activewindow JSON invalid"))
+    }
+    if win.address.is_empty() && win.pid == 0 && win.class.is_empty() && win.title.is_empty() {
+        return .Ok(.None)
+    }
+    .Ok(.Some(win))
+}
+
+/// Parses JSON returned by Hyprland's `j/monitors`.
+pub fn parse_monitors(json: str) -> Result<Vec<MonitorInfo>, PlatformError> {
+    try {
+        .Ok(std.json.decode<Vec<MonitorInfo>>(json)?)
+    } catch {
+        std.json.Bad { .. } => .Err(.HyprlandProtocol("monitors JSON invalid"))
+    }
+}
+
+/// Returns whether the given window metadata looks like Path of Exile 2.
+pub fn is_poe2_window(win: ActiveWindow) -> bool {
+    let class = std.text.ascii_lower_str(win.class)
+    let title = std.text.ascii_lower_str(win.title)
+    class.contains(POE2_STEAM_APP_ID)
+        || class.contains("pathofexile")
+        || title.contains("path of exile 2")
+}
+
+/// Returns whether the given window is Path of Exile 2 or `vein` itself.
+pub fn is_poe2_or_self_window(win: ActiveWindow) -> bool {
+    let class = std.text.ascii_lower_str(win.class)
+    let title = std.text.ascii_lower_str(win.title)
+    is_poe2_window(win) || class.contains("vein") || title.contains("vein")
+}
+
+/// Converts a canonical shortcut string into Hyprland `(mods, key)` syntax.
+pub fn format_hyprland_shortcut(spec: str) -> Option<(str, str)> {
+    let trimmed = spec.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let ctrl = false
+    let alt = false
+    let shift = false
+    let super_key = false
+    let key: Option<str> = .None
+
+    for token in trimmed.split("+") {
+        let part = std.text.ascii_lower_str(token.trim())
+        if part.is_empty() {
+            return .None
+        }
+        match part {
+            "ctrl" | "control" => ctrl = true
+            "alt" | "option" => alt = true
+            "shift" => shift = true
+            "super" | "meta" | "logo" | "cmd" => super_key = true
+            other => {
+                if key.is_some() {
+                    return .None
+                }
+                key = hyprland_key_name(other)
+                if key.is_none() {
+                    return .None
+                }
+            }
+        }
+    }
+
+    let .Some(resolved_key) = key else { return .None }
+    let mods: Vec<str> = []
+    if ctrl { mods.push("CTRL") }
+    if alt { mods.push("ALT") }
+    if shift { mods.push("SHIFT") }
+    if super_key { mods.push("SUPER") }
+    .Some((std.text.join(mods, " "), resolved_key))
+}
+
+/// Formats a canonical shortcut spec as Hyprland 0.57+ Lua chord syntax (e.g. `"CTRL + ALT + D"`).
+pub fn format_hyprland_lua_chord(spec: str) -> Option<str> {
+    let .Some((mods, key)) = format_hyprland_shortcut(spec) else { return .None }
+    if mods.is_empty() {
+        .Some(key)
+    } else {
+        .Some("${mods.replace(" ", " + ")} + $key")
+    }
+}
+
+priv fn hyprland_key_name(name: str) -> Option<str> {
+    let letter = if name.starts_with("key") { name[3..] } else { name }
+    if letter.len() == 1 {
+        let b = letter.byte(0)
+        if b >= 'a' && b <= 'z' {
+            let out = ""
+            out.push_byte(b - 32)
+            return .Some(out)
+        }
+        if b >= 'A' && b <= 'Z' {
+            return .Some(letter.clone())
+        }
+    }
+    let digit = if name.starts_with("digit") { name[5..] } else { name }
+    if digit.len() == 1 {
+        let b = digit.byte(0)
+        if b >= '0' && b <= '9' {
+            return .Some(digit.clone())
+        }
+    }
+    if name.starts_with("f") && name.len() >= 2 {
+        if (try std.num.parse_u64(name[1..])).ok() is .Some(num) {
+            if num >= 1 && num <= 24 {
+                return .Some("F$num")
+            }
+        }
+    }
+    match name {
+        "escape" | "esc" => .Some("Escape")
+        "enter" | "return" => .Some("Return")
+        "space" => .Some("space")
+        "tab" => .Some("Tab")
+        "backspace" => .Some("BackSpace")
+        "delete" => .Some("Delete")
+        "insert" => .Some("Insert")
+        "home" => .Some("Home")
+        "end" => .Some("End")
+        "pageup" => .Some("Prior")
+        "pagedown" => .Some("Next")
+        "left" | "arrowleft" => .Some("Left")
+        "right" | "arrowright" => .Some("Right")
+        "up" | "arrowup" => .Some("Up")
+        "down" | "arrowdown" => .Some("Down")
+        "printscreen" | "print" | "prtsc" => .Some("Print")
+        "minus" | "-" => .Some("minus")
+        "equal" | "=" => .Some("equal")
+        "comma" | "," => .Some("comma")
+        "period" | "." => .Some("period")
+        "slash" | "/" => .Some("slash")
+        "semicolon" | ";" => .Some("semicolon")
+        "quote" | "'" => .Some("apostrophe")
+        "bracketleft" | "[" => .Some("bracketleft")
+        "bracketright" | "]" => .Some("bracketright")
+        "backslash" | "\\" => .Some("backslash")
+        "backquote" | "`" => .Some("grave")
+        _ => .None
+    }
+}
+
+priv const LUA_POE2_CHECK_FN: str = "local function __vein_is_poe2() local w = hl.get_active_window(); if not w then return false end; local c = string.lower(w.class or \"\"); local t = string.lower(w.title or \"\"); return c:find(\"2694490\", 1, true) ~= nil or c:find(\"pathofexile\", 1, true) ~= nil or t:find(\"path of exile 2\", 1, true) ~= nil end; local function __vein_is_poe2_or_self() local w = hl.get_active_window(); if not w then return false end; local c = string.lower(w.class or \"\"); local t = string.lower(w.title or \"\"); return c:find(\"vein\", 1, true) ~= nil or c:find(\"2694490\", 1, true) ~= nil or c:find(\"pathofexile\", 1, true) ~= nil or t:find(\"path of exile 2\", 1, true) ~= nil end;"
+priv const LUA_UNBIND_SCRIPT: str = "if _G.__vein_hold_timer then pcall(function() _G.__vein_hold_timer:set_enabled(false) end); _G.__vein_hold_timer = nil end; if _G.__vein_binds then for _, b in ipairs(_G.__vein_binds) do pcall(function() b:remove() end) end; _G.__vein_binds = {} end"
+
+/// Manages dynamic global keybinds registered directly via Hyprland's IPC socket.
+pub struct HyprlandHotkeyManager {
+    priv client: HyprlandClient
+    priv exe_path: str
+    priv use_lua: bool = true
+    priv registered: Vec<(str, str)> = []
+}
+
+/// Creates a dynamic Hyprland bind manager invoking `exe_path trigger ...`.
+pub fn HyprlandHotkeyManager.new(client: HyprlandClient, exe_path: str) -> Result<HyprlandHotkeyManager, PlatformError> {
+    if exe_path.is_empty() || has_bad_bind_char(exe_path) {
+        return .Err(.HyprlandProtocol("binary path contains characters unsupported in Hyprland binds: $exe_path"))
+    }
+    .Ok(HyprlandHotkeyManager {
+        client: client.clone()
+        exe_path: exe_path.clone()
+    })
+}
+
+/// Replaces all dynamic binds owned by this manager using `settings`.
+pub fn HyprlandHotkeyManager.apply_settings(mut mgr: HyprlandHotkeyManager, settings: AppSettings) -> Result<u64, PlatformError> needs { LinuxNative } {
+    if mgr.use_lua {
+        let (script, count) = build_lua_apply_script(mgr.exe_path, settings)
+        match mgr.client.eval_lua(script) {
+            .Ok(()) => return .Ok(count)
+            .Err(.HyprlandProtocol(msg)) => {
+                if msg.contains("unknown request") {
+                    mgr.use_lua = false
+                } else {
+                    return .Err(.HyprlandProtocol(msg.clone()))
+                }
+            }
+            .Err(err) => return .Err(err)
+        }
+    }
+    apply_legacy_keyword(mut mgr, settings)
+}
+
+/// Unbinds every shortcut previously registered by this manager (best-effort).
+pub fn HyprlandHotkeyManager.unbind_all(mut mgr: HyprlandHotkeyManager) needs { LinuxNative } {
+    if mgr.use_lua {
+        let _ = mgr.client.eval_lua(LUA_UNBIND_SCRIPT)
+    } else {
+        for i in 0..mgr.registered.len() {
+            let (mods, key) = mgr.registered[i]
+            let _ = mgr.client.keyword("unbind $mods, $key")
+        }
+        mgr.registered.clear()
+    }
+}
+
+priv fn has_bad_bind_char(s: str) -> bool {
+    let bytes: [u8] = s
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == '\r' || b == '\n' || b == 0 || b == ',' || b == ';' || b == '\'' || b == '"' || b == '\\' {
+            return true
+        }
+    }
+    false
+}
+
+priv fn contains_ws(s: str) -> bool {
+    let bytes: [u8] = s
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+            return true
+        }
+    }
+    false
+}
+
+priv fn build_lua_apply_script(exe_path: str, settings: AppSettings) -> (str, u64) {
+    let exe = if contains_ws(exe_path) { "'$exe_path'" } else { exe_path.clone() }
+    let entries: Vec<str> = []
+    let count: u64 = 0
+
+    if settings.hotkey_hold is .Some(spec) {
+        if format_hyprland_lua_chord(spec) is .Some(chord) {
+            entries.push("hl.bind(\"$chord\", function() if not __vein_is_poe2_or_self() then return { ok = false } end; hl.exec_cmd(\"$exe trigger price-check-locked\"); return { ok = true } end, { auto_consuming = true, description = \"Vein: Price Check (Toggle)\" })")
+            count += 1
+        }
+    }
+
+    if settings.hotkey_locked is .Some(spec) {
+        if format_hyprland_lua_chord(spec) is .Some(chord) {
+            entries.push("hl.bind(\"$chord\", function() if not __vein_is_poe2_or_self() then return { ok = false } end; hl.exec_cmd(\"$exe trigger price-check-locked\"); return { ok = true } end, { auto_consuming = true, description = \"Vein: Price Check (Keep Open)\" })")
+            count += 1
+        }
+    }
+
+    if settings.hotkey_settings is .Some(spec) {
+        if format_hyprland_lua_chord(spec) is .Some(chord) {
+            entries.push("hl.bind(\"$chord\", function() if not __vein_is_poe2_or_self() then return { ok = false } end; hl.exec_cmd(\"$exe trigger settings\"); return { ok = true } end, { auto_consuming = true, description = \"Vein: Open Settings\" })")
+            count += 1
+        }
+    }
+
+    if settings.hotkey_item_search is .Some(spec) {
+        if format_hyprland_lua_chord(spec) is .Some(chord) {
+            entries.push("hl.bind(\"$chord\", function() if not __vein_is_poe2_or_self() then return { ok = false } end; hl.exec_cmd(\"$exe trigger item-search\"); return { ok = true } end, { auto_consuming = true, description = \"Vein: Item Search\" })")
+            count += 1
+        }
+    }
+
+    for i in 0..settings.chat_commands.len() {
+        let cmd = settings.chat_commands[i]
+        if is_valid_macro_id(cmd.id) {
+            if cmd.hotkey is .Some(spec) {
+                if format_hyprland_lua_chord(spec) is .Some(chord) {
+                    let id = cmd.id
+                    entries.push("hl.bind(\"$chord\", function() if not __vein_is_poe2() then return { ok = false } end; hl.exec_cmd(\"$exe trigger chat:$id\"); return { ok = true } end, { auto_consuming = true, description = \"Vein: Chat $id\" })")
+                    count += 1
+                }
+            }
+        }
+    }
+
+    for i in 0..settings.regex_hotkeys.len() {
+        let rx = settings.regex_hotkeys[i]
+        if is_valid_macro_id(rx.id) {
+            if rx.hotkey is .Some(spec) {
+                if format_hyprland_lua_chord(spec) is .Some(chord) {
+                    let id = rx.id
+                    entries.push("hl.bind(\"$chord\", function() if not __vein_is_poe2() then return { ok = false } end; hl.exec_cmd(\"$exe trigger regex:$id\"); return { ok = true } end, { auto_consuming = true, description = \"Vein: Regex $id\" })")
+                    count += 1
+                }
+            }
+        }
+    }
+
+    let body = std.text.join(entries, ", ")
+    let script = "$LUA_POE2_CHECK_FN if _G.__vein_hold_timer then pcall(function() _G.__vein_hold_timer:set_enabled(false) end); _G.__vein_hold_timer = nil end; if _G.__vein_binds then for _, b in ipairs(_G.__vein_binds) do pcall(function() b:remove() end) end end; _G.__vein_binds = { $body }"
+    (script, count)
+}
+
+priv fn apply_legacy_keyword(mut mgr: HyprlandHotkeyManager, settings: AppSettings) -> Result<u64, PlatformError> needs { LinuxNative } {
+    mgr.unbind_all()
+    let exe = if contains_ws(mgr.exe_path) { "\"${mgr.exe_path}\"" } else { mgr.exe_path.clone() }
+    let count: u64 = 0
+
+    if settings.hotkey_hold is .Some(spec) {
+        if format_hyprland_shortcut(spec) is .Some((mods, key)) {
+            mgr.client.keyword("bindn $mods, $key, exec, $exe trigger price-check-hold")?
+            mgr.client.keyword("bindrn $mods, $key, exec, $exe trigger price-check-hold-release")?
+            record_registered(mut mgr, mods, key)
+            count += 1
+        }
+    }
+    if settings.hotkey_locked is .Some(spec) {
+        if format_hyprland_shortcut(spec) is .Some((mods, key)) {
+            mgr.client.keyword("bindn $mods, $key, exec, $exe trigger price-check-locked")?
+            record_registered(mut mgr, mods, key)
+            count += 1
+        }
+    }
+    if settings.hotkey_settings is .Some(spec) {
+        if format_hyprland_shortcut(spec) is .Some((mods, key)) {
+            mgr.client.keyword("bind $mods, $key, exec, $exe trigger settings")?
+            record_registered(mut mgr, mods, key)
+            count += 1
+        }
+    }
+    if settings.hotkey_item_search is .Some(spec) {
+        if format_hyprland_shortcut(spec) is .Some((mods, key)) {
+            mgr.client.keyword("bind $mods, $key, exec, $exe trigger item-search")?
+            record_registered(mut mgr, mods, key)
+            count += 1
+        }
+    }
+    for i in 0..settings.chat_commands.len() {
+        let cmd = settings.chat_commands[i]
+        if is_valid_macro_id(cmd.id) {
+            if cmd.hotkey is .Some(spec) {
+                if format_hyprland_shortcut(spec) is .Some((mods, key)) {
+                    mgr.client.keyword("bindn $mods, $key, exec, $exe trigger chat:${cmd.id}")?
+                    record_registered(mut mgr, mods, key)
+                    count += 1
+                }
+            }
+        }
+    }
+    for i in 0..settings.regex_hotkeys.len() {
+        let rx = settings.regex_hotkeys[i]
+        if is_valid_macro_id(rx.id) {
+            if rx.hotkey is .Some(spec) {
+                if format_hyprland_shortcut(spec) is .Some((mods, key)) {
+                    mgr.client.keyword("bindn $mods, $key, exec, $exe trigger regex:${rx.id}")?
+                    record_registered(mut mgr, mods, key)
+                    count += 1
+                }
+            }
+        }
+    }
+    .Ok(count)
+}
+
+priv fn record_registered(mut mgr: HyprlandHotkeyManager, mods: str, key: str) {
+    for i in 0..mgr.registered.len() {
+        let (m, k) = mgr.registered[i]
+        if m == mods && k == key {
+            return
+        }
+    }
+    mgr.registered.push((mods.clone(), key.clone()))
+}

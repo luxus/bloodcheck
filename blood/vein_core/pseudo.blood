@@ -1,0 +1,369 @@
+namespace vein_core
+
+// 1-to-1 port of crates/vein-parser/src/pseudo.rs.
+
+@derive(Copy, Eq)
+priv enum PseudoKind {
+    AllEleRes
+    FireColdRes
+    FireLightRes
+    ColdLightRes
+    FireRes
+    ColdRes
+    LightRes
+    FireChaosRes
+    ColdChaosRes
+    LightChaosRes
+    ChaosRes
+    FlatLife
+    FlatMana
+    Str
+    Dex
+    Int
+    StrDex
+    StrInt
+    DexInt
+    AllAttrs
+    GlobalFlatEs
+    IncMaxEs
+    MovementSpeed
+    TabletUsesRemaining
+}
+
+priv fn pseudo_candidate(stat_id: str, text: str, value: f64, preselected: bool, exact_value: bool) -> PseudoModCandidate {
+    PseudoModCandidate {
+        stat_id: stat_id.clone()
+        text: text.clone()
+        value
+        preselected
+        affix_slot: .None
+        exact_value
+        hidden: false
+    }
+}
+
+priv fn mark_covered(mut covered: Vec<bool>, indices: Vec<u64>) {
+    for i in 0..indices.len() {
+        let idx = indices[i]
+        if idx < covered.len() {
+            covered[idx] = true
+        }
+    }
+}
+
+priv fn classify_by_stat_suffix(suffix: str) -> Option<PseudoKind> {
+    match suffix {
+        "stat_2901986750" => .Some(.AllEleRes)
+        "stat_2915988346" => .Some(.FireColdRes)
+        "stat_3441501978" => .Some(.FireLightRes)
+        "stat_4277795662" => .Some(.ColdLightRes)
+        "stat_3372524247" => .Some(.FireRes)
+        "stat_4220027924" => .Some(.ColdRes)
+        "stat_1671376347" => .Some(.LightRes)
+        "stat_378817135" => .Some(.FireChaosRes)
+        "stat_3393628375" => .Some(.ColdChaosRes)
+        "stat_3465022881" => .Some(.LightChaosRes)
+        "stat_2923486259" => .Some(.ChaosRes)
+        "stat_3299347043" => .Some(.FlatLife)
+        "stat_1050105434" => .Some(.FlatMana)
+        "stat_4080418644" => .Some(.Str)
+        "stat_3261801346" => .Some(.Dex)
+        "stat_328541901" => .Some(.Int)
+        "stat_538848803" => .Some(.StrDex)
+        "stat_1535626285" => .Some(.StrInt)
+        "stat_2300185227" => .Some(.DexInt)
+        "stat_1379411836" | "stat_2897413282" => .Some(.AllAttrs)
+        "stat_3489782002" => .Some(.GlobalFlatEs)
+        "stat_2482852589" => .Some(.IncMaxEs)
+        "stat_2250533757" => .Some(.MovementSpeed)
+        "stat_4041853756" | "stat_2219129443" | "stat_3879011313" | "stat_3376302538"
+        | "stat_1714888636" | "stat_3166002380" | "stat_2369421690" | "stat_3035440454" => .Some(.TabletUsesRemaining)
+        _ => .None
+    }
+}
+
+priv fn classify_by_text(lower: str, is_armour: bool) -> Option<PseudoKind> {
+    if lower.contains("bonded:")
+        || lower.contains("allies")
+        || lower.contains("companions")
+        || lower.contains("abyssal wasting")
+        || lower.contains("(local)")
+    {
+        return .None
+    }
+    if lower.contains("to all elemental resistances") { .Some(.AllEleRes) }
+    else if lower.contains("to all resistances") && !lower.contains("minion") { .Some(.AllEleRes) }
+    else if lower.contains("to fire and cold resistances") { .Some(.FireColdRes) }
+    else if lower.contains("to fire and lightning resistances") { .Some(.FireLightRes) }
+    else if lower.contains("to cold and lightning resistances") { .Some(.ColdLightRes) }
+    else if lower.contains("to fire and chaos resistances") { .Some(.FireChaosRes) }
+    else if lower.contains("to cold and chaos resistances") { .Some(.ColdChaosRes) }
+    else if lower.contains("to lightning and chaos resistances") { .Some(.LightChaosRes) }
+    else if lower.contains("to fire resistance") && !lower.contains("and") { .Some(.FireRes) }
+    else if lower.contains("to cold resistance") && !lower.contains("and") { .Some(.ColdRes) }
+    else if lower.contains("to lightning resistance") && !lower.contains("and") { .Some(.LightRes) }
+    else if lower.contains("to chaos resistance") && !lower.contains("and") { .Some(.ChaosRes) }
+    else if lower.contains("to maximum life") && !lower.contains("converted") && !lower.contains("lose") && !lower.contains("%") { .Some(.FlatLife) }
+    else if lower.contains("to maximum mana") && !lower.contains("%") { .Some(.FlatMana) }
+    else if lower.contains("to all attributes") { .Some(.AllAttrs) }
+    else if lower.contains("to strength and dexterity") { .Some(.StrDex) }
+    else if lower.contains("to strength and intelligence") { .Some(.StrInt) }
+    else if lower.contains("to dexterity and intelligence") { .Some(.DexInt) }
+    else if lower.contains("to strength") && !lower.contains("and") && !lower.contains("requirements") { .Some(.Str) }
+    else if lower.contains("to dexterity") && !lower.contains("and") && !lower.contains("requirements") { .Some(.Dex) }
+    else if lower.contains("to intelligence") && !lower.contains("and") && !lower.contains("requirements") { .Some(.Int) }
+    else if lower.contains("increased maximum energy shield") { .Some(.IncMaxEs) }
+    else if !is_armour && lower.contains("to maximum energy shield") { .Some(.GlobalFlatEs) }
+    else if lower.contains("increased movement speed") { .Some(.MovementSpeed) }
+    else if lower.contains("use remaining") || lower.contains("uses remaining") { .Some(.TabletUsesRemaining) }
+    else { .None }
+}
+
+priv fn is_numeric_stat_suffix(suffix: str) -> bool {
+    let .Some(rest) = str_strip_prefix(suffix, "stat_") else { return false }
+    if rest == "" { return false }
+    let rb: [u8] = rest
+    for i in 0..rb.len() {
+        if !is_ascii_digit(rb[i]) { break false }
+    } else {
+        true
+    }
+}
+
+priv fn classify_pseudo_stat(m: ParsedModifier, is_armour: bool) -> Option<PseudoKind> {
+    let .Some(stat_id) = m.stat_id else { return .None }
+    if stat_id.starts_with("sanctum.") { return .None }
+    let suffix = match str_split_once(stat_id, ".") {
+        .Some((_, rest)) => rest
+        .None => stat_id.clone()
+    }
+    if classify_by_stat_suffix(suffix) is .Some(k) {
+        return .Some(k)
+    }
+    if is_numeric_stat_suffix(suffix) {
+        return .None
+    }
+    classify_by_text(ascii_lower_str(m.text), is_armour)
+}
+
+pub fn build_aggregate_pseudos(item: ParsedItem, preselect: bool) -> (Vec<PseudoModCandidate>, Vec<bool>) {
+    let defaults = SmartRuleSet.default_rules()
+    build_aggregate_pseudos_with_rules(item, preselect, defaults)
+}
+
+priv fn pseudo_source_mult(rule: view PseudoRuleDef, suffix: str) -> Option<(f64, bool)> {
+    for i in 0..rule.sources.len() {
+        let s = rule.sources[i]
+        if s.suffix == suffix {
+            return .Some((s.mult, s.required))
+        }
+    }
+    .None
+}
+
+priv fn mod_stat_suffix_or_classify(m: ParsedModifier, is_armour: bool) -> Option<str> {
+    let .Some(stat_id) = m.stat_id else { return .None }
+    if stat_id.starts_with("sanctum.") { return .None }
+    let suffix = match str_split_once(stat_id, ".") {
+        .Some((_, rest)) => rest
+        .None => stat_id.clone()
+    }
+    if is_numeric_stat_suffix(suffix) {
+        return .Some(suffix)
+    }
+    // Non-numeric synthetic stat IDs fall back to text classification.
+    match classify_by_text(ascii_lower_str(m.text), is_armour) {
+        .Some(.AllEleRes) => .Some("stat_2901986750")
+        .Some(.FireColdRes) => .Some("stat_2915988346")
+        .Some(.FireLightRes) => .Some("stat_3441501978")
+        .Some(.ColdLightRes) => .Some("stat_4277795662")
+        .Some(.FireRes) => .Some("stat_3372524247")
+        .Some(.ColdRes) => .Some("stat_4220027924")
+        .Some(.LightRes) => .Some("stat_1671376347")
+        .Some(.FireChaosRes) => .Some("stat_378817135")
+        .Some(.ColdChaosRes) => .Some("stat_3393628375")
+        .Some(.LightChaosRes) => .Some("stat_3465022881")
+        .Some(.ChaosRes) => .Some("stat_2923486259")
+        .Some(.FlatLife) => .Some("stat_3299347043")
+        .Some(.FlatMana) => .Some("stat_1050105434")
+        .Some(.Str) => .Some("stat_4080418644")
+        .Some(.Dex) => .Some("stat_3261801346")
+        .Some(.Int) => .Some("stat_328541901")
+        .Some(.StrDex) => .Some("stat_538848803")
+        .Some(.StrInt) => .Some("stat_1535626285")
+        .Some(.DexInt) => .Some("stat_2300185227")
+        .Some(.AllAttrs) => .Some("stat_1379411836")
+        .Some(.GlobalFlatEs) => .Some("stat_3489782002")
+        .Some(.IncMaxEs) => .Some("stat_2482852589")
+        .Some(.MovementSpeed) => .Some("stat_2250533757")
+        .Some(.TabletUsesRemaining) => .Some("stat_4041853756")
+        .None => .None
+    }
+}
+
+priv fn format_pseudo_label(tpl: str, value: f64) -> str {
+    let lbl = format_f64_fixed0(value)
+    match str_split_once(tpl, "#") {
+        .Some((pre, post)) => "$pre$lbl$post"
+        .None => tpl.clone()
+    }
+}
+
+/// Evaluates declarative `PseudoRuleDef` entries from `smart_rules.json` over a parsed item.
+pub fn build_aggregate_pseudos_with_rules(
+    item: ParsedItem,
+    preselect: bool,
+    rules: view SmartRuleSet,
+) -> (Vec<PseudoModCandidate>, Vec<bool>) {
+    let is_armour = item.category is .Some(c) && cat_is_armour_or_shield(c)
+    let covered: Vec<bool> = []
+    for _ in 0..item.modifiers.len() { covered.push(false) }
+
+    // Pre-extract suffix and positive value per modifier once (O(mods)).
+    let mod_suffixes: Vec<Option<str>> = []
+    let mod_vals: Vec<f64> = []
+    let fire_total = 0.0
+    let cold_total = 0.0
+    let light_total = 0.0
+    let all_ele_total = 0.0
+    let str_total = 0.0
+    let dex_total = 0.0
+    let int_total = 0.0
+    let all_attrs_total = 0.0
+
+    for idx in 0..item.modifiers.len() {
+        let m = item.modifiers[idx]
+        if m.values.len() == 0 || !std.f64.is_finite(m.values[0].value) || m.values[0].value <= 0.0 {
+            mod_suffixes.push(.None)
+            mod_vals.push(0.0)
+            continue
+        }
+        let val = m.values[0].value
+        let sfx_opt = mod_stat_suffix_or_classify(m, is_armour)
+        if sfx_opt is .Some(sfx) {
+            match sfx {
+                "stat_2901986750" => { all_ele_total += val }
+                "stat_2915988346" => { fire_total += val; cold_total += val }
+                "stat_3441501978" => { fire_total += val; light_total += val }
+                "stat_4277795662" => { cold_total += val; light_total += val }
+                "stat_3372524247" => { fire_total += val }
+                "stat_4220027924" => { cold_total += val }
+                "stat_1671376347" => { light_total += val }
+                "stat_378817135" => { fire_total += val }
+                "stat_3393628375" => { cold_total += val }
+                "stat_3465022881" => { light_total += val }
+                "stat_4080418644" => { str_total += val }
+                "stat_3261801346" => { dex_total += val }
+                "stat_328541901" => { int_total += val }
+                "stat_538848803" => { str_total += val; dex_total += val }
+                "stat_1535626285" => { str_total += val; int_total += val }
+                "stat_2300185227" => { dex_total += val; int_total += val }
+                "stat_1379411836" | "stat_2897413282" => {
+                    all_attrs_total += val
+                    str_total += val
+                    dex_total += val
+                    int_total += val
+                }
+                _ => ()
+            }
+        }
+        mod_suffixes.push(sfx_opt)
+        mod_vals.push(val)
+    }
+
+    let only_all_attrs = all_attrs_total > 0.0
+        && f64_abs(str_total - all_attrs_total) < 1e-6
+        && f64_abs(dex_total - all_attrs_total) < 1e-6
+        && f64_abs(int_total - all_attrs_total) < 1e-6
+
+    let active_groups: Vec<str> = []
+    let out: Vec<PseudoModCandidate> = []
+
+    for ri in 0..rules.pseudos.len() {
+        let rule = rules.pseudos[ri]
+        if rule.exclude_armour && is_armour { continue }
+        if rule.only_category is .Some(req_cat) {
+            if !(item.category is .Some(c) && c == req_cat) { continue }
+        }
+        if rule.group == "all_attrs" && !only_all_attrs { continue }
+        if (rule.group == "str" || rule.group == "dex" || rule.group == "int") && only_all_attrs { continue }
+
+        if rule.group == "all_ele_res" {
+            let min_fc = if fire_total < cold_total { fire_total } else { cold_total }
+            let min_fcl = if min_fc < light_total { min_fc } else { light_total }
+            let min_all = std.f64.round(all_ele_total + min_fcl)
+            if min_all > 0.0 {
+                let cand = pseudo_candidate(
+                    rule.id,
+                    format_pseudo_label(rule.label, min_all),
+                    min_all,
+                    false,
+                    rule.exact_value,
+                )
+                cand.hidden = rule.hidden_by_default
+                out.push(cand)
+                active_groups.push(rule.group.clone())
+            }
+            continue
+        }
+
+        let has_required_def = false
+        for si in 0..rule.sources.len() {
+            if rule.sources[si].required {
+                has_required_def = true
+                break
+            }
+        }
+        let saw_required = !has_required_def
+        let total = 0.0
+        let qual_ok = false
+        let saw_non_rune = false
+        let indices: Vec<u64> = []
+
+        for idx in 0..item.modifiers.len() {
+            let .Some(sfx) = mod_suffixes[idx] else { continue }
+            let .Some((mult, is_req)) = pseudo_source_mult(rule, sfx) else { continue }
+            total += mod_vals[idx] * mult
+            if is_req {
+                saw_required = true
+                indices.push(idx)
+            } else if !has_required_def {
+                indices.push(idx)
+            }
+            let m_orig = item.modifiers[idx].origin
+            if m_orig != .Rune { saw_non_rune = true }
+            let ok_rune = !rule.require_non_rune || m_orig != .Rune
+            let ok_imp = !rule.require_non_implicit || m_orig != .Implicit
+            if (!has_required_def || is_req) && ok_rune && ok_imp {
+                qual_ok = true
+            }
+        }
+
+        if !saw_required || total <= 0.0 { continue }
+        let rounded = std.f64.round(total)
+        if rounded <= 0.0 { continue }
+
+        let hide_cand = rule.hidden_by_default || (rule.hide_if_only_rune && !saw_non_rune)
+        let skip_pre = match rule.skip_if_group {
+            .Some(g) => active_groups.contains(g)
+            .None => false
+        }
+        let do_preselect = match rule.preselect_min {
+            .Some(min_v) => preselect && !hide_cand && qual_ok && !skip_pre && rounded >= min_v
+            .None => false
+        }
+        let cand = pseudo_candidate(
+            rule.id,
+            format_pseudo_label(rule.label, rounded),
+            rounded,
+            do_preselect,
+            rule.exact_value,
+        )
+        cand.hidden = hide_cand
+        out.push(cand)
+        active_groups.push(rule.group.clone())
+        mark_covered(mut covered, indices)
+    }
+
+    (out, covered)
+}

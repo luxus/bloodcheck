@@ -6,7 +6,7 @@
 # invocations, and locate wgpu-native v29 + XCB (not always in pkg-config).
 set -eu
 cc="${BLOOD_HOST_CC:-clang}"
-wgpu="${BLOODCHECK_WGPU_PREFIX:-$HOME/.local/wgpu-native}"
+wgpu="${VEIN_WGPU_PREFIX:-$HOME/.local/wgpu-native}"
 
 flags="${NIX_CFLAGS_COMPILE:-}"
 libs=""

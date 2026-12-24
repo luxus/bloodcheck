@@ -1,0 +1,158 @@
+namespace vein_trade
+
+test "detects cloudflare challenge pages" {
+    assert detect_cloudflare_challenge(403, .Some("challenge"), "")
+    assert !detect_cloudflare_challenge(403, .Some("managed"), "ok")
+    assert detect_cloudflare_challenge(403, .None, "please wait: cf-challenge")
+    assert detect_cloudflare_challenge(403, .None, "Just a moment...")
+    assert !detect_cloudflare_challenge(200, .Some("challenge"), "cf-challenge")
+}
+
+test "merges extra headers case-insensitively" {
+    let base: Vec<(str, str)> = [("User-Agent", "a"), ("Cookie", "b")]
+    let merged = merge_headers(base.view_of(), [("user-agent", "c")])
+    assert merged.len() == 2
+    assert merged[0].1 == "c"
+    assert merged[1].0 == "Cookie"
+
+    let added = merge_headers(base.view_of(), [("Referer", "r")])
+    assert added.len() == 3
+    assert added[2].0 == "Referer"
+}
+
+test "detects account rate limit rule" {
+    assert has_account_rate_limit_rule([("x-rate-limit-rules", "Account")])
+    assert has_account_rate_limit_rule([("X-Rate-Limit-Rules", "Ip, Account")])
+    assert !has_account_rate_limit_rule([("x-rate-limit-rules", "Ip")])
+    assert !has_account_rate_limit_rule([])
+}
+
+test "parses api error envelopes" {
+    let err = parse_api_error(400, "{\"error\":{\"code\":2,\"message\":\"bad query\"}}")
+    match err {
+        .ApiError { status, code, message } => {
+            assert status == 400
+            assert code is .Some(2)
+            assert message == "bad query"
+        }
+        _ => assert false
+    }
+    let plain = parse_api_error(500, "upstream exploded")
+    match plain {
+        .ApiError { status, code, message } => {
+            assert status == 500
+            assert code is .None
+            assert message == "upstream exploded"
+        }
+        _ => assert false
+    }
+}
+
+test "credential header building rejects control characters" {
+    let creds = TradeCredentials {
+        poesessid: .Some(" sess ")
+        cf_clearance: .Some("cf")
+        user_agent: DEFAULT_USER_AGENT
+    }
+    let .Ok(.Some(cookie)) = creds.cookie_header() else { assert false }
+    assert cookie == "POESESSID=sess; cf_clearance=cf"
+
+    let injected = TradeCredentials {
+        poesessid: .Some("a\r\nb")
+        cf_clearance: .None
+        user_agent: DEFAULT_USER_AGENT
+    }
+    assert injected.cookie_header() is .Err(_)
+
+    let blank = TradeCredentials { poesessid: .None, cf_clearance: .None, user_agent: "  " }
+    assert blank.cookie_header() is .Ok(.None)
+    let .Ok(ua) = blank.validated_user_agent() else { assert false }
+    assert ua == DEFAULT_USER_AGENT
+}
+
+test "credential json round trips and redacts secrets" {
+    let creds = TradeCredentials {
+        poesessid: .Some("secret")
+        cf_clearance: .None
+        user_agent: "custom-agent"
+    }
+    let encoded = encode_credentials_json(creds)
+    assert encoded.contains("\"poesessid\": \"secret\"")
+    assert encoded.contains("\"cf_clearance\": null")
+    let .Ok(parsed) = parse_credentials_json(encoded) else { assert false }
+    assert parsed.poesessid is .Some("secret")
+    assert parsed.cf_clearance is .None
+    assert parsed.user_agent == "custom-agent"
+
+    let rendered = std.text.show(creds)
+    assert !rendered.contains("secret")
+    assert rendered.contains("<redacted>")
+}
+
+test "credential json rejects malformed and control characters" {
+    assert parse_credentials_json("{") is .Err(_)
+    assert parse_credentials_json("{\"poesessid\":\"a\\nb\"}") is .Err(_)
+}
+
+test "parses chrome firefox ansi-c and fallback curl credentials" {
+    let chrome = "curl 'https://www.pathofexile.com/api/trade2/data/leagues' \\\n  -H 'accept: application/json' \\\n  -b 'foo=bar; POESESSID=sess_abc123; cf_clearance=cf_xyz789' \\\n  -H 'user-agent: Mozilla/5.0 Chrome/159.0'"
+    let .Ok(creds) = parse_curl_credentials(chrome) else { assert false }
+    assert creds.poesessid is .Some("sess_abc123")
+    assert creds.cf_clearance is .Some("cf_xyz789")
+    assert creds.user_agent == "Mozilla/5.0 Chrome/159.0"
+
+    let firefox = "curl \"https://www.pathofexile.com/trade2\" -H \"Cookie: POESESSID=ff_sess; cf_clearance=ff_cf\" -A \"Mozilla/5.0 \\\"Custom\\\"/1.0\""
+    let .Ok(ff) = parse_curl_credentials(firefox) else { assert false }
+    assert ff.poesessid is .Some("ff_sess")
+    assert ff.cf_clearance is .Some("ff_cf")
+    assert ff.user_agent == "Mozilla/5.0 \"Custom\"/1.0"
+
+    let ansi = "curl 'https://www.pathofexile.com/api/trade2/search/poe2/Standard' \\\n  -H $'cookie: POESESSID=ansi_sess; cf_clearance=ansi_cf' \\\n  -H $'user-agent: Mozilla/5.0 Chrome/160.0' \\\n  --data-raw $'{\"a\":\"b\\'c\"}'"
+    let .Ok(ansi_creds) = parse_curl_credentials(ansi) else { assert false }
+    assert ansi_creds.poesessid is .Some("ansi_sess")
+    assert ansi_creds.cf_clearance is .Some("ansi_cf")
+    assert ansi_creds.user_agent == "Mozilla/5.0 Chrome/160.0"
+
+    let fallback = "curl 'https://www.pathofexile.com/api/trade2/search/poe2/Standard' \\\n  -H 'Cookie: POESESSID=fb_sess; cf_clearance=fb_cf' \\\n  -H 'User-Agent: Mozilla/5.0 Fallback/1.0' \\\n  --data-raw '{\"broken\": \"unterminated"
+    let .Ok(fb) = parse_curl_credentials(fallback) else { assert false }
+    assert fb.poesessid is .Some("fb_sess")
+    assert fb.cf_clearance is .Some("fb_cf")
+    assert fb.user_agent == "Mozilla/5.0 Fallback/1.0"
+
+    let raw_lines = "Cookie: POESESSID=raw_sess\nUser-Agent: Mozilla/5.0 Raw/1.0"
+    let .Ok(raw_c) = parse_curl_credentials(raw_lines) else { assert false }
+    assert raw_c.poesessid is .Some("raw_sess")
+    assert raw_c.user_agent == "Mozilla/5.0 Raw/1.0"
+
+    let bare = "POESESSID=bare_sess"
+    let .Ok(bare_c) = parse_curl_credentials(bare) else { assert false }
+    assert bare_c.poesessid is .Some("bare_sess")
+    assert bare_c.user_agent == DEFAULT_USER_AGENT
+
+    assert parse_curl_credentials("   ") is .Err(_)
+    assert parse_curl_credentials("curl 'https://example.com' -H 'accept: */*'") is .Err(_)
+    assert parse_curl_credentials("curl -H 'Cookie: POESESSID=ok\r\nEvil: 1'") is .Err(_)
+    assert parse_curl_credentials("curl -H 'Cookie: POESESSID=unterminated") is .Err(_)
+}
+
+test "maps http bridge reply errors including too_large" {
+    assert map_reply_error("too_large", "response exceeded 512 byte limit", 512)
+        == .ResponseTooLarge { max_bytes: 512 }
+    assert map_reply_error("invalid_url", "bad host", 512)
+        == .InvalidUrl("bad host")
+    assert map_reply_error("network", "connection reset", 512)
+        == .Network("connection reset")
+}
+
+test "typical price skips single lowball and picks dominant lower cluster" {
+    let clustered: [f64] = [2.0, 18.0, 20.0, 20.0, 21.0, 35.0, 50.0, 80.0]
+    let t1 = compute_typical_price(clustered)
+    assert t1 >= 18.0 && t1 <= 21.0
+
+    let spread: [f64] = [10.0, 20.0, 35.0, 50.0, 90.0]
+    let t2 = compute_typical_price(spread)
+    assert t2 == 20.0
+
+    assert compute_typical_price([15.0, 25.0]) == 15.0
+    assert compute_typical_price([]) == 0.0
+}

@@ -1,6 +1,6 @@
 # Engineering Core (`Strict` Profile)
 
-`bloodcheck` follows the **`Strict`** profile. Because its bottlenecks are
+`vein` follows the **`Strict`** profile. Because its bottlenecks are
 external I/O (GGG trade API rate limits, Cloudflare, Wayland compositor, and
 `/dev/uinput` input injection) rather than CPU, RSS, or binary size, `Exemplar`
 benchmark diffs and allocation ceilings are intentionally omitted until a real

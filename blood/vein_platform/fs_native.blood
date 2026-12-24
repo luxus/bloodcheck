@@ -1,0 +1,61 @@
+namespace vein_platform
+
+/// POSIX helpers for private atomic writes with `0700` directories and `0600` files.
+shareable extern service NativeFs {
+    fn mkdir_private(path: std.ffi.CStr) -> i32 = "vein_platform_fs_mkdir_private"
+    fn write_atomic_private(dir_path: std.ffi.CStr, file_path: std.ffi.CStr, data: [u8]) -> i32 = "vein_platform_fs_write_atomic_private"
+    fn append(path: std.ffi.CStr, data: [u8]) -> i32 = "vein_platform_fs_append"
+}
+
+/// Resolves the platform config dir (`%APPDATA%\vein` on Windows, `$XDG_CONFIG_HOME/vein` or `~/.config/vein` on POSIX).
+pub fn default_config_dir() -> Result<str, PlatformError> needs { std.sys.Env } {
+    if std.os.target_os() == 2u8 {
+        if std.sys.Env.var("APPDATA") is .Some(appdata) {
+            if appdata.trim() != "" {
+                return .Ok(std.path.join(appdata, "vein"))
+            }
+        }
+        return .Err(.SettingsIo("APPDATA is unset"))
+    }
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(config) {
+        if config.trim() != "" {
+            return .Ok(std.path.join(config, "vein"))
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if home.trim() != "" {
+            return .Ok(std.path.join(home, ".config/vein"))
+        }
+    }
+    .Err(.SettingsIo("neither XDG_CONFIG_HOME nor HOME is set"))
+}
+
+/// `(device, inode)` identity of a regular file, or `.None` when unavailable.
+@derive(Copy, Eq)
+pub struct FileIdentity {
+    pub dev: u64
+    pub low: u64
+    pub high: u64
+}
+
+/// `(length, identity?)` for a regular file; `.None` when the path is missing.
+pub fn stat_regular_file(path: str) -> Result<Option<(u64, Option<FileIdentity>)>, PlatformError> needs { std.sys.Fs } {
+    let stat = try {
+        std.sys.Fs.lstat(path)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Ok(.None)
+        std.sys.IoError { .. } => return .Err(.SettingsIo("stat $path failed"))
+    }
+    if stat.kind is .Symlink {
+        return .Err(.SettingsIo("$path is a symlink (refusing to follow)"))
+    }
+    if !(stat.kind is .File) {
+        return .Err(.SettingsIo("$path is not a regular file"))
+    }
+    let identity: Option<FileIdentity> = if stat.file_id() is .Some(id) {
+        .Some(FileIdentity { dev: id.dev, low: id.low, high: id.high })
+    } else {
+        .None
+    }
+    .Ok(.Some((stat.len, identity)))
+}

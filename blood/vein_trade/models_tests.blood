@@ -1,0 +1,170 @@
+namespace vein_trade
+
+test "builds wiki and poe2db urls" {
+    assert poe2wiki_url("Artificer's Orb") == "https://www.poe2wiki.net/wiki/Artificer%27s_Orb"
+    assert poe2db_url("Slipstrike Vest") == "https://poe2db.tw/us/search?q=Slipstrike%20Vest"
+}
+
+test "serializes count group value and omits when none" {
+    let count_group = TradeStatGroup {
+        group_type: "count"
+        value: .Some(FilterRange { min: .Some(1.0), max: .None })
+        filters: [
+            TradeStatFilter { id: "explicit.stat_1", value: .None, disabled: false }
+        ]
+        disabled: false
+    }
+    let count_json = std.json.encode(count_group)
+    assert count_json.contains("\"type\":\"count\"")
+    assert count_json.contains("\"value\":{\"min\":1.0}")
+
+    let and_group = TradeStatGroup {
+        group_type: "and"
+        value: .None
+        filters: []
+        disabled: false
+    }
+    let and_json = std.json.encode(and_group)
+    assert !and_json.contains("\"value\"")
+}
+
+test "encodes browser url and summarizes listings" {
+    assert trade2_browser_url("Dawn of the Hunt", .Some("abc123"))
+        == "https://www.pathofexile.com/trade2/search/poe2/Dawn%20of%20the%20Hunt/abc123"
+    let status: TradeStatusFilter = std.Default.default()
+    assert status.option == "securable"
+    let query = TradeQuery {
+        status: status
+        name: .None
+        item_type: .None
+        stats: []
+        filters: std.Default.default()
+    }
+    let req = TradeSearchRequest.by_price_asc(move query)
+    let with_q = trade2_browser_url_with_query("Standard", .None, .Some(req))
+    assert with_q.starts_with("https://www.pathofexile.com/trade2/search/poe2/Standard?q=")
+    assert with_q.contains("securable")
+
+    let listings: Vec<TradeListing> = [
+        listing("1", "a", 10.0, "exalted"),
+        listing("2", "b", 20.0, "exalted"),
+        listing("3", "c", 30.0, "exalted"),
+        listing("4", "d", 1.0, "divine"),
+    ]
+    let .Some(dist) = summarize_listings(listings) else { assert false }
+    assert dist.currency == "exalted"
+    assert dist.count == 3
+    assert std.f64.abs(dist.min - 10.0) < std.f64.EPSILON
+    assert std.f64.abs(dist.median - 20.0) < std.f64.EPSILON
+    assert std.f64.abs(dist.max - 30.0) < std.f64.EPSILON
+}
+
+test "preferred currency selects chaos when represented and falls back when rare" {
+    let mixed: Vec<TradeListing> = [
+        listing("1", "a", 10.0, "exalted"),
+        listing("2", "b", 12.0, "exalted"),
+        listing("3", "c", 14.0, "exalted"),
+        listing("4", "d", 3.0, "chaos"),
+        listing("5", "e", 5.0, "chaos"),
+    ]
+    let .Some(chaos) = summarize_listings_preferred(mixed, .Some("chaos")) else { assert false }
+    assert chaos.currency == "chaos"
+    assert chaos.count == 2
+
+    let divine_only: Vec<TradeListing> = [
+        listing("1", "a", 2.0, "divine"),
+        listing("2", "b", 3.0, "divine"),
+        listing("3", "c", 4.0, "divine"),
+        listing("4", "d", 100.0, "chaos"),
+    ]
+    let .Some(fallback) = summarize_listings_preferred(divine_only, .Some("chaos")) else {
+        assert false
+    }
+    assert fallback.currency == "divine"
+    assert fallback.count == 3
+}
+
+test "formats relative age and preserves hideout token" {
+    let .Some(base) = parse_iso8601_utc_unix("2026-12-20T18:00:00Z") else { assert false }
+    assert format_relative_age(.Some("2026-12-20T17:59:58Z"), base) == "just now"
+    assert format_relative_age(.Some("2026-12-20T17:59:30Z"), base) == "30s ago"
+    assert format_relative_age(.Some("2026-12-20T17:48:00Z"), base) == "12m ago"
+    assert format_relative_age(.Some("2026-12-20T16:00:00Z"), base) == "2h ago"
+    assert format_relative_age(.Some("2026-12-17T18:00:00Z"), base) == "3d ago"
+    assert format_relative_age(.None, base) == "—"
+
+    let .Some(leap) = parse_iso8601_utc_unix("2024-02-29T00:00:00Z") else { assert false }
+    let .Some(mar1) = parse_iso8601_utc_unix("2024-03-01T00:00:00Z") else { assert false }
+    assert mar1 - leap == 86_400
+
+    let entry = TradeFetchEntry {
+        id: "lst1"
+        listing: TradeListingDetails {
+            indexed: .Some("2026-12-20T17:59:00Z")
+            account: ListingAccount { name: "seller", last_character_name: .None }
+            price: .Some(ListingPrice {
+                kind: .Some("~price")
+                amount: 5.0
+                currency: "exalted"
+            })
+            hideout_token: .Some("tok_abc")
+            fee: .None
+            method: .None
+        }
+    }
+    let grouped = group_listings([entry])
+    assert grouped.len() == 1
+    assert grouped[0].hideout_token is .Some("tok_abc")
+    assert grouped[0].has_buyout
+
+    let fee_entry = TradeFetchEntry {
+        id: "lst2"
+        listing: TradeListingDetails {
+            indexed: .Some("2026-12-20T17:59:00Z")
+            account: ListingAccount { name: "seller2", last_character_name: .None }
+            price: .Some(ListingPrice {
+                kind: .Some("~price")
+                amount: 2.0
+                currency: "exalted"
+            })
+            hideout_token: .None
+            fee: .Some(10_354)
+            method: .None
+        }
+    }
+    let grouped_fee = group_listings([fee_entry])
+    assert grouped_fee.len() == 1
+    assert grouped_fee[0].hideout_token is .None
+    assert grouped_fee[0].has_buyout
+}
+
+test "encodes craft of exile poe2 url and caps oversized input" {
+    assert craft_of_exile_poe2_url("   ") == "https://beta.craftofexile.com/?game=poe2"
+    let url = craft_of_exile_poe2_url("Item Class: Belts\r\nRarity: Rare\r\n+40 to Life")
+    assert url.starts_with("https://beta.craftofexile.com/?game=poe2&eimport=")
+    assert url.contains("Item%20Class%3A%20Belts%0D%0ARarity%3A%20Rare%0D%0A%2B40%20to%20Life")
+
+    let huge = repeat_a(7 * 1024)
+    assert craft_of_exile_poe2_url(huge) == "https://beta.craftofexile.com/?game=poe2"
+}
+
+priv fn listing(id: str, account: str, amount: f64, currency: str) -> TradeListing {
+    TradeListing {
+        id: id.clone()
+        account_name: account.clone()
+        amount
+        currency: currency.clone()
+        indexed: .None
+        listed_times: 1
+        hideout_token: .None
+        has_buyout: false
+    }
+}
+
+priv fn repeat_a(times: u64) -> str {
+    let out = ""
+    for _ in 0..times {
+        out.push("A")
+    }
+    out
+}

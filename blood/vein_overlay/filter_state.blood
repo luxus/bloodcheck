@@ -1,0 +1,1204 @@
+namespace vein_overlay
+
+/// Interactive modifier filter row displayed inside the price-check popup.
+pub struct ModFilterRow {
+    pub stat_id: Option<str> = .None
+    pub alt_stat_ids: Vec<str> = []
+    pub origin: vein_core.ModOrigin = .Explicit
+    pub affix_slot: Option<vein_core.AffixSlot> = .None
+    pub tier: Option<u32> = .None
+    pub danger_tag: Option<(str, vein_core.WaystoneDanger)> = .None
+    pub anoint_summary: Option<str> = .None
+    pub text: str = ""
+    pub mode: ModFilterMode = .Off
+    pub is_unique: bool = false
+    pub fixed_roll: bool = false
+    pub exact_pseudo: bool = false
+    pub has_value: bool = false
+    pub lower_is_better: bool = false
+    pub filter_chase: bool = false
+    pub match_exact_origin: bool = false
+    pub hidden: bool = false
+    pub base_value: Option<f64> = .None
+    pub roll_min: Option<f64> = .None
+    pub roll_max: Option<f64> = .None
+    pub min_text: str = ""
+    pub max_text: str = ""
+}
+
+/// Builds a filter row from a synthetic pseudo modifier candidate.
+pub fn ModFilterRow.from_pseudo(
+    pseudo: vein_core.PseudoModCandidate,
+    tolerance: f64,
+) -> ModFilterRow {
+    let suggested = if pseudo.exact_value {
+        format_amount(pseudo.value)
+    } else {
+        format_amount(vein_core.suggest_min_value_bounded(
+            pseudo.value,
+            tolerance,
+            .None,
+            .None,
+        ))
+    }
+    ModFilterRow {
+        stat_id: .Some(pseudo.stat_id.clone())
+        alt_stat_ids: []
+        origin: .Pseudo
+        affix_slot: pseudo.affix_slot
+        tier: .None
+        danger_tag: .None
+        anoint_summary: .None
+        text: pseudo.text.clone()
+        mode: if pseudo.preselected { .Include } else { .Off }
+        is_unique: false
+        fixed_roll: false
+        exact_pseudo: pseudo.exact_value
+        has_value: true
+        lower_is_better: false
+        match_exact_origin: false
+        hidden: pseudo.hidden
+        base_value: .Some(pseudo.value)
+        roll_min: .None
+        roll_max: .None
+        min_text: suggested
+        max_text: ""
+    }
+}
+
+/// Builds a filter row from a parsed modifier, keeping fixed unique rolls unchecked and exact.
+pub fn ModFilterRow.from_parsed(
+    modifier: vein_core.ParsedModifier,
+    is_unique: bool,
+    has_advanced_mods: bool,
+    tolerance: f64,
+    initial_selected: bool,
+    danger_tag: Option<(str, vein_core.WaystoneDanger)>,
+    anoint_summary: Option<str>,
+) -> ModFilterRow {
+    let has_value = modifier.values.len() > 0
+    let fixed_roll = is_unique
+        && ((has_advanced_mods && !vein_core.mod_has_variable_roll(modifier))
+            || modifier.unscalable
+            || !has_value)
+    let base_value: Option<f64> = if has_value { .Some(modifier.values[0].value) } else { .None }
+    let roll_min: Option<f64> = if has_value { modifier.values[0].min } else { .None }
+    let roll_max: Option<f64> = if has_value { modifier.values[0].max } else { .None }
+    let lower_is_better = if has_value {
+        modifier.lower_is_better || vein_core.is_negative_better_mod(modifier.text, modifier.values[0].value)
+    } else {
+        false
+    }
+
+    let mode: ModFilterMode = .Off
+    let min_text = ""
+    let max_text = ""
+    if fixed_roll {
+        mode = .Off
+        if has_value {
+            min_text = format_amount(modifier.values[0].value)
+        }
+    } else {
+        mode = if initial_selected && modifier.stat_id is .Some(_) {
+            .Include
+        } else {
+            .Off
+        }
+        if has_value {
+            let v = modifier.values[0]
+            if lower_is_better {
+                max_text = format_amount(suggest_max_bound(v.value, tolerance, v.min, v.max))
+            } else if is_unique {
+                min_text = format_amount(vein_core.suggest_unique_min_value(
+                    v.value,
+                    tolerance,
+                    v.min,
+                    v.max,
+                ))
+            } else {
+                min_text = format_amount(vein_core.suggest_min_value_bounded(
+                    v.value,
+                    tolerance,
+                    v.min,
+                    v.max,
+                ))
+            }
+        }
+    }
+    ModFilterRow {
+        stat_id: modifier.stat_id.clone()
+        alt_stat_ids: modifier.alt_stat_ids.clone()
+        origin: modifier.origin
+        affix_slot: modifier.affix_slot
+        tier: modifier.tier
+        danger_tag: danger_tag.clone()
+        anoint_summary: anoint_summary.clone()
+        text: modifier.text.clone()
+        mode: mode
+        is_unique: is_unique
+        fixed_roll: fixed_roll
+        exact_pseudo: false
+        has_value: has_value
+        lower_is_better: lower_is_better
+        match_exact_origin: false
+        base_value: base_value
+        roll_min: roll_min
+        roll_max: roll_max
+        min_text: min_text
+        max_text: max_text
+    }
+}
+
+/// Cycles this modifier filter through `Off -> Include -> Exclude -> Off`.
+pub fn ModFilterRow.cycle_mode(mut row: ModFilterRow) {
+    if row.stat_id.is_none() {
+        return
+    }
+    row.mode = match row.mode {
+        .Off => .Include
+        .Include => .Exclude
+        .Exclude => .Off
+    }
+}
+
+/// Toggles directly between `Exclude` and `Off` (right-click shortcut).
+pub fn ModFilterRow.toggle_exclude(mut row: ModFilterRow) {
+    if row.stat_id.is_none() {
+        return
+    }
+    row.mode = if row.mode is .Exclude { .Off } else { .Exclude }
+}
+
+/// Steps the `min` or `max` bound by `steps` increments. Returns `true` when changed.
+pub fn ModFilterRow.step_bound(mut row: ModFilterRow, is_min: bool, steps: i32) -> bool {
+    if steps == 0 || row.stat_id.is_none() || !row.has_value {
+        return false
+    }
+    let current = if is_min {
+        parse_optional_f64(row.min_text)
+    } else {
+        parse_optional_f64(row.max_text)
+    }
+    let seed: f64 = if current is .Some(val) {
+        val
+    } else if !is_min && parse_optional_f64(row.min_text) is .Some(min_val) {
+        min_val
+    } else {
+        row.base_value ?? 0.0
+    }
+    let base_dec = if row.base_value is .Some(bv) {
+        std.f64.abs(bv - std.f64.round(bv)) > 0.000001
+    } else {
+        false
+    }
+    let cur_dec = if current is .Some(cv) {
+        std.f64.abs(cv - std.f64.round(cv)) > 0.000001
+    } else {
+        false
+    }
+    let is_decimal = base_dec || cur_dec
+    let step_size = if is_decimal { 0.1 } else { 1.0 }
+
+    let next = seed + steps.to_f64() * step_size
+    next = if is_decimal {
+        std.f64.round(next * 10.0) / 10.0
+    } else {
+        std.f64.round(next)
+    }
+    if row.roll_min is .Some(lo) && row.roll_max is .Some(hi) {
+        if next < lo { next = lo }
+        if next > hi { next = hi }
+    } else if row.base_value is .Some(bv) && bv >= 0.0 && next < 0.0 {
+        next = 0.0
+    }
+
+    let formatted = format_amount(next)
+    if is_min {
+        row.min_text = formatted
+    } else {
+        row.max_text = formatted
+    }
+    if row.mode is .Off {
+        row.mode = .Include
+    }
+    true
+}
+
+/// Returns `true` when this row came from a fractured mod with a `fractured.*` stat ID.
+pub fn ModFilterRow.is_fractured_toggleable(row: ModFilterRow) -> bool {
+    if !(row.origin is .Fractured) {
+        return false
+    }
+    if row.stat_id is .Some(id) {
+        id.starts_with("fractured.")
+    } else {
+        false
+    }
+}
+
+/// Returns `true` when this row can switch between its special tag (`fractured.*`, `desecrated.*`,
+/// `crafted.*`) and normalized `explicit.*`.
+pub fn ModFilterRow.is_origin_toggleable(row: ModFilterRow) -> bool {
+    let .Some(id) = row.stat_id else { return false }
+    match row.origin {
+        .Fractured => id.starts_with("fractured.")
+        .Desecrated => id.starts_with("desecrated.")
+        .Crafted => id.starts_with("crafted.")
+        _ => false
+    }
+}
+
+priv fn strip_origin_prefix(id: str) -> str {
+    if id.starts_with("fractured.") {
+        return "explicit.${id[10..]}"
+    }
+    if id.starts_with("desecrated.") {
+        return "explicit.${id[11..]}"
+    }
+    if id.starts_with("crafted.") {
+        return "explicit.${id[8..]}"
+    }
+    id.clone()
+}
+
+priv fn normalize_stat_id_for_origin(row: ModFilterRow, id: str) -> str {
+    if row.is_origin_toggleable() && !row.match_exact_origin {
+        return strip_origin_prefix(id)
+    }
+    id.clone()
+}
+
+/// Returns the effective stat ID sent to `trade2`.
+pub fn ModFilterRow.effective_stat_id(row: ModFilterRow) -> Option<str> {
+    let .Some(id) = row.stat_id else { return .None }
+    .Some(normalize_stat_id_for_origin(row, id))
+}
+
+/// Toggles exact-origin filtering (`fractured.*`, `desecrated.*`, `crafted.*`) on this row.
+pub fn ModFilterRow.toggle_origin_only(mut row: ModFilterRow) -> bool {
+    if !row.is_origin_toggleable() {
+        return false
+    }
+    row.match_exact_origin = !row.match_exact_origin
+    if row.match_exact_origin && row.mode is .Off {
+        row.mode = .Include
+    }
+    true
+}
+
+/// Recomputes `min_text` (or `max_text` for lower-is-better stats) for a new tolerance multiplier.
+pub fn ModFilterRow.apply_tolerance(mut row: ModFilterRow, tolerance: f64) {
+    if !row.has_value || row.fixed_roll || row.exact_pseudo {
+        return
+    }
+    let .Some(val) = row.base_value else { return }
+    if row.lower_is_better {
+        let suggested = suggest_max_bound(val, tolerance, row.roll_min, row.roll_max)
+        row.min_text = ""
+        row.max_text = format_amount(suggested)
+        return
+    }
+    let suggested = if row.is_unique {
+        vein_core.suggest_unique_min_value(val, tolerance, row.roll_min, row.roll_max)
+    } else {
+        vein_core.suggest_min_value_bounded(val, tolerance, row.roll_min, row.roll_max)
+    }
+    row.min_text = format_amount(suggested)
+}
+
+/// Converts this interactive modifier row into a `ModFilterSpec` for `query_builder`.
+pub fn ModFilterRow.to_mod_filter_spec(row: ModFilterRow) -> Option<ModFilterSpec> {
+    let .Some(id) = row.effective_stat_id() else { return .None }
+    let alt_stat_ids: Vec<str> = []
+    for i in 0..row.alt_stat_ids.len() {
+        let norm = normalize_stat_id_for_origin(row, row.alt_stat_ids[i])
+        if !norm.is_empty() && norm != id && !alt_stat_ids.contains(norm) {
+            alt_stat_ids.push(norm)
+        }
+    }
+    let min: Option<f64> = if row.has_value { parse_optional_f64(row.min_text) } else { .None }
+    let max: Option<f64> = if row.has_value { parse_optional_f64(row.max_text) } else { .None }
+    .Some(ModFilterSpec {
+        stat_id: id
+        alt_stat_ids: alt_stat_ids
+        mode: row.mode
+        min: min
+        max: max
+        match_exact_origin: row.match_exact_origin
+    })
+}
+
+/// Numeric item-level / defence / weapon / waystone filter fields supporting editable `+`/`−`.
+@derive(Copy, Eq)
+pub enum NumericFilterKind {
+    Ilvl
+    ReqLevel
+    Armour
+    Evasion
+    EnergyShield
+    TotalDps
+    PhysDps
+    EleDps
+    Aps
+    Crit
+    ReloadTime
+    Block
+    RuneSockets
+    MapTier
+    MapPacksize
+    MapIir
+    MapRevives
+}
+
+/// Interactive numeric chip (`Off`, `Include`, `Exclude`) with editable `min`/`max` text bounds.
+pub struct NumericFilterField {
+    pub mode: ModFilterMode = .Off
+    pub is_range: bool = false
+    pub base_value: Option<f64> = .None
+    pub min_text: str = ""
+    pub max_text: str = ""
+    pub invert_include_as_max: bool = false
+    pub respects_tolerance: bool = true
+    pub is_decimal: bool = false
+    pub include_default: f64 = 0.0
+    pub exclude_default: f64 = 0.0
+}
+
+priv fn clamp_tolerance(tolerance: f64) -> f64 {
+    if !std.f64.is_finite(tolerance) {
+        return 0.9
+    }
+    if tolerance < 0.5 {
+        0.5
+    } else if tolerance > 1.0 {
+        1.0
+    } else {
+        tolerance
+    }
+}
+
+priv fn numeric_include_default(nonzero: Option<f64>, tolerance: f64, is_decimal: bool) -> f64 {
+    let .Some(v) = nonzero else { return 1.0 }
+    if is_decimal {
+        let tol = clamp_tolerance(tolerance)
+        let scaled = v * tol
+        if scaled < 0.0 { scaled = 0.0 }
+        std.f64.round(scaled * 100.0) / 100.0
+    } else {
+        let s = vein_core.suggest_min_value(v, tolerance)
+        if s < 0.0 { s = 0.0 }
+        std.f64.round(s)
+    }
+}
+
+priv fn numeric_inverted_default(nonzero: Option<f64>, tolerance: f64, is_decimal: bool) -> f64 {
+    let .Some(v) = nonzero else { return 1.0 }
+    let tol = clamp_tolerance(tolerance)
+    let scaled = v * (2.0 - tol)
+    if is_decimal {
+        std.f64.round(scaled * 100.0) / 100.0
+    } else {
+        std.f64.round(scaled)
+    }
+}
+
+priv fn nonzero_u32_f64(value: Option<u32>) -> Option<f64> {
+    let .Some(v) = value else { return .None }
+    if v > 0 { .Some(v.to_f64()) } else { .None }
+}
+
+priv fn nonzero_pos_f64(value: Option<f64>) -> Option<f64> {
+    let .Some(v) = value else { return .None }
+    if v > 0.0 && std.f64.is_finite(v) { .Some(v) } else { .None }
+}
+
+/// Creates an `AR`/`EV`/`ES` min-max range chip starting `Include` when non-zero, or `Off` with `max = 0`.
+pub fn NumericFilterField.new_defence(item_value: Option<u32>, tolerance: f64) -> NumericFilterField {
+    let nonzero = nonzero_u32_f64(item_value)
+    let include_default = numeric_include_default(nonzero, tolerance, false)
+    let mode: ModFilterMode = .Off
+    let min_text = ""
+    let max_text = "0"
+    if nonzero is .Some(_) {
+        mode = .Include
+        min_text = format_amount(include_default)
+        max_text = ""
+    }
+    NumericFilterField {
+        mode: mode
+        is_range: true
+        base_value: item_value.map { move v => v.to_f64() }
+        min_text: min_text
+        max_text: max_text
+        invert_include_as_max: false
+        respects_tolerance: true
+        is_decimal: false
+        include_default: include_default
+        exclude_default: 0.0
+    }
+}
+
+/// Creates a generic numeric filter chip with optional auto-enable, decimal formatting, or inverted bound.
+pub fn NumericFilterField.new_numeric(
+    item_value: Option<f64>,
+    tolerance: f64,
+    start_enabled: bool,
+    is_decimal: bool,
+    invert_include_as_max: bool,
+) -> NumericFilterField {
+    let nonzero = nonzero_pos_f64(item_value)
+    let include_default = if invert_include_as_max {
+        numeric_inverted_default(nonzero, tolerance, is_decimal)
+    } else {
+        numeric_include_default(nonzero, tolerance, is_decimal)
+    }
+    let exclude_default = nonzero ?? 0.0
+    let mode: ModFilterMode = .Off
+    let initial_text = "0"
+    if start_enabled && nonzero is .Some(_) {
+        mode = .Include
+        initial_text = format_amount(include_default)
+    } else if nonzero is .Some(val) {
+        mode = .Off
+        initial_text = format_amount(val)
+    }
+    NumericFilterField {
+        mode: mode
+        is_range: false
+        base_value: item_value
+        min_text: initial_text
+        max_text: ""
+        invert_include_as_max: invert_include_as_max
+        respects_tolerance: true
+        is_decimal: is_decimal
+        include_default: include_default
+        exclude_default: exclude_default
+    }
+}
+
+/// Creates an `ilvl` / `Req Lvl` chip starting with `min = item_value` and empty `max`.
+pub fn NumericFilterField.new_level(item_value: Option<u32>, start_enabled: bool) -> NumericFilterField {
+    let val = (item_value ?? 0).to_f64()
+    let mode: ModFilterMode = if start_enabled && item_value is .Some(_) { .Include } else { .Off }
+    NumericFilterField {
+        mode: mode
+        is_range: true
+        base_value: item_value.map { move v => v.to_f64() }
+        min_text: format_amount(val)
+        max_text: ""
+        invert_include_as_max: false
+        respects_tolerance: false
+        is_decimal: false
+        include_default: val
+        exclude_default: val
+    }
+}
+
+/// Updates a numeric field's default bound for a new tolerance multiplier.
+pub fn NumericFilterField.apply_tolerance(mut field: NumericFilterField, tolerance: f64) {
+    if !field.respects_tolerance {
+        return
+    }
+    let nonzero = nonzero_pos_f64(field.base_value)
+    if nonzero.is_none() {
+        return
+    }
+    if field.invert_include_as_max {
+        field.include_default = numeric_inverted_default(nonzero, tolerance, field.is_decimal)
+    } else {
+        field.include_default = numeric_include_default(nonzero, tolerance, field.is_decimal)
+    }
+    if field.mode is .Include {
+        field.min_text = format_amount(field.include_default)
+    }
+}
+
+/// Cycles mode on left-click (`Off <-> active` for range chips, 3-state for single-bound chips).
+pub fn NumericFilterField.toggle(mut field: NumericFilterField, zero_prefers_exclude: bool) {
+    if field.is_range {
+        if field.mode is .Off {
+            let base_zero = (field.base_value ?? 0.0) <= 0.0
+            if zero_prefers_exclude && base_zero {
+                field.min_text = ""
+                field.max_text = format_amount(field.exclude_default)
+                field.mode = .Exclude
+            } else {
+                if field.min_text.trim().is_empty() && field.max_text.trim().is_empty() {
+                    field.min_text = format_amount(field.include_default)
+                }
+                field.mode = .Include
+            }
+        } else {
+            field.mode = .Off
+        }
+        return
+    }
+    let has_nonzero = !zero_prefers_exclude || (field.base_value ?? 0.0) > 0.0
+    field.mode = if has_nonzero {
+        match field.mode {
+            .Include => .Off
+            .Off => .Exclude
+            .Exclude => .Include
+        }
+    } else {
+        match field.mode {
+            .Off => .Exclude
+            .Exclude => .Include
+            .Include => .Off
+        }
+    }
+    match field.mode {
+        .Include => { field.min_text = format_amount(field.include_default) }
+        .Exclude => { field.min_text = format_amount(field.exclude_default) }
+        .Off => {}
+    }
+}
+
+/// Directly toggles `Exclude` / `Off` on right-click.
+pub fn NumericFilterField.toggle_exclude(mut field: NumericFilterField) {
+    if field.is_range && !field.respects_tolerance {
+        field.mode = .Off
+        return
+    }
+    field.mode = if field.mode is .Exclude { .Off } else { .Exclude }
+    if field.mode is .Exclude {
+        if field.is_range {
+            field.min_text = ""
+            field.max_text = format_amount(field.exclude_default)
+        } else {
+            field.min_text = format_amount(field.exclude_default)
+        }
+    }
+}
+
+/// Adjusts the primary numeric bound by `steps` increments.
+pub fn NumericFilterField.step(mut field: NumericFilterField, steps: i32) -> bool {
+    field.step_bound(true, steps)
+}
+
+/// Adjusts either the `min` (`is_min == true`) or `max` bound by `steps` increments.
+pub fn NumericFilterField.step_bound(mut field: NumericFilterField, is_min: bool, steps: i32) -> bool {
+    if steps == 0 {
+        return false
+    }
+    let fallback = if field.mode is .Exclude { field.exclude_default } else { field.include_default }
+    let seed: f64 = if is_min {
+        parse_optional_f64(field.min_text) ?? fallback
+    } else if parse_optional_f64(field.max_text) is .Some(mv) {
+        mv
+    } else if parse_optional_f64(field.min_text) is .Some(lv) {
+        lv
+    } else {
+        fallback
+    }
+    let step_size = if field.is_decimal { 0.1 } else { 1.0 }
+    let raw = seed + steps.to_f64() * step_size
+    if raw < 0.0 { raw = 0.0 }
+    let next = if field.is_decimal {
+        std.f64.round(raw * 100.0) / 100.0
+    } else {
+        std.f64.round(raw)
+    }
+    let formatted = format_amount(next)
+    if is_min {
+        field.min_text = formatted
+    } else {
+        field.max_text = formatted
+    }
+    if field.mode is .Off {
+        field.mode = .Include
+    }
+    true
+}
+
+/// Converts the active chip state into a `trade2` `FilterRange`.
+pub fn NumericFilterField.to_filter_range(field: NumericFilterField) -> Option<vein_trade.FilterRange> {
+    if field.mode is .Off {
+        return .None
+    }
+    if field.is_range {
+        let min = parse_optional_f64(field.min_text)
+        let max = parse_optional_f64(field.max_text)
+        if min.is_none() && max.is_none() {
+            return .None
+        }
+        return .Some(vein_trade.FilterRange { min: min, max: max })
+    }
+    let .Some(val) = parse_optional_f64(field.min_text) else { return .None }
+    match (field.mode, field.invert_include_as_max) {
+        (.Off, _) => .None
+        (.Include, false) | (.Exclude, true) => .Some(vein_trade.FilterRange { min: .Some(val), max: .None })
+        (.Exclude, false) | (.Include, true) => .Some(vein_trade.FilterRange { min: .None, max: .Some(val) })
+    }
+}
+
+/// Toggleable item-level filters shown above the modifier list.
+pub struct ItemFilterToggles {
+    pub listing_status: str = "securable"
+    pub rarity_filter: RarityFilter = .Any
+    pub match_base_type: bool = true
+    pub omit_category_when_exact_base: bool = false
+    pub q20_normalized: bool = false
+    pub ilvl: NumericFilterField = NumericFilterField {}
+    pub quality_filter: Option<vein_trade.FilterRange> = .None
+    pub req_lvl: NumericFilterField = NumericFilterField {}
+    pub armour: NumericFilterField = NumericFilterField {}
+    pub evasion: NumericFilterField = NumericFilterField {}
+    pub energy_shield: NumericFilterField = NumericFilterField {}
+    pub ward_filter: Option<vein_trade.FilterRange> = .None
+    pub total_dps: NumericFilterField = NumericFilterField {}
+    pub phys_dps: NumericFilterField = NumericFilterField {}
+    pub ele_dps: NumericFilterField = NumericFilterField {}
+    pub aps: NumericFilterField = NumericFilterField {}
+    pub crit: NumericFilterField = NumericFilterField {}
+    pub reload_time: NumericFilterField = NumericFilterField {}
+    pub block: NumericFilterField = NumericFilterField {}
+    pub rune_sockets: NumericFilterField = NumericFilterField {}
+    pub map_tier: NumericFilterField = NumericFilterField {}
+    pub map_packsize: NumericFilterField = NumericFilterField {}
+    pub map_iir: NumericFilterField = NumericFilterField {}
+    pub map_revives: NumericFilterField = NumericFilterField {}
+    pub waystone_bonus: Option<vein_trade.FilterRange> = .None
+    pub waystone_magic_monsters: Option<vein_trade.FilterRange> = .None
+    pub waystone_rare_monsters: Option<vein_trade.FilterRange> = .None
+    pub match_spirit: bool = false
+    pub corrupted_filter: CorruptedFilter = .Any
+    pub twice_corrupted_false: bool = false
+    pub identified_false: bool = false
+    pub fractured_false: bool = false
+    pub unidentified_tier_filter: Option<vein_trade.FilterRange> = .None
+    pub gem_level_filter: Option<vein_trade.FilterRange> = .None
+    pub area_level_filter: Option<vein_trade.FilterRange> = .None
+    pub collapse_sellers: bool = true
+    pub indexed_age: Option<str> = .None
+    pub exact_values: bool = false
+    pub range_tolerance: f64 = 0.9
+    pub min_roll_tolerance: f64 = 0.9
+}
+
+priv fn normalize_status_local(raw: str) -> str {
+    match raw {
+        "available" => "available"
+        "onlineleague" => "onlineleague"
+        "online" => "online"
+        "any" => "any"
+        _ => "securable"
+    }
+}
+
+priv fn is_base_type_rarity(rarity: Option<vein_core.Rarity>) -> bool {
+    match rarity {
+        .Some(.Unique) | .Some(.Normal) | .Some(.Currency) | .Some(.Gem) => true
+        _ => false
+    }
+}
+
+/// Picks conservative default toggles for a freshly copied PoE 2 item.
+pub fn ItemFilterToggles.from_item(
+    item: vein_core.ParsedItem,
+    tolerance: f64,
+    listing_status: str,
+) -> ItemFilterToggles {
+    let tol = clamp_tolerance(tolerance)
+    let exact_values = tol >= 1.0 - 0.000001
+    let range_tolerance = if exact_values { 0.9 } else { tol }
+    let modifiable = item.is_modifiable()
+    let q = item.quality
+    let ar_q20 = item.armour.armour_q20(q, modifiable)
+    let ev_q20 = item.armour.evasion_q20(q, modifiable)
+    let es_q20 = item.armour.energy_shield_q20(q, modifiable)
+    let pdps_q20 = item.weapon.physical_dps_q20(q, modifiable)
+    let total_dps_q20 = item.weapon.total_dps_q20(q, modifiable)
+    let has_scalable = ar_q20.is_some() || ev_q20.is_some() || es_q20.is_some() || pdps_q20.is_some()
+    let q20_normalized = modifiable && (q ?? 0) < 20 && has_scalable
+
+    let map_tier = NumericFilterField.new_level(item.waystone.tier, true)
+    if item.waystone.tier is .Some(tier) {
+        map_tier.max_text = "$tier"
+    }
+
+    ItemFilterToggles {
+        listing_status: normalize_status_local(listing_status)
+        rarity_filter: RarityFilter.default_for_rarity(item.rarity)
+        match_base_type: is_base_type_rarity(item.rarity)
+        q20_normalized: q20_normalized
+        ilvl: NumericFilterField.new_level(item.item_level, true)
+        req_lvl: NumericFilterField.new_level(item.requirements.level, false)
+        armour: NumericFilterField.new_defence(ar_q20, tol)
+        evasion: NumericFilterField.new_defence(ev_q20, tol)
+        energy_shield: NumericFilterField.new_defence(es_q20, tol)
+        total_dps: NumericFilterField.new_numeric(total_dps_q20, tol, true, false, false)
+        phys_dps: NumericFilterField.new_numeric(pdps_q20, tol, false, false, false)
+        ele_dps: NumericFilterField.new_numeric(item.weapon.elemental_dps(), tol, false, false, false)
+        aps: NumericFilterField.new_numeric(item.weapon.attacks_per_second, tol, false, true, false)
+        crit: NumericFilterField.new_numeric(item.weapon.crit_chance, tol, false, true, false)
+        reload_time: NumericFilterField.new_numeric(item.weapon.reload_time, tol, false, true, true)
+        block: NumericFilterField.new_numeric(item.armour.block_chance, tol, false, true, false)
+        rune_sockets: NumericFilterField.new_numeric(item.augment_sockets.map { move v => v.to_f64() }, 1.0, false, false, false)
+        map_tier: map_tier
+        map_packsize: NumericFilterField.new_numeric(item.waystone.pack_size.map { move v => v.to_f64() }, tol, false, false, false)
+        map_iir: NumericFilterField.new_numeric(item.waystone.item_rarity.map { move v => v.to_f64() }, tol, false, false, false)
+        map_revives: NumericFilterField.new_numeric(item.waystone.revives.map { move v => v.to_f64() }, 1.0, false, false, false)
+        match_spirit: item.armour.spirit.is_some()
+        corrupted_filter: if item.flags.corrupted { .Yes } else { .Any }
+        collapse_sellers: true
+        indexed_age: .None
+        exact_values: exact_values
+        range_tolerance: range_tolerance
+        min_roll_tolerance: tol
+    }
+}
+
+/// Returns the numeric chip field matching `kind`.
+pub fn ItemFilterToggles.field(toggles: ItemFilterToggles, kind: NumericFilterKind) -> NumericFilterField {
+    match kind {
+        .Ilvl => toggles.ilvl.clone()
+        .ReqLevel => toggles.req_lvl.clone()
+        .Armour => toggles.armour.clone()
+        .Evasion => toggles.evasion.clone()
+        .EnergyShield => toggles.energy_shield.clone()
+        .TotalDps => toggles.total_dps.clone()
+        .PhysDps => toggles.phys_dps.clone()
+        .EleDps => toggles.ele_dps.clone()
+        .Aps => toggles.aps.clone()
+        .Crit => toggles.crit.clone()
+        .ReloadTime => toggles.reload_time.clone()
+        .Block => toggles.block.clone()
+        .RuneSockets => toggles.rune_sockets.clone()
+        .MapTier => toggles.map_tier.clone()
+        .MapPacksize => toggles.map_packsize.clone()
+        .MapIir => toggles.map_iir.clone()
+        .MapRevives => toggles.map_revives.clone()
+    }
+}
+
+/// Replaces the numeric chip field matching `kind`.
+pub fn ItemFilterToggles.set_field(
+    mut toggles: ItemFilterToggles,
+    kind: NumericFilterKind,
+    field: NumericFilterField,
+) {
+    match kind {
+        .Ilvl => { toggles.ilvl = field.clone() }
+        .ReqLevel => { toggles.req_lvl = field.clone() }
+        .Armour => { toggles.armour = field.clone() }
+        .Evasion => { toggles.evasion = field.clone() }
+        .EnergyShield => { toggles.energy_shield = field.clone() }
+        .TotalDps => { toggles.total_dps = field.clone() }
+        .PhysDps => { toggles.phys_dps = field.clone() }
+        .EleDps => { toggles.ele_dps = field.clone() }
+        .Aps => { toggles.aps = field.clone() }
+        .Crit => { toggles.crit = field.clone() }
+        .ReloadTime => { toggles.reload_time = field.clone() }
+        .Block => { toggles.block = field.clone() }
+        .RuneSockets => { toggles.rune_sockets = field.clone() }
+        .MapTier => { toggles.map_tier = field.clone() }
+        .MapPacksize => { toggles.map_packsize = field.clone() }
+        .MapIir => { toggles.map_iir = field.clone() }
+        .MapRevives => { toggles.map_revives = field.clone() }
+    }
+}
+
+/// Returns the relative tolerance percentage shown on the `±X%` / `Exact` toggle chip.
+pub fn ItemFilterToggles.range_percent(toggles: ItemFilterToggles) -> u32 {
+    let pct = std.f64.round((1.0 - toggles.range_tolerance) * 100.0)
+    if pct < 0.0 {
+        0u32
+    } else if pct > 50.0 {
+        50u32
+    } else {
+        pct.to_u32()
+    }
+}
+
+/// Cycles the tri-state corrupted filter (`Any -> Yes -> No -> Any`).
+pub fn ItemFilterToggles.cycle_corrupted(mut toggles: ItemFilterToggles) {
+    toggles.corrupted_filter = match toggles.corrupted_filter {
+        .Any => .Yes
+        .Yes => .No
+        .No => .Any
+    }
+}
+
+/// Cycles listing age filter (`None -> 1day -> 3days -> 1week -> None`).
+pub fn ItemFilterToggles.cycle_indexed_age(mut toggles: ItemFilterToggles) {
+    toggles.indexed_age = match toggles.indexed_age {
+        .None => .Some("1day")
+        .Some("1day") => .Some("3days")
+        .Some("3days") => .Some("1week")
+        .Some(_) => .None
+    }
+}
+
+/// Updates tolerance-respecting numeric chips for a new tolerance multiplier.
+pub fn ItemFilterToggles.apply_tolerance(mut toggles: ItemFilterToggles, tolerance: f64) {
+    let tol = clamp_tolerance(tolerance)
+    toggles.exact_values = tol >= 1.0 - 0.000001
+    if !toggles.exact_values {
+        toggles.range_tolerance = tol
+    }
+    toggles.min_roll_tolerance = tol
+    toggles.armour.apply_tolerance(tol)
+    toggles.evasion.apply_tolerance(tol)
+    toggles.energy_shield.apply_tolerance(tol)
+    toggles.total_dps.apply_tolerance(tol)
+    toggles.phys_dps.apply_tolerance(tol)
+    toggles.ele_dps.apply_tolerance(tol)
+    toggles.aps.apply_tolerance(tol)
+    toggles.crit.apply_tolerance(tol)
+    toggles.reload_time.apply_tolerance(tol)
+    toggles.block.apply_tolerance(tol)
+    toggles.map_packsize.apply_tolerance(tol)
+    toggles.map_iir.apply_tolerance(tol)
+}
+
+/// Picks default item-level filters for a freshly copied PoE 2 item using the active ruleset.
+pub fn ItemFilterToggles.from_item_with_rules(
+    item: vein_core.ParsedItem,
+    tolerance: f64,
+    listing_status: str,
+    rules: vein_core.SmartRuleSet,
+    use_exact: bool,
+) -> ItemFilterToggles {
+    let base = ItemFilterToggles.from_item(item.clone(), tolerance, listing_status)
+    let fcfg = rules.item_filters
+    let cat = item.category ?? .Unknown
+    let is_ee2 = rules.preset_mode == "ee2_pseudo" || rules.preset_mode == "ee2_exact"
+
+    base.omit_category_when_exact_base = fcfg.omit_category_when_exact_base
+    if is_ee2 {
+        let exact_cat = vein_core.is_ee2_exact_base_category(cat)
+        let is_cannon = match item.base_type {
+            .Some(bt) => bt.eq_ignore_ascii_case("Trarthan Cannon")
+            .None => false
+        }
+        if exact_cat || is_cannon || use_exact {
+            base.match_base_type = true
+        }
+        if fcfg.magic_jewel_exact_rarity && item.rarity is .Some(.Magic) && cat == .Jewel {
+            base.rarity_filter = .Magic
+        } else if use_exact && item.rarity is .Some(.Magic) && cat != .Waystone && cat != .Tablet && cat != .Flask && cat != .Charm && cat != .Relic {
+            base.rarity_filter = .Magic
+        } else if use_exact && item.rarity is .Some(.Normal) {
+            base.rarity_filter = .Normal
+        }
+    }
+
+    // Corrupted policy: EE2 sends corrupted=false for uncorrupted (excluding Waystones)
+    // and twice_corrupted=false for single-corrupted items.
+    if fcfg.corrupted_ee2_policy {
+        if cat == .Waystone {
+            base.corrupted_filter = .Any
+            base.twice_corrupted_false = false
+        } else if !item.flags.corrupted {
+            base.corrupted_filter = .No
+            base.twice_corrupted_false = false
+        } else if !item.flags.twice_corrupted && !use_exact {
+            base.corrupted_filter = .Any
+            base.twice_corrupted_false = true
+        } else {
+            base.corrupted_filter = .Yes
+            base.twice_corrupted_false = false
+        }
+    }
+
+    // ilvl category cap (Wand/Staff 81, Relic 80, default 82, excluded on Jewel/Tablet/Waystone).
+    if item.item_level is .Some(raw_ilvl) {
+        let cap = vein_core.ee2_ilvl_cap(cat, fcfg)
+        if cap <= 1 || item.rarity is .Some(.Unique) {
+            base.ilvl.mode = .Off
+            base.ilvl.min_text = ""
+        } else {
+            let clamped = if raw_ilvl > cap { cap } else { raw_ilvl }
+            base.ilvl.min_text = "$clamped"
+        }
+    }
+
+    // Req level as max bound (disabled) when <= 75 && ilvl <= 75.
+    if fcfg.req_lvl_as_max && item.requirements.level is .Some(rlvl) {
+        if rlvl <= fcfg.req_lvl_show_max && (item.item_level ?? 0) <= fcfg.req_lvl_show_max {
+            base.req_lvl.invert_include_as_max = true
+            base.req_lvl.mode = .Off
+            base.req_lvl.min_text = "$rlvl"
+        } else if is_ee2 {
+            base.req_lvl.mode = .Off
+        }
+    }
+
+    // Quality filter thresholds (Flask > 20, Charm >= 10, Gear > 20 non-Rare, Gem >= 16).
+    if item.quality is .Some(q) && q > 0 {
+        let is_gem = item.rarity is .Some(.Gem) || cat == .SkillGem || cat == .SupportGem || cat == .MetaGem
+        let enable_q = if cat == .Flask {
+            q >= fcfg.quality_flask_min_enable
+        } else if cat == .Charm {
+            q >= fcfg.quality_charm_min_enable
+        } else if is_gem {
+            q >= fcfg.quality_gem_min_enable
+        } else {
+            q >= fcfg.quality_gear_min_enable && !(fcfg.quality_gear_disable_on_rare && item.rarity is .Some(.Rare))
+        }
+        if enable_q {
+            base.quality_filter = .Some(vein_trade.FilterRange { min: .Some(q.to_f64()), max: .None })
+        }
+    }
+
+    // Rune sockets auto-enable when above normal or corrupted.
+    if item.augment_sockets is .Some(socks) && socks > 0 {
+        let normal = vein_core.normal_augment_sockets(cat, item.name)
+        if socks > normal || item.flags.corrupted {
+            base.rune_sockets.mode = .Include
+        }
+    }
+
+    // Weapon DPS share auto-enable (eDPS >= 15%, pDPS >= 67% for martial weapons).
+    if is_ee2 {
+        let tot_opt = item.weapon.total_dps_q20(item.quality, item.is_modifiable())
+        let pdps_opt = item.weapon.physical_dps_q20(item.quality, item.is_modifiable())
+        let edps_opt = item.weapon.elemental_dps()
+        let has_ele = edps_opt is .Some(e) && e > 0.0
+        if tot_opt is .Some(tot) {
+            if tot > 0.0 {
+                if !has_ele && !fcfg.enable_total_dps_when_pure_phys {
+                    base.total_dps.mode = .Off
+                }
+                if edps_opt is .Some(e) && (e / tot) >= fcfg.edps_min_share {
+                    base.ele_dps.mode = .Include
+                }
+                if pdps_opt is .Some(pd) && vein_core.is_martial_pdps_category(cat) && (pd / tot) >= fcfg.pdps_min_share {
+                    base.phys_dps.mode = .Include
+                }
+            }
+        }
+    }
+
+    // Gems & Uncut Gems.
+    if item.gem.level is .Some(gl) {
+        if cat == .UncutGem {
+            let is_support = match item.base_type {
+                .Some(bt) => bt.eq_ignore_ascii_case("Uncut Support Gem")
+                .None => false
+            }
+            if !is_support && gl <= fcfg.uncut_bracket_max_level && gl > 1 {
+                base.gem_level_filter = .Some(vein_trade.FilterRange { min: .Some((gl - 1).to_f64()), max: .Some((gl + 1).to_f64()) })
+            } else {
+                base.gem_level_filter = .Some(vein_trade.FilterRange { min: .Some(gl.to_f64()), max: .None })
+            }
+        } else if gl >= fcfg.gem_level_min_enable {
+            base.gem_level_filter = .Some(vein_trade.FilterRange { min: .Some(gl.to_f64()), max: .None })
+        }
+    }
+
+    // Trials (Djinn Barya / Inscribed Ultimatum) area level brackets.
+    if item.area_level is .Some(alvl) {
+        if item.base_type is .Some(bt) {
+            if vein_core.ee2_trial_area_bracket_floor(bt, alvl) is .Some(floor_lvl) {
+                base.area_level_filter = .Some(vein_trade.FilterRange { min: .Some(floor_lvl.to_f64()), max: .Some(alvl.to_f64()) })
+            }
+        }
+    }
+
+    // Unidentified & Unidentified Tier (>= 5).
+    if item.unidentified_tier is .Some(ut) && ut >= fcfg.unidentified_tier_min_enable {
+        base.unidentified_tier_filter = .Some(vein_trade.FilterRange { min: .Some(ut.to_f64()), max: .None })
+    } else if item.flags.unidentified && item.rarity is .Some(.Unique) {
+        base.identified_false = true
+    }
+
+    // Clean crafting base: exclude fractured items in exact mode when unfractured.
+    if use_exact && !item.flags.fractured {
+        base.fractured_false = true
+    }
+
+    base
+}
+
+/// Converts interactive toggle state to an `ItemFilterSpec` for `query_builder`.
+pub fn ItemFilterToggles.to_item_filter_spec(toggles: ItemFilterToggles) -> ItemFilterSpec {
+    ItemFilterSpec {
+        listing_status: toggles.listing_status.clone()
+        rarity_filter: toggles.rarity_filter
+        match_base_type: toggles.match_base_type
+        omit_category_when_exact_base: toggles.omit_category_when_exact_base
+        ilvl_filter: toggles.ilvl.to_filter_range()
+        quality_filter: toggles.quality_filter
+        req_lvl_filter: toggles.req_lvl.to_filter_range()
+        armour_filter: toggles.armour.to_filter_range()
+        evasion_filter: toggles.evasion.to_filter_range()
+        energy_shield_filter: toggles.energy_shield.to_filter_range()
+        ward_filter: toggles.ward_filter
+        match_spirit: toggles.match_spirit
+        dps_filter: toggles.total_dps.to_filter_range()
+        pdps_filter: toggles.phys_dps.to_filter_range()
+        edps_filter: toggles.ele_dps.to_filter_range()
+        aps_filter: toggles.aps.to_filter_range()
+        crit_filter: toggles.crit.to_filter_range()
+        reload_filter: toggles.reload_time.to_filter_range()
+        block_filter: toggles.block.to_filter_range()
+        rune_sockets_filter: toggles.rune_sockets.to_filter_range()
+        waystone_tier: toggles.map_tier.to_filter_range()
+        waystone_packsize: toggles.map_packsize.to_filter_range()
+        waystone_iir: toggles.map_iir.to_filter_range()
+        waystone_revives: toggles.map_revives.to_filter_range()
+        waystone_bonus: toggles.waystone_bonus
+        waystone_magic_monsters: toggles.waystone_magic_monsters
+        waystone_rare_monsters: toggles.waystone_rare_monsters
+        corrupted_filter: toggles.corrupted_filter
+        twice_corrupted_false: toggles.twice_corrupted_false
+        identified_false: toggles.identified_false
+        fractured_false: toggles.fractured_false
+        unidentified_tier_filter: toggles.unidentified_tier_filter
+        gem_level_filter: toggles.gem_level_filter
+        gem_sockets_filter: .None
+        area_level_filter: toggles.area_level_filter
+        collapse_sellers: toggles.collapse_sellers
+        indexed_age: toggles.indexed_age.clone()
+        min_roll_tolerance: toggles.min_roll_tolerance
+    }
+}
+
+/// Converts toggle state to an `ItemFilterSpec` with `rarity_filter` clamped for included mods.
+pub fn ItemFilterToggles.to_spec_for_mods(
+    toggles: ItemFilterToggles,
+    mods: [ModFilterRow],
+) -> ItemFilterSpec {
+    let spec = toggles.to_item_filter_spec()
+    spec.rarity_filter = effective_rarity_filter(spec.rarity_filter, mods)
+    spec
+}
+
+/// Returns `(allow_normal, allow_magic)` based on included affix and aggregate pseudo modifiers.
+pub fn allowed_non_unique_rarities(mods: [ModFilterRow]) -> (bool, bool) {
+    let total: u64 = 0
+    let prefixes: u64 = 0
+    let suffixes: u64 = 0
+    for i in 0..mods.len() {
+        let row = mods[i]
+        if !(row.mode is .Include) {
+            continue
+        }
+        match row.origin {
+            .Implicit | .Enchant | .Corrupted | .Rune => { continue }
+            _ => {}
+        }
+        if row.origin is .Pseudo && row.affix_slot is .Some(_) {
+            continue
+        }
+        total += 1
+        if row.affix_slot is .Some(.Prefix) || row.origin is .Prefix {
+            prefixes += 1
+        } else if row.affix_slot is .Some(.Suffix) || row.origin is .Suffix {
+            suffixes += 1
+        }
+    }
+    let allow_normal = total == 0
+    let allow_magic = prefixes < 2 && suffixes < 2 && total < 3
+    (allow_normal, allow_magic)
+}
+
+/// Clamps `Normal` / `Magic` back to `NonUnique` when incompatible with included modifiers.
+pub fn effective_rarity_filter(current: RarityFilter, mods: [ModFilterRow]) -> RarityFilter {
+    let (allow_normal, allow_magic) = allowed_non_unique_rarities(mods)
+    if (current is .Normal && !allow_normal) || (current is .Magic && !allow_magic) {
+        .NonUnique
+    } else {
+        current
+    }
+}
+
+priv fn format_anoint_summary(
+    mod_text: str,
+    anointment_db: Option<vein_core.AnointmentDb>,
+) -> Option<str> {
+    let .Some(db) = anointment_db else { return .None }
+    let names = vein_core.decode_anointment_names(db, mod_text)?
+    let out = ""
+    for i in 0..names.len() {
+        if i > 0 {
+            out.push(" + ")
+        }
+        let n = names[i]
+        let short = if n.starts_with("Distilled ") { n[10..] } else { n }
+        out.push(short)
+    }
+    .Some(out)
+}
+
+priv fn mod_sort_rank(row: ModFilterRow) -> u8 {
+    match (row.origin, row.affix_slot) {
+        (.Pseudo, .None) => 0u8
+        (.Corrupted | .Enchant, _) => 1u8
+        (.Implicit, _) => 2u8
+        (.Rune, _) => 3u8
+        (.Pseudo, .Some(.Prefix)) => 5u8
+        (.Pseudo, .Some(.Suffix)) => 7u8
+        (_, .Some(.Prefix)) | (.Prefix, _) => 4u8
+        (_, .Some(.Suffix)) | (.Suffix, _) => 6u8
+        _ => 8u8
+    }
+}
+
+/// Builds and stably sorts modifier filter rows grouped by Pseudo (0), Enchant/Corrupted (1),
+/// Implicit (2), Rune (3), Prefix (4), Empty Prefix (5), Suffix (6), Empty Suffix (7), Other (8).
+pub fn build_sorted_mod_rows(
+    item: vein_core.ParsedItem,
+    plan: vein_core.PreselectPlan,
+    tolerance: f64,
+    anointment_db: Option<vein_core.AnointmentDb>,
+) -> Vec<ModFilterRow> {
+    let is_unique = item.rarity is .Some(.Unique)
+    let has_advanced_mods = item.has_advanced_mods
+    let is_waystone = item.category is .Some(.Waystone)
+    let unsorted: Vec<ModFilterRow> = []
+
+    // Include ALL pseudo mods (not just preselected ones).
+    for i in 0..plan.pseudo_mods.len() {
+        unsorted.push(ModFilterRow.from_pseudo(plan.pseudo_mods[i], tolerance))
+    }
+
+    for i in 0..item.modifiers.len() {
+        let m = item.modifiers[i]
+        let selected = i < plan.selected_indices.len() && plan.selected_indices[i]
+        let danger_tag: Option<(str, vein_core.WaystoneDanger)> = if is_waystone {
+            match vein_core.classify_waystone_mod(m.text) {
+                .Some((severity, tag)) => .Some((tag, severity))
+                .None => .None
+            }
+        } else {
+            .None
+        }
+        let anoint_summary = format_anoint_summary(m.text, anointment_db)
+        let row = ModFilterRow.from_parsed(
+            m,
+            is_unique,
+            has_advanced_mods,
+            tolerance,
+            selected,
+            danger_tag,
+            anoint_summary,
+        )
+        row.filter_chase = i < plan.chase_mod_indices.len() && plan.chase_mod_indices[i]
+        row.hidden = i < plan.hidden_indices.len() && plan.hidden_indices[i]
+        if i < plan.exact_origin_indices.len() && plan.exact_origin_indices[i] {
+            row.match_exact_origin = true
+        }
+        unsorted.push(row)
+    }
+
+    // Stable bucket sort for ranks 0..=8 preserving relative order within each group.
+    let sorted: Vec<ModFilterRow> = []
+    for rank in 0..9 {
+        let target = rank.to_u8()
+        for i in 0..unsorted.len() {
+            if mod_sort_rank(unsorted[i]) == target {
+                sorted.push(unsorted[i].clone())
+            }
+        }
+    }
+    sorted
+}
+
+/// Parses an optional numeric filter input, treating `,` as `.` and ignoring empty/non-finite values.
+pub fn parse_optional_f64(raw: str) -> Option<f64> {
+    let normalized = vein_core.str_replace_all(raw.trim(), ",", ".")
+    vein_core.parse_f64_quiet(normalized)
+}

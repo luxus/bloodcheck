@@ -1,0 +1,68 @@
+namespace vein_platform
+
+/// Commands accepted over the local `vein` trigger channel (Unix socket / Named Pipe).
+@derive(Eq)
+pub enum TriggerCommand {
+    PriceCheck
+    PriceCheckHold
+    PriceCheckHoldRelease
+    PriceCheckLocked
+    ChatCommand(str)
+    RegexHotkey(str)
+    ToggleOverlay
+    ItemSearch
+    Settings
+    ReloadCredentials
+    Ping
+    Quit
+}
+
+/// Parses a CLI or IPC command string.
+pub fn TriggerCommand.parse(raw: str) -> Option<TriggerCommand> {
+    let trimmed = raw.trim()
+    if trimmed.starts_with("chat:") {
+        let id = trimmed[5..]
+        if is_valid_macro_id(id) {
+            return .Some(.ChatCommand(id.clone()))
+        }
+        return .None
+    }
+    if trimmed.starts_with("regex:") {
+        let id = trimmed[6..]
+        if is_valid_macro_id(id) {
+            return .Some(.RegexHotkey(id.clone()))
+        }
+        return .None
+    }
+    match trimmed {
+        "price-check" => .Some(.PriceCheck)
+        "price-check-hold" => .Some(.PriceCheckHold)
+        "price-check-hold-release" => .Some(.PriceCheckHoldRelease)
+        "price-check-locked" => .Some(.PriceCheckLocked)
+        "toggle" => .Some(.ToggleOverlay)
+        "item-search" => .Some(.ItemSearch)
+        "settings" => .Some(.Settings)
+        "reload-credentials" => .Some(.ReloadCredentials)
+        "ping" => .Some(.Ping)
+        "quit" => .Some(.Quit)
+        _ => .None
+    }
+}
+
+/// Wire representation written over the local IPC channel.
+pub fn TriggerCommand.as_wire(command: TriggerCommand) -> str {
+    match command {
+        .PriceCheck => "price-check"
+        .PriceCheckHold => "price-check-hold"
+        .PriceCheckHoldRelease => "price-check-hold-release"
+        .PriceCheckLocked => "price-check-locked"
+        .ChatCommand(id) => "chat:$id"
+        .RegexHotkey(id) => "regex:$id"
+        .ToggleOverlay => "toggle"
+        .ItemSearch => "item-search"
+        .Settings => "settings"
+        .ReloadCredentials => "reload-credentials"
+        .Ping => "ping"
+        .Quit => "quit"
+    }
+}

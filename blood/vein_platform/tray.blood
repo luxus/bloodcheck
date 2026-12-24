@@ -1,0 +1,130 @@
+namespace vein_platform
+
+/// User action emitted by the OS system tray icon / context menu.
+@derive(Copy, Eq)
+pub enum TrayAction {
+    Activate
+    PriceCheck
+    ItemSearch
+    ToggleOverlay
+    Settings
+    Quit
+}
+
+/// Maps a native tray action code (`1..6`) to a `TrayAction`.
+pub fn tray_action_from_code(code: i32) -> Option<TrayAction> {
+    match code {
+        1 => .Some(.Activate)
+        2 => .Some(.PriceCheck)
+        3 => .Some(.ItemSearch)
+        4 => .Some(.ToggleOverlay)
+        5 => .Some(.Settings)
+        6 => .Some(.Quit)
+        _ => .None
+    }
+}
+
+/// Formats the system tray tooltip reflecting the active league and optional current area.
+pub fn format_tray_tooltip(league: str, area: Option<str>) -> str {
+    let lg = if league.trim().is_empty() { "Standard" } else { league.trim() }
+    match area {
+        .Some(zone) if !zone.trim().is_empty() => "Vein ($lg · ${zone.trim()})"
+        _ => "Vein ($lg)"
+    }
+}
+
+/// Cross-platform system tray handle (Linux SNI/dbusmenu via `libsystemd.so.0`, Windows `Shell_NotifyIconW`).
+pub struct SystemTray {
+    priv handle: i64 = 0
+    priv is_windows: bool = false
+}
+
+/// Registers the OS system tray icon, returning `.None` if no tray host or D-Bus session is available.
+pub fn SystemTray.start(league: str) -> Option<SystemTray> needs { LinuxNative, WindowsNative } {
+    let tip = format_tray_tooltip(league.clone(), .None)
+    let is_win = std.os.target() is .Windows
+    let handle: i64 = provide { std.mem.Arena } {
+        let c_league = (try std.ffi.CStr.from_str(league)).ok() ?? return .None
+        let c_tip = (try std.ffi.CStr.from_str(tip)).ok() ?? return .None
+        if is_win {
+            WindowsNative.tray_start(c_league, c_tip)
+        } else {
+            LinuxNative.tray_start(c_league, c_tip)
+        }
+    }
+    if handle == 0 {
+        return .None
+    }
+    .Some(SystemTray { handle, is_windows: is_win })
+}
+
+/// Returns the non-blocking wake file descriptor on Linux (for `Window.watch_fd`), or `-1` on Windows.
+pub fn SystemTray.raw_fd(tray: SystemTray) -> i32 needs { LinuxNative } {
+    if tray.handle == 0 || tray.is_windows {
+        return -1
+    }
+    LinuxNative.tray_fd(tray.handle)
+}
+
+/// Polls one pending tray action without blocking.
+pub fn SystemTray.poll_action(tray: SystemTray) -> Option<TrayAction> needs { LinuxNative, WindowsNative } {
+    if tray.handle == 0 {
+        return .None
+    }
+    let code = if tray.is_windows {
+        WindowsNative.tray_poll(tray.handle)
+    } else {
+        LinuxNative.tray_poll(tray.handle)
+    }
+    tray_action_from_code(code)
+}
+
+/// Updates the tray menu's league label and tooltip text.
+pub fn SystemTray.update(tray: SystemTray, league: str, area: Option<str>) needs { LinuxNative, WindowsNative } {
+    if tray.handle == 0 {
+        return
+    }
+    let tip = format_tray_tooltip(league.clone(), area)
+    provide { std.mem.Arena } {
+        let .Some(c_league) = (try std.ffi.CStr.from_str(league)).ok() else { return }
+        let .Some(c_tip) = (try std.ffi.CStr.from_str(tip)).ok() else { return }
+        if tray.is_windows {
+            WindowsNative.tray_update(tray.handle, c_league, c_tip)
+        } else {
+            LinuxNative.tray_update(tray.handle, c_league, c_tip)
+        }
+    }
+}
+
+/// Removes the tray icon and releases its background thread.
+pub fn SystemTray.close(mut tray: SystemTray) needs { LinuxNative, WindowsNative } {
+    if tray.handle == 0 {
+        return
+    }
+    let h = tray.handle
+    tray.handle = 0
+    if tray.is_windows {
+        WindowsNative.tray_close(h)
+    } else {
+        LinuxNative.tray_close(h)
+    }
+}
+
+/// Shows a native desktop notification (Linux `org.freedesktop.Notifications`, Windows tray balloon).
+/// Returns `true` when delivered to the OS notification daemon / shell.
+pub fn notify_desktop(tray: Option<SystemTray>, title: str, body: str, timeout_ms: i32) -> bool needs { LinuxNative, WindowsNative } {
+    let is_win = std.os.target() is .Windows
+    provide { std.mem.Arena } {
+        let c_title = (try std.ffi.CStr.from_str(title)).ok() ?? return false
+        let c_body = (try std.ffi.CStr.from_str(body)).ok() ?? return false
+        if is_win {
+            if tray is .Some(t) && t.handle != 0 {
+                WindowsNative.tray_notify(t.handle, c_title, c_body) != 0
+            } else {
+                false
+            }
+        } else {
+            LinuxNative.notify(c_title, c_body, timeout_ms) != 0
+        }
+    }
+}

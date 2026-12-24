@@ -1,0 +1,32 @@
+namespace vein_platform
+
+/// Active desktop environment class detected from session environment variables.
+@derive(Copy, Eq)
+pub enum CompositorKind {
+    /// Hyprland with full `.socket.sock` IPC for cursor, monitor, and active-window queries.
+    Hyprland
+    /// Non-Hyprland Wayland session (Sway, River, Niri, ...).
+    LayerShellGeneric
+    /// No recognised Wayland session environment variable is set.
+    Unknown
+}
+
+/// Classifies the compositor from explicit `HYPRLAND_INSTANCE_SIGNATURE` and `WAYLAND_DISPLAY` values.
+pub fn detect_compositor_from_vars(hyprland_sig: Option<str>, wayland_display: Option<str>) -> CompositorKind {
+    if hyprland_sig is .Some(signature) {
+        if !signature.trim().is_empty() {
+            return .Hyprland
+        }
+    }
+    if wayland_display is .Some(display) {
+        if !display.trim().is_empty() {
+            return .LayerShellGeneric
+        }
+    }
+    .Unknown
+}
+
+/// Classifies the current process's Wayland compositor from environment variables.
+pub fn detect_compositor() -> CompositorKind needs { std.sys.Env } {
+    detect_compositor_from_vars(std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE"), std.sys.Env.var("WAYLAND_DISPLAY"))
+}

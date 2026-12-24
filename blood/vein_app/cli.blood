@@ -1,0 +1,263 @@
+namespace vein_app
+
+/// Checks whether CLI args ask for a subcommand and executes it, returning `.Some(exit_code)`.
+pub fn maybe_run_cli() -> Option<u8> needs {
+    std.sys.Host, std.sys.Clock, std.sys.Stdio, http.Client, vein_platform.NativeFs, vein_platform.LinuxNative, vein_platform.WindowsNative, vein_trade.NativeFs
+} {
+    let args = std.os.args()
+    if args.is_empty() {
+        return .None
+    }
+    match args[0] {
+        "probe" => .Some(cli_probe())
+        "parse" => .Some(cli_parse(args))
+        "search" => .Some(cli_search(args))
+        "trigger" => .Some(cli_trigger(args))
+        "import-curl" => .Some(cli_import_curl(args))
+        "install-chrome-host" => .Some(cli_install_chrome_host(args))
+        "--help" | "-h" => .Some(cli_help())
+        _ => .None
+    }
+}
+
+priv fn write_line(text: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out("$text\n")? } catch { std.sys.IoError { .. } => () }
+}
+
+priv fn cli_help() -> u8 needs { std.sys.Stdio } {
+    write_line("usage:")
+    write_line("  vein [--show | --settings | --search | --guide | --themes] [--no-tray] [--demo] [--item PATH]")
+    write_line("    (starts hidden in the system tray by default; closing the window hides back to tray)")
+    write_line("  vein [--headless | --json] [--demo | --item PATH]")
+    write_line("  vein --preview <VIEW> --out <PATH> [--size WxH]")
+    write_line("  vein --headless-all <DIR>")
+    write_line("  vein trigger <price-check|item-search|toggle|settings|ping|quit>")
+    write_line("  vein parse [--file PATH]")
+    write_line("  vein search --league <NAME> [--file PATH]")
+    write_line("  vein import-curl [--file PATH]")
+    write_line("  vein install-chrome-host [--extension-id ID] [--binary PATH]")
+    write_line("  vein probe")
+    0u8
+}
+
+priv fn cli_probe() -> u8 needs { std.sys.Host, vein_platform.LinuxNative, vein_platform.WindowsNative, vein_trade.NativeFs } {
+    if std.os.target() is .Windows {
+        write_line("platform: Windows")
+        match vein_platform.win_cursor_pos() {
+            .Ok(pos) => write_line("cursor: ${pos.x}, ${pos.y}")
+            .Err(_) => write_line("cursor: unavailable")
+        }
+        write_line("poe2 foreground: ${vein_platform.win_is_poe2_foreground()}")
+        write_line("ipc pipe: ${vein_platform.WIN_PIPE_NAME}")
+    } else {
+        let comp = vein_platform.detect_compositor()
+        let comp_name = match comp {
+            .Hyprland => "Hyprland"
+            .LayerShellGeneric => "Wayland (generic)"
+            .Unknown => "Unknown"
+        }
+        write_line("compositor: $comp_name")
+        match vein_platform.HyprlandClient.from_env() {
+            .Ok(client) => {
+                write_line("hyprland socket: ${client.socket_path()}")
+                if client.cursor_pos() is .Ok(pos) {
+                    write_line("hyprland cursor: ${pos.x}, ${pos.y}")
+                }
+                if client.monitors() is .Ok(mons) {
+                    write_line("hyprland monitors: ${mons.len()}")
+                }
+                if client.active_window() is .Ok(.Some(win)) {
+                    write_line("active window: ${win.class} — ${win.title}")
+                }
+            }
+            .Err(_) => write_line("hyprland socket: unavailable")
+        }
+        let uinput_ok = vein_platform.check_uinput_writable()
+        write_line("uinput writable: $uinput_ok")
+        let evdev_count = vein_platform.check_evdev_keyboards_readable()
+        write_line("evdev keyboards: $evdev_count")
+        if vein_platform.find_running_gamescope_poe2() is .Some(gs) {
+            write_line("gamescope poe2: pid=${gs.poe2_pid} display=${gs.inner_display}")
+        } else {
+            write_line("gamescope poe2: not detected")
+        }
+    }
+    let client_paths = vein_platform.discover_poe2_client_txt()
+    if !client_paths.is_empty() {
+        write_line("client.txt: ${client_paths[0]}")
+    } else {
+        write_line("client.txt: not found")
+    }
+    let creds = load_credentials_or_default()
+    let has_sess = if creds.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
+    write_line("credentials POESESSID: $has_sess")
+    let has_db = load_stat_database() is .Some(_)
+    write_line("stat database: $has_db")
+    let has_anoint = load_anointment_database() is .Some(_)
+    write_line("anointment database: $has_anoint")
+    0u8
+}
+
+priv fn read_item_arg(args: [str]) -> str needs { std.sys.Host, std.sys.Stdio, std.sys.Fs } {
+    for i in 0..args.len() {
+        if args[i] == "--file" && i + 1 < args.len() {
+            let bytes = try { std.sys.Fs.read(args[i + 1])? } catch { _ => return "" }
+            return std.text.from_utf8_lossy(bytes)
+        }
+    }
+    let buf = std.bytes.Bytes.new()
+    let _ = (try std.sys.Stdio.read_in(mut buf)).ok()
+    let text = (try buf.to_str()).ok() ?? ""
+    if text.trim().is_empty() { vein_overlay.DEMO_RARE_TEXT.clone() } else { text }
+}
+
+priv fn cli_parse(args: [str]) -> u8 needs { std.sys.Host, std.sys.Stdio, std.sys.Fs } {
+    let raw = read_item_arg(args)
+    let db = load_stat_database() ?? (empty_stat_database() ?? return 1u8)
+    let anoint = load_anointment_database()
+    let settings = load_settings_or_default()
+    let check = match build_active_check(raw, settings, db, anoint, .None, 0) {
+        .Ok(c) => c
+        .Err(err) => {
+            write_line("parse error: $err")
+            return 1u8
+        }
+    }
+    let title = check.item.name.clone() ?? (check.item.base_type.clone() ?? check.item.item_class.clone())
+    write_line("title: $title")
+    write_line("base: ${check.item.base_type ?? ""}")
+    write_line("class: ${check.item.item_class}")
+    write_line("ilvl: ${check.item.item_level ?? 0} | quality: ${check.item.quality ?? 0}")
+    write_line("mods: ${check.mods.len()} (included ${check.included_mod_count()}, excluded ${check.excluded_mod_count()})")
+    for i in 0..check.mods.len() {
+        let m = check.mods[i]
+        let (tag, _) = vein_overlay.origin_badge_label(m.origin, m.affix_slot)
+        let flag = match m.mode { .Include => "+", .Exclude => "-", .Off => " " }
+        write_line("  [$flag] $tag ${m.text} (min=${m.min_text}, max=${m.max_text})")
+    }
+    if !check.waystone_dangers.is_empty() {
+        write_line("waystone dangers: ${check.waystone_dangers.len()}")
+    }
+    write_line("browser url: ${check.browser_url()}")
+    0u8
+}
+
+priv fn cli_search(args: [str]) -> u8 needs { std.sys.Host, std.sys.Clock, std.sys.Stdio, http.Client, vein_trade.NativeFs } {
+    let league = "Standard"
+    for i in 0..args.len() {
+        if args[i] == "--league" && i + 1 < args.len() {
+            league = args[i + 1].clone()
+        }
+    }
+    let raw = read_item_arg(args)
+    let settings = load_settings_or_default()
+    settings.league = league.clone()
+    let db = load_stat_database() ?? (empty_stat_database() ?? return 1u8)
+    let anoint = load_anointment_database()
+    let check = match build_active_check(raw, settings.clone(), db, anoint, .None, 0) {
+        .Ok(c) => c
+        .Err(err) => {
+            write_line("parse error: $err")
+            return 1u8
+        }
+    }
+    let creds = load_credentials_or_default()
+    let (outcome, ms) = execute_trade_search(creds, league, check.build_request(), settings.max_fetch_listings, settings.primary_currency)
+    match outcome {
+        .Results { result } => {
+            write_line("total: ${result.total} (${ms}ms) url: ${result.browser_url}")
+            for i in 0..result.listings.len() {
+                let l = result.listings[i]
+                write_line("  ${vein_overlay.format_amount(l.amount)} ${vein_overlay.short_currency(l.currency)} — ${l.account_name}")
+            }
+            0u8
+        }
+        .CloudflareChallenge { search_url } => {
+            write_line("error: Cloudflare challenge (403) — open $search_url")
+            1u8
+        }
+        .RateLimited { retry_after_secs, .. } => {
+            write_line("error: rate limited (429), retry after ${retry_after_secs}s")
+            1u8
+        }
+        .SessionExpired { .. } => {
+            write_line("error: session expired (401)")
+            1u8
+        }
+        .Failed { message, .. } => {
+            write_line("error: $message")
+            1u8
+        }
+        _ => 1u8
+    }
+}
+
+priv fn cli_trigger(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, vein_platform.LinuxNative, vein_platform.WindowsNative } {
+    if args.len() < 2 {
+        write_line("usage: vein trigger <price-check|item-search|toggle|settings|ping|quit>")
+        return 2u8
+    }
+    let .Some(cmd) = vein_platform.TriggerCommand.parse(args[1]) else {
+        write_line("unknown trigger command: ${args[1]}")
+        return 2u8
+    }
+    let res = if std.os.target() is .Windows {
+        vein_platform.win_send_trigger(cmd)
+    } else {
+        vein_platform.send_trigger(cmd)
+    }
+    match res {
+        .Ok(reply) => {
+            write_line(reply.trim())
+            0u8
+        }
+        .Err(err) => {
+            write_line("trigger failed: ${std.text.show(err)}")
+            1u8
+        }
+    }
+}
+
+priv fn cli_import_curl(args: [str]) -> u8 needs { std.sys.Host, std.sys.Stdio, vein_trade.NativeFs } {
+    let raw = read_item_arg(args)
+    match vein_trade.parse_curl_credentials(raw) {
+        .Ok(creds) => {
+            match vein_trade.save_default(creds) {
+                .Ok(_) => {
+                    write_line("imported credentials to private store (mode 0600)")
+                    0u8
+                }
+                .Err(err) => {
+                    write_line("save failed: ${std.text.show(err)}")
+                    1u8
+                }
+            }
+        }
+        .Err(err) => {
+            write_line("import-curl failed: ${std.text.show(err)}")
+            1u8
+        }
+    }
+}
+
+priv fn cli_install_chrome_host(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, vein_platform.WindowsNative } {
+    let ext_id: Option<str> = .None
+    let bin: Option<str> = .None
+    for i in 0..args.len() {
+        if args[i] == "--extension-id" && i + 1 < args.len() {
+            ext_id = .Some(args[i + 1].clone())
+        } else if args[i] == "--binary" && i + 1 < args.len() {
+            bin = .Some(args[i + 1].clone())
+        }
+    }
+    match install_chrome_host_manifest(ext_id, bin) {
+        .Ok(msg) => {
+            write_line(msg)
+            0u8
+        }
+        .Err(err) => {
+            write_line("install failed: $err")
+            1u8
+        }
+    }
+}

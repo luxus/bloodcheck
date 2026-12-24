@@ -1,4 +1,6 @@
-# AGENTS.md — `bloodcheck`
+# AGENTS.md — `vein`
+
+**Vein — PoE 2 Price Checker written in Blood.**
 
 Native Path of Exile 2 price checker for Linux (Hyprland/Wayland) and Windows,
 written entirely in Blood (`.blood`) with the vendored `pkg/ui` toolkit.
@@ -15,17 +17,17 @@ Profile: **`docs/engineering-core.md` (`Strict`)**.
 
 | Package | Tier | Responsibility |
 |---|---|---|
-| `bloodcheck_app` | First-Party (`strict`) | Native overlay binary: `Window.open(OverlayHud)`, clipboard price check, listings, hotkeys. |
-| `bloodcheck_overlay` | First-Party (`strict`) | Pure overlay logic: `ParsedItem` → `TradeSearchRequest` (rarity/corruption, gear filters, stat groups). |
-| `bloodcheck_trade` | First-Party (`strict`) | GGG `trade2` client, models, cookie/header store, `poe2scout`, Cloudflare/rate-limit handling. |
-| `bloodcheck_platform` | First-Party (`strict`) | Settings, hotkey parsing/matching, geometry, Steam discovery, `Client.txt` tailing, private atomic writes. |
-| `bloodcheck_core` | First-Party (`strict`) | PoE 2 clipboard parser, stat matcher, pseudo stats, Smart Preselect v2, anointments, waystones. |
-| `bloodcheck_tool` | First-Party (`strict`) | Repository guardrails, dependency budget, stat alias sync. |
-| `bloodcheck_chrome_sync` | First-Party (`strict`) | Standalone Chrome Native Messaging host (`io.bloodcheck.sync`). |
+| `vein_app` | First-Party (`strict`) | Native overlay binary: `Window.open(OverlayHud)`, clipboard price check, listings, hotkeys. |
+| `vein_overlay` | First-Party (`strict`) | Pure overlay logic: `ParsedItem` → `TradeSearchRequest` (rarity/corruption, gear filters, stat groups). |
+| `vein_trade` | First-Party (`strict`) | GGG `trade2` client, models, cookie/header store, `poe2scout`, Cloudflare/rate-limit handling. |
+| `vein_platform` | First-Party (`strict`) | Settings, hotkey parsing/matching, geometry, Steam discovery, `Client.txt` tailing, private atomic writes. |
+| `vein_core` | First-Party (`strict`) | PoE 2 clipboard parser, stat matcher, pseudo stats, Smart Preselect v2, anointments, waystones. |
+| `vein_tool` | First-Party (`strict`) | Repository guardrails, dependency budget, stat alias sync. |
+| `vein_chrome_sync` | First-Party (`strict`) | Standalone Chrome Native Messaging host (`io.vein.sync`). |
 | `promo_video` | First-Party (`strict`) | Deterministic 10s 1080p60 showcase video generator. |
 | `vendor/ui`, `vendor/abi` | Vendored | `pkg/ui` and its `abi` dependency, pinned for the vendored native host. Do not edit unless patching an upstream manifest. |
 
-Dependency direction: `bloodcheck_app` → overlay, trade, platform, core.
+Dependency direction: `vein_app` → overlay, trade, platform, core.
 Library packages never depend on the app.
 
 ## Rules
@@ -33,10 +35,10 @@ Library packages never depend on the app.
 | Rule | Enforcer |
 |---|---|
 | No `unwrap`-style secrets, no `dbg` in shipped paths | Blood lints + review |
-| Strict package boundaries; one pinned Blood dev revision for fetched packages | `blood pkg lock` + `bloodcheck_tool guards` |
+| Strict package boundaries; one pinned Blood dev revision for fetched packages | `blood pkg lock` + `vein_tool guards` |
 | No blocking I/O or `sleep` inside UI callbacks | review (`main` does network between UI passes) |
 | No Rust, no Cargo | repository layout (only `.blood`, C shims, and vendored UI C) |
-| File size, folder shape, no private paths/hosts | `bloodcheck_tool guards` |
+| File size, folder shape, no private paths/hosts | `vein_tool guards` |
 | Parser/spec/concurrency invariants | `blood test` (`pkg/verify`, property tests) |
 
 ## Verification

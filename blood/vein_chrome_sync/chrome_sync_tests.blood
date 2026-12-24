@@ -1,0 +1,28 @@
+namespace vein_chrome_sync
+
+test "native framing round trips and rejects bad lengths" {
+    let payload = "{\"type\":\"ping\"}"
+    let encoded = encode_frame(payload)
+    assert encoded is .Ok(frame) && frame.len() == 4 + payload.len()
+    let len = decode_frame_len([15u8, 0u8, 0u8, 0u8])
+    assert len is .Ok(15)
+    assert decode_frame_len([0u8, 0u8, 0u8, 0u8]) is .Err(_)
+    assert decode_frame_len([1u8, 0u8, 1u8, 0u8]) is .Err(_)
+}
+
+test "credentials validation rejects control characters and merges safely" {
+    let bad = Credentials { poesessid: .Some("abc\r\nX-Evil: 1"), cf_clearance: .None, user_agent: DEFAULT_USER_AGENT }
+    assert validate_credentials(bad) is .Err(_)
+    let bad_nul = Credentials { poesessid: .None, cf_clearance: .Some("xyz\x00"), user_agent: DEFAULT_USER_AGENT }
+    assert validate_credentials(bad_nul) is .Err(_)
+
+    let existing = Credentials { poesessid: .Some("sess1"), cf_clearance: .Some("cf1"), user_agent: "OldUA" }
+    let merged = merge_credentials(existing, .Some("sess2"), .None, .Some("  "))
+    assert merged.poesessid is .Some("sess2")
+    assert merged.cf_clearance is .Some("cf1")
+    assert merged.user_agent == "OldUA"
+
+    let json = encode_credentials_json(merged)
+    let parsed = parse_credentials_json(json)
+    assert parsed is .Ok(p) && p.poesessid is .Some("sess2") && p.cf_clearance is .Some("cf1")
+}

@@ -1,0 +1,31 @@
+namespace vein_platform
+
+/// Single-integer out-parameter cell matching C `int32_t *` without raw pointers.
+@repr(C) @derive(Copy)
+pub struct NativeI32 {
+    pub value: i32 = 0
+}
+
+/// Consolidated Linux native FFI surface (Unix sockets, `/dev/uinput`, and `/dev/input/event*`).
+pub shareable extern service LinuxNative {
+    fn unix_request(sock_path: std.ffi.CStr, req: [u8], mut out_buf: [u8], timeout_ms: i32) -> i32 = "vein_platform_unix_request"
+    fn unix_server_bind(sock_path: std.ffi.CStr) -> i32 = "vein_platform_unix_server_bind"
+    fn unix_server_poll(server_fd: i32, mut out_buf: [u8]) -> i32 = "vein_platform_unix_server_poll"
+    fn unix_close(fd: i32, unlink_path: std.ffi.CStr) = "vein_platform_unix_close"
+    fn uinput_writable() -> i32 = "vein_platform_uinput_writable"
+    fn uinput_open() -> i32 = "vein_platform_uinput_open"
+    fn uinput_emit(fd: i32, keycode: i32, pressed: i32) -> i32 = "vein_platform_uinput_emit"
+    fn uinput_close(fd: i32) = "vein_platform_uinput_close"
+    fn evdev_count_keyboards() -> i32 = "vein_platform_evdev_count_keyboards"
+    fn evdev_open_all(mut fds_out: [i32]) -> i32 = "vein_platform_evdev_open_all"
+    fn evdev_poll(fds: [i32], mut out_code: NativeI32, mut out_value: NativeI32) -> i32 = "vein_platform_evdev_poll"
+    fn evdev_close_all(fds: [i32]) = "vein_platform_evdev_close_all"
+    fn tray_start(league: std.ffi.CStr, tooltip: std.ffi.CStr) -> i64 = "vein_platform_linux_tray_start"
+    fn tray_fd(handle: i64) -> i32 = "vein_platform_linux_tray_fd"
+    fn tray_poll(handle: i64) -> i32 = "vein_platform_linux_tray_poll"
+    fn tray_update(handle: i64, league: std.ffi.CStr, tooltip: std.ffi.CStr) = "vein_platform_linux_tray_update"
+    fn tray_close(handle: i64) = "vein_platform_linux_tray_close"
+    fn notify(summary: std.ffi.CStr, body: std.ffi.CStr, timeout_ms: i32) -> i32 = "vein_platform_linux_notify"
+    fn clip_write(data: [u8], x11_display: std.ffi.CStr) -> i32 = "vein_platform_linux_clip_write"
+    fn clip_read(mut out_buf: [u8], x11_display: std.ffi.CStr) -> i32 = "vein_platform_linux_clip_read"
+}

@@ -1,5 +1,0 @@
-Package {
-    name: "bloodcheck_tool"
-    entry: "bloodcheck_tool.main"
-    deps: [Dep { name: "toml", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "0d07ddcf89721ce27cff19f8a346029fc0f28937", path: "pkg/toml" } }, Dep { name: "regex", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "0d07ddcf89721ce27cff19f8a346029fc0f28937", path: "pkg/regex" } }]
-}

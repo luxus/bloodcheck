@@ -1,0 +1,421 @@
+namespace vein_trade
+
+pub const DEFAULT_TRADE_BASE_URL: str = "https://www.pathofexile.com"
+priv const DEFAULT_MAX_BODY_BYTES: u64 = 4 * 1024 * 1024
+priv const DATA_MAX_BODY_BYTES: u64 = 16 * 1024 * 1024
+priv const FETCH_CHUNK_SIZE: u64 = 10
+priv const CONNECT_TIMEOUT_MS: u64 = 10_000
+priv const TOTAL_TIMEOUT_MS: u64 = 20_000
+
+priv fn allowed_trade_hosts() -> Vec<str> {
+    ["www.pathofexile.com"]
+}
+
+/// Detects whether an HTTP response is a Cloudflare challenge page.
+pub fn detect_cloudflare_challenge(status: u16, cf_mitigated: Option<str>, body: str) -> bool {
+    if status != 403 {
+        return false
+    }
+    if cf_mitigated is .Some(value) {
+        if value.eq_ignore_ascii_case("challenge") {
+            return true
+        }
+    }
+    let lower = std.text.ascii_lower_str(body)
+    lower.contains("cf-challenge")
+        || lower.contains("just a moment...")
+        || lower.contains("challenge-platform")
+}
+
+/// Serialised, rate-limited HTTP client for GGG's `trade2` API.
+pub struct TradeClient {
+    priv headers: Vec<(str, str)>
+    priv creds: TradeCredentials
+    priv base_url: str
+    priv allow_loopback_http: bool
+    priv limiter: vein_core.RateLimiter
+    priv auto_retry_429: bool
+    priv last_response_authenticated: bool
+}
+
+pub fn TradeClient.new(move creds: TradeCredentials) -> Result<TradeClient, TradeError> {
+    TradeClient.build(DEFAULT_TRADE_BASE_URL, false, move creds)
+}
+
+/// Creates a client pointing at a loopback mock server for hermetic testing.
+pub fn TradeClient.with_base_url_for_loopback(
+    base_url: str,
+    move creds: TradeCredentials,
+) -> Result<TradeClient, TradeError> {
+    let _ = validate_url(base_url, allowed_trade_hosts(), true)?
+    TradeClient.build(trim_trailing_slash(base_url), true, move creds)
+}
+
+pub fn TradeClient.with_auto_retry_429(client: TradeClient, enabled: bool) -> TradeClient {
+    TradeClient {
+        headers: client.headers.clone()
+        creds: client.creds.clone()
+        base_url: client.base_url.clone()
+        allow_loopback_http: client.allow_loopback_http
+        limiter: client.limiter.clone()
+        auto_retry_429: enabled
+        last_response_authenticated: client.last_response_authenticated
+    }
+}
+
+
+priv fn TradeClient.build(
+    base_url: str,
+    allow_loopback_http: bool,
+    move creds: TradeCredentials,
+) -> Result<TradeClient, TradeError> {
+    let headers: Vec<(str, str)> = []
+    let user_agent = creds.validated_user_agent()?
+    validate_header_value("User-Agent", user_agent)?
+    headers.push(("User-Agent", user_agent))
+    if creds.cookie_header()? is .Some(cookie) {
+        validate_header_value("Cookie", cookie)?
+        headers.push(("Cookie", cookie))
+    }
+    .Ok(TradeClient {
+        headers: headers
+        creds: creds
+        base_url: base_url.clone()
+        allow_loopback_http: allow_loopback_http
+        limiter: vein_core.RateLimiter.new()
+        auto_retry_429: false
+        last_response_authenticated: false
+    })
+}
+
+pub fn TradeClient.credentials(client: TradeClient) -> TradeCredentials {
+    client.creds.clone()
+}
+
+pub fn TradeClient.fetch_leagues(
+    mut client: TradeClient,
+) -> Result<Vec<LeagueInfo>, TradeError> needs { http.Client, std.sys.Clock } {
+    let url = "${client.base_url}/api/trade2/data/leagues"
+    let text = send_text(mut client, "GET", url, "data", .None, DEFAULT_MAX_BODY_BYTES, .None)?
+    let resp = decode_text<LeaguesResponse>(text, 200)?
+    .Ok(resp.result)
+}
+
+pub fn TradeClient.fetch_stats_json(
+    mut client: TradeClient,
+) -> Result<str, TradeError> needs { http.Client, std.sys.Clock } {
+    let url = "${client.base_url}/api/trade2/data/stats"
+    send_text(mut client, "GET", url, "data", .None, DATA_MAX_BODY_BYTES, .None)
+}
+
+pub fn TradeClient.fetch_items_json(
+    mut client: TradeClient,
+) -> Result<str, TradeError> needs { http.Client, std.sys.Clock } {
+    let url = "${client.base_url}/api/trade2/data/items"
+    send_text(mut client, "GET", url, "data", .None, DATA_MAX_BODY_BYTES, .None)
+}
+
+pub fn TradeClient.search(
+    mut client: TradeClient,
+    league: str,
+    request: TradeSearchRequest,
+) -> Result<TradeSearchResponse, TradeError> needs { http.Client, std.sys.Clock } {
+    let url = "${client.base_url}/api/trade2/search/${encode_path_segment(league)}"
+    let browser_url = trade2_browser_url_with_query(league, .None, .Some(request.clone()))
+    let text = send_text(mut client, "POST", url, "search", .Some(std.json.encode(request)), DEFAULT_MAX_BODY_BYTES, .Some(browser_url))?
+    decode_text<TradeSearchResponse>(text, 200)
+}
+
+pub fn TradeClient.fetch_listings(
+    mut client: TradeClient,
+    league: str,
+    query_id: str,
+    ids: [str],
+) -> Result<Vec<TradeFetchEntry>, TradeError> needs { http.Client, std.sys.Clock } {
+    let entries: Vec<TradeFetchEntry> = []
+    if ids.is_empty() {
+        return .Ok(entries)
+    }
+    let browser_url = trade2_browser_url(league, .Some(query_id.clone()))
+    let encoded_query = encode_path_segment(query_id.clone())
+    let start: u64 = 0
+    while start < ids.len() {
+        let end = if start + FETCH_CHUNK_SIZE < ids.len() {
+            start + FETCH_CHUNK_SIZE
+        } else {
+            ids.len()
+        }
+        let joined = join_with(ids[start..end], ",")
+        let url = "${client.base_url}/api/trade2/fetch/${joined}?query=${encoded_query}&realm=poe2"
+        let text = send_text(mut client, "GET", url, "fetch", .None, DEFAULT_MAX_BODY_BYTES, .Some(browser_url.clone()))?
+        let resp = decode_text<TradeFetchResponse>(text, 200)?
+        for i in 0..resp.result.len() {
+            if resp.result[i] is .Some(entry) {
+                entries.push(entry.clone())
+            }
+        }
+        start = end
+    }
+    .Ok(entries)
+}
+
+pub fn TradeClient.exchange(
+    mut client: TradeClient,
+    league: str,
+    request: ExchangeRequest,
+) -> Result<ExchangeResponse, TradeError> needs { http.Client, std.sys.Clock } {
+    let url = "${client.base_url}/api/trade2/exchange/${encode_path_segment(league)}"
+    let browser_url = trade2_browser_url(league, .None)
+    let text = send_text(mut client, "POST", url, "exchange", .Some(std.json.encode(request)), DEFAULT_MAX_BODY_BYTES, .Some(browser_url))?
+    decode_text<ExchangeResponse>(text, 200)
+}
+
+pub fn TradeClient.search_and_fetch(
+    mut client: TradeClient,
+    league: str,
+    request: TradeSearchRequest,
+    max_fetch: u64,
+) -> Result<PriceCheckResult, TradeError> needs { http.Client, std.sys.Clock } {
+    search_and_fetch_currency(mut client, league, request, max_fetch, .None)
+}
+
+pub fn TradeClient.search_and_fetch_with_currency(
+    mut client: TradeClient,
+    league: str,
+    request: TradeSearchRequest,
+    max_fetch: u64,
+    preferred_currency: Option<str>,
+) -> Result<PriceCheckResult, TradeError> needs { http.Client, std.sys.Clock } {
+    search_and_fetch_currency(mut client, league, request, max_fetch, preferred_currency)
+}
+
+priv fn search_and_fetch_currency(
+    mut client: TradeClient,
+    league: str,
+    request: TradeSearchRequest,
+    max_fetch: u64,
+    preferred_currency: Option<str>,
+) -> Result<PriceCheckResult, TradeError> needs { http.Client, std.sys.Clock } {
+    let search_resp = client.search(league, request)?
+    let slice_len = if search_resp.result.len() < max_fetch {
+        search_resp.result.len()
+    } else {
+        max_fetch
+    }
+    let ids = search_resp.result.slice(0, slice_len)
+    let raw_entries = client.fetch_listings(league, search_resp.id.clone(), ids.view_of())?
+    let listings = group_listings(raw_entries)
+    let distribution = summarize_listings_preferred(listings.view_of(), preferred_currency.clone())
+    let browser_url = trade2_browser_url(league, .Some(search_resp.id.clone()))
+    let authenticated = client.last_response_authenticated
+    for i in 0..listings.len() {
+        if listings[i].hideout_token.is_some() {
+            authenticated = true
+        }
+    }
+    .Ok(PriceCheckResult {
+        query_id: search_resp.id
+        total: search_resp.total
+        browser_url: browser_url
+        listings: listings
+        distribution: distribution
+        session_authenticated: authenticated
+    })
+}
+
+pub fn TradeClient.travel_to_hideout(
+    mut client: TradeClient,
+    hideout_token: str,
+    referer_url: Option<str>,
+) -> Result<(), TradeError> needs { http.Client, std.sys.Clock } {
+    let token = hideout_token.trim()
+    if token.is_empty() {
+        return .Err(.ApiError {
+            status: 400
+            code: .None
+            message: "listing has no hideout token"
+        })
+    }
+    let has_session = if client.creds.poesessid is .Some(sess) { !sess.trim().is_empty() } else { false }
+    if !has_session {
+        return .Err(.SessionExpired)
+    }
+    let url = "${client.base_url}/api/trade2/whisper"
+    let extra: Vec<(str, str)> = [
+        ("X-Requested-With", "XMLHttpRequest"),
+        ("Origin", client.base_url.clone()),
+    ]
+    if referer_url is .Some(referer) {
+        if validate_url(referer, allowed_trade_hosts(), client.allow_loopback_http) is .Ok(_) {
+            if validate_header_value("Referer", referer) is .Ok(_) {
+                extra.push(("Referer", referer.clone()))
+            }
+        }
+    }
+    let payload = std.bytes.Bytes.new()
+    payload.push_str("{\"token\":")
+    std.json.push_str_with(mut payload, token, std.json.PutStrOptions {})
+    payload.push_byte('}')
+    let body = (try payload.to_str()).ok() ?? "{}"
+    let _ = send_text_with_headers(mut client, "POST", url, "whisper", .Some(body), DEFAULT_MAX_BODY_BYTES, referer_url.clone(), extra.view_of())?
+    .Ok(())
+}
+
+priv fn send_text(
+    mut client: TradeClient,
+    method: str,
+    raw_url: str,
+    policy: str,
+    body_json: Option<str>,
+    max_bytes: u64,
+    browser_url: Option<str>,
+) -> Result<str, TradeError> needs { http.Client, std.sys.Clock } {
+    send_text_with_headers(mut client, method, raw_url, policy, body_json, max_bytes, browser_url, [])
+}
+
+priv fn send_text_with_headers(
+    mut client: TradeClient,
+    method: str,
+    raw_url: str,
+    policy: str,
+    body_json: Option<str>,
+    max_bytes: u64,
+    browser_url: Option<str>,
+    extra_headers: [(str, str)],
+) -> Result<str, TradeError> needs { http.Client, std.sys.Clock } {
+    let url = validate_url(raw_url, allowed_trade_hosts(), client.allow_loopback_http)?
+    for attempt in 0..=1u8 {
+        let now_ms = std.sys.Clock.now() / 1_000_000
+        let wait = client.limiter.wait_duration_ms(policy, now_ms)
+        if wait > 0 {
+            std.sys.Clock.sleep(std.time.Duration { ns: (wait * 1_000_000).to_i64() })
+        }
+        let record_at = std.sys.Clock.now() / 1_000_000
+        client.limiter.record_request(policy, record_at)
+
+        let has_body = body_json is .Some(_)
+        let body = if body_json is .Some(text) { text.clone() } else { "" }
+        let resp = send(Request {
+            method: method.clone()
+            url: url.clone()
+            headers: merge_headers(client.headers.view_of(), extra_headers)
+            body: body
+            has_body: has_body
+            is_json_body: has_body
+            connect_ms: CONNECT_TIMEOUT_MS
+            total_ms: TOTAL_TIMEOUT_MS
+            max_bytes: max_bytes
+            allowed_hosts: allowed_trade_hosts()
+            allow_loopback_http: client.allow_loopback_http
+        })?
+        let status = resp.status
+        let now = std.sys.Clock.now() / 1_000_000
+        if resp.header("x-rate-limit-rules").is_some() {
+            client.last_response_authenticated = has_account_rate_limit_rule(resp.headers.view_of())
+        }
+        let cf_mitigated = resp.header("cf-mitigated")
+        let retry_after = parse_retry_after(resp.header("retry-after"))
+        client.limiter.update_from_headers(policy, resp.headers.view_of(), now)
+
+        if status == 429 {
+            let wait_secs = retry_after ?? 5
+            client.limiter.record_429(policy, wait_secs, now)
+            if client.auto_retry_429 && attempt == 0 {
+                std.sys.Clock.sleep(std.time.Duration { ns: (wait_secs * 1_000_000_000).to_i64() })
+                continue
+            }
+            return .Err(.RateLimited { retry_after_secs: wait_secs, rule: .None })
+        }
+
+        let is_redir = resp.is_redirection()
+        let is_ok = resp.is_success()
+        let text = resp.text()?
+        if is_redir {
+            return .Err(.InvalidUrl("refused HTTP redirect ($status) from trade API"))
+        }
+        if status == 401 {
+            return .Err(.SessionExpired)
+        }
+        if detect_cloudflare_challenge(status, cf_mitigated, text) {
+            return .Err(.CloudflareChallenge { search_url: browser_url.clone() })
+        }
+        if !is_ok {
+            return .Err(parse_api_error(status, text))
+        }
+        return .Ok(text)
+    }
+    .Err(.RateLimited { retry_after_secs: 5, rule: .None })
+}
+
+priv fn parse_retry_after(raw: Option<str>) -> Option<u64> {
+    let .Some(value) = raw else { return .None }
+    (try value.trim().parse_u64()).ok()
+}
+
+pub fn has_account_rate_limit_rule(headers: [(str, str)]) -> bool {
+    for i in 0..headers.len() {
+        let (name, value) = headers[i]
+        if name.eq_ignore_ascii_case("x-rate-limit-rules") {
+            for token in value.split(",") {
+                if token.trim().eq_ignore_ascii_case("account") {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn validate_header_value(name: str, value: str) -> Result<(), TradeError> {
+    let bytes: [u8] = value
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if (b < 0x20 && b != '\t') || b == 0x7f {
+            return .Err(.CredentialsIo("invalid $name: contains control byte"))
+        }
+    }
+    .Ok(())
+}
+
+@derive(std.Json)
+priv struct ApiInner {
+    pub code: Option<i64>
+    pub message: Option<str>
+}
+
+@derive(std.Json)
+priv struct ApiEnvelope {
+    pub error: Option<ApiInner>
+}
+
+priv fn parse_api_error(status: u16, body: str) -> TradeError {
+    let parsed: Option<ApiEnvelope> = try { .Some(std.json.decode<ApiEnvelope>(body)?) } catch { std.json.Bad { .. } => .None }
+    if parsed is .Some(env) {
+        if env.error is .Some(inner) {
+            return .ApiError {
+                status: status
+                code: inner.code
+                message: inner.message ?? "unknown API error"
+            }
+        }
+    }
+    .ApiError {
+        status: status
+        code: .None
+        message: first_chars(body, 160)
+    }
+}
+
+priv fn decode_text<T: std.Json>(text: str, status: u16) -> Result<T, TradeError> {
+    try {
+        .Ok(std.json.decode<T>(text)?)
+    } catch {
+        std.json.Bad { .. } => .Err(.ApiError {
+            status: status
+            code: .None
+            message: "invalid JSON response"
+        })
+    }
+}
+
+
