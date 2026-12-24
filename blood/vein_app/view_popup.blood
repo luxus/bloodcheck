@@ -21,7 +21,7 @@ pub fn desired_mods_height(mod_count: u64) -> f32 {
 }
 
 /// Renders the price-check popup screen dispatched from `model.phase`.
-pub fn render_popup(model: Model, p: Palette, mut v: ui.View<Msg>) {
+pub fn render_popup(mut model: Model, p: Palette, mut v: ui.View<Msg>) {
     match model.phase {
         .Hidden => {
             render_empty_popup(model, p, mut v)
@@ -59,7 +59,7 @@ pub fn render_popup(model: Model, p: Palette, mut v: ui.View<Msg>) {
             }
         }
         .Active { check } => {
-            render_active_popup(model, check, p, mut v)
+            render_active_popup(mut model, check, p, mut v)
         }
     }
 }
@@ -157,14 +157,15 @@ priv fn render_status_popup(
 }
 
 priv fn render_active_popup(
-    model: Model,
+    mut model: Model,
     check: vein_overlay.ActiveCheck,
     p: Palette,
     mut v: ui.View<Msg>,
 ) {
     let pure_currency = is_pure_currency(check)
+    let is_searching = check.outcome is .Searching { .. }
     let root_st = v.style(ui.Style {
-        bg: .Some(p.bg_deep)
+        bg: .Some(if is_searching { ui.Color.clear() } else { p.bg_deep })
         pad: ui.Insets.xy(14.0, 12.0)
         color: .Some(p.text_base)
     })
@@ -175,7 +176,7 @@ priv fn render_active_popup(
             if check.economy is .Some(entry) {
                 render_currency_economy_card(model, entry, check.primary_currency, p, mut v)
             }
-            render_outcome_tray(model, check, true, false, p, mut v)
+            render_outcome_tray(mut model, check, true, false, p, mut v)
             if model.recent_whisper is .Some(whisper) {
                 render_whisper_strip(whisper, p, mut v)
             }
@@ -191,21 +192,21 @@ priv fn render_active_popup(
     v.col("popup_active", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0, style: root_st }) { mut v =>
         render_header_bar(model, check, p, mut v)
         if !expanded {
-            render_left_tray(model, check, p, mut v)
+            render_left_tray(mut model, check, p, mut v)
         } else if pos == "left" {
             v.row("popup_split", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0 }) { mut v =>
-                render_outcome_tray(model, check, false, false, p, mut v)
-                render_left_tray(model, check, p, mut v)
+                render_outcome_tray(mut model, check, false, false, p, mut v)
+                render_left_tray(mut model, check, p, mut v)
             }
         } else if pos == "bottom" {
             v.col("popup_split", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0 }) { mut v =>
-                render_left_tray(model, check, p, mut v)
-                render_outcome_tray(model, check, false, true, p, mut v)
+                render_left_tray(mut model, check, p, mut v)
+                render_outcome_tray(mut model, check, false, true, p, mut v)
             }
         } else {
             v.row("popup_split", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0 }) { mut v =>
-                render_left_tray(model, check, p, mut v)
-                render_outcome_tray(model, check, false, false, p, mut v)
+                render_left_tray(mut model, check, p, mut v)
+                render_outcome_tray(mut model, check, false, false, p, mut v)
             }
         }
         if model.recent_whisper is .Some(whisper) {
@@ -216,7 +217,7 @@ priv fn render_active_popup(
 }
 
 priv fn render_left_tray(
-    model: Model,
+    mut model: Model,
     check: vein_overlay.ActiveCheck,
     p: Palette,
     mut v: ui.View<Msg>,
@@ -257,7 +258,7 @@ priv fn render_left_tray(
                 }
                 quiet_toggle(mut v, "toggle_exact", fill_label, check.item_filters.exact_values, p, .ToggleExactValues)
             }
-            scroll_box(mut v, "mods_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 2.0, pad: ui.Insets { left: 6.0, top: 2.0, right: 2.0, bottom: 6.0 } }, p) { mut v =>
+            model.scroll_key_mods = scroll_box(mut v, "mods_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 2.0, pad: ui.Insets { left: 6.0, top: 2.0, right: 2.0, bottom: 6.0 } }, p) { mut v =>
                 for i in 0..total_count {
                     if check.mods[i].hidden && !check.show_hidden_mods {
                         continue
@@ -292,8 +293,9 @@ priv fn render_currency_economy_card(
     mut v: ui.View<Msg>,
 ) {
     let ((primary_cur, primary_amount), equivalents) = economy_price_parts(entry, primary_currency)
-    let trend_positive = (entry.change_pct ?? 0.0) >= 0.0
-    let trend_color = if trend_positive { p.success } else { p.danger }
+    let delta = entry.change_pct ?? 0.0
+    let trend_positive = delta >= 0.0
+    let trend_color = if delta > 0.05 { p.success } else if delta < -0.05 { p.danger } else { p.text_muted }
     let card_st = card_style(mut v, p, 12.0, 14.0)
 
     v.row("economy_card", ui.Box { w: .Fill, gap: 10.0, align: .Center, style: card_st }) { mut v =>
@@ -426,7 +428,7 @@ priv fn render_mod_row(
     let can_toggle = m.stat_id is .Some(_)
     let (glyph, check_tone, text_color) = if can_toggle {
         match m.mode {
-            .Include => ("+", Tone.Accent, p.text_base)
+            .Include => ("+", Tone.Success, p.text_base)
             .Exclude => ("−", Tone.Danger, p.danger)
             .Off => (" ", Tone.Muted, p.text_muted)
         }
@@ -484,7 +486,7 @@ priv fn render_mod_row(
             }
             let pill_color = match m.mode {
                 .Exclude => p.danger
-                .Include => p.text_accent
+                .Include => p.success
                 .Off => p.text_faint
             }
             v.text("bool", pill_label, text_style(mut v, font_meta(), pill_color))
@@ -512,7 +514,7 @@ priv fn render_mod_row(
 }
 
 priv fn render_outcome_tray(
-    model: Model,
+    mut model: Model,
     check: vein_overlay.ActiveCheck,
     pure_currency: bool,
     bottom_layout: bool,
@@ -570,14 +572,28 @@ priv fn render_outcome_tray(
                 }
             }
             .Searching { .. } => {
-                let dot_st = v.style(ui.Style { bg: .Some(p.text_accent), corners: .Circle })
-                v.row("searching", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.all(14.0) }) { mut v =>
-                    v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: dot_st })
-                    v.text("msg", "Searching GGG trade2…", text_style(mut v, font_strong(), p.text_base))
+                let reduced = effective_reduced_motion(model)
+                let elapsed = if model.search_anim_start_ms > 0 && model.anim_now_ms >= model.search_anim_start_ms {
+                    model.anim_now_ms - model.search_anim_start_ms
+                } else {
+                    0
+                }
+                let pulse = search_pulse_intensity(elapsed)
+                let tray_w: f32 = if pure_currency || bottom_layout { model.card_w - 28.0 } else { 364.0 }
+                let tray_h: f32 = if pure_currency { 96.0 } else if bottom_layout { 296.0 } else { model.card_h - 110.0 }
+                let dot_alpha: f32 = if reduced { 0.85 } else { 0.45 + pulse * 0.55 }
+                let dot_col = ui.Color { r: p.text_accent.r, g: p.text_accent.g, b: p.text_accent.b, a: dot_alpha }
+                let dot_st = v.style(ui.Style { bg: .Some(dot_col), corners: .Circle })
+                v.stack("searching_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    render_searching_vein_bg(mut v, "tray_vein_bg", tray_w, tray_h, pulse, reduced, p)
+                    v.row("searching", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.all(14.0) }) { mut v =>
+                        v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: dot_st })
+                        v.text("msg", "Searching GGG trade2…", text_style(mut v, font_strong(), p.text_base))
+                    }
                 }
             }
             .Results { result } => {
-                render_results_panel(model, check, result, p, mut v)
+                render_results_panel(mut model, check, result, p, mut v)
             }
             .CloudflareChallenge { .. } => {
                 v.col("cf_wrap", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
@@ -632,7 +648,7 @@ priv fn indexed_age_label(raw: Option<str>) -> str {
 }
 
 priv fn render_results_panel(
-    model: Model,
+    mut model: Model,
     check: vein_overlay.ActiveCheck,
     result: vein_trade.PriceCheckResult,
     p: Palette,
@@ -688,7 +704,7 @@ priv fn render_results_panel(
 
     render_travel_status_banner(check.travel_status, result, model.has_poesessid, p, mut v)
 
-    scroll_box(mut v, "results_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 2.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 2.0, bottom: 8.0 } }, p) { mut v =>
+    model.scroll_key_results = scroll_box(mut v, "results_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 2.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 2.0, bottom: 8.0 } }, p) { mut v =>
         if result.listings.is_empty() {
             callout_box(mut v, "no_listings", .Muted, .Search, "No matching listings", "Try disabling a modifier filter or lowering min rolls.", p)
         } else {

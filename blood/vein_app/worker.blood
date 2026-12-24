@@ -12,7 +12,9 @@ pub enum WorkerCmd {
     SaveSettings { settings: vein_platform.AppSettings }
     SaveCredentials { creds: vein_trade.TradeCredentials }
     PasteCurl { raw: str }
-    CheckUpdates
+    CheckUpdates { auto_download: bool }
+    DownloadUpdate { version: str, asset: vein_trade.ReleaseAssetInfo, notes_url: str }
+    InstallUpdate { staged_path: str, asset_name: str }
     RegisterChromeHost
     AutoRegisterChromeHost
     OpenUrl { url: str }
@@ -37,6 +39,7 @@ pub enum WorkerEvent {
     CredentialsUpdated { has_poesessid: bool, from_chrome_sync: bool, poesessid: str, cf: str, ua: str, status: str, toast: str }
     SettingsSaved { ok: bool, toast: str }
     UpdateChecked { status: vein_overlay.UpdateStatus }
+    UpdateRestarting
     ChromeHostUpdated { registered: bool, status: str, toast: str }
     LogEvent { event: vein_core.ClientLogEvent }
     TriggerReceived { command: vein_platform.TriggerCommand }
@@ -354,7 +357,30 @@ pub fn execute_trade_search(
     }
 }
 
-priv const DEFAULT_CHROME_EXTENSION_ID: str = "njojiklbnfmncafiljlmjdgdamanbmhf"
+priv const STORE_CHROME_EXTENSION_ID: str = "lcnekehdhkmfnioohbhekggfigppkkej"
+priv const LEGACY_CHROME_EXTENSION_ID: str = "njojiklbnfmncafiljlmjdgdamanbmhf"
+
+pub fn chrome_allowed_origins_json(extension_id: Option<str>) -> str {
+    let ids: Vec<str> = []
+    if extension_id is .Some(id) && !id.trim().is_empty() {
+        ids.push(id.trim().clone())
+    }
+    if !STORE_CHROME_EXTENSION_ID.is_empty() && !ids.contains(STORE_CHROME_EXTENSION_ID) {
+        ids.push(STORE_CHROME_EXTENSION_ID.clone())
+    }
+    if !ids.contains(LEGACY_CHROME_EXTENSION_ID) {
+        ids.push(LEGACY_CHROME_EXTENSION_ID.clone())
+    }
+    let out = "["
+    for i in 0..ids.len() {
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push("\"chrome-extension://${ids[i]}/\"")
+    }
+    out.push("]")
+    out
+}
 
 priv fn win_normalize_slashes(s: str) -> str {
     s.replace("/", "\\")
@@ -432,11 +458,7 @@ priv fn resolve_chrome_sync_binary(override_opt: Option<str>, is_windows: bool) 
 
 /// Installs the Chrome Native Messaging host manifest (`io.vein.sync.json`).
 pub fn install_chrome_host_manifest(extension_id: Option<str>, binary_override: Option<str>) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, vein_platform.WindowsNative } {
-    let ext_id = match extension_id {
-        .Some(id) if !id.trim().is_empty() => id.trim().clone()
-        _ => DEFAULT_CHROME_EXTENSION_ID
-    }
-    let origins = "[\"chrome-extension://${ext_id}/\"]"
+    let origins = chrome_allowed_origins_json(extension_id)
     if std.os.target() is .Windows {
         let base_raw = match std.sys.Env.var("APPDATA") {
             .Some(v) if !v.trim().is_empty() => v.trim().clone()
@@ -522,7 +544,7 @@ pub fn run_worker_loop(
     initial_economy: Option<vein_trade.EconomySnapshot>,
     initial_filter_path: Option<str>,
     initial_rules_preset: str,
-) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client, vein_platform.NativeFs, vein_platform.LinuxNative, vein_platform.WindowsNative, vein_trade.NativeFs } {
+) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, http.Client, vein_platform.NativeFs, vein_platform.LinuxNative, vein_platform.WindowsNative, vein_trade.NativeFs } {
     let creds = initial_creds.clone()
     let economy = initial_economy.clone()
     let stat_db: Option<vein_core.StatDatabase> = match load_stat_database() {
@@ -709,6 +731,7 @@ pub fn run_worker_loop(
                 }
             }
             .FetchIcons { urls } => {
+                let debug_icons = std.sys.Env.var("VEIN_DEBUG_ICONS") is .Some("1")
                 let limit = if urls.len() > 128 { 128u64 } else { urls.len() }
                 for i in 0..limit {
                     let url = urls[i]
@@ -719,12 +742,30 @@ pub fn run_worker_loop(
                                 let _ = vein_trade.IconCacheStore.save_cached(url.clone(), fetched.view_of())
                                 .Some(move fetched)
                             }
-                            .Err(_) => .None
+                            .Err(err) => {
+                                if debug_icons {
+                                    std.sys.Stdio.eprintln("vein: icon fetch failed ($url): ${std.text.show(err)}")
+                                }
+                                .None
+                            }
                         }
                     }
                     if bytes_opt is .Some(bytes) {
                         if decode_icon_rgba(bytes.view_of()) is .Some((rgba, w, h)) {
-                            let _ = ev_tx.try_send(.IconDecoded { url: url.clone(), rgba, w, h })
+                            let ev_item = WorkerEvent.IconDecoded { url: url.clone(), rgba, w, h }
+                            let pending = ev_item
+                            for attempt in 0..20 {
+                                match ev_tx.try_send(pending.clone()) {
+                                    .Ok(()) => break
+                                    .Err(_) => {
+                                        if attempt < 19 {
+                                            std.time.sleep(std.time.millis(5))
+                                        }
+                                    }
+                                }
+                            }
+                        } else if debug_icons {
+                            std.sys.Stdio.eprintln("vein: icon decode failed ($url)")
                         }
                     }
                 }
@@ -789,39 +830,40 @@ pub fn run_worker_loop(
                     }
                 }
             }
-            .CheckUpdates => {
-                match vein_trade.detect_update_target() {
-                    .Managed(ch) => {
-                        let _ = ev_tx.try_send(.UpdateChecked {
-                            status: .Managed { label: ch.label(), hint: ch.hint() }
-                        })
-                    }
-                    .Dev => {
-                        let _ = ev_tx.try_send(.UpdateChecked {
-                            status: .UpToDate { version: "0.4.1 (dev)" }
-                        })
-                    }
-                    .Swap(_) => {
-                        match vein_trade.fetch_latest_release("0.4.1") {
-                            .Ok(.Some(rel)) => {
-                                let _ = ev_tx.try_send(.UpdateChecked {
-                                    status: .Available {
-                                        version: rel.tag.clone()
-                                        notes_url: rel.notes_url.clone()
-                                    }
-                                })
+            .CheckUpdates { auto_download } => {
+                let status = run_check_updates()
+                if auto_download {
+                    if status is .Available { version, notes_url, can_install, asset_name, download_url, sha256_url, sig_url } {
+                        if can_install {
+                            let v = version.clone()
+                            let asset = vein_trade.ReleaseAssetInfo {
+                                name: asset_name.clone()
+                                download_url: download_url.clone()
+                                sha256_url: sha256_url.clone()
+                                sig_url: sig_url.clone()
                             }
-                            .Ok(.None) => {
-                                let _ = ev_tx.try_send(.UpdateChecked {
-                                    status: .UpToDate { version: "0.4.1" }
-                                })
-                            }
-                            .Err(err) => {
-                                let _ = ev_tx.try_send(.UpdateChecked {
-                                    status: .Error { message: std.text.show(err) }
-                                })
-                            }
+                            let _ = ev_tx.try_send(.UpdateChecked { status: .Downloading { version: v.clone() } })
+                            let dl_status = run_download_update(v, asset, notes_url.clone())
+                            let _ = ev_tx.try_send(.UpdateChecked { status: dl_status })
+                            continue
                         }
+                    }
+                }
+                let _ = ev_tx.try_send(.UpdateChecked { status })
+            }
+            .DownloadUpdate { version, asset, notes_url } => {
+                let _ = ev_tx.try_send(.UpdateChecked { status: .Downloading { version: version.clone() } })
+                let dl_status = run_download_update(version, asset, notes_url)
+                let _ = ev_tx.try_send(.UpdateChecked { status: dl_status })
+            }
+            .InstallUpdate { staged_path, asset_name } => {
+                match run_apply_update(staged_path, asset_name) {
+                    .Ok(()) => {
+                        let _ = ev_tx.try_send(.Toast { text: "Restarting to install update…" })
+                        let _ = ev_tx.try_send(.UpdateRestarting)
+                    }
+                    .Err(msg) => {
+                        let _ = ev_tx.try_send(.UpdateChecked { status: .Error { message: msg } })
                     }
                 }
             }

@@ -310,7 +310,7 @@ pub fn IconGpuStore.insert(mut store: IconGpuStore, key: str, id: ui.ImageId) {
     }
 }
 
-/// Resolves a currency ID (`"exalted"`, `"ex"`, `"chaos"`, `"divine"`, `"div"`) to a cached `ImageId`.
+/// Resolves a currency ID (`"exalted"`, `"ex"`, `"chaos"`, `"divine"`, `"div"`, etc.) to a cached `ImageId`.
 pub fn IconGpuStore.currency_image(store: IconGpuStore, currency: str) -> Option<ui.ImageId> {
     let key = match std.text.ascii_lower_str(currency.trim()) {
         "ex" | "exalted" | "exalted orb" => "currency:exalted"
@@ -318,6 +318,10 @@ pub fn IconGpuStore.currency_image(store: IconGpuStore, currency: str) -> Option
         "c" | "chaos" | "chaos orb" => "currency:chaos"
         "regal" | "regal orb" => "currency:regal"
         "alch" | "alchemy" | "orb of alchemy" => "currency:alchemy"
+        "vaal" | "vaal orb" => "currency:vaal"
+        "annul" | "orb of annulment" => "currency:annul"
+        "artificer" | "artificer's orb" => "currency:artificer"
+        "mirror" | "mirror of kalandra" => "currency:mirror"
         other => "currency:$other"
     }
     store.ids.get_cloned(key)
@@ -384,6 +388,13 @@ pub fn seed_orb_images(mut sh: ui.Window, mut store: IconGpuStore) needs { ui.Wi
     }
 }
 
+/// Core currency icon mappings pre-seeded from disk cache and prefetched when missing.
+pub const CORE_ICON_URLS: [(str, str); 3] = [
+    ("currency:exalted", "https://assets.poe.ninja/poe2/items/stackablecurrency/currencyaddmodtorare.webp"),
+    ("currency:chaos", "https://assets.poe.ninja/poe2/items/stackablecurrency/currencyrerollrare.webp"),
+    ("currency:divine", "https://assets.poe.ninja/poe2/items/stackablecurrency/currencymodvalues.webp"),
+]
+
 /// Seeds procedural fallback orbs, then overrides currency & item keys with real cached PNG/WebP icons from disk.
 pub fn seed_cached_icons(
     mut sh: ui.Window,
@@ -391,16 +402,14 @@ pub fn seed_cached_icons(
     extra_urls: [str],
 ) needs { ui.WindowHost, std.sys.Env, std.sys.Fs } {
     seed_orb_images(mut sh, mut store)
-    let core: [(str, str); 3] = [
-        ("currency:exalted", "https://assets.poe.ninja/poe2/items/stackablecurrency/currencyaddmodtorare.webp"),
-        ("currency:chaos", "https://assets.poe.ninja/poe2/items/stackablecurrency/currencyrerollrare.webp"),
-        ("currency:divine", "https://assets.poe.ninja/poe2/items/stackablecurrency/currencymodvalues.webp"),
-    ]
-    for ci in 0..core.len() {
-        let (cur_key, url) = core[ci]
+    for ci in 0..CORE_ICON_URLS.len() {
+        let (cur_key, url) = CORE_ICON_URLS[ci]
         if vein_trade.IconCacheStore.load_cached(url) is .Some(bytes) {
             if decode_icon_rgba(bytes.view_of()) is .Some((rgba, w, h)) {
-                let id = sh.upload_image(rgba.view_of(), w, h)
+                let id = match store.get(cur_key) {
+                    .Some(old_id) => sh.replace_image(old_id, rgba.view_of(), w, h)
+                    .None => sh.upload_image(rgba.view_of(), w, h)
+                }
                 store.insert(cur_key, id)
                 store.insert(url, id)
             }
@@ -417,6 +426,22 @@ pub fn seed_cached_icons(
                 store.insert(url, id)
             }
         }
+    }
+}
+
+/// Maps well-known PoE 2 currency names to `currency:*` GPU store keys.
+pub fn currency_store_key_for_name(name: str) -> Option<str> {
+    match name {
+        "Exalted Orb" => .Some("currency:exalted")
+        "Divine Orb" => .Some("currency:divine")
+        "Chaos Orb" => .Some("currency:chaos")
+        "Regal Orb" => .Some("currency:regal")
+        "Orb of Alchemy" => .Some("currency:alchemy")
+        "Vaal Orb" => .Some("currency:vaal")
+        "Orb of Annulment" => .Some("currency:annul")
+        "Artificer's Orb" => .Some("currency:artificer")
+        "Mirror of Kalandra" => .Some("currency:mirror")
+        _ => .None
     }
 }
 

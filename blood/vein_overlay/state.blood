@@ -316,7 +316,22 @@ pub enum UpdateStatus {
     Idle
     Checking
     UpToDate { version: str }
-    Available { version: str, notes_url: str }
+    Available {
+        version: str
+        notes_url: str
+        can_install: bool
+        asset_name: str
+        download_url: str
+        sha256_url: str
+        sig_url: Option<str>
+    }
+    Downloading { version: str }
+    ReadyToRestart {
+        version: str
+        staged_path: str
+        asset_name: str
+        notes_url: str
+    }
     Managed { label: str, hint: str }
     Error { message: str }
 }

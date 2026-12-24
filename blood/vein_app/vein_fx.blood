@@ -1,0 +1,311 @@
+namespace vein_app
+
+/// Duration of the spreading vein confirmation burst after double-clicking Refresh.
+pub const REFRESH_VEIN_DURATION_MS: u64 = 650
+/// Timeout after which an armed Refresh confirmation automatically resets.
+pub const REFRESH_CONFIRM_TIMEOUT_MS: u64 = 3000
+/// Period of the subtle breathing vein pulse while a price check is in flight.
+pub const PULSE_PERIOD_MS: u64 = 2200
+
+priv const TWO_PI: f32 = 6.2831853
+
+/// Returns `true` when animations should be suppressed by user preference or OS setting.
+pub fn effective_reduced_motion(model: Model) -> bool {
+    model.settings.reduced_motion || model.os_reduced_motion
+}
+
+/// Returns `true` while the price-check popup has an in-flight `trade2` request.
+pub fn is_popup_searching(model: Model) -> bool {
+    if !(model.screen is .Popup) {
+        return false
+    }
+    if model.phase is .Active { check } {
+        return check.outcome is .Searching { .. }
+    }
+    false
+}
+
+/// Smooth breathing intensity in `[0.0, 1.0]` for the searching vein background.
+pub fn search_pulse_intensity(elapsed_ms: u64) -> f32 {
+    let phase = (elapsed_ms % PULSE_PERIOD_MS).to_f32() / PULSE_PERIOD_MS.to_f32()
+    let raw = 0.5 - 0.5 * std.f32.cos(TWO_PI * phase)
+    if raw < 0.0 { 0.0 } else if raw > 1.0 { 1.0 } else { raw }
+}
+
+/// Normalized `[0.0, 1.0)` progress of the refresh vein burst, or `.None` when inactive/finished.
+pub fn refresh_vein_progress(start_ms: u64, now_ms: u64) -> Option<f32> {
+    if start_ms == 0 || now_ms < start_ms {
+        return .None
+    }
+    let elapsed = now_ms - start_ms
+    if elapsed >= REFRESH_VEIN_DURATION_MS {
+        return .None
+    }
+    .Some(elapsed.to_f32() / REFRESH_VEIN_DURATION_MS.to_f32())
+}
+
+/// Returns `true` when the UI loop should schedule animated frames (~60fps).
+pub fn has_active_vein_animation(model: Model, now_ms: u64) -> bool {
+    if effective_reduced_motion(model) {
+        return false
+    }
+    if is_popup_searching(model) {
+        return true
+    }
+    if model.screen is .Search && refresh_vein_progress(model.refresh_vein_start_ms, now_ms).is_some() {
+        return true
+    }
+    false
+}
+
+/// Advances search-pulse, refresh-confirm timeout, and refresh-vein burst timers for the UI loop.
+/// Returns `true` when the scene should redraw on this tick.
+pub fn tick_vein_timers(mut model: Model, now_ms: u64) -> bool {
+    let changed = false
+    let reduced = effective_reduced_motion(model)
+    model.anim_now_ms = now_ms
+
+    if is_popup_searching(model) {
+        if model.search_anim_start_ms == 0 {
+            model.search_anim_start_ms = now_ms
+            changed = true
+        }
+        if !reduced {
+            changed = true
+        }
+    } else if model.search_anim_start_ms > 0 {
+        model.search_anim_start_ms = 0
+        changed = true
+    }
+
+    if model.refresh_confirm_armed {
+        if model.refresh_confirm_until_ms == 0 {
+            model.refresh_confirm_until_ms = now_ms + REFRESH_CONFIRM_TIMEOUT_MS
+            changed = true
+        } else if now_ms >= model.refresh_confirm_until_ms {
+            model.refresh_confirm_armed = false
+            model.refresh_confirm_until_ms = 0
+            changed = true
+        }
+    }
+
+    if model.pending_start_refresh_vein {
+        model.pending_start_refresh_vein = false
+        if !reduced {
+            model.refresh_vein_start_ms = now_ms
+            changed = true
+        }
+    }
+
+    if model.refresh_vein_start_ms > 0 {
+        if reduced || now_ms >= model.refresh_vein_start_ms + REFRESH_VEIN_DURATION_MS {
+            model.refresh_vein_start_ms = 0
+            changed = true
+        } else {
+            changed = true
+        }
+    }
+
+    changed
+}
+
+priv fn fx_color(base: ui.Color, alpha: f32) -> ui.Color {
+    let a = if alpha < 0.0 { 0.0 } else if alpha > 1.0 { 1.0 } else { alpha }
+    ui.Color { r: base.r, g: base.g, b: base.b, a: a }
+}
+
+priv fn fx_stroke(color: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle {
+        width
+        ink: color
+        caps: ui.CAP_ROUND
+    }
+}
+
+priv fn fx_pt(x: f32, y: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x, y)
+}
+
+priv fn draw_polyline_partial(
+    mut c: ui.canvas.Ctx,
+    pts: [(f32, f32)],
+    grow: f32,
+    width: f32,
+    color: ui.Color,
+    tip_color: Option<ui.Color>,
+) {
+    let n = pts.len()
+    if n < 2 || grow <= 0.0 {
+        return
+    }
+    let seg_count = n - 1
+    let scaled = (if grow > 1.0 { 1.0 } else { grow }) * seg_count.to_f32()
+    let st = fx_stroke(color, width)
+    for i in 0..seg_count {
+        let fi = i.to_f32()
+        if scaled <= fi {
+            break
+        }
+        let (x0, y0) = pts[i]
+        let (x1, y1) = pts[i + 1]
+        if scaled >= fi + 1.0 {
+            c.line(fx_pt(x0, y0), fx_pt(x1, y1), st)
+        } else {
+            let frac = scaled - fi
+            let ex = x0 + (x1 - x0) * frac
+            let ey = y0 + (y1 - y0) * frac
+            c.line(fx_pt(x0, y0), fx_pt(ex, ey), st)
+            if tip_color is .Some(tc) {
+                let tip_st = fx_stroke(tc, width * 0.85)
+                let bx = ex - (x1 - x0) * frac * 0.25
+                let by = ey - (y1 - y0) * frac * 0.25
+                c.line(fx_pt(bx, by), fx_pt(ex, ey), tip_st)
+            }
+            break
+        }
+    }
+}
+
+priv fn draw_vein_branch(
+    mut c: ui.canvas.Ctx,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    is_main: bool,
+    glow: ui.canvas.StrokeStyle,
+    mid: ui.canvas.StrokeStyle,
+    core: ui.canvas.StrokeStyle,
+    fine: ui.canvas.StrokeStyle,
+) {
+    if is_main {
+        c.line(fx_pt(x0, y0), fx_pt(x1, y1), glow)
+        c.line(fx_pt(x0, y0), fx_pt(x1, y1), mid)
+        c.line(fx_pt(x0, y0), fx_pt(x1, y1), core)
+    } else {
+        c.line(fx_pt(x0, y0), fx_pt(x1, y1), mid)
+        c.line(fx_pt(x0, y0), fx_pt(x1, y1), fine)
+    }
+}
+
+/// Draws a quiet, subtle organic vein network in the background while a price check is in flight.
+/// When `reduced_motion` is true, renders a faint static network with no pulsation.
+pub fn render_searching_vein_bg(
+    mut v: ui.View<Msg>,
+    key: str,
+    w: f32,
+    h: f32,
+    intensity: f32,
+    reduced_motion: bool,
+    p: Palette,
+) {
+    let alpha = if reduced_motion {
+        0.08
+    } else {
+        let t = if intensity < 0.0 { 0.0 } else if intensity > 1.0 { 1.0 } else { intensity }
+        0.05 + t * 0.14
+    }
+    let glow = fx_stroke(fx_color(p.bg_accent, alpha * 0.36), 6.0)
+    let mid = fx_stroke(fx_color(p.bg_accent, alpha * 0.78), 2.1)
+    let core = fx_stroke(fx_color(p.text_accent, alpha * 0.92), 0.9)
+    let fine = fx_stroke(fx_color(p.text_accent, alpha * 0.55), 0.65)
+
+    let bg_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.canvas_styled(key, ui.Size { w, h }, bg_st) { mut c, _t =>
+        // Main diagonal arterial vessel
+        draw_vein_branch(mut c, w * 0.08, h * 0.86, w * 0.28, h * 0.64, true, glow, mid, core, fine)
+        draw_vein_branch(mut c, w * 0.28, h * 0.64, w * 0.50, h * 0.52, true, glow, mid, core, fine)
+        draw_vein_branch(mut c, w * 0.50, h * 0.52, w * 0.72, h * 0.33, true, glow, mid, core, fine)
+        draw_vein_branch(mut c, w * 0.72, h * 0.33, w * 0.92, h * 0.14, true, glow, mid, core, fine)
+
+        // Subtle secondary branching capillaries
+        draw_vein_branch(mut c, w * 0.28, h * 0.64, w * 0.22, h * 0.42, false, glow, mid, core, fine)
+        draw_vein_branch(mut c, w * 0.22, h * 0.42, w * 0.12, h * 0.26, false, glow, mid, core, fine)
+        draw_vein_branch(mut c, w * 0.28, h * 0.64, w * 0.44, h * 0.79, false, glow, mid, core, fine)
+        draw_vein_branch(mut c, w * 0.44, h * 0.79, w * 0.62, h * 0.88, false, glow, mid, core, fine)
+        draw_vein_branch(mut c, w * 0.50, h * 0.52, w * 0.46, h * 0.28, false, glow, mid, core, fine)
+        draw_vein_branch(mut c, w * 0.46, h * 0.28, w * 0.58, h * 0.12, false, glow, mid, core, fine)
+        draw_vein_branch(mut c, w * 0.72, h * 0.33, w * 0.85, h * 0.52, false, glow, mid, core, fine)
+        draw_vein_branch(mut c, w * 0.72, h * 0.33, w * 0.66, h * 0.15, false, glow, mid, core, fine)
+        draw_vein_branch(mut c, w * 0.85, h * 0.52, w * 0.94, h * 0.68, false, glow, mid, core, fine)
+    }
+}
+
+/// Draws a short spreading vein burst radiating outward from `(origin_x, origin_y)`
+/// when the user confirms a Refresh double-click. Non-blocking (`overlay: true`, no `blocks_input`).
+pub fn render_refresh_vein_burst(
+    mut v: ui.View<Msg>,
+    w: f32,
+    h: f32,
+    origin_x: f32,
+    origin_y: f32,
+    progress: f32,
+    p: Palette,
+) {
+    let clamped = if progress < 0.0 { 0.0 } else if progress > 1.0 { 1.0 } else { progress }
+    let inv = 1.0 - clamped
+    let grow = 1.0 - inv * inv * inv
+    let fade = if clamped < 0.55 { 1.0 } else { (1.0 - clamped) / 0.45 }
+    let alpha = fade * 0.62
+
+    let glow = fx_color(p.bg_accent, alpha * 0.35)
+    let mid = fx_color(p.bg_accent, alpha * 0.82)
+    let tip = fx_color(p.text_accent, alpha * 0.98)
+
+    let ov_st = v.style(ui.Style {
+        overlay: true
+        bg: .Some(ui.Color.clear())
+    })
+    v.canvas_styled("refresh_vein_burst", ui.Size { w, h }, ov_st) { mut c, _t =>
+        let r1: [(f32, f32); 4] = [
+            (origin_x, origin_y),
+            (origin_x - 36.0, origin_y - 42.0),
+            (origin_x - 86.0, origin_y - 98.0),
+            (origin_x - 140.0, origin_y - 165.0),
+        ]
+        let r2: [(f32, f32); 4] = [
+            (origin_x, origin_y),
+            (origin_x + 18.0, origin_y - 58.0),
+            (origin_x - 6.0, origin_y - 132.0),
+            (origin_x + 28.0, origin_y - 210.0),
+        ]
+        let r3: [(f32, f32); 4] = [
+            (origin_x, origin_y),
+            (origin_x + 56.0, origin_y - 46.0),
+            (origin_x + 128.0, origin_y - 102.0),
+            (origin_x + 215.0, origin_y - 148.0),
+        ]
+        let r4: [(f32, f32); 4] = [
+            (origin_x, origin_y),
+            (origin_x + 84.0, origin_y - 18.0),
+            (origin_x + 178.0, origin_y - 36.0),
+            (origin_x + 270.0, origin_y - 26.0),
+        ]
+        let r5: [(f32, f32); 3] = [
+            (origin_x, origin_y),
+            (origin_x - 68.0, origin_y - 16.0),
+            (origin_x - 142.0, origin_y - 34.0),
+        ]
+        let r6: [(f32, f32); 3] = [
+            (origin_x + 56.0, origin_y - 46.0),
+            (origin_x + 76.0, origin_y - 98.0),
+            (origin_x + 108.0, origin_y - 150.0),
+        ]
+
+        // Soft outer glow pass
+        draw_polyline_partial(mut c, r1, grow, 4.6, glow, .None)
+        draw_polyline_partial(mut c, r2, grow, 4.6, glow, .None)
+        draw_polyline_partial(mut c, r3, grow, 4.6, glow, .None)
+        draw_polyline_partial(mut c, r4, grow, 3.8, glow, .None)
+        draw_polyline_partial(mut c, r5, grow, 3.6, glow, .None)
+        draw_polyline_partial(mut c, r6, grow * 0.9, 3.2, glow, .None)
+
+        // Crisp arterial inner pass + bright leading tip
+        draw_polyline_partial(mut c, r1, grow, 1.8, mid, .Some(tip))
+        draw_polyline_partial(mut c, r2, grow, 1.9, mid, .Some(tip))
+        draw_polyline_partial(mut c, r3, grow, 1.9, mid, .Some(tip))
+        draw_polyline_partial(mut c, r4, grow, 1.5, mid, .Some(tip))
+        draw_polyline_partial(mut c, r5, grow, 1.4, mid, .Some(tip))
+        draw_polyline_partial(mut c, r6, grow * 0.9, 1.2, mid, .Some(tip))
+    }
+}

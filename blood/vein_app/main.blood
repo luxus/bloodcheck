@@ -299,42 +299,6 @@ priv fn dispatch_trigger_command(
     should_quit
 }
 
-/// Collects latest scroll container geometry and offsets for visible scrollbars.
-pub fn collect_scroll_metrics(w: ui.Scene<Msg>) -> Vec<ScrollMetric> {
-    let out: Vec<ScrollMetric> = []
-    let list = if w.routing.displayed.scrolls.len() > 0 {
-        w.routing.displayed.scrolls
-    } else {
-        w.routing.staged.scrolls
-    }
-    for i in 0..list.len() {
-        let sr = list[i]
-        let off = w.scroll_of(ui.Id { bits: sr.key })
-        out.push(ScrollMetric {
-            key: sr.key
-            offset: off
-            height: sr.height
-            most: sr.most
-        })
-    }
-    out
-}
-
-/// Returns `true` when any scroll container moved or resized beyond `0.5pt`.
-pub fn scroll_metrics_differ(a: [ScrollMetric], b: [ScrollMetric]) -> bool {
-    if a.len() != b.len() {
-        return true
-    }
-    for i in 0..a.len() {
-        let x = a[i]
-        let y = b[i]
-        if x.key != y.key { return true }
-        if std.f32.abs(x.offset - y.offset) > 0.5 { return true }
-        if std.f32.abs(x.height - y.height) > 0.5 { return true }
-        if std.f32.abs(x.most - y.most) > 0.5 { return true }
-    }
-    false
-}
 
 priv fn drain_effects(
     mut model: Model,
@@ -457,8 +421,14 @@ priv fn drain_effects(
                     let _ = cmd_tx.try_send(.PasteCurl { raw })
                 }
             }
-            .CheckUpdates => {
-                let _ = cmd_tx.try_send(.CheckUpdates)
+            .CheckUpdates { auto_download } => {
+                let _ = cmd_tx.try_send(.CheckUpdates { auto_download })
+            }
+            .DownloadUpdate { version, asset, notes_url } => {
+                let _ = cmd_tx.try_send(.DownloadUpdate { version, asset, notes_url })
+            }
+            .InstallUpdate { staged_path, asset_name } => {
+                let _ = cmd_tx.try_send(.InstallUpdate { staged_path, asset_name })
             }
             .RegisterChromeHost => {
                 let _ = cmd_tx.try_send(.RegisterChromeHost)
@@ -617,8 +587,14 @@ priv fn apply_worker_events(
                     }
                     .EconomyLoaded { snapshot, status } => {
                         let urls = collect_economy_icon_urls(snapshot.clone())
-                        if !urls.is_empty() {
-                            let _ = cmd_tx.try_send(.FetchIcons { urls })
+                        let missing: Vec<str> = []
+                        for i in 0..urls.len() {
+                            if model.icons.get(urls[i].clone()) is .None {
+                                missing.push(urls[i].clone())
+                            }
+                        }
+                        if !missing.is_empty() {
+                            let _ = cmd_tx.try_send(.FetchIcons { urls: missing })
                         }
                         model.economy_snapshot = .Some(snapshot)
                         model.economy_status = status
@@ -627,24 +603,7 @@ priv fn apply_worker_events(
                         model.economy_status = status
                     }
                     .IconDecoded { url, rgba, w, h } => {
-                        let id = sh.upload_image(rgba.view_of(), w, h)
-                        model.icons.insert(url.clone(), id)
-                        if model.economy_snapshot is .Some(snap) {
-                            let core: [(str, str); 4] = [
-                                ("Exalted Orb", "currency:exalted"),
-                                ("Divine Orb", "currency:divine"),
-                                ("Chaos Orb", "currency:chaos"),
-                                ("Regal Orb", "currency:regal"),
-                            ]
-                            for ci in 0..core.len() {
-                                let (name, key) = core[ci]
-                                if snap.lookup(name, .None) is .Some(entry) {
-                                    if entry.icon_url is .Some(eu) && eu == url {
-                                        model.icons.insert(key, id)
-                                    }
-                                }
-                            }
-                        }
+                        upload_decoded_icon(mut model, mut sh, url, rgba.view_of(), w, h)
                     }
                     .CredentialsUpdated { has_poesessid, from_chrome_sync, poesessid, cf, ua, status, toast } => {
                         model.has_poesessid = has_poesessid
@@ -663,6 +622,9 @@ priv fn apply_worker_events(
                     }
                     .UpdateChecked { status } => {
                         model.update_status = status
+                    }
+                    .UpdateRestarting => {
+                        should_quit = true
                     }
                     .ChromeHostUpdated { registered, status, toast } => {
                         model.chrome_host_registered = registered
@@ -809,7 +771,7 @@ priv fn cli_item_arg() -> Option<str> needs { std.sys.Env } {
 }
 
 priv fn run_app() -> u8 needs {
-    std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.WaylandHost, http.Client, vein_platform.NativeFs, vein_platform.LinuxNative, vein_platform.WindowsNative, vein_trade.NativeFs
+    std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.WaylandHost, http.Client, vein_platform.NativeFs, vein_platform.LinuxNative, vein_platform.WindowsNative, vein_trade.NativeFs
 } {
     let screen = initial_screen()
     let explicit_show = has_arg("--show") || has_arg("--show-on-start") || has_arg("--settings") || has_arg("--search") || has_arg("--guide") || has_arg("--themes") || has_arg("--demo") || cli_item_arg() is .Some(_)
@@ -1027,8 +989,10 @@ priv fn run_app() -> u8 needs {
             if filters.is_empty() { .None } else { .Some(filters[0].clone()) }
         }
         onboarding_open: !settings.setup_dismissed && screen is .Settings
+        os_reduced_motion: vein_platform.os_prefers_reduced_motion()
         now_unix: now
     }
+    cleanup_stale_update_binary()
     let startup_urls: Vec<str> = match cached_economy.clone() {
         .Some(snap) => collect_economy_icon_urls(snap)
         .None => []
@@ -1089,9 +1053,8 @@ priv fn run_app() -> u8 needs {
     let last_search_key = "${model.item_search.category_index}:${model.item_search.query}"
     let last_screen = model.screen
     let requested_icon_urls: Map<str, bool> = Map.new()
-    for ui in 0..startup_urls.len() {
-        requested_icon_urls.insert(startup_urls[ui].clone(), true)
-    }
+    let missing_startup_urls = collect_missing_startup_icons(model.icons, startup_urls.view_of(), mut requested_icon_urls)
+    let init_update_mode = vein_platform.normalize_update_mode(settings.update_mode.clone())
 
     let handle = match std.hot.try_box_new<Model>(move model) {
         .Ok(h) => h
@@ -1100,7 +1063,7 @@ priv fn run_app() -> u8 needs {
 
     let cmd_ch: std.sync.Channel<WorkerCmd> = std.sync.Channel.new(64)
     let cmd_tx = cmd_ch.sink()
-    let ev_ch: std.sync.Channel<WorkerEvent> = std.sync.Channel.new(128)
+    let ev_ch: std.sync.Channel<WorkerEvent> = std.sync.Channel.new(256)
     let ev_tx = ev_ch.sink()
     let watcher_ev_tx = ev_tx.share()
     let hotkey_ch: std.sync.Channel<vein_platform.AppSettings> = std.sync.Channel.new(16)
@@ -1124,6 +1087,12 @@ priv fn run_app() -> u8 needs {
         let _ = cmd_tx.try_send(.RefreshEconomy { league: init_league, force: false })
         if std.os.target() is .Windows {
             let _ = cmd_tx.try_send(.AutoRegisterChromeHost)
+        }
+        if !missing_startup_urls.is_empty() {
+            let _ = cmd_tx.try_send(.FetchIcons { urls: missing_startup_urls })
+        }
+        if init_update_mode != "off" {
+            let _ = cmd_tx.try_send(.CheckUpdates { auto_download: init_update_mode == "auto" })
         }
 
         let scene = ui.Scene.open<Msg>(1024u64, canvas_w, canvas_h)
@@ -1195,7 +1164,11 @@ priv fn run_app() -> u8 needs {
             }
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 32u64)
             let wait_ms: u64 = if active || copy_in_flight || pending_deadline_ms is .Some(_) || mini_toast_deadline_ms is .Some(_) || startup_hud_until_ms > 0 { 16u64 } else { 100u64 }
-            if !sh.poll_inputs_with(wait_ms, mut into, mut scene, mut state, text_sys, draw_live, on_live) {
+            let cur_peek = std.hot.try_box_take<Model>(handle) ?? Model {}
+            let want_anim_tick = has_active_vein_animation(cur_peek, std.sys.Clock.now() / 1_000_000) || cur_peek.refresh_confirm_armed || cur_peek.pending_start_refresh_vein
+            let _ = std.hot.try_box_put<Model>(handle, cur_peek)
+            let eff_wait_ms: u64 = if want_anim_tick { 16u64 } else { wait_ms }
+            if !sh.poll_inputs_with(eff_wait_ms, mut into, mut scene, mut state, text_sys, draw_live, on_live) {
                 if is_resident && sh.is_open() && !scene.quit {
                     pending_deadline_ms = .None
                     mini_toast_deadline_ms = .None
@@ -1402,6 +1375,11 @@ priv fn run_app() -> u8 needs {
             if scrolls_changed {
                 cur.scroll_metrics = next_scrolls
             }
+            if apply_pending_scroll_follow(mut cur, mut scene) {
+                cur.scroll_metrics = collect_scroll_metrics(scene)
+                scrolls_changed = true
+            }
+            let anim_changed = tick_vein_timers(mut cur, now_ms_tick)
             let toast_changed = false
             if cur.toast.is_empty() {
                 cur.toast_until_ms = 0
@@ -1447,7 +1425,7 @@ priv fn run_app() -> u8 needs {
             if std.os.target() is .Windows && focus_needed {
                 let _ = vein_platform.win_focus_own_window()
             }
-            if worker_changed || fd_changed || focus_changed || toast_changed || size_changed || scrolls_changed || (!was_visible && is_visible) {
+            if worker_changed || fd_changed || focus_changed || toast_changed || size_changed || scrolls_changed || anim_changed || (!was_visible && is_visible) {
                 scene.invalidate()
             }
             let _ = std.hot.try_box_put<Model>(handle, cur)

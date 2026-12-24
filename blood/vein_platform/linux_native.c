@@ -752,3 +752,94 @@ int32_t vein_platform_win_clip_write(const uint8_t *data, size_t len) {
 int32_t vein_platform_win_clip_read(uint8_t *out_buf, size_t out_cap) {
     (void)out_buf; (void)out_cap; return -1;
 }
+
+int32_t vein_platform_linux_prefers_reduced_motion(void) {
+    const char *prm = getenv("PREFERS_REDUCED_MOTION");
+    if (prm && (strcmp(prm, "1") == 0 || strcmp(prm, "true") == 0)) {
+        return 1;
+    }
+    const char *gtk = getenv("GTK_ENABLE_ANIMATIONS");
+    if (gtk && (strcmp(gtk, "0") == 0 || strcmp(gtk, "false") == 0)) {
+        return 1;
+    }
+    return 0;
+}
+
+int32_t vein_platform_linux_apply_update_and_restart(const char *staged_path, const char *target_path) {
+    if (!staged_path || !target_path || staged_path[0] == '\0' || target_path[0] == '\0') {
+        return -1;
+    }
+    // Defense-in-depth: never overwrite package-manager-owned locations.
+    if (strncmp(target_path, "/nix/store/", 11) == 0 || strncmp(target_path, "/usr/", 5) == 0) {
+        return -1;
+    }
+    char tmp_path[4096];
+    int n = snprintf(tmp_path, sizeof(tmp_path), "%s.update.%ld", target_path, (long)getpid());
+    if (n <= 0 || (size_t)n >= sizeof(tmp_path)) {
+        return -1;
+    }
+    int src_fd = open(staged_path, O_RDONLY | O_CLOEXEC);
+    if (src_fd < 0) {
+        return -1;
+    }
+    int dst_fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0755);
+    if (dst_fd < 0) {
+        close(src_fd);
+        return -1;
+    }
+    uint8_t buf[16384];
+    ssize_t rd = 0;
+    int copy_ok = 1;
+    while ((rd = read(src_fd, buf, sizeof(buf))) != 0) {
+        if (rd < 0) {
+            if (errno == EINTR) continue;
+            copy_ok = 0;
+            break;
+        }
+        ssize_t off = 0;
+        while (off < rd) {
+            ssize_t wr = write(dst_fd, buf + off, (size_t)(rd - off));
+            if (wr < 0) {
+                if (errno == EINTR) continue;
+                copy_ok = 0;
+                break;
+            }
+            off += wr;
+        }
+        if (!copy_ok) break;
+    }
+    close(src_fd);
+    if (copy_ok && fsync(dst_fd) != 0) {
+        copy_ok = 0;
+    }
+    if (close(dst_fd) != 0) {
+        copy_ok = 0;
+    }
+    if (!copy_ok) {
+        (void)unlink(tmp_path);
+        return -1;
+    }
+    if (rename(tmp_path, target_path) != 0) {
+        (void)unlink(tmp_path);
+        return -1;
+    }
+    (void)unlink(staged_path);
+    pid_t pid = fork();
+    if (pid < 0) {
+        return -1;
+    }
+    if (pid == 0) {
+        (void)setsid();
+        execl(target_path, target_path, (char *)NULL);
+        _exit(127);
+    }
+    return 0;
+}
+
+int32_t vein_platform_win_prefers_reduced_motion(void) { return 0; }
+int32_t vein_platform_win_apply_update_and_restart(const char *staged_path, const char *target_exe, int32_t is_installer) {
+    (void)staged_path; (void)target_exe; (void)is_installer; return -1;
+}
+int32_t vein_platform_win_cleanup_old_exe(const char *target_exe) {
+    (void)target_exe; return 0;
+}

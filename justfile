@@ -42,6 +42,10 @@ vein-chrome-sync:
     mkdir -p blood/target
     cd blood && BLOOD_HOST_CC="${BLOOD_HOST_CC:-${BLOOD_CC:-clang}}" BLOOD_CC="$PWD/cc.sh" blood build vein_chrome_sync.main -o target/vein-chrome-sync
 
+# Build the Chrome Web Store upload ZIP (strips pinned dev "key" and README.md).
+chrome-store-zip:
+    python3 -c 'import json, pathlib, zipfile; src = pathlib.Path("extensions/chrome-sync"); out = pathlib.Path("dist/vein-sync-chrome-web-store.zip"); out.parent.mkdir(parents=True, exist_ok=True); manifest = json.loads((src / "manifest.json").read_text()); assert manifest.get("manifest_version") == 3; manifest.pop("key", None); assert "key" not in manifest; files = ["background.js", "popup.html", "popup.js", "icons/icon16.png", "icons/icon48.png", "icons/icon128.png"]; z = zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED); z.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n"); [z.write(src / f, f) for f in files]; z.close(); print("Built", out, "contents:", zipfile.ZipFile(out).namelist())'
+
 # Render the 10-second 1080p60 promo showcase via Blood + ffmpeg.
 promo-video:
     mkdir -p blood/target dist

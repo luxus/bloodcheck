@@ -1,7 +1,7 @@
 namespace vein_overlay
 
 /// Allowlisted HTTPS hostnames that the overlay may open in the user's browser.
-pub const ALLOWED_BROWSER_HOSTS: [str; 9] = [
+pub const ALLOWED_BROWSER_HOSTS: [str; 10] = [
     "www.pathofexile.com",
     "poe2scout.com",
     "poe.ninja",
@@ -11,6 +11,7 @@ pub const ALLOWED_BROWSER_HOSTS: [str; 9] = [
     "www.poe2wiki.net",
     "poe2db.tw",
     "github.com",
+    "chromewebstore.google.com",
 ]
 
 /// Returns `true` when `url` is a valid HTTPS URL on `ALLOWED_BROWSER_HOSTS`.

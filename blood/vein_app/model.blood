@@ -30,7 +30,9 @@ pub enum Effect {
     FetchIcons { urls: Vec<str> }
     SaveCredentials { poesessid: str, cf_clearance: str, user_agent: str }
     PasteCurl
-    CheckUpdates
+    CheckUpdates { auto_download: bool }
+    DownloadUpdate { version: str, asset: vein_trade.ReleaseAssetInfo, notes_url: str }
+    InstallUpdate { staged_path: str, asset_name: str }
     RegisterChromeHost
     ReloadLootFilter { path: Option<str> }
     SetScrollOffset { key: u64, target_y: f32, most: f32 }
@@ -108,9 +110,20 @@ pub struct Model {
     pub pending_delete: Option<PendingDelete> = .None
     pub focus_league_field: bool = false
     pub league_confirm_armed: bool = false
+    pub refresh_confirm_armed: bool = false
+    pub refresh_confirm_until_ms: u64 = 0
+    pub refresh_vein_start_ms: u64 = 0
+    pub pending_start_refresh_vein: bool = false
+    pub search_anim_start_ms: u64 = 0
+    pub anim_now_ms: u64 = 0
+    pub os_reduced_motion: bool = false
     pub manual_session_expanded: bool = false
     pub listing_dropdown_open: bool = false
     pub scroll_metrics: Vec<ScrollMetric> = []
+    pub scroll_key_search: u64 = 0
+    pub scroll_key_results: u64 = 0
+    pub scroll_key_mods: u64 = 0
+    pub pending_scroll_follow: Option<ScrollFollowTarget> = .None
     pub canvas_overlay: bool = false
     pub canvas_w: f32 = 1512.0
     pub canvas_h: f32 = 982.0
@@ -189,6 +202,7 @@ pub enum Msg {
     SetSearchCategory(u64)
     ClearSearchQuery
     RefreshEconomyNow
+    ClickSearchRefresh
     OpenUniqueTrade(u64)
     OpenItemWiki(u64)
     OpenItemDb(u64)
@@ -209,10 +223,12 @@ pub enum Msg {
     SetCurrency(str)
     ToggleRestore(bool)
     ToggleDark(bool)
+    ToggleReducedMotion(bool)
     ToggleWiki(bool)
     TogglePoe2db(bool)
     ToggleCoe(bool)
     ToggleUpdates(bool)
+    SetUpdateMode(str)
     SetClientPath(str)
     DetectClientPath
     SetResultsPosition(str)
@@ -221,6 +237,9 @@ pub enum Msg {
     ReloadLootFilter
     ClearLootFilter
     CheckUpdatesNow
+    DownloadUpdateNow
+    InstallUpdateNow
+    OpenUpdateNotes(str)
 
     // Settings — Shortcuts
     SetHold(str)
@@ -301,6 +320,8 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
             }
             model.toast = ""
             model.league_confirm_armed = false
+            model.refresh_confirm_armed = false
+            model.refresh_confirm_until_ms = 0
             model.recording_hotkey = .None
             model.listing_dropdown_open = false
             if model.screen is .Search {
@@ -344,6 +365,8 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
                 model.pending_effects.push(.SaveSettings)
             } else {
                 model.league_confirm_armed = false
+                model.refresh_confirm_armed = false
+                model.refresh_confirm_until_ms = 0
                 model.pending_effects.push(.CloseApp)
             }
         }
@@ -650,12 +673,46 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
         }
 
         // Item search
-        .SetSearchQuery(text) => model.item_search.query = text
-        .SetSearchCategory(index) => model.item_search.category_index = index
-        .ClearSearchQuery => model.item_search.query = ""
+        .SetSearchQuery(text) => {
+            model.item_search.query = text
+            model.search_row_cursor = 0
+            model.pending_scroll_follow = .Some(.SearchRow(0))
+        }
+        .SetSearchCategory(index) => {
+            model.item_search.category_index = index
+            model.search_row_cursor = 0
+            model.pending_scroll_follow = .Some(.SearchRow(0))
+        }
+        .ClearSearchQuery => {
+            model.item_search.query = ""
+            model.search_row_cursor = 0
+            model.pending_scroll_follow = .Some(.SearchRow(0))
+        }
         .RefreshEconomyNow => {
             model.economy_status = "Refreshing economy..."
             model.pending_effects.push(.RefreshEconomy { league: model.settings.league.clone(), force: true })
+        }
+        .ClickSearchRefresh => {
+            if model.refresh_confirm_armed {
+                model.refresh_confirm_armed = false
+                model.refresh_confirm_until_ms = 0
+                if !effective_reduced_motion(model) {
+                    if model.anim_now_ms > 0 {
+                        model.refresh_vein_start_ms = model.anim_now_ms
+                    } else {
+                        model.pending_start_refresh_vein = true
+                    }
+                }
+                model.economy_status = "Refreshing economy..."
+                model.pending_effects.push(.RefreshEconomy { league: model.settings.league.clone(), force: true })
+            } else {
+                model.refresh_confirm_armed = true
+                model.refresh_confirm_until_ms = if model.anim_now_ms > 0 {
+                    model.anim_now_ms + REFRESH_CONFIRM_TIMEOUT_MS
+                } else {
+                    0
+                }
+            }
         }
         .OpenUniqueTrade(entry_idx) => {
             if model.economy_snapshot is .Some(snap) {
@@ -775,6 +832,14 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
             model.settings.dark_mode = on
             model.pending_effects.push(.SaveSettings)
         }
+        .ToggleReducedMotion(on) => {
+            model.settings.reduced_motion = on
+            if on {
+                model.refresh_vein_start_ms = 0
+                model.pending_start_refresh_vein = false
+            }
+            model.pending_effects.push(.SaveSettings)
+        }
         .ToggleWiki(on) => {
             model.settings.show_wiki_link = on
             model.pending_effects.push(.SaveSettings)
@@ -789,6 +854,13 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
         }
         .ToggleUpdates(on) => {
             model.settings.auto_check_updates = on
+            model.settings.update_mode = if on { "ask" } else { "off" }
+            model.pending_effects.push(.SaveSettings)
+        }
+        .SetUpdateMode(mode) => {
+            let norm = vein_platform.normalize_update_mode(mode)
+            model.settings.update_mode = norm.clone()
+            model.settings.auto_check_updates = norm != "off"
             model.pending_effects.push(.SaveSettings)
         }
         .SetClientPath(text) => model.settings.client_txt_path = opt_text(text)
@@ -829,7 +901,36 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
         }
         .CheckUpdatesNow => {
             model.update_status = .Checking
-            model.pending_effects.push(.CheckUpdates)
+            model.pending_effects.push(.CheckUpdates { auto_download: model.settings.update_mode == "auto" })
+        }
+        .DownloadUpdateNow => {
+            if model.update_status is .Available { version, notes_url, can_install, asset_name, download_url, sha256_url, sig_url } {
+                if can_install {
+                    let v = version.clone()
+                    let asset = vein_trade.ReleaseAssetInfo {
+                        name: asset_name.clone()
+                        download_url: download_url.clone()
+                        sha256_url: sha256_url.clone()
+                        sig_url: sig_url.clone()
+                    }
+                    let notes = notes_url.clone()
+                    model.update_status = .Downloading { version: v.clone() }
+                    model.pending_effects.push(.DownloadUpdate { version: v, asset, notes_url: notes })
+                } else {
+                    model.pending_effects.push(.OpenUrl { url: notes_url.clone() })
+                }
+            }
+        }
+        .InstallUpdateNow => {
+            if model.update_status is .ReadyToRestart { staged_path, asset_name, .. } {
+                model.pending_effects.push(.InstallUpdate {
+                    staged_path: staged_path.clone()
+                    asset_name: asset_name.clone()
+                })
+            }
+        }
+        .OpenUpdateNotes(url) => {
+            model.pending_effects.push(.OpenUrl { url })
         }
 
         // Settings — Shortcuts
@@ -1063,7 +1164,7 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
         .PasteCurl => model.pending_effects.push(.PasteCurl)
         .RegisterChromeHost => model.pending_effects.push(.RegisterChromeHost)
         .OpenTradeSite => model.pending_effects.push(.OpenUrl { url: "https://www.pathofexile.com/trade2" })
-        .OpenChromeGuide => model.pending_effects.push(.OpenUrl { url: "https://github.com/anomalyco/blood#readme" })
+        .OpenChromeGuide => model.pending_effects.push(.OpenUrl { url: "https://github.com/luxus/vein/tree/main/extensions/chrome-sync#readme" })
         .OpenChromeDownload => model.pending_effects.push(.OpenUrl { url: "https://github.com/luxus/vein/releases/latest" })
         .SaveSettings => model.pending_effects.push(.SaveSettings)
 
@@ -1135,13 +1236,23 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
             match model.screen {
                 .Popup => {
                     if model.popup_focus_pane == 0u8 {
-                        if model.popup_mod_cursor > 0 { model.popup_mod_cursor -= 1 }
+                        if model.popup_mod_cursor > 0 {
+                            model.popup_mod_cursor -= 1
+                            if model.phase is .Active { check } {
+                                let vis = visible_mod_row_index(check, model.popup_mod_cursor)
+                                model.pending_scroll_follow = .Some(.PopupMod(vis))
+                            }
+                        }
                     } else if model.popup_listing_cursor > 0 {
                         model.popup_listing_cursor -= 1
+                        model.pending_scroll_follow = .Some(.PopupListing(model.popup_listing_cursor))
                     }
                 }
                 .Search => {
-                    if model.search_row_cursor > 0 { model.search_row_cursor -= 1 }
+                    if model.search_row_cursor > 0 {
+                        model.search_row_cursor -= 1
+                        model.pending_scroll_follow = .Some(.SearchRow(model.search_row_cursor))
+                    }
                 }
                 .Settings | .Guide | .Themes => {
                     model.settings_tab = prev_settings_tab(model.settings_tab)
@@ -1155,10 +1266,13 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
                         if model.popup_focus_pane == 0u8 {
                             if model.popup_mod_cursor + 1 < check.mods.len() {
                                 model.popup_mod_cursor += 1
+                                let vis = visible_mod_row_index(check, model.popup_mod_cursor)
+                                model.pending_scroll_follow = .Some(.PopupMod(vis))
                             }
                         } else if check.outcome is .Results { result } {
                             if model.popup_listing_cursor + 1 < result.listings.len() {
                                 model.popup_listing_cursor += 1
+                                model.pending_scroll_follow = .Some(.PopupListing(model.popup_listing_cursor))
                             }
                         }
                     }
@@ -1172,6 +1286,7 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
                         )
                         if model.search_row_cursor + 1 < rows.len() {
                             model.search_row_cursor += 1
+                            model.pending_scroll_follow = .Some(.SearchRow(model.search_row_cursor))
                         }
                     }
                 }

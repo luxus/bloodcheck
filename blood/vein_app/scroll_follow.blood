@@ -1,0 +1,145 @@
+namespace vein_app
+
+/// Logical scroll container and row index requested after keyboard navigation.
+@derive(Copy, Eq)
+pub enum ScrollFollowTarget {
+    SearchRow(u64)
+    PopupListing(u64)
+    PopupMod(u64)
+}
+
+/// Computes the target scroll offset to keep `[item_top, item_bottom]` visible inside
+/// `[offset, offset + viewport_h]` with `margin` points of breathing room.
+/// Returns `.None` when the list does not overflow or the item is already comfortably in view.
+pub fn compute_scroll_into_view(
+    offset: f32,
+    viewport_h: f32,
+    most: f32,
+    item_top: f32,
+    item_bottom: f32,
+    margin: f32,
+) -> Option<f32> {
+    if most <= 0.5 || viewport_h <= 1.0 {
+        return .None
+    }
+    let eff_margin = if margin < 0.0 {
+        0.0
+    } else if margin * 2.0 > viewport_h {
+        viewport_h * 0.25
+    } else {
+        margin
+    }
+    if item_top < offset + eff_margin {
+        let want = item_top - eff_margin
+        let clamped = if want < 0.0 { 0.0 } else if want > most { most } else { want }
+        return if std.f32.abs(clamped - offset) > 0.5 { .Some(clamped) } else { .None }
+    }
+    if item_bottom > offset + viewport_h - eff_margin {
+        let want = item_bottom - viewport_h + eff_margin
+        let clamped = if want < 0.0 { 0.0 } else if want > most { most } else { want }
+        return if std.f32.abs(clamped - offset) > 0.5 { .Some(clamped) } else { .None }
+    }
+    .None
+}
+
+/// Returns the estimated vertical `(top, bottom)` span in points for a keyboard-selected row.
+/// Strides match the rendered row heights plus dividers/gaps in each scrollable list.
+pub fn estimated_row_span(target: ScrollFollowTarget) -> (f32, f32) {
+    match target {
+        // view_item_search.blood: 46pt row + 1pt divider
+        .SearchRow(idx) => {
+            let top = idx.to_f32() * 47.0
+            (top, top + 46.0)
+        }
+        // view_popup.blood: 28pt min_h row + 2pt gap
+        .PopupListing(idx) => {
+            let top = idx.to_f32() * 30.0
+            (top, top + 28.0)
+        }
+        // view_popup.blood: 28pt min_h + ~4pt padding/wrapping allowance + 2pt gap
+        .PopupMod(idx) => {
+            let top = idx.to_f32() * 34.0
+            (top, top + 32.0)
+        }
+    }
+}
+
+/// Resolves the scroll container node key for a given `ScrollFollowTarget`.
+pub fn scroll_key_for_target(model: Model, target: ScrollFollowTarget) -> u64 {
+    match target {
+        .SearchRow(_) => model.scroll_key_search
+        .PopupListing(_) => model.scroll_key_results
+        .PopupMod(_) => model.scroll_key_mods
+    }
+}
+
+/// Returns the rendered visible row index of `mod_cursor`, skipping hidden modifiers when collapsed.
+pub fn visible_mod_row_index(check: vein_overlay.ActiveCheck, mod_cursor: u64) -> u64 {
+    let vis: u64 = 0
+    let limit = if mod_cursor < check.mods.len() { mod_cursor } else { check.mods.len() }
+    for i in 0..limit {
+        if check.mods[i].hidden && !check.show_hidden_mods {
+            continue
+        }
+        vis += 1
+    }
+    vis
+}
+
+/// Applies `model.pending_scroll_follow` (if set) directly to `scene.eph` using measured
+/// scroll metrics. Returns `true` when the scroll offset actually moved.
+pub fn apply_pending_scroll_follow(mut model: Model, mut scene: ui.Scene<Msg>) -> bool {
+    let .Some(target) = std.mem.replace(mut model.pending_scroll_follow, .None) else {
+        return false
+    }
+    let key = scroll_key_for_target(model, target)
+    if key == 0u64 {
+        return false
+    }
+    let .Some(m) = find_scroll_metric(model.scroll_metrics.view_of(), key) else {
+        return false
+    }
+    let cur_y = scene.scroll_of(ui.Id { bits: key })
+    let (item_top, item_bottom) = estimated_row_span(target)
+    let .Some(want_y) = compute_scroll_into_view(cur_y, m.height, m.most, item_top, item_bottom, 6.0) else {
+        return false
+    }
+    scene.eph.scroll_by(ui.Id { bits: key }, want_y - cur_y, m.most, scene.now_ns)
+}
+
+/// Collects latest scroll container geometry and offsets for visible scrollbars.
+pub fn collect_scroll_metrics(w: ui.Scene<Msg>) -> Vec<ScrollMetric> {
+    let out: Vec<ScrollMetric> = []
+    let list = if w.routing.displayed.scrolls.len() > 0 {
+        w.routing.displayed.scrolls
+    } else {
+        w.routing.staged.scrolls
+    }
+    for i in 0..list.len() {
+        let sr = list[i]
+        let off = w.scroll_of(ui.Id { bits: sr.key })
+        out.push(ScrollMetric {
+            key: sr.key
+            offset: off
+            height: sr.height
+            most: sr.most
+        })
+    }
+    out
+}
+
+/// Returns `true` when any scroll container moved or resized beyond `0.5pt`.
+pub fn scroll_metrics_differ(a: [ScrollMetric], b: [ScrollMetric]) -> bool {
+    if a.len() != b.len() {
+        return true
+    }
+    for i in 0..a.len() {
+        let x = a[i]
+        let y = b[i]
+        if x.key != y.key { return true }
+        if std.f32.abs(x.offset - y.offset) > 0.5 { return true }
+        if std.f32.abs(x.height - y.height) > 0.5 { return true }
+        if std.f32.abs(x.most - y.most) > 0.5 { return true }
+    }
+    false
+}

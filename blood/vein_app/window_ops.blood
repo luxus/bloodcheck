@@ -87,7 +87,7 @@ pub fn select_monitor_for_pos(
     if monitors.is_empty() { .None } else { .Some(monitors[0].clone()) }
 }
 
-/// Queues background fetches for the top 36 visible economy search icons not yet loaded or queued.
+/// Queues background fetches for up to 60 visible economy search icons not yet loaded or queued.
 pub fn queue_visible_search_icons(
     model: Model,
     mut requested: Map<str, bool>,
@@ -102,7 +102,7 @@ pub fn queue_visible_search_icons(
         model.item_search.query.clone(),
         model.item_search.category_index,
     )
-    let limit = if matched.len() > 36 { 36u64 } else { matched.len() }
+    let limit = if matched.len() > 60 { 60u64 } else { matched.len() }
     let batch: Vec<str> = []
     for i in 0..limit {
         let idx = matched[i]
@@ -184,5 +184,70 @@ pub fn sync_windows_hook_hotkeys(
     }
     for i in 0..settings.regex_hotkeys.len() {
         let _ = listener.add_binding(200u32 + i.to_u32(), settings.regex_hotkeys[i].hotkey.clone(), vein_platform.WIN_HOTKEY_SCOPE_POE2_ONLY)
+    }
+}
+
+/// Collects startup core + economy URLs that were not found on disk cache and marks loaded/queued URLs.
+pub fn collect_missing_startup_icons(
+    icons: IconGpuStore,
+    startup_urls: [str],
+    mut requested: Map<str, bool>,
+) -> Vec<str> {
+    let missing: Vec<str> = []
+    for ci in 0..CORE_ICON_URLS.len() {
+        let (_, url) = CORE_ICON_URLS[ci]
+        if icons.get(url) is .Some(_) {
+            requested.insert(url.clone(), true)
+        } else if !missing.contains(url) {
+            requested.insert(url.clone(), true)
+            missing.push(url.clone())
+        }
+    }
+    for i in 0..startup_urls.len() {
+        let url = startup_urls[i]
+        if icons.get(url) is .Some(_) {
+            requested.insert(url.clone(), true)
+        } else if url.starts_with("https://") && requested.get_cloned(url.clone()) is .None {
+            requested.insert(url.clone(), true)
+            missing.push(url.clone())
+        }
+    }
+    missing
+}
+
+/// Uploads a decoded icon RGBA buffer once (avoiding `MAX_IMAGES` slot exhaustion) and aliases core currency keys.
+pub fn upload_decoded_icon(
+    mut model: Model,
+    mut sh: ui.Window,
+    url: str,
+    rgba: [u8],
+    w: u64,
+    h: u64,
+) needs { ui.WindowHost } {
+    let id = match model.icons.get(url.clone()) {
+        .Some(existing) => existing
+        .None => {
+            let uploaded = sh.upload_image(rgba, w, h)
+            model.icons.insert(url.clone(), uploaded)
+            uploaded
+        }
+    }
+    if id.is_none() {
+        return
+    }
+    for ci in 0..CORE_ICON_URLS.len() {
+        let (cur_key, core_url) = CORE_ICON_URLS[ci]
+        if core_url == url {
+            model.icons.insert(cur_key, id)
+        }
+    }
+    if model.economy_snapshot is .Some(snap) {
+        for i in 0..snap.entries.len() {
+            if snap.entries[i].icon_url is .Some(eu) && eu == url {
+                if currency_store_key_for_name(snap.entries[i].name) is .Some(key) {
+                    model.icons.insert(key, id)
+                }
+            }
+        }
     }
 }

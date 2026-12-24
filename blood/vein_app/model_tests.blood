@@ -294,3 +294,99 @@ test "canvas overlay drag updates card coordinates clamped to output bounds" {
     let m = apply(m, .DragWindow { dx: 5000.0, dy: -500.0 })
     assert m.card_x == 964.0 && m.card_y == 8.0
 }
+
+test "compute_scroll_into_view follows selection up and down and clamps cleanly" {
+    // Already visible inside [0, 300]
+    assert compute_scroll_into_view(0.0, 300.0, 2000.0, 47.0, 93.0, 6.0) is .None
+    // No overflow
+    assert compute_scroll_into_view(0.0, 300.0, 0.0, 280.0, 326.0, 6.0) is .None
+    // Scroll down past bottom
+    let .Some(down_y) = compute_scroll_into_view(0.0, 300.0, 2000.0, 329.0, 375.0, 6.0) else { assert false }
+    assert down_y > 80.0 && down_y < 82.0
+    // Scroll up past top
+    let .Some(up_y) = compute_scroll_into_view(200.0, 300.0, 2000.0, 94.0, 140.0, 6.0) else { assert false }
+    assert up_y > 87.0 && up_y < 89.0
+    // Clamp top to 0 and bottom to most
+    let .Some(top_clamp) = compute_scroll_into_view(40.0, 300.0, 500.0, 0.0, 46.0, 6.0) else { assert false }
+    assert top_clamp == 0.0
+    let .Some(bot_clamp) = compute_scroll_into_view(200.0, 300.0, 500.0, 900.0, 946.0, 6.0) else { assert false }
+    assert bot_clamp == 500.0
+}
+
+test "NavDown and NavUp set pending_scroll_follow on search results" {
+    let now = 1_760_000_000u64
+    let snap = vein_overlay.sample_item_search_snapshot("Standard", now)
+    let m = Model { screen: .Search, economy_snapshot: .Some(snap) }
+    let m = apply(m, .NavDown)
+    assert m.search_row_cursor == 1
+    assert m.pending_scroll_follow is .Some(.SearchRow(1))
+    let m = apply(m, .NavUp)
+    assert m.search_row_cursor == 0
+    assert m.pending_scroll_follow is .Some(.SearchRow(0))
+}
+
+test "ClickSearchRefresh requires two-step confirmation and starts vein burst" {
+    let m = Model { screen: .Search, anim_now_ms: 1000 }
+    let m1 = apply(m, .ClickSearchRefresh)
+    assert m1.refresh_confirm_armed
+    assert m1.pending_effects.is_empty()
+    assert m1.refresh_vein_start_ms == 0
+
+    let m2 = apply(m1, .ClickSearchRefresh)
+    assert !m2.refresh_confirm_armed
+    assert m2.refresh_vein_start_ms == 1000
+    assert m2.pending_effects.len() == 1
+    assert m2.pending_effects[0] is .RefreshEconomy { force: true, .. }
+
+    // Reduced motion suppresses vein burst animation.
+    let rm = Model { screen: .Search, anim_now_ms: 2000, os_reduced_motion: true }
+    let rm1 = apply(rm, .ClickSearchRefresh)
+    let rm2 = apply(rm1, .ClickSearchRefresh)
+    assert rm2.refresh_vein_start_ms == 0
+    assert !has_active_vein_animation(rm2, 2100)
+}
+
+test "vein_fx pulse curve, burst progress, and expiry behave smoothly" {
+    assert search_pulse_intensity(0) < 0.01
+    assert search_pulse_intensity(PULSE_PERIOD_MS / 2) > 0.99
+    assert search_pulse_intensity(PULSE_PERIOD_MS) < 0.01
+
+    assert refresh_vein_progress(0, 100).is_none()
+    assert refresh_vein_progress(1000, 999).is_none()
+    let .Some(mid) = refresh_vein_progress(1000, 1325) else { assert false }
+    assert mid > 0.45 && mid < 0.55
+    assert refresh_vein_progress(1000, 1000 + REFRESH_VEIN_DURATION_MS).is_none()
+}
+
+test "decode_icon_rgba rejects malformed bytes and decodes cached webp icons when present" {
+    assert decode_icon_rgba("not-an-image").is_none()
+    assert decode_icon_rgba("").is_none()
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let .Some(home) = std.sys.Env.var("HOME") else { return }
+        let dir = "$home/.cache/vein/icons"
+        let entries = try { std.sys.Fs.list(dir)? } catch { _ => return }
+        let ok_count: u64 = 0
+        let fail_count: u64 = 0
+        for i in 0..entries.len() {
+            if entries[i].name.ends_with(".webp") {
+                let path = std.path.join(dir, entries[i].name)
+                let bytes = try { std.sys.Fs.read(path)? } catch { _ => continue }
+                if decode_icon_rgba(bytes.view_of()) is .Some((px, w, h)) && w > 0 && h > 0 && px.len() >= w * h * 4 {
+                    ok_count += 1
+                } else {
+                    fail_count += 1
+                }
+                if ok_count + fail_count >= 5 { break }
+            }
+        }
+        assert fail_count == 0
+    }
+}
+
+test "chrome_allowed_origins_json includes both store and dev extension IDs" {
+    let origins = chrome_allowed_origins_json(.None)
+    assert origins.contains("chrome-extension://lcnekehdhkmfnioohbhekggfigppkkej/")
+    assert origins.contains("chrome-extension://njojiklbnfmncafiljlmjdgdamanbmhf/")
+    let dedup = chrome_allowed_origins_json(.Some("lcnekehdhkmfnioohbhekggfigppkkej"))
+    assert dedup == "[\"chrome-extension://lcnekehdhkmfnioohbhekggfigppkkej/\", \"chrome-extension://njojiklbnfmncafiljlmjdgdamanbmhf/\"]"
+}

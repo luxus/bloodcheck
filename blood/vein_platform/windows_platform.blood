@@ -462,3 +462,43 @@ priv fn input_key_to_win_vk(key: InputKey) -> (i32, i32) {
         .Enter => (0x0D, 0)
     }
 }
+
+/// Returns `true` when the OS animation preference requests reduced motion.
+pub fn os_prefers_reduced_motion() -> bool needs { LinuxNative, WindowsNative } {
+    if std.os.target() is .Windows {
+        WindowsNative.prefers_reduced_motion() != 0
+    } else {
+        LinuxNative.prefers_reduced_motion() != 0
+    }
+}
+
+/// Best-effort cleanup of `<exe>.old` left behind by a prior Windows self-update.
+pub fn win_cleanup_old_exe(target_exe: str) needs { WindowsNative } {
+    provide { std.mem.Arena } {
+        if (try std.ffi.CStr.from_str(target_exe)).ok() is .Some(ctarget) {
+            let _ = WindowsNative.cleanup_old_exe(ctarget)
+        }
+    }
+}
+
+/// Atomically installs a verified staged update over `target_path` and spawns the updated binary.
+pub fn apply_staged_update_and_restart(
+    staged_path: str,
+    target_path: str,
+    is_installer: bool,
+) -> Result<(), PlatformError> needs { LinuxNative, WindowsNative } {
+    let rc: i32 = provide { std.mem.Arena } {
+        let cstaged = (try std.ffi.CStr.from_str(staged_path)).ok() ?? return .Err(.WindowsApi("invalid staged update path"))
+        let ctarget = (try std.ffi.CStr.from_str(target_path)).ok() ?? return .Err(.WindowsApi("invalid target executable path"))
+        if std.os.target() is .Windows {
+            let flag: i32 = if is_installer { 1 } else { 0 }
+            WindowsNative.apply_update_and_restart(cstaged, ctarget, flag)
+        } else {
+            LinuxNative.apply_update_and_restart(cstaged, ctarget)
+        }
+    }
+    if rc != 0 {
+        return .Err(.WindowsApi("failed to apply update and restart"))
+    }
+    .Ok(())
+}

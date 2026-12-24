@@ -1,0 +1,114 @@
+namespace vein_app
+
+/// Resolves the running executable path for self-update target detection and replacement.
+pub fn resolve_update_target_exe() -> str needs { std.sys.Env, vein_platform.WindowsNative } {
+    if std.os.target() is .Windows {
+        if vein_platform.win_exe_path() is .Ok(p) && !p.trim().is_empty() {
+            return p
+        }
+    }
+    match std.os.argv0_bytes() {
+        .Some(b) => (try b.to_str()).ok() ?? ""
+        .None => ""
+    }
+}
+
+/// Resolves the Ed25519 public key used to verify release checksum sidecars (empty disables pinning).
+pub fn resolve_update_pubkey() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("VEIN_UPDATE_PUBLIC_KEY") {
+        .Some(v) => v.trim().clone()
+        .None => vein_trade.UPDATE_ED25519_PUBKEY_HEX
+    }
+}
+
+/// Removes any leftover `.old` executable left behind by a prior Windows self-update.
+pub fn cleanup_stale_update_binary() needs { vein_platform.WindowsNative } {
+    if std.os.target() is .Windows {
+        if vein_platform.win_exe_path() is .Ok(exe) && !exe.trim().is_empty() {
+            vein_platform.win_cleanup_old_exe(exe)
+        }
+    }
+}
+
+/// Checks GitHub Releases for a newer version matching the current platform.
+pub fn run_check_updates() -> vein_overlay.UpdateStatus needs { std.sys.Env, http.Client, vein_platform.WindowsNative } {
+    let exe = resolve_update_target_exe()
+    let target = vein_trade.detect_update_target_for_exe(exe)
+    match target {
+        .Managed(ch) => {
+            .Managed { label: ch.label(), hint: ch.hint() }
+        }
+        .Dev => {
+            .UpToDate { version: "${vein_trade.APP_VERSION} (dev)" }
+        }
+        .Swap(_) => {
+            let is_win = std.os.target() is .Windows
+            match vein_trade.fetch_latest_release(vein_trade.APP_VERSION, is_win) {
+                .Ok(.Some(rel)) => {
+                    match rel.install_asset {
+                        .Some(asset) => .Available {
+                            version: rel.tag.clone()
+                            notes_url: rel.notes_url.clone()
+                            can_install: true
+                            asset_name: asset.name
+                            download_url: asset.download_url
+                            sha256_url: asset.sha256_url
+                            sig_url: asset.sig_url
+                        }
+                        .None => .Available {
+                            version: rel.tag.clone()
+                            notes_url: rel.notes_url.clone()
+                            can_install: false
+                            asset_name: ""
+                            download_url: ""
+                            sha256_url: ""
+                            sig_url: .None
+                        }
+                    }
+                }
+                .Ok(.None) => .UpToDate { version: vein_trade.APP_VERSION }
+                .Err(err) => .Error { message: std.text.show(err) }
+            }
+        }
+    }
+}
+
+/// Downloads, verifies (SHA-256 + optional Ed25519 signature), and stages a release asset on disk.
+pub fn run_download_update(
+    version: str,
+    asset: vein_trade.ReleaseAssetInfo,
+    notes_url: str,
+) -> vein_overlay.UpdateStatus needs { std.sys.Env, std.sys.Fs, http.Client } {
+    let pubkey = resolve_update_pubkey()
+    let bytes = match vein_trade.download_and_verify_release(asset.clone(), pubkey) {
+        .Ok(b) => b
+        .Err(err) => return .Error { message: std.text.show(err) }
+    }
+    match vein_trade.stage_update_file(version.clone(), asset.name.clone(), bytes.view_of()) {
+        .Ok(staged_path) => .ReadyToRestart {
+            version: version.clone()
+            staged_path: staged_path
+            asset_name: asset.name.clone()
+            notes_url: notes_url.clone()
+        }
+        .Err(err) => .Error { message: std.text.show(err) }
+    }
+}
+
+/// Applies a verified staged update over the running executable and launches the new process.
+pub fn run_apply_update(
+    staged_path: str,
+    asset_name: str,
+) -> Result<(), str> needs { std.sys.Env, vein_platform.LinuxNative, vein_platform.WindowsNative } {
+    let exe = resolve_update_target_exe()
+    let target = vein_trade.detect_update_target_for_exe(exe)
+    let .Swap(target_path) = target else {
+        return .Err("In-place updates are only supported for standalone/AppImage builds.")
+    }
+    let lower_name = std.text.ascii_lower_str(asset_name)
+    let is_installer = lower_name.ends_with("-setup.exe")
+    match vein_platform.apply_staged_update_and_restart(staged_path, target_path, is_installer) {
+        .Ok(()) => .Ok(())
+        .Err(err) => .Err(std.text.show(err))
+    }
+}

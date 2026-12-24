@@ -26,7 +26,7 @@ pub fn render_settings(model: Model, p: Palette, mut v: ui.View<Msg>) {
             v.stack("settings_pane_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 let hover_tip: Option<str> = .None
                 v.col("settings_pane", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: pane_st }) { mut v =>
-                    scroll_box(mut v, "settings_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fill }, p) { mut v =>
+                    let _ = scroll_box(mut v, "settings_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fill }, p) { mut v =>
                         v.col("settings_content", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: ui.Insets.all(18.0) }) { mut v =>
                             let heading = match model.settings_tab {
                                 .General => "General"
@@ -246,6 +246,16 @@ priv fn render_appearance_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
                     segment_btn(mut v, "md_light", "Light", !s.dark_mode, p, .ToggleDark(false))
                 }
             }
+            divider_h(mut v, "d_ap_rm", p)
+            v.row("r_reduced_motion", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+                let rm_desc = if model.os_reduced_motion {
+                    "OS reduced-motion preference is active; vein animations stay paused."
+                } else {
+                    "Disable pulsing and spreading vein animations."
+                }
+                settings_row_copy(mut v, "rrm_c", "Reduce motion", rm_desc, p)
+                themed_switch(mut v, "sw_reduced_motion", s.reduced_motion, p, .ToggleReducedMotion(!s.reduced_motion))
+            }
             divider_h(mut v, "d_ap_m1", p)
             v.row("r_curr", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
                 settings_row_copy(mut v, "rc_c", "Primary base currency", "Preferred currency for price summaries.", p)
@@ -324,7 +334,7 @@ priv fn render_theme_dropdown_panel(model: Model, p: Palette, mut v: ui.View<Msg
                 |move text| .SetThemeFilter(move text),
             )
         }
-        scroll_box(mut v, "td_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fixed { pt: 240.0 } }, p) { mut v =>
+        let _ = scroll_box(mut v, "td_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fixed { pt: 240.0 } }, p) { mut v =>
             v.col("td_list", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                 if filtered.is_empty() {
                     v.text("td_empty", "No matching themes", text_style(mut v, font_desc(), p.text_muted))
@@ -651,29 +661,62 @@ priv fn render_integration_section(model: Model, p: Palette, mut v: ui.View<Msg>
 }
 
 priv fn render_updates_section(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let ver = vein_trade.APP_VERSION
+    let cur_mode = vein_platform.normalize_update_mode(model.settings.update_mode.clone())
     let (status_desc, busy) = match model.update_status {
-        .Idle => ("Current version: v0.4.1", false)
+        .Idle => ("Current version: v$ver", false)
         .Checking => ("Checking GitHub Releases…", true)
         .UpToDate { version } => ("Up to date ($version).", false)
-        .Available { version, notes_url } => {
-            let _ = notes_url
-            ("Update $version is available.", false)
+        .Available { version, can_install, .. } => {
+            let suffix = if can_install {
+                "ready to download and install."
+            } else {
+                "download from GitHub Releases."
+            }
+            ("Update $version available — $suffix", false)
         }
+        .Downloading { version } => ("Downloading and verifying $version…", true)
+        .ReadyToRestart { version, .. } => ("Update $version verified and staged. Restart to finish.", false)
         .Managed { label, hint } => ("$label — $hint", false)
-        .Error { message } => ("Update check failed: ${vein_overlay.clip_line(message, 68)}", false)
+        .Error { message } => ("Update failed: ${vein_overlay.clip_line(message, 68)}", false)
     }
 
     v.col("sec_updates", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
         settings_section_header(mut v, "uh", .Download, "Updates", "", p)
         v.col("upd_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: card_style(mut v, p, 0.0, 10.0) }) { mut v =>
             v.row("r_upd_status", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
-                settings_row_copy(mut v, "ru_c", "v0.4.1", status_desc, p)
-                btn_neutral(mut v, "btn_check_upd", if busy { "Checking…" } else { "Check now" }, p, .CheckUpdatesNow)
+                settings_row_copy(mut v, "ru_c", "v$ver", status_desc, p)
+                v.row("upd_acts", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    match model.update_status {
+                        .Available { notes_url, can_install, .. } => {
+                            if can_install {
+                                btn_primary(mut v, "btn_dl_upd", "Download & install", p, .DownloadUpdateNow)
+                            } else {
+                                btn_neutral(mut v, "btn_open_rel", "Open releases", p, .OpenUpdateNotes(notes_url.clone()))
+                            }
+                            btn_ghost(mut v, "btn_upd_notes", "Notes", p, .OpenUpdateNotes(notes_url.clone()))
+                        }
+                        .ReadyToRestart { notes_url, .. } => {
+                            btn_primary(mut v, "btn_restart_upd", "Restart to install", p, .InstallUpdateNow)
+                            btn_ghost(mut v, "btn_upd_notes", "Notes", p, .OpenUpdateNotes(notes_url.clone()))
+                        }
+                        .Downloading { .. } => {
+                            btn_neutral(mut v, "btn_check_upd", "Downloading…", p, .CheckUpdatesNow)
+                        }
+                        _ => {
+                            btn_neutral(mut v, "btn_check_upd", if busy { "Checking…" } else { "Check now" }, p, .CheckUpdatesNow)
+                        }
+                    }
+                }
             }
             divider_h(mut v, "d_u1", p)
-            v.row("r_upd_auto", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
-                settings_row_copy(mut v, "rua_c", "Auto-check on startup", "Checks GitHub Releases in the background when vein starts.", p)
-                themed_switch(mut v, "sw_upd", model.settings.auto_check_updates, p, .ToggleUpdates(!model.settings.auto_check_updates))
+            v.row("r_upd_mode", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+                settings_row_copy(mut v, "rum_c", "Update behavior", "Download verified updates automatically, ask first, or disable checks.", p)
+                v.row("seg_upd_mode", ui.Box { w: .Hug, gap: 2.0, align: .Center, style: seg_track_style(mut v, p) }) { mut v =>
+                    segment_btn(mut v, "um_auto", "Automatic", cur_mode == "auto", p, .SetUpdateMode("auto"))
+                    segment_btn(mut v, "um_ask", "Ask first", cur_mode == "ask", p, .SetUpdateMode("ask"))
+                    segment_btn(mut v, "um_off", "Off", cur_mode == "off", p, .SetUpdateMode("off"))
+                }
             }
         }
     }

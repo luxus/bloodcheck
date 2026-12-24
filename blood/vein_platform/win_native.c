@@ -1116,4 +1116,86 @@ int32_t vein_platform_linux_clip_read(uint8_t *out_buf, size_t out_cap, const ch
     (void)out_buf; (void)out_cap; (void)x11_display; return -1;
 }
 
+int32_t vein_platform_win_prefers_reduced_motion(void) {
+    BOOL anim = TRUE;
+    if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &anim, 0)) {
+        return 0;
+    }
+    return anim ? 0 : 1;
+}
+
+int32_t vein_platform_win_cleanup_old_exe(const char *target_exe) {
+    if (!target_exe || target_exe[0] == '\0') {
+        return 0;
+    }
+    wchar_t wtarget[4096];
+    if (utf8_to_wide(target_exe, wtarget, 4096) < 0) {
+        return 0;
+    }
+    wchar_t wold[4104];
+    int n = _snwprintf(wold, 4104, L"%ls.old", wtarget);
+    if (n > 0 && n < 4104) {
+        (void)DeleteFileW(wold);
+    }
+    return 0;
+}
+
+int32_t vein_platform_win_apply_update_and_restart(const char *staged_path, const char *target_exe, int32_t is_installer) {
+    if (!staged_path || !target_exe || staged_path[0] == '\0' || target_exe[0] == '\0') {
+        return -1;
+    }
+    wchar_t wstaged[4096];
+    wchar_t wtarget[4096];
+    if (utf8_to_wide(staged_path, wstaged, 4096) < 0 || utf8_to_wide(target_exe, wtarget, 4096) < 0) {
+        return -1;
+    }
+    if (is_installer != 0) {
+        wchar_t wcmd[4200];
+        int cn = _snwprintf(wcmd, 4200, L"\"%ls\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART", wstaged);
+        STARTUPINFOW si;
+        PROCESS_INFORMATION pi;
+        memset(&si, 0, sizeof(si));
+        si.cb = sizeof(si);
+        memset(&pi, 0, sizeof(pi));
+        if (cn > 0 && cn < 4200 && CreateProcessW(wstaged, wcmd, NULL, NULL, FALSE, CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS, NULL, NULL, &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            return 0;
+        }
+        INT_PTR rc = (INT_PTR)ShellExecuteW(NULL, L"open", wstaged, L"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART", NULL, SW_SHOWNORMAL);
+        return rc > 32 ? 0 : -1;
+    }
+    wchar_t wold[4104];
+    int n = _snwprintf(wold, 4104, L"%ls.old", wtarget);
+    if (n <= 0 || n >= 4104) {
+        return -1;
+    }
+    (void)DeleteFileW(wold);
+    if (!MoveFileExW(wtarget, wold, MOVEFILE_REPLACE_EXISTING)) {
+        return -1;
+    }
+    if (!CopyFileW(wstaged, wtarget, FALSE)) {
+        (void)MoveFileExW(wold, wtarget, MOVEFILE_REPLACE_EXISTING);
+        return -1;
+    }
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    memset(&pi, 0, sizeof(pi));
+    if (!CreateProcessW(wtarget, NULL, NULL, NULL, FALSE, CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS, NULL, NULL, &si, &pi)) {
+        (void)MoveFileExW(wold, wtarget, MOVEFILE_REPLACE_EXISTING);
+        return -1;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    (void)DeleteFileW(wstaged);
+    return 0;
+}
+
+int32_t vein_platform_linux_prefers_reduced_motion(void) { return 0; }
+int32_t vein_platform_linux_apply_update_and_restart(const char *staged_path, const char *target_path) {
+    (void)staged_path; (void)target_path; return -1;
+}
+
 #endif

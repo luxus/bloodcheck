@@ -237,3 +237,49 @@ test "stats cache round trip and staleness" {
     assert !StatsCacheStore.is_stale(10_000, 10_500, DEFAULT_ECONOMY_TTL_SECS)
     assert StatsCacheStore.is_stale(10_000, 96_400, DEFAULT_ECONOMY_TTL_SECS)
 }
+
+test "updater selects platform assets, validates filenames, verifies signatures, and stages files" {
+    assert detect_update_target_from("C:\\repo\\blood\\target\\vein.exe", .None, false) == .Dev
+    assert detect_update_target_from("/repo/blood/target/vein", .None, false) == .Dev
+    assert detect_update_target_from("C:\\Users\\a\\AppData\\Local\\vein\\vein.exe", .None, false) == .Swap("C:\\Users\\a\\AppData\\Local\\vein\\vein.exe")
+
+    assert is_safe_asset_name("vein-0.5.0-windows-x86_64.exe")
+    assert !is_safe_asset_name("")
+    assert !is_safe_asset_name(".hidden")
+    assert !is_safe_asset_name("../vein.exe")
+    assert !is_safe_asset_name("dir/vein.exe")
+
+    let assets: Vec<GitHubAssetDto> = [
+        GitHubAssetDto { name: "vein-0.5.0-x86_64.AppImage", browser_download_url: "https://github.com/luxus/vein/releases/download/v0.5.0/vein-0.5.0-x86_64.AppImage" }
+        GitHubAssetDto { name: "vein-0.5.0-x86_64.AppImage.sha256", browser_download_url: "https://github.com/luxus/vein/releases/download/v0.5.0/vein-0.5.0-x86_64.AppImage.sha256" }
+        GitHubAssetDto { name: "vein-0.5.0-windows-x86_64.exe", browser_download_url: "https://github.com/luxus/vein/releases/download/v0.5.0/vein-0.5.0-windows-x86_64.exe" }
+        GitHubAssetDto { name: "vein-0.5.0-windows-x86_64.exe.sha256", browser_download_url: "https://github.com/luxus/vein/releases/download/v0.5.0/vein-0.5.0-windows-x86_64.exe.sha256" }
+        GitHubAssetDto { name: "vein-0.5.0-windows-x86_64.exe.sha256.sig", browser_download_url: "https://github.com/luxus/vein/releases/download/v0.5.0/vein-0.5.0-windows-x86_64.exe.sha256.sig" }
+    ]
+    let .Some(win_asset) = select_release_asset(assets.view_of(), true) else { assert false }
+    assert win_asset.name == "vein-0.5.0-windows-x86_64.exe"
+    assert win_asset.sig_url.is_some()
+    let .Some(lin_asset) = select_release_asset(assets.view_of(), false) else { assert false }
+    assert lin_asset.name == "vein-0.5.0-x86_64.AppImage"
+    assert lin_asset.sig_url.is_none()
+
+    // Missing .sha256 sidecar must fail closed.
+    let no_sha: Vec<GitHubAssetDto> = [
+        GitHubAssetDto { name: "vein-0.5.0-windows-x86_64.exe", browser_download_url: "https://github.com/luxus/vein/releases/download/v0.5.0/vein-0.5.0-windows-x86_64.exe" }
+    ]
+    assert select_release_asset(no_sha.view_of(), true).is_none()
+
+    // Ed25519 verification fails closed on malformed keys or wrong-length signatures.
+    assert !verify_ed25519_checksum("not-hex", "abc", "def")
+    let zeros64: Vec<u8> = Vec.with_capacity(64)
+    for _ in 0..64 { zeros64.push(0u8) }
+    assert !verify_ed25519_checksum("0000000000000000000000000000000000000000000000000000000000000000", "abc", zeros64.view_of())
+
+    provide { std.sys.MemFs } {
+        let .Ok(staged) = stage_update_in_dir("/cache", "v0.5.0", "vein-0.5.0-windows-x86_64.exe", "MZbin") else { assert false }
+        assert staged == "/cache/updates/v0.5.0/vein-0.5.0-windows-x86_64.exe"
+        let loaded = (try std.sys.Fs.read(staged)).ok() ?? []
+        assert (try std.text.from_utf8_slice(loaded)).ok() is .Some("MZbin")
+        assert stage_update_in_dir("/cache", "v0.5.0", "../evil.exe", "MZbin").is_err()
+    }
+}

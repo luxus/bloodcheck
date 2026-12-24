@@ -66,6 +66,8 @@ pub struct AppSettings {
     pub show_poe2db_link: bool = true
     pub show_coe_link: bool = true
     pub auto_check_updates: bool = true
+    pub update_mode: str = "ask"
+    pub reduced_motion: bool = false
     pub theme: str = "vein"
     pub dark_mode: bool = true
     pub setup_dismissed: bool = false
@@ -114,6 +116,11 @@ pub fn AppSettings.sanitized(move settings: AppSettings) -> AppSettings {
     settings.always_select_mods = sanitize_csv_keywords(settings.always_select_mods.clone())
     settings.always_ignore_mods = sanitize_csv_keywords(settings.always_ignore_mods.clone())
     settings.theme = normalize_theme(settings.theme.clone())
+    settings.update_mode = normalize_update_mode(settings.update_mode.clone()).clone()
+    if !settings.auto_check_updates && settings.update_mode == "ask" {
+        settings.update_mode = "off"
+    }
+    settings.auto_check_updates = settings.update_mode != "off"
     settings.results_position = normalize_results_position(settings.results_position.clone()).clone()
     if settings.loot_filter_path is .Some(raw) {
         let trimmed = raw.trim()
@@ -214,6 +221,15 @@ pub fn normalize_results_position(raw: str) -> str {
         "left" => "left"
         "bottom" => "bottom"
         _ => "right"
+    }
+}
+
+/// Validates the auto-update mode (`"auto"`, `"ask"`, or `"off"`), falling back to `"ask"`.
+pub fn normalize_update_mode(raw: str) -> str {
+    match std.text.ascii_lower_str(raw.trim()) {
+        "auto" => "auto"
+        "off" => "off"
+        _ => "ask"
     }
 }
 

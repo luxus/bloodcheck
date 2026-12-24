@@ -93,6 +93,7 @@ test "format helpers handle currency, amounts, compact counts, utf8 clipping, st
     assert is_allowed_browser_url("https://www.pathofexile.com/trade2/search/poe2/Standard")
     assert is_allowed_browser_url("https://poe2db.tw/us/Test")
     assert is_allowed_browser_url("https://github.com/org/repo")
+    assert is_allowed_browser_url("https://chromewebstore.google.com/detail/vein-sync/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
     assert !is_allowed_browser_url("http://www.pathofexile.com/trade2")
     assert !is_allowed_browser_url("https://evil.example/trade2")
 }

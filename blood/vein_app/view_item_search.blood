@@ -8,7 +8,7 @@ priv const SEARCH_COL_WIKI_W: f32 = 38.0
 priv const SEARCH_COL_DB_W: f32 = 28.0
 
 /// Renders the quick Economy Search overlay matching `popup-item-search.png`.
-pub fn render_item_search(model: Model, p: Palette, mut v: ui.View<Msg>) {
+pub fn render_item_search(mut model: Model, p: Palette, mut v: ui.View<Msg>) {
     let matched: Vec<u64> = match model.economy_snapshot {
         .Some(snap) => vein_overlay.search_economy_entry_indices(
             snap,
@@ -22,7 +22,7 @@ pub fn render_item_search(model: Model, p: Palette, mut v: ui.View<Msg>) {
     v.col("item_search_root", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
         render_search_top_bar(model, p, mut v)
         render_search_categories(model.item_search.category_index, p, mut v)
-        render_search_results_card(model, matched, p, mut v)
+        render_search_results_card(mut model, matched, p, mut v)
         render_search_footer(model, matched_count, p, mut v)
     }
 }
@@ -91,7 +91,7 @@ priv fn render_search_categories(active_idx: u64, p: Palette, mut v: ui.View<Msg
 }
 
 priv fn render_search_results_card(
-    model: Model,
+    mut model: Model,
     matched: Vec<u64>,
     p: Palette,
     mut v: ui.View<Msg>,
@@ -118,7 +118,7 @@ priv fn render_search_results_card(
         divider_h(mut v, "hdr_div", p)
 
         // Scrollable results body
-        scroll_box(mut v, "search_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fill }, p) { mut v =>
+        model.scroll_key_search = scroll_box(mut v, "search_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fill }, p) { mut v =>
             v.col("search_rows", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
                 match model.economy_snapshot {
                     .None => {
@@ -173,8 +173,11 @@ priv fn render_economy_row(
     let (price_val, price_cur) = resolve_display_price(entry, model.item_search.primary_currency)
     let price_str = vein_overlay.format_amount(price_val)
     let icon_opt: Option<ui.ImageId> = match entry.icon_url {
-        .Some(url) => model.icons.get(url)
-        .None => .None
+        .Some(url) => match model.icons.get(url) {
+            .Some(img_id) => .Some(img_id)
+            .None => model.icons.currency_image(entry.name)
+        }
+        .None => model.icons.currency_image(entry.name)
     }
     let row_st = v.style(ui.Style {
         bg: .Some(if focused { p.lift } else { ui.Color.clear() })
@@ -272,7 +275,7 @@ priv fn render_economy_row(
             v.col("chg_col", ui.Box { w: .Hug, gap: 0.0 }) { mut v =>
                 let pct_round = std.f64.round(change).to_i64()
                 let pct_str = if pct_round >= 0 { "+${pct_round}%" } else { "${pct_round}%" }
-                let pct_color = if positive { p.success } else { p.danger }
+                let pct_color = if pct_round > 0 { p.success } else if pct_round < 0 { p.danger } else { p.text_muted }
                 let days = entry.sparkline_days ?? 7u16
                 v.text("pct", pct_str, text_style(mut v, font_tabular(11.0, .Left), pct_color))
                 v.text("days", "${days}d", text_style(mut v, font_meta(), p.text_faint))
@@ -323,7 +326,7 @@ priv fn render_search_footer(model: Model, matched_count: u64, p: Palette, mut v
             "${matched_count} items · Updated ${age_text}",
             text_style(mut v, font_meta(), p.text_faint),
         )
-        btn_ghost(mut v, "sf_refresh", "Refresh", p, .RefreshEconomyNow)
+        footer_refresh_btn(mut v, "sf_refresh", model.refresh_confirm_armed, p)
         v.spacer("sf_grow", .Fill, .Fixed { pt: 1.0 })
         footer_league_btn(mut v, "sf_league", model.settings.league.clone(), model.league_confirm_armed, p)
         btn_small(mut v, "sf_close", "Close", p, .DismissPopup)

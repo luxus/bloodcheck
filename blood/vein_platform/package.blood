@@ -51,6 +51,11 @@ Package {
             "vein_platform_win_hotkey_set_paused",
             "vein_platform_win_hotkey_poll",
             "vein_platform_win_hotkey_stop",
+            "vein_platform_linux_prefers_reduced_motion",
+            "vein_platform_win_prefers_reduced_motion",
+            "vein_platform_linux_apply_update_and_restart",
+            "vein_platform_win_apply_update_and_restart",
+            "vein_platform_win_cleanup_old_exe",
         ]
         linux: Link {
             c_sources: ["fs_private.c", "linux_native.c", "linux_tray.c"]

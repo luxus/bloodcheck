@@ -27,7 +27,7 @@ pub fn render(move model: Model, mut v: ui.View<Msg>) -> Model {
                 v.rect("outside_left", ui.Box { w: .Fixed { pt: cx }, h: .Fill, style: clear_st })
                 v.on_click(.DismissPopup)
                 v.col("floating_card_slot", ui.Box { w: .Fixed { pt: cw }, h: .Fixed { pt: ch }, gap: 0.0 }) { mut v =>
-                    render_shell_card(model, p, is_settings, is_modal_screen, is_mini_toast, mut v)
+                    render_shell_card(mut model, p, is_settings, is_modal_screen, is_mini_toast, mut v)
                 }
                 v.rect("outside_right", ui.Box { w: .Fill, h: .Fill, style: clear_st })
                 v.on_click(.DismissPopup)
@@ -36,7 +36,7 @@ pub fn render(move model: Model, mut v: ui.View<Msg>) -> Model {
             v.on_click(.DismissPopup)
         }
     } else {
-        render_shell_card(model, p, is_settings, is_modal_screen, is_mini_toast, mut v)
+        render_shell_card(mut model, p, is_settings, is_modal_screen, is_mini_toast, mut v)
     }
 
     // Global keyboard & future controller shortcuts (or capture keys while recording a hotkey)
@@ -96,7 +96,7 @@ pub fn render(move model: Model, mut v: ui.View<Msg>) -> Model {
 }
 
 priv fn render_shell_card(
-    model: Model,
+    mut model: Model,
     p: Palette,
     is_settings: bool,
     is_modal_screen: bool,
@@ -129,30 +129,59 @@ priv fn render_shell_card(
         })
     }
 
+    let searching_now = is_popup_searching(model)
+    let reduced = effective_reduced_motion(model)
+    let search_elapsed = if model.search_anim_start_ms > 0 && model.anim_now_ms >= model.search_anim_start_ms {
+        model.anim_now_ms - model.search_anim_start_ms
+    } else {
+        0
+    }
+    let pulse = search_pulse_intensity(search_elapsed)
+
     v.stack("root_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: root_st }) { mut v =>
-            v.col("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-                match model.screen {
-                    .Popup => render_popup(model, p, mut v)
-                    .Search => render_item_search(model, p, mut v)
-                    .Settings => render_settings(model, p, mut v)
-                    .Guide => {
-                        v.col("guide_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(20.0) }) { mut v =>
-                            let dialog_st = sheet_dialog_style(mut v, p)
-                            v.col("guide_card", ui.Box { w: .Fixed { pt: 620.0 }, max_w: 620.0, h: .Hug, max_h: 620.0, style: dialog_st }) { mut v =>
-                                render_onboarding_content(model, p, mut v)
+            v.stack("shell_bg_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if searching_now {
+                    render_searching_vein_bg(mut v, "shell_vein_bg", model.card_w, model.card_h, pulse, reduced, p)
+                }
+                v.col("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                    match model.screen {
+                        .Popup => render_popup(mut model, p, mut v)
+                        .Search => render_item_search(mut model, p, mut v)
+                        .Settings => render_settings(model, p, mut v)
+                        .Guide => {
+                            v.col("guide_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(20.0) }) { mut v =>
+                                let dialog_st = sheet_dialog_style(mut v, p)
+                                v.col("guide_card", ui.Box { w: .Fixed { pt: 620.0 }, max_w: 620.0, h: .Hug, max_h: 620.0, style: dialog_st }) { mut v =>
+                                    render_onboarding_content(model, p, mut v)
+                                }
                             }
                         }
-                    }
-                    .Themes => {
-                        v.col("themes_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(20.0) }) { mut v =>
-                            let dialog_st = sheet_dialog_style(mut v, p)
-                            v.col("themes_card", ui.Box { w: .Fixed { pt: 460.0 }, max_w: 460.0, h: .Fixed { pt: 480.0 }, max_h: 480.0, style: dialog_st }) { mut v =>
-                                render_themes_content(model, p, mut v)
+                        .Themes => {
+                            v.col("themes_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(20.0) }) { mut v =>
+                                let dialog_st = sheet_dialog_style(mut v, p)
+                                v.col("themes_card", ui.Box { w: .Fixed { pt: 460.0 }, max_w: 460.0, h: .Fixed { pt: 480.0 }, max_h: 480.0, style: dialog_st }) { mut v =>
+                                    render_themes_content(model, p, mut v)
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+
+        // Spreading vein confirmation burst when Refresh is double-clicked in Economy Search.
+        if model.screen is .Search && !reduced {
+            if refresh_vein_progress(model.refresh_vein_start_ms, model.anim_now_ms) is .Some(progress) {
+                render_refresh_vein_burst(
+                    mut v,
+                    model.card_w,
+                    model.card_h,
+                    220.0,
+                    model.card_h - 24.0,
+                    progress,
+                    p,
+                )
             }
         }
 

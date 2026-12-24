@@ -211,3 +211,23 @@ test "item_has_wiki_db_links excludes normal, magic, and rare items" {
     assert item_has_wiki_db_links(curr)
     assert item_wiki_db_query(curr) is .Some("Divine Orb")
 }
+
+test "vein theme uses distinct green success and red danger tokens" {
+    let dark = theme_palette("vein", true)
+    let dr = (dark.success >> 16) & 0xFFu32
+    let dg = (dark.success >> 8) & 0xFFu32
+    let db = dark.success & 0xFFu32
+    assert dg > dr && dg > db
+    let er = (dark.danger >> 16) & 0xFFu32
+    let eg = (dark.danger >> 8) & 0xFFu32
+    let eb = dark.danger & 0xFFu32
+    assert er > eg && er > eb
+    assert dark.success != dark.danger
+
+    let light = theme_palette("vein", false)
+    let lr = (light.success >> 16) & 0xFFu32
+    let lg = (light.success >> 8) & 0xFFu32
+    let lb = light.success & 0xFFu32
+    assert lg > lr && lg > lb
+    assert light.success != light.danger
+}

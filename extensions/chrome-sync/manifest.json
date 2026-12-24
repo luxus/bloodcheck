@@ -3,7 +3,8 @@
   "name": "Vein Sync",
   "version": "0.1.0",
   "description": "Syncs Path of Exile 2 session cookies locally to vein via Chrome Native Messaging.",
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoPgYSnnAVPwo/Vd6xZFLEjtSbLoWfkQzEVFKB/DQg/piLqCbG5HiLM1BoLvX6VBAjbzsCPZNk/tQh9bAvTIoUIiwxGhQBVTVlt4SzrQpIzgg0tKibO7wBY57uEG2S3RHG4UNh9eycZ147ujy30CTwPmiXjq5AVW/4NntYX0Hufb9sCUrTT5z/UlzvFnLUoAZJeETgIcu6Fs+iRMpTZLoEQrSwLg8zN2n/YYOUnA2o7+ZW/eh/fyXXRG3x94XocQgaKEJQeFcNIucpSWUhaJDA4q4OfW/jdIC1/eUP56FqPaOiM/enQywhGF59UNNtCwbc0tCm6h338uWSyQfH/IN3wIDAQAB",
+  "homepage_url": "https://github.com/luxus/vein",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAprGiD+uFZcrU3FGOQKsnYOTVPr1qNl1wGBIZcriJkGrQrtwMCJb1OyQzo9m5MXQLZY3vjM5N0cmVDVaSepNopBRHFKPnBeZ19xOdMFSWaKMEgNlwOVNmw8J7F+rpFdzuxa+7fpJtU6MLbgTT85zeLXbQ0FKQugf5dQiXII+oN7f91YBLhldxHu8NMzdbwpdYinO54xnjZoCqkqOysFrmlxBExTOxJVDgoJxpzNVZF45v4gjojuYnm7KJ61vWIasamL6SxlmdOoG/vvBv2WVEf9/R3rheKnewWU3GzwliUKGi7OC8yFMfo2ukWAHPF7nhByXKCdr54rp0vmOE7SFUrwIDAQAB",
   "permissions": [
     "cookies",
     "nativeMessaging",

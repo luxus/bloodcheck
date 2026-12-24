@@ -129,8 +129,9 @@ priv fn render_inline_header_economy(
     mut v: ui.View<Msg>,
 ) {
     let ((primary_cur, primary_amount), _) = economy_price_parts(entry, primary_currency)
-    let trend_positive = (entry.change_pct ?? 0.0) >= 0.0
-    let trend_color = if trend_positive { p.success } else { p.danger }
+    let delta = entry.change_pct ?? 0.0
+    let trend_positive = delta >= 0.0
+    let trend_color = if delta > 0.05 { p.success } else if delta < -0.05 { p.danger } else { p.text_muted }
     let days = entry.sparkline_days ?? 7u16
     v.row("hdr_econ", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
         currency_amount(
@@ -421,7 +422,7 @@ priv fn render_range_chip(
     }
     let (chip_lbl, chip_tone) = match field.mode {
         .Exclude => ("− $label", Tone.Danger)
-        .Include => (label.clone(), Tone.Accent)
+        .Include => (label.clone(), Tone.Success)
         .Off => (label.clone(), Tone.Neutral)
     }
     let min_empty = field.min_text.trim().is_empty()
@@ -464,7 +465,7 @@ priv fn render_numeric_chip(
         return
     }
     let (chip_lbl, chip_tone) = match field.mode {
-        .Include => ("+ $label", Tone.Accent)
+        .Include => ("+ $label", Tone.Success)
         .Exclude => ("− $label", Tone.Danger)
         .Off => (label.clone(), Tone.Neutral)
     }

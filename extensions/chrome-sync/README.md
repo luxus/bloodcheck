@@ -24,4 +24,4 @@ Local-only Chrome Manifest V3 extension that syncs `POESESSID`, `cf_clearance`, 
 4. Click **Load unpacked** and select this `extensions/chrome-sync/` folder.
 5. Sign in on `https://www.pathofexile.com/trade2`. The extension automatically syncs `POESESSID` and `cf_clearance` whenever they change, or click the toolbar icon and press **Sync now**.
 
-Extension ID (pinned via `manifest.json` `key`): `njojiklbnfmncafiljlmjdgdamanbmhf`.
+Extension ID (pinned via `manifest.json` `key`, matching the Chrome Web Store listing): `lcnekehdhkmfnioohbhekggfigppkkej`.
