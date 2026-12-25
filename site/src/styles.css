@@ -1325,6 +1325,26 @@ footer a:hover {
   background: #ff3b52;
 }
 
+.vein-ui-btn-parse:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.vein-ui-hp {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.vein-ui-report-link {
+  color: #79efb7;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
 .vein-ui-frame {
   border-radius: 12px;
   overflow: hidden;

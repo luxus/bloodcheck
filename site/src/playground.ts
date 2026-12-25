@@ -274,6 +274,8 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
   let reportOpen = false;
   let disposed = false;
   let fullStatsLoaded = false;
+  let anonConfigured: boolean | null = null;
+  let anonSubmitting = false;
   let currentReport: WebActiveReport | null = null;
   const selectedCategories = new Set<string>();
   const rowExpectations = new Map<number, RowExpectation>();
@@ -307,6 +309,7 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
       </div>
 
       <div class="vein-ui-report" data-report-panel hidden>
+        <input type="text" class="vein-ui-hp" data-report-hp name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
         <div class="vein-ui-report-head">
           <div>
             <div class="vein-ui-report-kicker">Report unexpected parsing or preselect</div>
@@ -337,10 +340,11 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
         <textarea class="vein-ui-report-comment" data-report-comment spellcheck="false" placeholder="Optional comment — e.g. what should be selected, matched, or ignored…"></textarea>
 
         <div class="vein-ui-report-actions">
-          <span class="vein-ui-paste-note" data-report-status>Opens a prefilled GitHub issue on github.com/luxus/vein</span>
+          <span class="vein-ui-paste-note" data-report-status>No GitHub account needed — submits directly to luxus/vein issues.</span>
           <div class="vein-ui-group">
             <button type="button" class="vein-ui-chip" data-report-copy>Copy Markdown</button>
-            <button type="button" class="vein-ui-btn-parse" data-report-open-issue>Open GitHub Issue ↗</button>
+            <button type="button" class="vein-ui-chip" data-report-open-issue>Open with GitHub ↗</button>
+            <button type="button" class="vein-ui-btn-parse" data-report-submit-anon>Submit Anonymously</button>
           </div>
         </div>
       </div>
@@ -379,8 +383,45 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
   const reportDiffCount = root.querySelector<HTMLElement>("[data-report-diff-count]")!;
   const reportMods = root.querySelector<HTMLElement>("[data-report-mods]")!;
   const reportComment = root.querySelector<HTMLTextAreaElement>("[data-report-comment]")!;
+  const reportHp = root.querySelector<HTMLInputElement>("[data-report-hp]")!;
   const reportStatus = root.querySelector<HTMLElement>("[data-report-status]")!;
+  const submitAnonBtn = root.querySelector<HTMLButtonElement>("[data-report-submit-anon]")!;
   const toggleReportBtn = root.querySelector<HTMLButtonElement>("[data-toggle-report]");
+
+  const resetAnonSubmitState = () => {
+    submitAnonBtn.disabled = anonSubmitting || anonConfigured === false;
+    if (!anonSubmitting) {
+      submitAnonBtn.textContent = "Submit Anonymously";
+    }
+  };
+
+  const checkReportStatus = () => {
+    void fetch("/api/report/status", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((raw: unknown) => {
+        if (disposed) return;
+        const data = (raw && typeof raw === "object" ? raw : {}) as { configured?: unknown };
+        anonConfigured = Boolean(data.configured);
+        if (!anonConfigured) {
+          submitAnonBtn.disabled = true;
+          submitAnonBtn.title = "Anonymous submit is waiting for server setup.";
+          reportStatus.textContent =
+            "Anonymous submit is waiting for server setup — use Open with GitHub ↗ or Copy Markdown.";
+        } else {
+          submitAnonBtn.disabled = anonSubmitting;
+          submitAnonBtn.title = "";
+          if (!submitAnonBtn.textContent?.includes("Submitted")) {
+            reportStatus.textContent =
+              "No GitHub account needed — submits directly to luxus/vein issues.";
+          }
+        }
+      })
+      .catch(() => {
+        if (disposed) return;
+        anonConfigured = null;
+        resetAnonSubmitState();
+      });
+  };
 
   const updateReportDiffCount = () => {
     const parts: string[] = [];
@@ -468,6 +509,7 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
     currentReport = win.readActiveReport();
     if (resetExpectations) {
       rowExpectations.clear();
+      resetAnonSubmitState();
     }
     renderReportMods();
   };
@@ -818,6 +860,7 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
     toggleReportBtn.classList.toggle("is-active", reportOpen);
     if (reportOpen) {
       refreshReport(false);
+      checkReportStatus();
     }
   });
 
@@ -841,7 +884,12 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
         btn.classList.add("is-active");
       }
       updateReportDiffCount();
+      resetAnonSubmitState();
     });
+  });
+
+  reportComment.addEventListener("input", () => {
+    resetAnonSubmitState();
   });
 
   reportMods.addEventListener("click", (e) => {
@@ -856,6 +904,7 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
       rowExpectations.set(idx, action);
     }
     renderReportMods();
+    resetAnonSubmitState();
   });
 
   const copyMarkdown = async (text: string): Promise<boolean> => {
@@ -898,6 +947,89 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
         ? "Report exceeded URL limit — full Markdown copied to clipboard, press Ctrl+V in GitHub."
         : "Report exceeded URL limit — click Copy Markdown and paste it in GitHub.";
     });
+  });
+
+  submitAnonBtn.addEventListener("click", () => {
+    if (!currentReport || anonSubmitting) return;
+    const { title, body } = buildIssueMarkdown(
+      currentReport,
+      selectedCategories,
+      rowExpectations,
+      reportComment.value,
+    );
+    anonSubmitting = true;
+    submitAnonBtn.disabled = true;
+    submitAnonBtn.textContent = "Submitting…";
+    reportStatus.textContent = "Submitting anonymous report…";
+
+    void fetch("/api/report", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title,
+        body,
+        raw_text: currentReport.raw_text,
+        website: reportHp.value,
+      }),
+    })
+      .then(async (res) => {
+        let data: { ok?: unknown; duplicate?: unknown; number?: unknown; url?: unknown } = {};
+        try {
+          data = (await res.json()) as typeof data;
+        } catch {
+          data = {};
+        }
+        if (disposed) return;
+
+        if (
+          res.ok &&
+          data.ok === true &&
+          typeof data.number === "number" &&
+          typeof data.url === "string" &&
+          data.url.startsWith("https://github.com/luxus/vein/issues/")
+        ) {
+          const prefix = data.duplicate === true ? "Already reported — " : "Submitted! ";
+          const link = document.createElement("a");
+          link.className = "vein-ui-report-link";
+          link.href = data.url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = `Issue #${data.number} ↗`;
+          reportStatus.replaceChildren(document.createTextNode(prefix), link);
+          submitAnonBtn.textContent = "Submitted ✓";
+          submitAnonBtn.disabled = false;
+          return;
+        }
+
+        if (res.status === 429) {
+          reportStatus.textContent =
+            "Rate limit reached — please wait a few minutes or use Open with GitHub ↗.";
+          return;
+        }
+        if (res.status === 503) {
+          anonConfigured = false;
+          submitAnonBtn.disabled = true;
+          submitAnonBtn.title = "Anonymous submit is waiting for server setup.";
+          reportStatus.textContent =
+            "Anonymous submit isn't configured yet — use Open with GitHub ↗ or Copy Markdown.";
+          return;
+        }
+        reportStatus.textContent =
+          "Could not submit automatically — use Open with GitHub ↗ or Copy Markdown.";
+      })
+      .catch(() => {
+        if (disposed) return;
+        reportStatus.textContent =
+          "Could not submit automatically — use Open with GitHub ↗ or Copy Markdown.";
+      })
+      .finally(() => {
+        anonSubmitting = false;
+        if (disposed) return;
+        if (submitAnonBtn.textContent === "Submitting…") {
+          submitAnonBtn.textContent = "Submit Anonymously";
+          submitAnonBtn.disabled = anonConfigured === false;
+        }
+      });
   });
 
   return () => {
