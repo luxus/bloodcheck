@@ -116,7 +116,19 @@ pub fn SmartRuleSet.default_rules() -> SmartRuleSet {
         SmartScoreRule {
             id: "caster_core"
             categories: [.Wand, .Staff, .Sceptre, .Focus]
-            patterns: ["more spell damage", "increased cast speed", "critical hit chance for spells"]
+            patterns: [
+                "more spell damage",
+                "increased spell damage",
+                "increased cast speed",
+                "critical hit chance for spells",
+                "critical spell damage bonus",
+            ]
+            weight: 5
+        }
+        SmartScoreRule {
+            id: "proj_core"
+            categories: [.Bow, .Crossbow, .Quiver, .Staff, .Wand]
+            patterns: ["additional arrow", "additional projectile"]
             weight: 5
         }
         SmartScoreRule {
@@ -146,6 +158,8 @@ pub fn SmartRuleSet.default_rules() -> SmartRuleSet {
                 "to all elemental resistances",
                 "increased attack speed",
                 "increased cast speed",
+                "increased skill speed",
+                "increased maximum energy shield",
                 "critical hit chance",
                 "critical damage bonus",
                 "rarity of items found",
@@ -354,7 +368,9 @@ pub fn SmartRuleSet.default_rules() -> SmartRuleSet {
             enable_total_dps_when_pure_phys: true
             rare_ilvl_auto_min: 82
             disable_defence_on_magic_normal: true
-            magic_exact_rarity_ilvl_min: 78
+            magic_exact_rarity_ilvl_min: 75
+            magic_exact_rarity_max_tier: 2
+            magic_base_match_base_type: true
         }
         mod_selection: Ee2ModSelectionRules {
             exact_origin_for_fractured: true

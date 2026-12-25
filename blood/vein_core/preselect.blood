@@ -97,17 +97,19 @@ priv fn is_local_weapon_mod(lower: str) -> bool {
 
 priv fn is_local_defence_mod(lower: str) -> bool {
     let mentions_defence = lower.contains("armour")
-        || lower.contains("evasion rating")
+        || lower.contains("evasion")
         || lower.contains("energy shield")
-    if !mentions_defence || lower.contains("maximum energy shield") {
-        return lower.contains("to maximum energy shield")
-            || lower.contains("increased energy shield")
+    if !mentions_defence {
+        return false
     }
     lower.contains("increased armour")
         || lower.contains("increased evasion")
         || lower.contains("increased energy shield")
+        || lower.contains("armour and evasion")
+        || lower.contains("evasion and energy shield")
+        || lower.contains("armour and energy shield")
         || lower.contains("to armour")
-        || lower.contains("to evasion rating")
+        || lower.contains("to evasion")
         || lower.contains("to maximum energy shield")
 }
 

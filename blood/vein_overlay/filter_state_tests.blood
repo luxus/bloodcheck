@@ -587,7 +587,8 @@ Item Level: 77
     )
     assert chk.item_filters.evasion.mode is .Off
     assert chk.item_filters.energy_shield.mode is .Off
-    assert chk.item_filters.rarity_filter is .NonUnique
+    assert chk.item_filters.rarity_filter is .Magic
+    assert chk.item_filters.match_base_type
     assert chk.item_filters.ilvl.mode is .Off
 
     let saw_pseudo = false
@@ -610,9 +611,48 @@ Item Level: 77
         } else if m.origin is .Suffix {
             saw_suf = true
             assert m.mode is .Off
+            assert m.has_pseudo_group()
+            assert m.pseudo_group_chip == "Any Res"
         }
     }
     assert saw_pseudo && saw_rune && saw_pre && saw_suf
+
+    // Low-ilvl leveling Magic helmet stays NonUnique without forcing base type.
+    let low_item = item.clone()
+    low_item.item_level = .Some(40)
+    for mi in 0..low_item.modifiers.len() {
+        low_item.modifiers[mi].tier = .Some(5)
+    }
+    let low_chk = ActiveCheck.new(
+        low_item,
+        raw,
+        "Standard",
+        0,
+        1.0,
+        "securable",
+        "exalted",
+        .Smart,
+        vein_core.PreselectOverrides {},
+        .None,
+        .None,
+    )
+    assert low_chk.item_filters.rarity_filter is .NonUnique
+    assert !low_chk.item_filters.match_base_type
+
+    let attr_row = ModFilterRow.from_parsed(
+        vein_core.ParsedModifier {
+            origin: .Suffix
+            affix_slot: .Some(.Suffix)
+            stat_id: .Some("explicit.stat_3261801346")
+            text: "+25 to Dexterity"
+            values: [vein_core.ModValue { value: 25.0 }]
+        },
+        ModFilterBuildOptions {},
+        .None,
+        .None,
+    )
+    assert attr_row.has_pseudo_group()
+    assert attr_row.pseudo_group_chip == "Any Attr"
 
     let hi_item = item.clone()
     hi_item.item_level = .Some(80)
@@ -630,6 +670,7 @@ Item Level: 77
         .None,
     )
     assert hi_chk.item_filters.rarity_filter is .Magic
+    assert hi_chk.item_filters.match_base_type
     assert hi_chk.item_filters.ilvl.mode is .Include
     let req = hi_chk.build_request()
     let .Some(tf) = req.query.filters.type_filters else { assert false; return }

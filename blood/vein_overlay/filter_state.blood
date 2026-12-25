@@ -25,6 +25,8 @@ pub struct ModFilterRow {
     pub min_text: str = ""
     pub max_text: str = ""
     pub pseudo_group_label: Option<str> = .None
+    pub pseudo_group_chip: str = "Any Ele"
+    pub pseudo_group_active_chip: str = "Any×3"
     pub pseudo_group_ids: Vec<str> = []
     pub use_pseudo_group: bool = false
 }
@@ -156,12 +158,12 @@ pub fn ModFilterRow.from_parsed_with_groups(
             }
         }
     }
-    let (pseudo_group_label, pseudo_group_ids): (Option<str>, Vec<str>) = match modifier.stat_id {
+    let (pseudo_group_label, pseudo_group_chip, pseudo_group_active_chip, pseudo_group_ids): (Option<str>, str, str, Vec<str>) = match modifier.stat_id {
         .Some(sid) => match match_count_group_for_stat(sid, modifier.text, count_groups) {
-            .Some((lbl, ids)) => (.Some(lbl), ids)
-            .None => (.None, [])
+            .Some(m) => (.Some(m.label), m.chip_label, m.active_label, m.stat_ids)
+            .None => (.None, "Any Ele", "Any×3", [])
         }
-        .None => (.None, [])
+        .None => (.None, "Any Ele", "Any×3", [])
     }
     ModFilterRow {
         stat_id: modifier.stat_id.clone()
@@ -185,6 +187,8 @@ pub fn ModFilterRow.from_parsed_with_groups(
         min_text: min_text
         max_text: max_text
         pseudo_group_label: pseudo_group_label
+        pseudo_group_chip: pseudo_group_chip
+        pseudo_group_active_chip: pseudo_group_active_chip
         pseudo_group_ids: pseudo_group_ids
         use_pseudo_group: false
     }
@@ -947,6 +951,35 @@ pub fn ItemFilterToggles.apply_tolerance(mut toggles: ItemFilterToggles, toleran
     toggles.map_iir.apply_tolerance(tol)
 }
 
+priv fn is_magic_crafting_base(
+    item: vein_core.ParsedItem,
+    fcfg: vein_core.Ee2ItemFilterRules,
+) -> bool {
+    if !(item.rarity is .Some(.Magic)) {
+        return false
+    }
+    let cat = item.category ?? .Unknown
+    if cat == .Waystone || cat == .Tablet || cat == .Flask || cat == .Charm || cat == .Relic || cat == .Jewel {
+        return false
+    }
+    let ilvl = item.item_level ?? 0
+    if fcfg.magic_exact_rarity_ilvl_min > 0 && ilvl >= fcfg.magic_exact_rarity_ilvl_min {
+        return true
+    }
+    if fcfg.magic_exact_rarity_max_tier > 0 && ilvl >= 65 {
+        for i in 0..item.modifiers.len() {
+            let m = item.modifiers[i]
+            if m.origin == .Rune {
+                continue
+            }
+            if m.tier is .Some(t) && t >= 1 && t <= fcfg.magic_exact_rarity_max_tier {
+                return true
+            }
+        }
+    }
+    false
+}
+
 /// Picks default item-level filters for a freshly copied PoE 2 item using the active ruleset.
 pub fn ItemFilterToggles.from_item_with_rules(
     item: vein_core.ParsedItem,
@@ -967,15 +1000,14 @@ pub fn ItemFilterToggles.from_item_with_rules(
         base.energy_shield.mode = .Off
     }
 
-    // High-ilvl Magic crafting bases and Magic jewels default to Magic rarity when enabled by rules.
+    // Magic crafting bases (high ilvl or top-tier native affix) default to Magic rarity (and base type when enabled).
     if fcfg.magic_jewel_exact_rarity && item.rarity is .Some(.Magic) && cat == .Jewel {
         base.rarity_filter = .Magic
-    } else if fcfg.magic_exact_rarity_ilvl_min > 0
-        && item.rarity is .Some(.Magic)
-        && cat != .Waystone && cat != .Tablet && cat != .Flask && cat != .Charm && cat != .Relic
-        && (item.item_level ?? 0) >= fcfg.magic_exact_rarity_ilvl_min
-    {
+    } else if is_magic_crafting_base(item, fcfg) {
         base.rarity_filter = .Magic
+        if fcfg.magic_base_match_base_type {
+            base.match_base_type = true
+        }
     }
 
     base.omit_category_when_exact_base = fcfg.omit_category_when_exact_base

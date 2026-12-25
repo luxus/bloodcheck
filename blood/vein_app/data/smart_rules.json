@@ -35,7 +35,9 @@
     "waystone_min_mods_pseudo": 8,
     "rare_ilvl_auto_min": 82,
     "disable_defence_on_magic_normal": true,
-    "magic_exact_rarity_ilvl_min": 78
+    "magic_exact_rarity_ilvl_min": 75,
+    "magic_exact_rarity_max_tier": 2,
+    "magic_base_match_base_type": true
   },
   "mod_selection": {
     "exact_explicit_max_tier": 2,
@@ -95,7 +97,8 @@
       { "id": "boots_ms", "categories": ["Boots"], "patterns": ["movement speed"], "weight": 5 },
       { "id": "spirit_slots", "categories": ["BodyArmour", "Amulet", "Sceptre"], "patterns": ["to spirit"], "weight": 5 },
       { "id": "caster_gain_extra", "categories": ["Wand", "Staff", "Sceptre", "Focus"], "patterns": ["gain", "of damage as extra"], "match_all": true, "weight": 5 },
-      { "id": "caster_core", "categories": ["Wand", "Staff", "Sceptre", "Focus"], "patterns": ["more spell damage", "increased cast speed", "critical hit chance for spells"], "weight": 5 },
+      { "id": "caster_core", "categories": ["Wand", "Staff", "Sceptre", "Focus"], "patterns": ["more spell damage", "increased spell damage", "increased cast speed", "critical hit chance for spells", "critical spell damage bonus"], "weight": 5 },
+      { "id": "proj_core", "categories": ["Bow", "Crossbow", "Quiver", "Staff", "Wand"], "patterns": ["additional arrow", "additional projectile"], "weight": 5 },
       { "id": "quiver_core", "categories": ["Quiver"], "patterns": ["increased bow damage", "increased attack speed", "critical hit chance"], "prefix_patterns": ["adds "], "weight": 5 },
       { "id": "jewel_core", "categories": ["Jewel"], "patterns": ["increased maximum energy shield", "critical", "increased attack speed", "increased cast speed", "penetrates"], "weight": 5 },
       { "id": "core_mods", "categories": ["*"], "patterns": [
@@ -109,6 +112,8 @@
         "to all elemental resistances",
         "increased attack speed",
         "increased cast speed",
+        "increased skill speed",
+        "increased maximum energy shield",
         "critical hit chance",
         "critical damage bonus",
         "rarity of items found",
@@ -301,14 +306,16 @@
     }
   ],
   "count_groups": [
-    { "id": "gain_extra_ele", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_3015669065", "stat_2505884597", "stat_3278136794"] },
-    { "id": "gain_ele_as_extra_ele", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_701564564", "stat_1158842087", "stat_3550887155"] },
-    { "id": "gain_extra_ele_spells", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_1321054058", "stat_825116955", "stat_323800555"] },
-    { "id": "inc_ele_damage", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_3962278098", "stat_3291658075", "stat_2231156303"] },
-    { "id": "ele_spell_skill_levels", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_591105508", "stat_2254480358", "stat_1545858329"] },
-    { "id": "ele_skill_levels", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_599749213", "stat_1078455967", "stat_1147690586"] },
-    { "id": "flat_ele_damage", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_709508406", "stat_1037193709", "stat_3336890334"] },
-    { "id": "flat_ele_attack_damage", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_1573130764", "stat_4067062424", "stat_1754445556"] },
-    { "id": "ele_penetration", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_2653955271", "stat_3417711605", "stat_818778753"] }
+    { "id": "gain_extra_ele", "chip_label": "Any Ele", "active_label": "Any×3", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_3015669065", "stat_2505884597", "stat_3278136794"] },
+    { "id": "gain_ele_as_extra_ele", "chip_label": "Any Ele", "active_label": "Any×3", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_701564564", "stat_1158842087", "stat_3550887155"] },
+    { "id": "gain_extra_ele_spells", "chip_label": "Any Ele", "active_label": "Any×3", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_1321054058", "stat_825116955", "stat_323800555"] },
+    { "id": "inc_ele_damage", "chip_label": "Any Ele", "active_label": "Any×3", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_3962278098", "stat_3291658075", "stat_2231156303"] },
+    { "id": "ele_spell_skill_levels", "chip_label": "Any Ele", "active_label": "Any×3", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_591105508", "stat_2254480358", "stat_1545858329"] },
+    { "id": "ele_skill_levels", "chip_label": "Any Ele", "active_label": "Any×3", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_599749213", "stat_1078455967", "stat_1147690586"] },
+    { "id": "flat_ele_damage", "chip_label": "Any Ele", "active_label": "Any×3", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_709508406", "stat_1037193709", "stat_3336890334"] },
+    { "id": "flat_ele_attack_damage", "chip_label": "Any Ele", "active_label": "Any×3", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_1573130764", "stat_4067062424", "stat_1754445556"] },
+    { "id": "ele_penetration", "chip_label": "Any Ele", "active_label": "Any×3", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_2653955271", "stat_3417711605", "stat_818778753"] },
+    { "id": "any_single_attr", "chip_label": "Any Attr", "active_label": "Any×3", "replacement": "Any Attr", "replace_tokens": ["Intelligence", "Dexterity", "Strength"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_4080418644", "stat_3261801346", "stat_328541901"] },
+    { "id": "any_single_ele_res", "chip_label": "Any Res", "active_label": "Any×3", "replacement": "Any Ele", "replace_tokens": ["Lightning", "Cold", "Fire"], "allowed_prefixes": ["explicit", "crafted", "desecrated", "fractured"], "target_prefix": "explicit", "stat_suffixes": ["stat_3372524247", "stat_4220027924", "stat_1671376347"] }
   ]
 }

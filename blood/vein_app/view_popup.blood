@@ -540,7 +540,7 @@ priv fn render_mod_row(
             }
         }
         if m.has_pseudo_group() {
-            let ele_label = if m.use_pseudo_group { "Any×3" } else { "Any Ele" }
+            let ele_label = if m.use_pseudo_group { m.pseudo_group_active_chip } else { m.pseudo_group_chip }
             filter_chip(mut v, "ele_any", ele_label, .Accent, !m.use_pseudo_group, p, .ToggleModPseudoGroup(idx))
         }
         if !m.has_value {

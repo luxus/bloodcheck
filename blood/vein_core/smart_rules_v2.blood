@@ -36,6 +36,8 @@ pub struct Ee2ItemFilterRules {
     pub rare_ilvl_auto_min: u32 = 0
     pub disable_defence_on_magic_normal: bool = false
     pub magic_exact_rarity_ilvl_min: u32 = 0
+    pub magic_exact_rarity_max_tier: u32 = 0
+    pub magic_base_match_base_type: bool = false
 }
 
 pub struct Ee2ModSelectionRules {
@@ -61,6 +63,8 @@ pub struct Ee2ModSelectionRules {
 /// Declarative `count: 1` stat-group family (e.g. Fire/Cold/Lightning alternatives).
 pub struct CountGroupRuleDef {
     pub id: str = ""
+    pub chip_label: str = "Any Ele"
+    pub active_label: str = "Any×3"
     pub replacement: str = "Any Ele"
     pub replace_tokens: Vec<str> = []
     pub allowed_prefixes: Vec<str> = []
@@ -68,18 +72,40 @@ pub struct CountGroupRuleDef {
     pub stat_suffixes: Vec<str> = []
 }
 
-priv fn make_ele_count_group(id: str, suffixes: [str; 3]) -> CountGroupRuleDef {
+priv struct CountGroupSpec {
+    pub id: str
+    pub chip_label: str
+    pub active_label: str
+    pub replacement: str
+    pub replace_tokens: [str; 3]
+    pub suffixes: [str; 3]
+}
+
+priv fn make_triplet_count_group(spec: CountGroupSpec) -> CountGroupRuleDef {
     CountGroupRuleDef {
-        id: id.clone()
-        replacement: "Any Ele"
-        replace_tokens: ["Lightning", "Cold", "Fire"]
+        id: spec.id.clone()
+        chip_label: spec.chip_label.clone()
+        active_label: spec.active_label.clone()
+        replacement: spec.replacement.clone()
+        replace_tokens: [spec.replace_tokens[0].clone(), spec.replace_tokens[1].clone(), spec.replace_tokens[2].clone()]
         allowed_prefixes: ["explicit", "crafted", "desecrated", "fractured"]
         target_prefix: "explicit"
-        stat_suffixes: [suffixes[0].clone(), suffixes[1].clone(), suffixes[2].clone()]
+        stat_suffixes: [spec.suffixes[0].clone(), spec.suffixes[1].clone(), spec.suffixes[2].clone()]
     }
 }
 
-/// Built-in Fire/Cold/Lightning `count: 1` families matching `smart_rules.json`.
+priv fn make_ele_count_group(id: str, suffixes: [str; 3]) -> CountGroupRuleDef {
+    make_triplet_count_group(CountGroupSpec {
+        id: id.clone()
+        chip_label: "Any Ele"
+        active_label: "Any×3"
+        replacement: "Any Ele"
+        replace_tokens: ["Lightning", "Cold", "Fire"]
+        suffixes: [suffixes[0].clone(), suffixes[1].clone(), suffixes[2].clone()]
+    })
+}
+
+/// Built-in Fire/Cold/Lightning and Attribute `count: 1` families matching `smart_rules.json`.
 pub fn default_count_groups() -> Vec<CountGroupRuleDef> {
     [
         make_ele_count_group("gain_extra_ele", ["stat_3015669065", "stat_2505884597", "stat_3278136794"]),
@@ -91,6 +117,22 @@ pub fn default_count_groups() -> Vec<CountGroupRuleDef> {
         make_ele_count_group("flat_ele_damage", ["stat_709508406", "stat_1037193709", "stat_3336890334"]),
         make_ele_count_group("flat_ele_attack_damage", ["stat_1573130764", "stat_4067062424", "stat_1754445556"]),
         make_ele_count_group("ele_penetration", ["stat_2653955271", "stat_3417711605", "stat_818778753"]),
+        make_triplet_count_group(CountGroupSpec {
+            id: "any_single_attr"
+            chip_label: "Any Attr"
+            active_label: "Any×3"
+            replacement: "Any Attr"
+            replace_tokens: ["Intelligence", "Dexterity", "Strength"]
+            suffixes: ["stat_4080418644", "stat_3261801346", "stat_328541901"]
+        }),
+        make_triplet_count_group(CountGroupSpec {
+            id: "any_single_ele_res"
+            chip_label: "Any Res"
+            active_label: "Any×3"
+            replacement: "Any Ele"
+            replace_tokens: ["Lightning", "Cold", "Fire"]
+            suffixes: ["stat_3372524247", "stat_4220027924", "stat_1671376347"]
+        }),
     ]
 }
 
@@ -109,6 +151,8 @@ priv fn cursor_read_strs(cur: std.json.Cursor) -> Vec<str> {
 
 priv fn parse_count_group_rule(cur: std.json.Cursor) -> Option<CountGroupRuleDef> {
     let id = ""
+    let chip_label = "Any Ele"
+    let active_label = "Any×3"
     let replacement = "Any Ele"
     let replace_tokens: Vec<str> = []
     let allowed_prefixes: Vec<str> = []
@@ -118,6 +162,10 @@ priv fn parse_count_group_rule(cur: std.json.Cursor) -> Option<CountGroupRuleDef
     while (try it.next_field()) is .Ok(.Some(f)) {
         if f.key_eq("id") {
             if (try f.value.as_str()) is .Ok(s) { id = s }
+        } else if f.key_eq("chip_label") {
+            if (try f.value.as_str()) is .Ok(s) { chip_label = s }
+        } else if f.key_eq("active_label") {
+            if (try f.value.as_str()) is .Ok(s) { active_label = s }
         } else if f.key_eq("replacement") {
             if (try f.value.as_str()) is .Ok(s) { replacement = s }
         } else if f.key_eq("replace_tokens") {
@@ -135,6 +183,8 @@ priv fn parse_count_group_rule(cur: std.json.Cursor) -> Option<CountGroupRuleDef
     }
     .Some(CountGroupRuleDef {
         id
+        chip_label
+        active_label
         replacement
         replace_tokens
         allowed_prefixes
@@ -331,6 +381,8 @@ pub fn SmartRuleSet.ee2_parity_rules() -> SmartRuleSet {
             rare_ilvl_auto_min: 0
             disable_defence_on_magic_normal: false
             magic_exact_rarity_ilvl_min: 0
+            magic_exact_rarity_max_tier: 0
+            magic_base_match_base_type: false
         }
         mod_selection: Ee2ModSelectionRules {
             exact_explicit_max_tier: 2
@@ -428,6 +480,10 @@ priv fn parse_ee2_item_filters(cur: std.json.Cursor, mut out: Ee2ItemFilterRules
             if (try f.value.as_bool()) is .Ok(b) { out.disable_defence_on_magic_normal = b }
         } else if f.key_eq("magic_exact_rarity_ilvl_min") {
             if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.magic_exact_rarity_ilvl_min = std.f64.round(v).to_u32() }
+        } else if f.key_eq("magic_exact_rarity_max_tier") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.magic_exact_rarity_max_tier = std.f64.round(v).to_u32() }
+        } else if f.key_eq("magic_base_match_base_type") {
+            if (try f.value.as_bool()) is .Ok(b) { out.magic_base_match_base_type = b }
         }
     }
 }

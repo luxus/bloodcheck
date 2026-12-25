@@ -1,5 +1,13 @@
 namespace vein_overlay
 
+/// Resolved declarative `count: 1` group match including display and chip labels.
+pub struct CountGroupMatch {
+    pub label: str
+    pub chip_label: str
+    pub active_label: str
+    pub stat_ids: Vec<str>
+}
+
 priv fn list_contains_str(xs: [str], needle: str) -> bool {
     for i in 0..xs.len() {
         if xs[i] == needle {
@@ -20,12 +28,12 @@ priv fn make_group_label(mod_text: str, tokens: [str], replacement: str) -> str 
 }
 
 /// Evaluates declarative `CountGroupRuleDef` entries against `stat_id` and returns
-/// `(display_label, normalized_stat_ids)` for the first matching `count: 1` group.
+/// the first matching `count: 1` group with its normalized IDs and UI chip labels.
 pub fn match_count_group_for_stat(
     stat_id: str,
     mod_text: str,
     groups: [vein_core.CountGroupRuleDef],
-) -> Option<(str, Vec<str>)> {
+) -> Option<CountGroupMatch> {
     let .Some((prefix, suffix)) = vein_core.str_split_once(stat_id, ".") else {
         return .None
     }
@@ -45,13 +53,21 @@ pub fn match_count_group_for_stat(
             ids.push("${g.target_prefix}.${g.stat_suffixes[k]}")
         }
         let label = make_group_label(mod_text, g.replace_tokens.view_of(), g.replacement)
-        return .Some((label, ids))
+        return .Some(CountGroupMatch {
+            label
+            chip_label: g.chip_label.clone()
+            active_label: g.active_label.clone()
+            stat_ids: ids
+        })
     }
     .None
 }
 
-/// Matches `stat_id` against the built-in Fire/Cold/Lightning `count: 1` rule definitions.
+/// Matches `stat_id` against the built-in `count: 1` rule definitions.
 pub fn elemental_pseudo_group_for_stat(stat_id: str, mod_text: str) -> Option<(str, Vec<str>)> {
     let defaults = vein_core.default_count_groups()
-    match_count_group_for_stat(stat_id, mod_text, defaults.view_of())
+    match match_count_group_for_stat(stat_id, mod_text, defaults.view_of()) {
+        .Some(m) => .Some((m.label, m.stat_ids))
+        .None => .None
+    }
 }

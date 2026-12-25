@@ -15,8 +15,10 @@ test "ee2_parity.json parses as version 2 with expected preset metadata" {
         assert rs.mod_selection.unique_auto_enable_max_visible == 3
         assert !rs.item_filters.disable_defence_on_magic_normal
         assert rs.item_filters.magic_exact_rarity_ilvl_min == 0
+        assert rs.item_filters.magic_exact_rarity_max_tier == 0
+        assert !rs.item_filters.magic_base_match_base_type
         assert rs.mod_selection.exclude_runes_from_pseudos
-        assert rs.count_groups.len() == 9
+        assert rs.count_groups.len() == 11
     }
 }
 
@@ -31,9 +33,11 @@ test "smart_rules.json parses as version 2 scored_smart preset" {
         assert rs.mod_selection.magic_normal_auto_select
         assert rs.item_filters.rare_ilvl_auto_min == 82
         assert rs.item_filters.disable_defence_on_magic_normal
-        assert rs.item_filters.magic_exact_rarity_ilvl_min == 78
+        assert rs.item_filters.magic_exact_rarity_ilvl_min == 75
+        assert rs.item_filters.magic_exact_rarity_max_tier == 2
+        assert rs.item_filters.magic_base_match_base_type
         assert rs.mod_selection.exclude_runes_from_pseudos
-        assert rs.count_groups.len() == 9
+        assert rs.count_groups.len() == 11
     }
 }
 
