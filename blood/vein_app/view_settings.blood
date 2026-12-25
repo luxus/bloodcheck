@@ -157,18 +157,20 @@ priv fn sidebar_nav_item(
     move msg: Msg,
 ) {
     let st = v.style(ui.Style {
-        bg: .Some(if active { p.layer_02 } else { ui.Color.clear() })
-        hover_bg: .Some(if active { p.layer_02 } else { p.hover })
-        border: .Some(if active { p.border_base } else { ui.Color.clear() })
+        bg: .Some(if active { p.crimson_wash() } else { ui.Color.clear() })
+        hover_bg: .Some(if active { p.crimson_wash() } else { p.hover })
+        border: .Some(if active { p.crimson_edge() } else { ui.Color.clear() })
         border_w: if active { 1.0 } else { 0.0 }
         radius: 7.0
         corners: .Squircle
         pad: ui.Insets.xy(10.0, 0.0)
+        transition: detent_spring()
     })
     let ink = if active { p.text_base } else { p.text_muted }
+    let ic_ink = if active { p.text_accent } else { p.text_muted }
     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 9.0, align: .Center, style: st }) { mut v =>
         v.on_click(move msg)
-        draw_icon(mut v, "ic", icon, 14.0, ink)
+        draw_icon(mut v, "ic", icon, 14.0, ic_ink)
         v.text("lbl", label, text_style(mut v, font_ui(12.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Left), ink))
     }
 }
@@ -182,14 +184,15 @@ priv fn rail_nav_item(
     move msg: Msg,
 ) {
     let st = v.style(ui.Style {
-        bg: .Some(if active { p.layer_02 } else { ui.Color.clear() })
-        hover_bg: .Some(if active { p.layer_02 } else { p.hover })
-        border: .Some(if active { p.border_base } else { ui.Color.clear() })
+        bg: .Some(if active { p.crimson_wash() } else { ui.Color.clear() })
+        hover_bg: .Some(if active { p.crimson_wash() } else { p.hover })
+        border: .Some(if active { p.crimson_edge() } else { ui.Color.clear() })
         border_w: if active { 1.0 } else { 0.0 }
         radius: 7.0
         corners: .Squircle
+        transition: detent_spring()
     })
-    let ink = if active { p.text_base } else { p.text_muted }
+    let ink = if active { p.text_accent } else { p.text_muted }
     v.row(key, ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(move msg)
         draw_icon(mut v, "ic", icon, 15.0, ink)
@@ -206,7 +209,7 @@ pub fn settings_section_header(
     p: Palette,
 ) {
     v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
-        draw_icon(mut v, "ic", icon, 14.0, p.text_muted)
+        draw_icon(mut v, "ic", icon, 14.0, p.text_accent)
         v.text("t", title, text_style(mut v, font_section(), p.text_base))
         v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
         if !caption.is_empty() {
@@ -233,20 +236,11 @@ pub fn settings_row_copy(
 
 priv fn render_appearance_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
     let s = model.settings
-    let cur_name = vein_overlay.theme_display_name(s.theme.clone())
-    let active_pal = vein_overlay.theme_palette(s.theme.clone(), s.dark_mode)
-    let dd_open = model.theme_selector.open
 
     v.col("tab_appearance", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        render_signature_palette_card(p, mut v)
+
         v.col("app_opts_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: card_style(mut v, p, 0.0, 10.0) }) { mut v =>
-            v.row("r_mode", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
-                settings_row_copy(mut v, "rm_c", "Appearance mode", "Choose dark or light tonal tiers.", p)
-                v.row("seg_mode", ui.Box { w: .Hug, gap: 2.0, align: .Center, style: seg_track_style(mut v, p) }) { mut v =>
-                    segment_btn(mut v, "md_dark", "Dark", s.dark_mode, p, .ToggleDark(true))
-                    segment_btn(mut v, "md_light", "Light", !s.dark_mode, p, .ToggleDark(false))
-                }
-            }
-            divider_h(mut v, "d_ap_rm", p)
             v.row("r_reduced_motion", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
                 let rm_desc = if model.os_reduced_motion {
                     "OS reduced-motion preference is active; vein animations stay paused."
@@ -283,94 +277,13 @@ priv fn render_appearance_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
                     segment_btn(mut v, "rp_b", "Bottom", cur_pos == "bottom", p, .SetResultsPosition("bottom"))
                 }
             }
-            divider_h(mut v, "d_ap_m4", p)
-            v.row("r_theme", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
-                settings_row_copy(mut v, "rth_c", "Color theme", "48 built-in themes with live preview.", p)
-                let trig_st = v.style(ui.Style {
-                    bg: .Some(p.key)
-                    hover_bg: .Some(p.key_hover)
-                    pressed_bg: .Some(p.key_press)
-                    border: .Some(if dd_open { p.text_accent } else { p.key_edge })
-                    border_w: 1.0
-                    radius: R_KEY
-                    pad: ui.Insets.xy(10.0, 5.0)
-                    shadow_blur: 1.2
-                    shadow_dy: 1.0
-                    shadow_alpha: if p.dark { 0.40 } else { 0.09 }
-                    transition: detent_spring()
-                })
-                v.row("theme_dd_trigger", ui.Box { w: .Hug, min_w: 184.0, h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center, style: trig_st }) { mut v =>
-                    v.on_click(.ToggleThemeDropdown)
-                    theme_swatch(mut v, "cur_sw", active_pal)
-                    v.text("cur_lbl", cur_name, text_style(mut v, font_ui(12.5, ui.FACE_MEDIUM, .Left), p.text_base))
-                    v.spacer("td_sp", .Fill, .Fixed { pt: 1.0 })
-                    draw_icon(mut v, "td_chev", if dd_open { .ChevronDown } else { .ChevronRight }, 13.0, p.text_muted)
-                }
-            }
-            if dd_open {
-                divider_h(mut v, "d_ap_dd", p)
-                render_theme_dropdown_panel(model, p, mut v)
-            }
-        }
-    }
-}
-
-priv fn render_theme_dropdown_panel(model: Model, p: Palette, mut v: ui.View<Msg>) {
-    let themes = vein_overlay.opencode_themes()
-    let filtered = vein_overlay.filtered_theme_indices(model.theme_selector.query)
-    let count = filtered.len()
-    let dd_bg = v.style(ui.Style {
-        bg: .Some(p.well_sheet)
-        pad: ui.Insets.all(10.0)
-    })
-    v.col("theme_dd_panel", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: dd_bg }) { mut v =>
-        v.row("td_search_wrap", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-            draw_icon(mut v, "td_sic", .Search, 13.5, p.text_faint)
-            v.field(
-                "theme_dd_input",
-                "Filter themes...",
-                model.theme_selector.query,
-                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, style: field_style(mut v, p) },
-                |move text| .SetThemeFilter(move text),
-            )
-        }
-        let _ = scroll_box(mut v, "td_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fixed { pt: 240.0 } }, p) { mut v =>
-            v.col("td_list", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                if filtered.is_empty() {
-                    v.text("td_empty", "No matching themes", text_style(mut v, font_desc(), p.text_muted))
-                } else {
-                    for i in 0..count {
-                        let idx = filtered[i]
-                        if idx < themes.len() {
-                            let entry = themes[idx]
-                            let is_active = model.settings.theme == entry.id
-                            let pal = if model.settings.dark_mode { entry.dark } else { entry.light }
-                            let row_st = v.style(ui.Style {
-                                bg: .Some(if is_active { p.lift } else { ui.Color.clear() })
-                                hover_bg: .Some(if is_active { p.lift } else { p.hover })
-                                radius: R_ROW
-                                pad: ui.Insets.xy(10.0, 0.0)
-                                transition: detent_spring()
-                            })
-                            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center, style: row_st }) { mut v =>
-                                v.on_click(.PickTheme(entry.id.clone()))
-                                theme_swatch(mut v, "sw", pal)
-                                v.text("tn", entry.name, text_style(mut v, font_ui(12.5, if is_active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Left), p.text_base))
-                                v.spacer("t_sp", .Fill, .Fixed { pt: 1.0 })
-                                if is_active {
-                                    draw_icon(mut v, "t_chk", .Check, 13.0, p.text_accent)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }
 
 priv fn render_general_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
     render_league_section(model, p, mut v)
+    // TODO(multilang): wire Game Language selector row here after `multilang` merges.
     render_integration_section(model, p, mut v)
     render_updates_section(model, p, mut v)
     if model.current_zone.is_some() || !model.recent_whispers.is_empty() {

@@ -5,10 +5,15 @@ pub fn detent_spring() -> ui.Transition {
     .Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
 }
 
-/// Tier-1 tray card container (`bg_base` / `layer_01`, crisp hairline edge, subtle light contact shadow).
+/// Tier-1 tray card container (`bg_base` with subtle obsidian depth and crisp hairline edge).
 pub fn card_style(mut v: ui.View<Msg>, p: Palette, pad_v: f32, pad_h: f32) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(p.bg_base)
+        gradient: .Some(ui.Gradient {
+            from: p.layer_01
+            to: p.bg_base
+            vertical: true
+        })
         border: .Some(p.tray_edge)
         border_w: 1.0
         radius: R_CARD
@@ -16,10 +21,38 @@ pub fn card_style(mut v: ui.View<Msg>, p: Palette, pad_v: f32, pad_h: f32) -> ui
         clip_children: true
         pad: ui.Insets.xy(pad_h, pad_v)
         color: .Some(p.text_base)
-        shadow_blur: if p.dark { 0.0 } else { 2.0 }
-        shadow_dy: if p.dark { 0.0 } else { 1.0 }
-        shadow_alpha: if p.dark { 0.0 } else { 0.05 }
+        shadow_blur: if p.dark { 8.0 } else { 2.0 }
+        shadow_dy: if p.dark { 3.0 } else { 1.0 }
+        shadow_alpha: if p.dark { 0.34 } else { 0.05 }
     })
+}
+
+/// Active/hero obsidian card with a subtle arterial crimson rim.
+pub fn hero_card_style(mut v: ui.View<Msg>, p: Palette, pad_v: f32, pad_h: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.bg_base)
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.over_srgb(p.layer_01, p.bg_accent, 0.08)
+            to: p.bg_base
+            vertical: true
+        })
+        border: .Some(p.crimson_edge())
+        border_w: 1.0
+        radius: R_CARD
+        corners: .Squircle
+        clip_children: true
+        pad: ui.Insets.xy(pad_h, pad_v)
+        color: .Some(p.text_base)
+        shadow_blur: 14.0
+        shadow_dy: 4.0
+        shadow_alpha: 0.42
+    })
+}
+
+/// Razor-sharp top-edge hairline glint bar (rarity or arterial crimson accent).
+pub fn glint_bar(mut v: ui.View<Msg>, key: str, color: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(color) })
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.5 }, style: st })
 }
 
 /// Recessed well container inside a card or sheet (for grouped static readouts or secondary surfaces).
@@ -84,11 +117,13 @@ pub fn divider_v(mut v: ui.View<Msg>, key: str, height: f32, p: Palette) {
     v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: height }, style: st })
 }
 
-/// Highlight style for keyboard/controller-navigable rows (`lift` fill, no bar down the edge).
+/// Highlight style for keyboard/controller-navigable rows (subtle arterial crimson wash when focused).
 pub fn interactive_row_style(mut v: ui.View<Msg>, p: Palette, focused: bool) -> ui.StyleId {
     v.style(ui.Style {
-        bg: .Some(if focused { p.lift } else { ui.Color.clear() })
-        hover_bg: .Some(if focused { p.lift } else { p.hover })
+        bg: .Some(if focused { p.crimson_wash() } else { ui.Color.clear() })
+        hover_bg: .Some(if focused { p.crimson_wash() } else { p.hover })
+        border: .Some(if focused { p.crimson_edge() } else { ui.Color.clear() })
+        border_w: if focused { 1.0 } else { 0.0 }
         radius: R_ROW
         corners: .Squircle
         pad: ui.Insets.xy(6.0, 3.0)
@@ -105,22 +140,23 @@ pub fn focus_bar(mut v: ui.View<Msg>, key: str, focused: bool, height: f32, p: P
     let _ = p
 }
 
-/// Primary solid CTA button (`Search`, `Save`, `Add command`). Raised with contact shadow.
+/// Primary arterial crimson CTA button (`Search`, `Save`, `Add command`). Raised with crimson rim glint.
 pub fn btn_primary(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move msg: Msg) {
     let id = v.scope_id().child(key)
     let st = v.style(ui.Style {
         font: font_ui(12.0, ui.FACE_SEMIBOLD, .Center)
         bg: .Some(p.bg_inverse)
-        hover_bg: .Some(ui.Color.mix_srgb(p.bg_inverse, p.text_muted, 0.14))
-        pressed_bg: .Some(ui.Color.mix_srgb(p.bg_inverse, p.text_muted, 0.24))
-        border: .Some(if p.dark { p.key_edge } else { p.bg_inverse })
+        hover_bg: .Some(rgb(0xEC2942u32))
+        pressed_bg: .Some(rgb(0xA61527u32))
+        border: .Some(ui.Color.from_rgb(0xFF5A6Eu32, 0.72))
+        hover_border: .Some(rgb(0xFF7A8Bu32))
         border_w: 1.0
         color: .Some(p.text_inverse)
         radius: R_KEY
         pad: ui.Insets.xy(12.0, 5.0)
-        shadow_blur: 1.5
-        shadow_dy: 1.0
-        shadow_alpha: if p.dark { 0.45 } else { 0.12 }
+        shadow_blur: 6.0
+        shadow_dy: 2.0
+        shadow_alpha: 0.42
         transition: detent_spring()
         focus_for: id
     })
@@ -141,15 +177,16 @@ pub fn btn_with_kbd(
     let btn_st = if primary {
         v.style(ui.Style {
             bg: .Some(p.bg_inverse)
-            hover_bg: .Some(ui.Color.mix_srgb(p.bg_inverse, p.text_muted, 0.14))
-            pressed_bg: .Some(ui.Color.mix_srgb(p.bg_inverse, p.text_muted, 0.24))
-            border: .Some(if p.dark { p.key_edge } else { p.bg_inverse })
+            hover_bg: .Some(rgb(0xEC2942u32))
+            pressed_bg: .Some(rgb(0xA61527u32))
+            border: .Some(ui.Color.from_rgb(0xFF5A6Eu32, 0.72))
+            hover_border: .Some(rgb(0xFF7A8Bu32))
             border_w: 1.0
             radius: R_KEY
             pad: ui.Insets.xy(10.0, 0.0)
-            shadow_blur: 1.5
-            shadow_dy: 1.0
-            shadow_alpha: if p.dark { 0.45 } else { 0.12 }
+            shadow_blur: 6.0
+            shadow_dy: 2.0
+            shadow_alpha: 0.42
             transition: detent_spring()
             focus_for: id
         })
@@ -159,6 +196,7 @@ pub fn btn_with_kbd(
             hover_bg: .Some(p.key_hover)
             pressed_bg: .Some(p.key_press)
             border: .Some(p.key_edge)
+            hover_border: .Some(p.crimson_edge())
             border_w: 1.0
             radius: R_KEY
             pad: ui.Insets.xy(10.0, 0.0)
@@ -254,7 +292,7 @@ pub fn scroll_box(
             })
             let thumb_st = v.style(ui.Style {
                 bg: .Some(p.border_strong)
-                hover_bg: .Some(p.text_muted)
+                hover_bg: .Some(p.text_accent)
                 corners: .Capsule
             })
             let s_key = scroll_key
@@ -290,6 +328,7 @@ pub fn btn_neutral(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move m
         hover_bg: .Some(p.key_hover)
         pressed_bg: .Some(p.key_press)
         border: .Some(p.key_edge)
+        hover_border: .Some(p.crimson_edge())
         border_w: 1.0
         color: .Some(p.text_base)
         radius: R_KEY
@@ -312,6 +351,7 @@ pub fn btn_small(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move msg
         hover_bg: .Some(p.key_hover)
         pressed_bg: .Some(p.key_press)
         border: .Some(p.key_edge)
+        hover_border: .Some(p.crimson_edge())
         border_w: 1.0
         color: .Some(p.text_base)
         radius: R_CELL
@@ -438,14 +478,17 @@ pub fn mod_style_toggle(
 /// First click arms `"Press again to change"`; second click jumps to Settings → General (league focused).
 pub fn footer_league_btn(mut v: ui.View<Msg>, key: str, league: str, armed: bool, p: Palette) {
     let lbl = if armed { "Press again to change" } else { league }
+    let tc = p.tone(.Accent)
     let st = v.style(ui.Style {
-        font: font_ui(11.5, if armed { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Right)
-        bg: .Some(ui.Color.clear())
-        hover_bg: .Some(p.hover)
-        color: .Some(if armed { p.text_accent } else { p.text_muted })
-        hover_color: .Some(p.text_base)
+        font: font_ui(11.5, if armed { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Right)
+        bg: .Some(if armed { tc.fill } else { ui.Color.clear() })
+        hover_bg: .Some(if armed { tc.fill } else { p.hover })
+        border: .Some(if armed { tc.border } else { ui.Color.clear() })
+        border_w: if armed { 1.0 } else { 0.0 }
+        color: .Some(if armed { tc.ink } else { p.text_muted })
+        hover_color: .Some(if armed { tc.ink } else { p.text_base })
         radius: 5.0
-        pad: ui.Insets.xy(6.0, 2.0)
+        pad: ui.Insets.xy(7.0, 2.0)
         transition: detent_spring()
     })
     v.button_box(key, lbl, .Hug, .Fixed { pt: 21.0 }, st, .ClickFooterLeague)
@@ -455,14 +498,17 @@ pub fn footer_league_btn(mut v: ui.View<Msg>, key: str, league: str, armed: bool
 /// first click arms `"Press again to refresh"`; second click refreshes and plays the spreading vein burst.
 pub fn footer_refresh_btn(mut v: ui.View<Msg>, key: str, armed: bool, p: Palette) {
     let lbl = if armed { "Press again to refresh" } else { "Refresh" }
+    let tc = p.tone(.Accent)
     let st = v.style(ui.Style {
-        font: font_ui(11.5, if armed { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Center)
-        bg: .Some(ui.Color.clear())
-        hover_bg: .Some(p.hover)
-        color: .Some(if armed { p.text_accent } else { p.text_muted })
-        hover_color: .Some(p.text_base)
+        font: font_ui(11.5, if armed { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center)
+        bg: .Some(if armed { tc.fill } else { ui.Color.clear() })
+        hover_bg: .Some(if armed { tc.fill } else { p.hover })
+        border: .Some(if armed { tc.border } else { ui.Color.clear() })
+        border_w: if armed { 1.0 } else { 0.0 }
+        color: .Some(if armed { tc.ink } else { p.text_muted })
+        hover_color: .Some(if armed { tc.ink } else { p.text_base })
         radius: 5.0
-        pad: ui.Insets.xy(6.0, 2.0)
+        pad: ui.Insets.xy(7.0, 2.0)
         transition: detent_spring()
     })
     v.button_box(key, lbl, .Hug, .Fixed { pt: 21.0 }, st, .ClickSearchRefresh)
@@ -651,15 +697,18 @@ pub fn seg_track_style(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
     })
 }
 
-/// Recessed text input field style (`well_sheet` floor + crisp rim).
+/// Recessed text input field style (`well_sheet` floor + crisp rim and crimson caret).
 pub fn field_style(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
     v.style(ui.Style {
         font: font_desc()
         bg: .Some(p.well_sheet)
         border: .Some(p.well_edge)
+        hover_border: .Some(p.crimson_edge())
+        pressed_border: .Some(p.text_accent)
         border_w: 1.0
         radius: R_KEY
         color: .Some(p.text_base)
+        caret_ink: .Some(p.text_accent)
         pad: ui.Insets.xy(9.0, 4.0)
     })
 }
@@ -670,9 +719,12 @@ pub fn bound_field_style(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
         font: font_tabular(11.5, .Center)
         bg: .Some(p.well_tray)
         border: .Some(p.well_edge)
+        hover_border: .Some(p.crimson_edge())
+        pressed_border: .Some(p.text_accent)
         border_w: 1.0
         radius: 5.0
         color: .Some(p.text_base)
+        caret_ink: .Some(p.text_accent)
         pad: ui.Insets.xy(4.0, 2.0)
     })
 }
@@ -781,12 +833,12 @@ priv fn nav_switch_btn(
         bg: .Some(if active { p.key } else { ui.Color.clear() })
         hover_bg: .Some(if active { p.key } else { p.hover })
         pressed_bg: .Some(p.key_press)
-        border: .Some(if active { p.key_edge } else { ui.Color.clear() })
+        border: .Some(if active { p.crimson_edge() } else { ui.Color.clear() })
         border_w: if active { 1.0 } else { 0.0 }
         radius: R_CELL
-        shadow_blur: if active { 1.2 } else { 0.0 }
+        shadow_blur: if active { 1.5 } else { 0.0 }
         shadow_dy: if active { 1.0 } else { 0.0 }
-        shadow_alpha: if p.dark { 0.40 } else { 0.09 }
+        shadow_alpha: if p.dark { 0.44 } else { 0.09 }
         transition: detent_spring()
         focus_for: id
     })
@@ -798,15 +850,18 @@ priv fn nav_switch_btn(
     }
 }
 
-/// Recessed compact numeric bound input (`min` / `max`), blending into background when empty.
+/// Recessed compact numeric bound input (`min` / `max`), blending into obsidian when empty.
 pub fn bound_field_style_opt(mut v: ui.View<Msg>, empty: bool, p: Palette) -> ui.StyleId {
     v.style(ui.Style {
         font: font_tabular(11.5, .Center)
-        bg: .Some(if empty { p.bg_deep } else { p.well_tray })
-        border: .Some(if empty { p.hair } else { p.well_edge })
+        bg: .Some(if empty { p.well_canvas } else { p.well_tray })
+        border: .Some(if empty { p.hair } else { p.key_edge })
+        hover_border: .Some(p.crimson_edge())
+        pressed_border: .Some(p.text_accent)
         border_w: 1.0
         radius: 5.0
         color: .Some(if empty { p.text_faint } else { p.text_base })
+        caret_ink: .Some(p.text_accent)
         pad: ui.Insets.xy(3.0, 2.0)
     })
 }
@@ -852,35 +907,87 @@ pub fn quiet_toggle(mut v: ui.View<Msg>, key: str, label: str, active: bool, p: 
     v.button_box(key, label, .Hug, .Fixed { pt: 20.0 }, st, move msg)
 }
 
-/// Quality-ladder modifier tier badge (`T1` warm gold → `T2` silver → `T3` slate → `T4+` faint).
+/// Quality-ladder modifier tier badge (`T1` forged gold pill → `T2` bone silver → `T3` rose-slate → `T4+` faint).
 pub fn tier_badge(mut v: ui.View<Msg>, key: str, tier: u8, p: Palette) {
     let ink = tier_ink(tier, p)
-    let is_top = tier == 1u8
-    let bg = if is_top {
-        ui.Color.over_srgb(p.bg_base, ink, 0.14)
+    let is_t1 = tier == 1u8
+    let is_t2 = tier == 2u8
+    let bg = if is_t1 {
+        ui.Color.over_srgb(p.bg_base, ink, 0.16)
+    } else if is_t2 {
+        ui.Color.over_srgb(p.bg_base, ink, 0.08)
+    } else {
+        ui.Color.clear()
+    }
+    let border = if is_t1 {
+        p.gold_edge()
+    } else if is_t2 {
+        ui.Color.over_srgb(p.bg_base, ink, 0.22)
     } else {
         ui.Color.clear()
     }
     let st = v.style(ui.Style {
         bg: .Some(bg)
+        border: .Some(border)
+        border_w: if is_t1 || is_t2 { 1.0 } else { 0.0 }
         radius: 4.0
-        pad: ui.Insets.xy(if is_top { 5.0 } else { 2.0 }, 1.0)
+        pad: ui.Insets.xy(if is_t1 || is_t2 { 4.5 } else { 2.0 }, 1.0)
     })
     v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, style: st }) { mut v =>
-        v.text("t", "T$tier", text_style(mut v, font_ui(10.5, if is_top { ui.FACE_BOLD } else { ui.FACE_SEMIBOLD }, .Center), ink))
+        v.text("t", "T$tier", text_style(mut v, font_ui(10.0, if is_t1 { ui.FACE_BOLD } else { ui.FACE_SEMIBOLD }, .Center), ink))
     }
 }
 
-/// Restrained typographic modifier origin label (`PSDO`, `PRE`, `SUF`, `EXP`, `IMP`, `RUNE`, `FRAC`, `ENCH`).
+/// Crisp typographic modifier origin badge (`PSDO`, `PRE`, `SUF`, `EXP`, `IMP`, `RUNE`, `FRAC`, `ENCH`).
 pub fn origin_tag(mut v: ui.View<Msg>, key: str, label: str, origin: vein_core.ModOrigin, p: Palette) {
     let ink = match origin {
         .Fractured => gold_ink(p)
-        .Enchant => if p.dark { rgb(0xC9B99Au32) } else { rgb(0x7A6642u32) }
+        .Enchant => rgb(0xDEC286u32)
+        .Implicit => rgb(0xCBA8A8u32)
+        .Rune => rgb(0x5BD4C9u32)
+        .Corrupted => p.danger
         .Pseudo => p.text_muted
         _ => p.text_faint
     }
     v.row(key, ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Start }) { mut v =>
         v.text("t", label, text_style(mut v, font_tag(), ink))
+    }
+}
+
+priv fn spread_x(val: f64, min_val: f64, span: f64) -> f32 {
+    let raw = ((val - min_val) / span).to_f32()
+    let t = if raw < 0.0 { 0.0 } else if raw > 1.0 { 1.0 } else { raw }
+    2.0 + t * 116.0
+}
+
+/// Compact valuation range bar showing `floor → median → max` with a marker for `typical`.
+pub fn price_spread_bar(
+    mut v: ui.View<Msg>,
+    key: str,
+    min_val: f64,
+    med_val: f64,
+    typ_val: f64,
+    max_val: f64,
+    p: Palette,
+) {
+    let span = max_val - min_val
+    let bar_h: f32 = 8.0
+    v.canvas_static(key, ui.Size { w: 120.0, h: bar_h }) { mut c =>
+        let track_st = ui.canvas.StrokeStyle { width: 2.0, ink: p.well_edge, caps: ui.CAP_ROUND }
+        c.line(ui.canvas.Pt.new(2.0, 4.0), ui.canvas.Pt.new(118.0, 4.0), track_st)
+        if span <= 1e-6 {
+            let dot_st = ui.canvas.StrokeStyle { width: 5.0, ink: p.text_accent, caps: ui.CAP_ROUND }
+            c.line(ui.canvas.Pt.new(60.0, 4.0), ui.canvas.Pt.new(60.0, 4.0), dot_st)
+            return
+        }
+        let med_x = spread_x(med_val, min_val, span)
+        let typ_x = spread_x(typ_val, min_val, span)
+        let hi_fill = ui.canvas.StrokeStyle { width: 2.5, ink: p.crimson_edge(), caps: ui.CAP_ROUND }
+        c.line(ui.canvas.Pt.new(2.0, 4.0), ui.canvas.Pt.new(med_x, 4.0), hi_fill)
+        let med_tick = ui.canvas.StrokeStyle { width: 2.0, ink: gold_ink(p), caps: ui.CAP_ROUND }
+        c.line(ui.canvas.Pt.new(med_x, 1.5), ui.canvas.Pt.new(med_x, 6.5), med_tick)
+        let typ_dot = ui.canvas.StrokeStyle { width: 4.5, ink: p.text_accent, caps: ui.CAP_ROUND }
+        c.line(ui.canvas.Pt.new(typ_x, 4.0), ui.canvas.Pt.new(typ_x, 4.0), typ_dot)
     }
 }
 

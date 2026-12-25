@@ -223,7 +223,16 @@ test "ModFilterRow cycles, toggles origin, steps bounds, and applies tolerance" 
         alt_stat_ids: ["fractured.stat_life_alt"]
         values: [vein_core.ModValue { value: 100.0, min: .Some(90.0), max: .Some(110.0) }]
     }
-    let row = ModFilterRow.from_parsed(modifier, false, true, 0.9, true, .None, .None)
+    let row = ModFilterRow.from_parsed(
+        modifier,
+        ModFilterBuildOptions {
+            has_advanced_mods: true
+            initial_selected: true
+            tolerance: 0.9
+        },
+        .None,
+        .None,
+    )
     assert row.mode is .Include
     assert row.min_text == "90"
     assert row.is_fractured_toggleable()
@@ -269,7 +278,15 @@ test "NumericFilterField and ItemFilterToggles handle ranges, inversion, and rar
     let .Some(exc_max) = exc_range.max else { assert false }
     assert exc_max == 0.0
 
-    let reload = NumericFilterField.new_numeric(.Some(1.0), 0.9, true, true, true)
+    let reload = NumericFilterField.new_numeric(
+        .Some(1.0),
+        NumericFieldOptions {
+            tolerance: 0.9
+            start_enabled: true
+            is_decimal: true
+            invert_include_as_max: true
+        },
+    )
     assert reload.mode is .Include
     assert reload.invert_include_as_max
     let .Some(r_range) = reload.to_filter_range() else { assert false }

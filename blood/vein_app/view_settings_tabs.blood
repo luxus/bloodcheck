@@ -41,7 +41,7 @@ pub fn render_shortcuts_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
 
         v.col("hypr_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_style(mut v, p, 14.0, 10.0) }) { mut v =>
             v.row("hypr_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                draw_icon(mut v, "ic_term", .Terminal, 14.0, p.text_muted)
+                draw_icon(mut v, "ic_term", .Terminal, 14.0, p.text_accent)
                 v.text("hypr_t", "Hyprland manual CLI bind", text_style(mut v, font_row_title(), p.text_base))
                 v.spacer("hp_grow", .Fill, .Fixed { pt: 1.0 })
                 btn_small(mut v, "btn_copy_bind", "Copy", p, .CopyHyprlandBind)
@@ -102,7 +102,7 @@ pub fn render_chat_commands_tab(model: Model, p: Palette, mut v: ui.View<Msg>) -
     let tip: Option<str> = .None
     v.col("tab_chat", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
         v.row("cfg_chat_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            draw_icon(mut v, "ic_msg", .Message, 14.0, p.text_muted)
+            draw_icon(mut v, "ic_msg", .Message, 14.0, p.text_accent)
             v.col("cch_copy", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
                 v.text("cfg_chat_t", "Configured Commands", text_style(mut v, font_section(), p.text_base))
                 v.text("cfg_chat_s", "Use @last for last whisper sender.", text_style(mut v, font_meta(), p.text_faint))
@@ -184,7 +184,7 @@ pub fn render_regex_hotkeys_tab(model: Model, p: Palette, mut v: ui.View<Msg>) -
     let tip: Option<str> = .None
     v.col("tab_regex", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
         v.row("rx_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            draw_icon(mut v, "ic_rx", .Search, 14.0, p.text_muted)
+            draw_icon(mut v, "ic_rx", .Search, 14.0, p.text_accent)
             v.col("rxh_copy", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
                 v.text("rx_t", "Regex Hotkeys", text_style(mut v, font_section(), p.text_base))
                 v.text("rx_s", "Copy saved stash/vendor regexes or bind a key while PoE 2 is focused.", text_style(mut v, font_meta(), p.text_faint))

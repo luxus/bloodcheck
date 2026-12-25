@@ -46,81 +46,122 @@ pub fn render_header_bar(
         }
     }
 
+    let rarity_glint = p.rarity_edge(item.rarity)
     let hdr_st = v.style(ui.Style {
-        bg: .Some(p.bg_deep)
-        pad: ui.Insets { left: 2.0, top: 0.0, right: 2.0, bottom: 2.0 }
+        bg: .Some(p.bg_base)
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.over_srgb(p.layer_01, title_color, 0.08)
+            to: p.bg_deep
+            vertical: true
+        })
+        border: .Some(ui.Color.over_srgb(p.tray_edge, rarity_glint, 0.45))
+        border_w: 1.0
+        radius: R_CARD
+        corners: .Squircle
+        clip_children: true
+        pad: ui.Insets.zero()
     })
     let show_inline_econ = !pure_currency && check.economy is .Some(_)
 
-    v.row("header_bar", ui.Box { w: .Fill, gap: 12.0, align: .Center, style: hdr_st }) { mut v =>
-        v.row("hdr_drag", ui.Box { w: .Fill, min_w: 0.0, gap: 12.0, align: .Center }) { mut v =>
-            attach_window_drag(mut v)
-            if item_icon_opt is .Some(img_id) {
-                let frame_st = v.style(ui.Style {
-                    bg: .Some(p.well_canvas)
-                    border: .Some(p.well_edge)
-                    border_w: 1.0
-                    radius: R_WELL
-                    corners: .Squircle
-                })
-                v.row("icon_frame", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style: frame_st }) { mut v =>
-                    v.image("icon", ui.Size { w: 38.0, h: 38.0 }, img_id)
-                }
-            }
-            v.col("hdr_titles", ui.Box { w: .Hug, min_w: 0.0, gap: 2.0 }) { mut v =>
-                v.row("hdr_title_line", ui.Box { w: .Hug, gap: 7.0, align: .Center }) { mut v =>
-                    let clipped_title = vein_overlay.clip_line(primary_title, 30)
-                    v.text("title", clipped_title, text_style(mut v, font_headline(), title_color))
-                    if item.quality is .Some(q) && q > 0 {
-                        v.text("qual", "Q+$q%", text_style(mut v, font_meta(), p.text_muted))
-                    } else if f.q20_normalized {
-                        v.text("qual", "Q20", text_style(mut v, font_meta(), p.text_faint))
+    v.col("header_plaque", ui.Box { w: .Fill, gap: 0.0, style: hdr_st }) { mut v =>
+        glint_bar(mut v, "hdr_glint", rarity_glint)
+        v.row("header_bar", ui.Box { w: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+            v.row("hdr_drag", ui.Box { w: .Fill, min_w: 0.0, gap: 12.0, align: .Center }) { mut v =>
+                attach_window_drag(mut v)
+                if item_icon_opt is .Some(img_id) {
+                    let frame_st = v.style(ui.Style {
+                        bg: .Some(p.well_canvas)
+                        gradient: .Some(ui.Gradient {
+                            from: ui.Color.over_srgb(p.well_canvas, title_color, 0.14)
+                            to: p.well_canvas
+                            vertical: true
+                        })
+                        border: .Some(rarity_glint)
+                        border_w: 1.0
+                        radius: R_WELL
+                        corners: .Squircle
+                    })
+                    v.row("icon_frame", ui.Box { w: .Fixed { pt: 46.0 }, h: .Fixed { pt: 46.0 }, align: .Center, justify: .Center, style: frame_st }) { mut v =>
+                        v.image("icon", ui.Size { w: 38.0, h: 38.0 }, img_id)
                     }
                 }
-                v.row("hdr_sub_line", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                    v.text("sub", vein_overlay.clip_line(subtitle, 36), text_style(mut v, font_meta(), p.text_muted))
-                    if check.filter_badge is .Some(badge) {
-                        status_pill(mut v, "sub_filter", "NS · $badge", .Warning, p)
+                v.col("hdr_titles", ui.Box { w: .Hug, min_w: 0.0, gap: 3.0 }) { mut v =>
+                    v.row("hdr_title_line", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        let clipped_title = vein_overlay.clip_line(primary_title, 30)
+                        v.text("title", clipped_title, text_style(mut v, font_headline(), title_color))
+                        if item.quality is .Some(q) && q > 0 {
+                            status_pill(mut v, "qual", "Q+$q%", .Neutral, p)
+                        } else if f.q20_normalized {
+                            status_pill(mut v, "qual", "Q20", .Muted, p)
+                        }
+                        if item.flags.corrupted {
+                            status_pill(mut v, "hdr_corrupt", "Corrupted", .Danger, p)
+                        }
                     }
-                    if item.flags.corrupted && pure_currency {
-                        v.text("sub_corrupt", "Corrupted", text_style(mut v, font_meta(), p.danger))
-                    }
-                    if show_inline_econ {
-                        if check.economy is .Some(entry) {
-                            if entry.volume is .Some(vol) {
-                                let vol_text = vein_overlay.format_compact_count(vol)
-                                let vol_lbl = if entry.source is .Poe2Scout { "$vol_text listed" } else { "$vol_text/h" }
-                                v.text("sub_dot", "·", text_style(mut v, font_meta(), p.text_faint))
-                                v.text("sub_vol", vol_lbl, text_style(mut v, font_meta(), p.text_faint))
+                    v.row("hdr_sub_line", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                        v.text("sub", vein_overlay.clip_line(subtitle, 32), text_style(mut v, font_meta(), p.text_muted))
+                        render_header_stat_badges(item, p, mut v)
+                        if check.filter_badge is .Some(badge) {
+                            status_pill(mut v, "sub_filter", "NS · $badge", .Warning, p)
+                        }
+                        if show_inline_econ {
+                            if check.economy is .Some(entry) {
+                                if entry.volume is .Some(vol) {
+                                    let vol_text = vein_overlay.format_compact_count(vol)
+                                    let vol_lbl = if entry.source is .Poe2Scout { "$vol_text listed" } else { "$vol_text/h" }
+                                    v.text("sub_dot", "·", text_style(mut v, font_meta(), p.text_faint))
+                                    v.text("sub_vol", vol_lbl, text_style(mut v, font_meta(), p.text_faint))
+                                }
                             }
                         }
                     }
                 }
-            }
-            if show_inline_econ {
-                if check.economy is .Some(entry) {
-                    divider_v(mut v, "hdr_econ_div", 30.0, p)
-                    render_inline_header_economy(model, entry, check.primary_currency, p, mut v)
+                if show_inline_econ {
+                    if check.economy is .Some(entry) {
+                        render_inline_header_economy(model, entry, check.primary_currency, p, mut v)
+                    }
                 }
+                v.spacer("ht_sp", .Fill, .Fixed { pt: 1.0 })
             }
-            v.spacer("ht_sp", .Fill, .Fixed { pt: 1.0 })
-        }
-        v.row("hdr_actions", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-            if model.settings.show_wiki_link && has_wiki_db {
-                btn_ghost(mut v, "hdr_wiki", "Wiki", p, .OpenWiki)
+            v.row("hdr_actions", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                if model.settings.show_wiki_link && has_wiki_db {
+                    btn_ghost(mut v, "hdr_wiki", "Wiki", p, .OpenWiki)
+                }
+                if model.settings.show_poe2db_link && has_wiki_db {
+                    btn_ghost(mut v, "hdr_db", "db", p, .OpenDb)
+                }
+                if model.settings.show_coe_link && !pure_currency && !check.raw_text.trim().is_empty() {
+                    btn_ghost(mut v, "hdr_coe", "CoE", p, .OpenCoE)
+                }
+                nav_switcher(mut v, model.screen, p)
             }
-            if model.settings.show_poe2db_link && has_wiki_db {
-                btn_ghost(mut v, "hdr_db", "db", p, .OpenDb)
-            }
-            if model.settings.show_coe_link && !pure_currency && !check.raw_text.trim().is_empty() {
-                btn_ghost(mut v, "hdr_coe", "CoE", p, .OpenCoE)
-            }
-            nav_switcher(mut v, model.screen, p)
         }
     }
 }
 
-/// Prominent 2-line-spanning economy readout placed beside a Unique item's identity in the header.
+/// Compact inline item stat summary pills (DPS/eDPS/AR/EV/ES/ilvl) inside the header plaque.
+priv fn render_header_stat_badges(item: vein_core.ParsedItem, p: Palette, mut v: ui.View<Msg>) {
+    if item.weapon.total_dps() is .Some(dps) {
+        status_pill(mut v, "hs_dps", "DPS ${vein_overlay.format_amount(dps)}", .Muted, p)
+    }
+    if item.weapon.elemental_dps() is .Some(edps) && edps > 0.0 {
+        status_pill(mut v, "hs_edps", "eDPS ${vein_overlay.format_amount(edps)}", .Muted, p)
+    }
+    if item.armour.armour is .Some(ar) && ar > 0 {
+        status_pill(mut v, "hs_ar", "AR $ar", .Muted, p)
+    }
+    if item.armour.evasion is .Some(ev) && ev > 0 {
+        status_pill(mut v, "hs_ev", "EV $ev", .Muted, p)
+    }
+    if item.armour.energy_shield is .Some(es) && es > 0 {
+        status_pill(mut v, "hs_es", "ES $es", .Muted, p)
+    }
+    if item.item_level is .Some(ilvl) && ilvl > 0 {
+        status_pill(mut v, "hs_ilvl", "ilvl $ilvl", .Muted, p)
+    }
+}
+
+/// Sidekick-inspired inline valuation pill & sparkline beside a Unique item's identity in the header.
 priv fn render_inline_header_economy(
     model: Model,
     entry: vein_trade.EconomyEntry,
@@ -131,27 +172,35 @@ priv fn render_inline_header_economy(
     let ((primary_cur, primary_amount), _) = economy_price_parts(entry, primary_currency)
     let delta = entry.change_pct ?? 0.0
     let trend_positive = delta >= 0.0
-    let trend_color = if delta > 0.05 { p.success } else if delta < -0.05 { p.danger } else { p.text_muted }
+    let trend_tone: Tone = if delta > 0.05 { .Success } else if delta < -0.05 { .Danger } else { .Muted }
     let days = entry.sparkline_days ?? 7u16
-    v.row("hdr_econ", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
+    let pill_st = v.style(ui.Style {
+        bg: .Some(p.well_canvas)
+        border: .Some(p.crimson_edge())
+        border_w: 1.0
+        radius: R_WELL
+        corners: .Squircle
+        pad: ui.Insets.xy(10.0, 5.0)
+    })
+    v.row("hdr_econ", ui.Box { w: .Hug, gap: 9.0, align: .Center, style: pill_st }) { mut v =>
         currency_amount(
             mut v,
             "he_price",
             model.icons,
             primary_cur,
             primary_amount,
-            22.0,
-            font_ui(24.0, ui.FACE_SEMIBOLD, .Left),
-            p.text_base,
+            20.0,
+            font_ui(19.0, ui.FACE_SEMIBOLD, .Left),
+            gold_ink(p),
         )
         if entry.sparkline.len() >= 2 {
-            v.col("he_graph_col", ui.Box { w: .Hug, gap: 1.0, align: .Center }) { mut v =>
-                draw_sparkline(mut v, "he_spark", entry.sparkline.view_of(), 58.0, 18.0, trend_positive, p)
-                v.text("he_days", "${days}d", text_style(mut v, font_ui(10.0, ui.FACE_REGULAR, .Center), p.text_faint))
+            v.col("he_graph_col", ui.Box { w: .Hug, gap: 0.0, align: .Center }) { mut v =>
+                draw_sparkline(mut v, "he_spark", entry.sparkline.view_of(), 52.0, 16.0, trend_positive, p)
+                v.text("he_days", "${days}d", text_style(mut v, font_ui(9.5, ui.FACE_REGULAR, .Center), p.text_faint))
             }
         }
         if entry.change_pct is .Some(pct) {
-            v.text("he_pct", format_signed_pct(pct), text_style(mut v, font_ui(12.5, ui.FACE_SEMIBOLD, .Left), trend_color))
+            status_pill(mut v, "he_pct", format_signed_pct(pct), trend_tone, p)
         }
     }
 }

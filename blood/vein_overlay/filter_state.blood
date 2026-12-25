@@ -66,16 +66,26 @@ pub fn ModFilterRow.from_pseudo(
     }
 }
 
+/// Options controlling how a parsed modifier is converted into a `ModFilterRow`.
+@derive(Copy)
+pub struct ModFilterBuildOptions {
+    pub is_unique: bool = false
+    pub has_advanced_mods: bool = false
+    pub initial_selected: bool = false
+    pub tolerance: f64 = 0.9
+}
+
 /// Builds a filter row from a parsed modifier, keeping fixed unique rolls unchecked and exact.
 pub fn ModFilterRow.from_parsed(
     modifier: vein_core.ParsedModifier,
-    is_unique: bool,
-    has_advanced_mods: bool,
-    tolerance: f64,
-    initial_selected: bool,
+    opts: ModFilterBuildOptions,
     danger_tag: Option<(str, vein_core.WaystoneDanger)>,
     anoint_summary: Option<str>,
 ) -> ModFilterRow {
+    let is_unique = opts.is_unique
+    let has_advanced_mods = opts.has_advanced_mods
+    let tolerance = opts.tolerance
+    let initial_selected = opts.initial_selected
     let has_value = modifier.values.len() > 0
     let fixed_roll = is_unique
         && ((has_advanced_mods && !vein_core.mod_has_variable_roll(modifier))
@@ -438,14 +448,24 @@ pub fn NumericFilterField.new_defence(item_value: Option<u32>, tolerance: f64) -
     }
 }
 
+/// Options controlling how a generic numeric filter chip is initialized.
+@derive(Copy)
+pub struct NumericFieldOptions {
+    pub tolerance: f64 = 0.9
+    pub start_enabled: bool = false
+    pub is_decimal: bool = false
+    pub invert_include_as_max: bool = false
+}
+
 /// Creates a generic numeric filter chip with optional auto-enable, decimal formatting, or inverted bound.
 pub fn NumericFilterField.new_numeric(
     item_value: Option<f64>,
-    tolerance: f64,
-    start_enabled: bool,
-    is_decimal: bool,
-    invert_include_as_max: bool,
+    opts: NumericFieldOptions,
 ) -> NumericFilterField {
+    let tolerance = opts.tolerance
+    let start_enabled = opts.start_enabled
+    let is_decimal = opts.is_decimal
+    let invert_include_as_max = opts.invert_include_as_max
     let nonzero = nonzero_pos_f64(item_value)
     let include_default = if invert_include_as_max {
         numeric_inverted_default(nonzero, tolerance, is_decimal)
@@ -727,18 +747,18 @@ pub fn ItemFilterToggles.from_item(
         armour: NumericFilterField.new_defence(ar_q20, tol)
         evasion: NumericFilterField.new_defence(ev_q20, tol)
         energy_shield: NumericFilterField.new_defence(es_q20, tol)
-        total_dps: NumericFilterField.new_numeric(total_dps_q20, tol, true, false, false)
-        phys_dps: NumericFilterField.new_numeric(pdps_q20, tol, false, false, false)
-        ele_dps: NumericFilterField.new_numeric(item.weapon.elemental_dps(), tol, false, false, false)
-        aps: NumericFilterField.new_numeric(item.weapon.attacks_per_second, tol, false, true, false)
-        crit: NumericFilterField.new_numeric(item.weapon.crit_chance, tol, false, true, false)
-        reload_time: NumericFilterField.new_numeric(item.weapon.reload_time, tol, false, true, true)
-        block: NumericFilterField.new_numeric(item.armour.block_chance, tol, false, true, false)
-        rune_sockets: NumericFilterField.new_numeric(item.augment_sockets.map { move v => v.to_f64() }, 1.0, false, false, false)
+        total_dps: NumericFilterField.new_numeric(total_dps_q20, NumericFieldOptions { tolerance: tol, start_enabled: true })
+        phys_dps: NumericFilterField.new_numeric(pdps_q20, NumericFieldOptions { tolerance: tol })
+        ele_dps: NumericFilterField.new_numeric(item.weapon.elemental_dps(), NumericFieldOptions { tolerance: tol })
+        aps: NumericFilterField.new_numeric(item.weapon.attacks_per_second, NumericFieldOptions { tolerance: tol, is_decimal: true })
+        crit: NumericFilterField.new_numeric(item.weapon.crit_chance, NumericFieldOptions { tolerance: tol, is_decimal: true })
+        reload_time: NumericFilterField.new_numeric(item.weapon.reload_time, NumericFieldOptions { tolerance: tol, is_decimal: true, invert_include_as_max: true })
+        block: NumericFilterField.new_numeric(item.armour.block_chance, NumericFieldOptions { tolerance: tol, is_decimal: true })
+        rune_sockets: NumericFilterField.new_numeric(item.augment_sockets.map { move v => v.to_f64() }, NumericFieldOptions { tolerance: 1.0 })
         map_tier: map_tier
-        map_packsize: NumericFilterField.new_numeric(item.waystone.pack_size.map { move v => v.to_f64() }, tol, false, false, false)
-        map_iir: NumericFilterField.new_numeric(item.waystone.item_rarity.map { move v => v.to_f64() }, tol, false, false, false)
-        map_revives: NumericFilterField.new_numeric(item.waystone.revives.map { move v => v.to_f64() }, 1.0, false, false, false)
+        map_packsize: NumericFilterField.new_numeric(item.waystone.pack_size.map { move v => v.to_f64() }, NumericFieldOptions { tolerance: tol })
+        map_iir: NumericFilterField.new_numeric(item.waystone.item_rarity.map { move v => v.to_f64() }, NumericFieldOptions { tolerance: tol })
+        map_revives: NumericFilterField.new_numeric(item.waystone.revives.map { move v => v.to_f64() }, NumericFieldOptions { tolerance: 1.0 })
         match_spirit: item.armour.spirit.is_some()
         corrupted_filter: if item.flags.corrupted { .Yes } else { .Any }
         collapse_sellers: true
@@ -1169,10 +1189,12 @@ pub fn build_sorted_mod_rows(
         let anoint_summary = format_anoint_summary(m.text, anointment_db)
         let row = ModFilterRow.from_parsed(
             m,
-            is_unique,
-            has_advanced_mods,
-            tolerance,
-            selected,
+            ModFilterBuildOptions {
+                is_unique
+                has_advanced_mods
+                initial_selected: selected
+                tolerance
+            },
             danger_tag,
             anoint_summary,
         )

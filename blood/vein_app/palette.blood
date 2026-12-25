@@ -19,9 +19,9 @@ pub struct ToneColors {
     pub ink: ui.Color
 }
 
-/// Full visual palette combining OpenCode theme polarity with `Detent × Strata` tonal tiers.
+/// Full visual palette for Vein's `Detent × Strata` tonal tiers.
 /// Every surface and edge is pre-blended opaque so linear-light compositing stays crisp.
-@derive(Copy)
+/// Intentionally non-`Copy` so large palette values borrow by default (clears `large_copy_struct`).
 pub struct Palette {
     pub dark: bool
     // Tier 0..3 tonal surfaces
@@ -84,7 +84,54 @@ pub const R_CELL: f32 = 6.0
 pub const R_ROW: f32 = 6.0
 pub const R_KEYCAP: f32 = 5.0
 
+/// Signature Vein Bloody palette: deep obsidian strata, arterial crimson accents,
+/// warm forged gold for `T1` / Divine cues, emerald for gains, crisp bone-white text.
+pub fn vein_bloody_palette() -> Palette {
+    Palette {
+        dark: true
+        bg_deep: rgb(0x0A0709u32)
+        bg_base: rgb(0x110B0Eu32)
+        tray_edge: rgb(0x2B1921u32)
+        float_bg: rgb(0x171014u32)
+        float_edge: rgb(0x3F222Eu32)
+        sheet_bg: rgb(0x1C1318u32)
+        sheet_edge: rgb(0x472634u32)
+        scrim: ui.Color.srgb(5u8, 2u8, 4u8, 0.70)
+        well_canvas: rgb(0x060405u32)
+        well_tray: rgb(0x0B0709u32)
+        well_sheet: rgb(0x0F090Cu32)
+        well_edge: rgb(0x291820u32)
+        key: rgb(0x1E1519u32)
+        key_edge: rgb(0x3A242Du32)
+        key_hover: rgb(0x2B1B22u32)
+        key_press: rgb(0x140D10u32)
+        layer_01: rgb(0x140D11u32)
+        layer_02: rgb(0x1F1419u32)
+        layer_03: rgb(0x2A1A21u32)
+        layer_04: rgb(0x362029u32)
+        border_muted: rgb(0x211419u32)
+        border_base: rgb(0x311C25u32)
+        border_strong: rgb(0x4B2936u32)
+        hover: rgb(0x1E1318u32)
+        pressed: rgb(0x291820u32)
+        lift: rgb(0x24131Au32)
+        hair: rgb(0x23151Bu32)
+        text_base: rgb(0xF4ECEEu32)
+        text_muted: rgb(0xBBA6ADu32)
+        text_faint: rgb(0x8D747Du32)
+        text_accent: rgb(0xFF3B52u32)
+        bg_accent: rgb(0xD91E36u32)
+        bg_inverse: rgb(0xD91E36u32)
+        text_inverse: rgb(0xF4ECEEu32)
+        info: rgb(0x7DA7F2u32)
+        success: rgb(0x3DD68Cu32)
+        warning: rgb(0xE8A642u32)
+        danger: rgb(0xFF3B52u32)
+    }
+}
+
 /// Builds a `Palette` from an `overlay` 17-token `ThemePalette` with opaque `Detent × Strata` tiers.
+/// Retained so the `vein_overlay` theme catalog remains compatible while multi-theme selection is paused.
 pub fn palette_from_theme(pal: vein_overlay.ThemePalette, dark: bool) -> Palette {
     let deep = rgb(pal.bg_deep)
     let base = rgb(pal.bg_base)
@@ -111,7 +158,6 @@ pub fn palette_from_theme(pal: vein_overlay.ThemePalette, dark: bool) -> Palette
     let lift = ui.Color.mix_srgb(base, wash_target, if dark { 0.11 } else { 0.095 })
     let hair = ui.Color.mix_srgb(base, wash_target, if dark { 0.075 } else { 0.08 })
 
-    // Keep text contrast high on dark themes (matching `crypt`'s WCAG floors).
     let text_base = rgb(pal.text_base)
     let raw_muted = rgb(pal.text_muted)
     let raw_faint = rgb(pal.text_faint)
@@ -161,20 +207,43 @@ pub fn palette_from_theme(pal: vein_overlay.ThemePalette, dark: bool) -> Palette
     }
 }
 
-/// Resolves the active `Palette` for `theme_id` and `dark`.
+/// Resolves the active `Palette`.
+/// Always returns the signature Vein Bloody obsidian-and-crimson palette while multi-theme sprawl is paused.
 pub fn active_palette(theme_id: str, dark: bool) -> Palette {
-    let pal = vein_overlay.theme_palette(theme_id, dark)
-    palette_from_theme(pal, dark)
+    let _ = theme_id
+    let _ = dark
+    vein_bloody_palette()
+}
+
+/// Subtle arterial rim used on active cards, hero frames, and focused wells.
+pub fn Palette.crimson_edge(p: Palette) -> ui.Color {
+    ui.Color.over_srgb(p.bg_base, p.bg_accent, 0.44)
+}
+
+/// Crisp hairline crimson glint along the top edge of hero / active surfaces.
+pub fn Palette.crimson_glint(p: Palette) -> ui.Color {
+    ui.Color.from_rgb(0xFF3B52u32, if p.dark { 0.68 } else { 0.50 })
+}
+
+/// Deep blood-tinted active surface fill for selected rows and valuation wells.
+pub fn Palette.crimson_wash(p: Palette) -> ui.Color {
+    ui.Color.over_srgb(p.bg_base, p.bg_accent, 0.15)
+}
+
+/// Warm forged-gold hairline edge for `T1`, Divine, and Unique hero cues.
+pub fn Palette.gold_edge(p: Palette) -> ui.Color {
+    let _ = p
+    ui.Color.from_rgb(0xE8C15Au32, 0.48)
 }
 
 /// Returns tinted `(fill, border, ink)` for pills, chips, callouts, and toggles.
 pub fn Palette.tone(p: Palette, tone: Tone) -> ToneColors {
-    let wash = if p.dark { 0.17 } else { 0.12 }
-    let rim = if p.dark { 0.36 } else { 0.28 }
+    let wash = if p.dark { 0.16 } else { 0.12 }
+    let rim = if p.dark { 0.42 } else { 0.28 }
     match tone {
         .Accent => ToneColors {
-            fill: ui.Color.over_srgb(p.bg_base, p.bg_accent, if p.dark { 0.22 } else { 0.14 })
-            border: ui.Color.over_srgb(p.bg_base, p.text_accent, rim)
+            fill: ui.Color.over_srgb(p.bg_base, p.bg_accent, if p.dark { 0.21 } else { 0.14 })
+            border: ui.Color.over_srgb(p.bg_base, p.text_accent, 0.48)
             ink: p.text_accent
         }
         .Neutral => ToneColors {
@@ -198,8 +267,8 @@ pub fn Palette.tone(p: Palette, tone: Tone) -> ToneColors {
             ink: p.warning
         }
         .Danger => ToneColors {
-            fill: ui.Color.over_srgb(p.bg_base, p.danger, wash)
-            border: ui.Color.over_srgb(p.bg_base, p.danger, rim)
+            fill: ui.Color.over_srgb(p.bg_base, p.danger, if p.dark { 0.19 } else { 0.12 })
+            border: ui.Color.over_srgb(p.bg_base, p.danger, 0.48)
             ink: p.danger
         }
     }
@@ -217,16 +286,25 @@ pub fn tone_from_name(name: str) -> Tone {
     }
 }
 
-/// PoE 2 rarity accent color.
+/// PoE 2 rarity accent color tuned for obsidian contrast.
 pub fn Palette.rarity_color(p: Palette, rarity: Option<vein_core.Rarity>) -> ui.Color {
     match rarity {
-        .Some(.Rare) => rgb(0xF2D16Bu32)
-        .Some(.Unique) => rgb(0xE07D38u32)
-        .Some(.Magic) => rgb(0x8EA3FFu32)
-        .Some(.Currency) => rgb(0xD4B97Eu32)
-        .Some(.Gem) => rgb(0x45C9BFu32)
+        .Some(.Rare) => rgb(0xF0D27Au32)
+        .Some(.Unique) => rgb(0xE8823Fu32)
+        .Some(.Magic) => rgb(0x91A6FFu32)
+        .Some(.Currency) => rgb(0xDEC286u32)
+        .Some(.Gem) => rgb(0x4AD4C8u32)
         _ => p.text_base
     }
+}
+
+/// Subtle rarity-tinted rim glow for item headers and art frames.
+pub fn Palette.rarity_edge(p: Palette, rarity: Option<vein_core.Rarity>) -> ui.Color {
+    let base_col = match rarity {
+        .Some(.Rare) | .Some(.Unique) | .Some(.Magic) | .Some(.Currency) | .Some(.Gem) => p.rarity_color(rarity)
+        _ => p.bg_accent
+    }
+    ui.Color.over_srgb(p.bg_base, base_col, 0.52)
 }
 
 /// Inter v4.1 typography scale (falls back to Segoe UI / sans-serif when uninstalled).
@@ -248,20 +326,20 @@ pub fn font_ui(size_pt: f32, face: u8, align: ui.TextAlign) -> ui.Font {
     ui.Font.aligned(size_pt, ui_face(face), align)
 }
 
-/// Restrained quality-ladder ink color for modifier tiers (`T1` PoE gold → `T2` silver → `T3` slate → `T4+` faint).
+/// Restrained quality-ladder ink color for modifier tiers (`T1` forged gold → `T2` bone silver → `T3` rose-slate → `T4+` faint).
 pub fn tier_ink(tier: u8, p: Palette) -> ui.Color {
     if tier == 1u8 {
         if p.dark { rgb(0xE8C15Au32) } else { rgb(0xA67512u32) }
     } else if tier == 2u8 {
-        if p.dark { rgb(0xDCE1ECu32) } else { rgb(0x3D4556u32) }
+        if p.dark { rgb(0xE2D9DCu32) } else { rgb(0x3D4556u32) }
     } else if tier == 3u8 {
-        if p.dark { rgb(0x949AA8u32) } else { rgb(0x6A7080u32) }
+        if p.dark { rgb(0xA38E95u32) } else { rgb(0x6A7080u32) }
     } else {
         p.text_faint
     }
 }
 
-/// Gold tint used for the primary trade / price-check icon and T1 highlights.
+/// Warm forged gold tint used for the primary trade / price-check icon, Divine, and T1 highlights.
 pub fn gold_ink(p: Palette) -> ui.Color {
     if p.dark { rgb(0xE8C15Au32) } else { rgb(0xA67512u32) }
 }

@@ -28,32 +28,40 @@ pub fn render_item_search(mut model: Model, p: Palette, mut v: ui.View<Msg>) {
 }
 
 priv fn render_search_top_bar(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let has_query = !model.item_search.query.is_empty()
     let input_box_st = v.style(ui.Style {
-        bg: .Some(p.well_tray)
-        border: .Some(p.well_edge)
+        bg: .Some(p.well_canvas)
+        border: .Some(if has_query { p.crimson_edge() } else { p.well_edge })
+        hover_border: .Some(p.crimson_edge())
+        pressed_border: .Some(p.text_accent)
         border_w: 1.0
         radius: R_KEY
         corners: .Squircle
         pad: ui.Insets.xy(10.0, 4.0)
+        shadow_blur: if has_query { 6.0 } else { 0.0 }
+        shadow_dy: 0.0
+        shadow_alpha: if has_query { 0.25 } else { 0.0 }
+        transition: detent_spring()
     })
     let bare_field_st = v.style(ui.Style {
         font: font_ui(13.0, ui.FACE_REGULAR, .Left)
         bg: .Some(ui.Color.clear())
         color: .Some(p.text_base)
+        caret_ink: .Some(p.text_accent)
         pad: ui.Insets.xy(4.0, 4.0)
     })
 
     v.row("search_top", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 10.0, align: .Center }) { mut v =>
         v.row("search_input_wrap", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 6.0, align: .Center, style: input_box_st }) { mut v =>
-            draw_icon(mut v, "search_ic", .Search, 14.5, p.text_faint)
+            draw_icon(mut v, "search_ic", .Search, 14.5, if has_query { p.text_accent } else { p.text_faint })
             v.field(
                 "item_search_input",
-                "",
+                "Search currencies, uniques, bases…",
                 model.item_search.query,
                 ui.FieldSpec { w: .Fill, h: .Fixed { pt: 26.0 }, style: bare_field_st },
                 |move text| .SetSearchQuery(move text),
             )
-            if !model.item_search.query.is_empty() {
+            if has_query {
                 let clear_st = v.style(ui.Style {
                     bg: .Some(ui.Color.clear())
                     hover_bg: .Some(p.hover)
@@ -96,10 +104,11 @@ priv fn render_search_results_card(
     p: Palette,
     mut v: ui.View<Msg>,
 ) {
-    let card_st = card_style(mut v, p, 0.0, 10.0)
+    let card_st = card_style(mut v, p, 0.0, 0.0)
     v.col("search_results_card", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: card_st }) { mut v =>
+        glint_bar(mut v, "sr_glint", p.crimson_edge())
         // Column header row
-        v.row("col_headers", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        v.row("col_headers", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
             v.text("h_item", "Item", text_style(mut v, font_meta(), p.text_faint))
             v.spacer("h_grow", .Fill, .Fixed { pt: 1.0 })
             v.row("h_price_box", ui.Box { w: .Fixed { pt: SEARCH_COL_PRICE_W }, justify: .End, align: .Center }) { mut v =>
@@ -180,13 +189,16 @@ priv fn render_economy_row(
         .None => model.icons.currency_image(entry.name)
     }
     let row_st = v.style(ui.Style {
-        bg: .Some(if focused { p.lift } else { ui.Color.clear() })
-        hover_bg: .Some(if focused { p.lift } else { p.hover })
+        bg: .Some(if focused { p.crimson_wash() } else { ui.Color.clear() })
+        hover_bg: .Some(if focused { p.crimson_wash() } else { p.hover })
+        border: .Some(if focused { p.crimson_edge() } else { ui.Color.clear() })
+        border_w: if focused { 1.0 } else { 0.0 }
         radius: R_ROW
-        pad: ui.Insets.xy(10.0, 7.0)
+        pad: ui.Insets.xy(12.0, 7.0)
         transition: detent_spring()
     })
 
+    // Exact 46pt height (+ 1pt divider = 47pt stride) preserved for scroll_follow.blood.
     v.row("erow", ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, gap: 8.0, align: .Center, style: row_st }) { mut v =>
         // Icon (24x24)
         if icon_opt is .Some(img_id) {
@@ -259,7 +271,7 @@ priv fn render_economy_row(
             v.text("vol_s", vol_sub, text_style(mut v, font_meta(), p.text_faint))
         }
 
-        // Sparkline + % change + days
+        // Sparkline + % change pill + days
         v.row("trend_col", ui.Box { w: .Fixed { pt: SEARCH_COL_TREND_W }, gap: 6.0, align: .Center, justify: .Start }) { mut v =>
             let change = entry.change_pct ?? 0.0
             let positive = change >= 0.0
@@ -267,18 +279,18 @@ priv fn render_economy_row(
                 mut v,
                 "sp_${entry_idx}",
                 entry.sparkline.view_of(),
-                46.0,
+                44.0,
                 18.0,
                 positive,
                 p,
             )
-            v.col("chg_col", ui.Box { w: .Hug, gap: 0.0 }) { mut v =>
+            v.col("chg_col", ui.Box { w: .Hug, gap: 1.0, align: .End }) { mut v =>
                 let pct_round = std.f64.round(change).to_i64()
                 let pct_str = if pct_round >= 0 { "+${pct_round}%" } else { "${pct_round}%" }
-                let pct_color = if pct_round > 0 { p.success } else if pct_round < 0 { p.danger } else { p.text_muted }
+                let pct_tone: Tone = if pct_round > 0 { .Success } else if pct_round < 0 { .Danger } else { .Muted }
                 let days = entry.sparkline_days ?? 7u16
-                v.text("pct", pct_str, text_style(mut v, font_tabular(11.0, .Left), pct_color))
-                v.text("days", "${days}d", text_style(mut v, font_meta(), p.text_faint))
+                status_pill(mut v, "pct_pill", pct_str, pct_tone, p)
+                v.text("days", "${days}d", text_style(mut v, font_ui(9.5, ui.FACE_REGULAR, .Right), p.text_faint))
             }
         }
 

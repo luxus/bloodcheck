@@ -245,6 +245,9 @@ priv fn render_left_tray(
     let pane_active = model.popup_focus_pane == 0u8
 
     v.col("pane_left", ui.Box { w: .Fill, min_w: 0.0, h: .Fill, min_h: 0.0, gap: 0.0, style: tray_st }) { mut v =>
+        if pane_active {
+            glint_bar(mut v, "left_glint", p.crimson_glint())
+        }
         render_item_filters_block(check, p, mut v)
         divider_h(mut v, "left_div_top", p)
 
@@ -448,12 +451,54 @@ priv fn render_mod_row(
     }
 
     let clip_st = v.style(ui.Style { clip_children: true })
-    let row_st = interactive_row_style(mut v, p, focused)
+    let has_high_danger = match m.danger_tag {
+        .Some((_, .High)) => true
+        _ => false
+    }
+    let has_caution_danger = match m.danger_tag {
+        .Some((_, .Medium)) => true
+        _ => false
+    }
+    let row_bg = if focused {
+        p.crimson_wash()
+    } else if has_high_danger {
+        ui.Color.over_srgb(p.bg_base, p.danger, 0.14)
+    } else if has_caution_danger {
+        ui.Color.over_srgb(p.bg_base, p.warning, 0.08)
+    } else if can_toggle && m.mode is .Exclude {
+        ui.Color.over_srgb(p.bg_base, p.danger, 0.11)
+    } else if can_toggle && m.mode is .Include {
+        ui.Color.over_srgb(p.bg_base, p.bg_accent, 0.09)
+    } else {
+        ui.Color.clear()
+    }
+    let row_border = if focused {
+        p.crimson_edge()
+    } else if has_high_danger {
+        ui.Color.over_srgb(p.bg_base, p.danger, 0.36)
+    } else if has_caution_danger {
+        ui.Color.over_srgb(p.bg_base, p.warning, 0.24)
+    } else if can_toggle && m.mode is .Include {
+        ui.Color.over_srgb(p.bg_base, p.bg_accent, 0.26)
+    } else {
+        ui.Color.clear()
+    }
+    let row_st = v.style(ui.Style {
+        bg: .Some(row_bg)
+        hover_bg: .Some(if focused { p.crimson_wash() } else { p.hover })
+        border: .Some(row_border)
+        border_w: if focused || has_high_danger || has_caution_danger || (can_toggle && m.mode is .Include) { 1.0 } else { 0.0 }
+        radius: R_ROW
+        corners: .Squircle
+        pad: ui.Insets.xy(6.0, 3.0)
+        transition: detent_spring()
+    })
     let min_empty = m.min_text.trim().is_empty()
     let max_empty = m.max_text.trim().is_empty()
     let min_st = bound_field_style_opt(mut v, min_empty, p)
     let max_st = bound_field_style_opt(mut v, max_empty, p)
 
+    // Keep min_h: 28.0 (+ 2pt gap) to match scroll_follow.blood PopupMod stride (34pt).
     v.row("mod_$idx", ui.Box { w: .Fill, min_h: 28.0, gap: 6.0, align: .Center, style: row_st }) { mut v =>
         mod_toggle(mut v, "chk", glyph, check_tone, !can_toggle, p, .CycleMod(idx))
         if m.is_origin_toggleable() {
@@ -524,7 +569,11 @@ priv fn render_outcome_tray(
     let tray_st = card_style(mut v, p, 0.0, 0.0)
     let w_mode: ui.Sizing = if pure_currency || bottom_layout { .Fill } else { .Fixed { pt: 364.0 } }
     let h_mode: ui.Sizing = if pure_currency { .Hug } else if bottom_layout { .Fixed { pt: 296.0 } } else { .Fill }
+    let right_active = model.popup_focus_pane == 1u8
     v.col("pane_right", ui.Box { w: w_mode, h: h_mode, min_h: 0.0, gap: 0.0, style: tray_st }) { mut v =>
+        if right_active {
+            glint_bar(mut v, "right_glint", p.crimson_glint())
+        }
         match check.outcome {
             .Waiting { delay_ms, .. } => {
                 let secs = format_fixed(delay_ms.to_f64() / 1000.0, 1)
@@ -665,29 +714,52 @@ priv fn render_results_panel(
         }
     }
 
-    // Top flat summary header (no nested card border!)
+    // Crimson-trimmed hero valuation well with orb, spread bar, and floor/med/max readout.
     if result.distribution is .Some(dist) {
         let headline_val = if dist.typical > 0.0 { dist.typical } else { dist.p25 }
-        v.col("dist_head_block", ui.Box { w: .Fill, gap: 4.0, pad: ui.Insets { left: 14.0, top: 12.0, right: 14.0, bottom: 10.0 } }) { mut v =>
-            v.row("dist_head", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-                currency_amount(
-                    mut v,
-                    "typical",
-                    model.icons,
-                    dist.currency,
-                    vein_overlay.format_amount(headline_val),
-                    22.0,
-                    font_ui(22.0, ui.FACE_SEMIBOLD, .Left),
-                    p.text_base,
-                )
-                v.text("typ_lbl", "typical", text_style(mut v, font_meta(), p.text_muted))
-                v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-                v.text("dist_cnt", "${dist.count} / ${result.total}", text_style(mut v, font_meta(), p.text_faint))
+        let well_st = v.style(ui.Style {
+            bg: .Some(p.well_canvas)
+            gradient: .Some(ui.Gradient {
+                from: ui.Color.over_srgb(p.well_canvas, p.bg_accent, 0.11)
+                to: p.well_canvas
+                vertical: true
+            })
+            border: .Some(p.crimson_edge())
+            border_w: 1.0
+            radius: R_WELL
+            corners: .Squircle
+            clip_children: true
+            pad: ui.Insets.zero()
+        })
+        v.col("dist_well_wrap", ui.Box { w: .Fill, pad: ui.Insets { left: 10.0, top: 10.0, right: 10.0, bottom: 4.0 } }) { mut v =>
+            v.col("dist_head_block", ui.Box { w: .Fill, gap: 0.0, style: well_st }) { mut v =>
+                glint_bar(mut v, "dist_glint", p.crimson_glint())
+                v.col("dist_inner", ui.Box { w: .Fill, gap: 5.0, pad: ui.Insets.xy(12.0, 9.0) }) { mut v =>
+                    v.row("dist_head", ui.Box { w: .Fill, gap: 7.0, align: .Center }) { mut v =>
+                        currency_amount(
+                            mut v,
+                            "typical",
+                            model.icons,
+                            dist.currency,
+                            vein_overlay.format_amount(headline_val),
+                            22.0,
+                            font_ui(22.0, ui.FACE_SEMIBOLD, .Left),
+                            gold_ink(p),
+                        )
+                        status_pill(mut v, "typ_lbl", "Typical", .Accent, p)
+                        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                        v.text("dist_cnt", "${dist.count} / ${result.total}", text_style(mut v, font_meta(), p.text_muted))
+                    }
+                    let min_s = vein_overlay.format_amount(dist.min)
+                    let med_s = vein_overlay.format_amount(dist.median)
+                    let max_s = vein_overlay.format_amount(dist.max)
+                    v.row("dist_spread_row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("dist_range", "floor $min_s · med $med_s · max $max_s", text_style(mut v, font_meta(), p.text_faint))
+                        v.spacer("ds_sp", .Fill, .Fixed { pt: 1.0 })
+                        price_spread_bar(mut v, "ds_bar", dist.min, dist.median, headline_val, dist.max, p)
+                    }
+                }
             }
-            let min_s = vein_overlay.format_amount(dist.min)
-            let med_s = vein_overlay.format_amount(dist.median)
-            let max_s = vein_overlay.format_amount(dist.max)
-            v.text("dist_range", "floor $min_s · med $med_s · max $max_s", text_style(mut v, font_meta(), p.text_faint))
         }
         divider_h(mut v, "dist_div", p)
     }
@@ -762,9 +834,17 @@ priv fn render_listing_row(
 ) {
     let row_st = interactive_row_style(mut v, p, focused)
     let age_str = vein_trade.format_relative_age(listing.indexed, model.now_unix)
+    let is_fresh = age_str == "just now" || age_str.contains("s ago") || age_str.contains("m ago")
     let show_hideout = listing.hideout_token is .Some(_) || listing.has_buyout
 
+    // Keep min_h: 28.0 (+ 2pt gap) to match scroll_follow.blood PopupListing stride (30pt).
     v.row("listing_$idx", ui.Box { w: .Fill, min_h: 28.0, gap: 6.0, align: .Center, style: row_st }) { mut v =>
+        if is_fresh {
+            let fresh_st = v.style(ui.Style { bg: .Some(p.warning), corners: .Circle })
+            v.rect("fresh", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: fresh_st })
+        } else {
+            v.spacer("fresh_sp", .Fixed { pt: 5.0 }, .Fixed { pt: 1.0 })
+        }
         v.row("price_cell", ui.Box { w: .Fixed { pt: 52.0 }, gap: 4.0, align: .Center, justify: .End }) { mut v =>
             let amt_str = vein_overlay.format_amount(listing.amount)
             let img_opt = model.icons.currency_image(listing.currency)
