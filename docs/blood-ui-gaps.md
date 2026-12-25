@@ -1,6 +1,6 @@
 # Blood Rewrite Ledger and `pkg/ui` Platform Gaps
 
-Live status of `vein` in pure Blood (`.blood`). Updated for **`v0.6.0`** +
+Live status of `vein` in pure Blood (`.blood`). Updated for **`v0.7.0`** +
 Blood **`v0.0.23`** (`f3fc22cb`) + `grisetio/blood-nix` (2026-12-25): signature
 Vein Bloody obsidian-crimson UI, transparent click-through startup splash HUD,
 Arc-style Awakening onboarding ritual, 10-language PoE 2 support,
@@ -63,7 +63,7 @@ git -C ../blood fetch origin dev && git -C ../blood log --oneline f3fc22cb0beab5
   (default `Off`) for NixOS/wgpu-native v29 compatibility.
 - All prior `033f14b0` / `100ed29d` patches are included directly via the `v0.0.23` (`f3fc22cb`) sync.
 
-## Progress (`v0.6.0`)
+## Progress (`v0.7.0`)
 
 | Area | Target | Status | Notes |
 |---|---|---|---|

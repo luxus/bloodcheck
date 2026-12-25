@@ -10,11 +10,13 @@ pub const ONBOARDING_PROGRESS_DURATION_MS: u64 = 320
 pub enum OnboardingStage {
     /// Full-bleed obsidian-and-crimson arterial intro sequence (~2200ms, skippable or bypassed by reduced motion).
     Awakening { started_ms: u64 }
-    /// Step 1/3: Connect PoE 2 Session (Chrome Sync hero + collapsible manual cURL fallback).
+    /// Step 1/4: Connect PoE 2 Session (Chrome Sync hero + collapsible manual cURL fallback).
     StepSession
-    /// Step 2/3: Choose Active League & Ready State.
+    /// Step 2/4: Choose Active League & Game Language.
     StepLeague
-    /// Step 3/3: Master Your Keys (tactile keycap showcase + "Enter Wraeclast").
+    /// Step 3/4: Search Trigger, Smart Rules Preset & optional Loot Filter.
+    StepBehavior
+    /// Step 4/4: Master Your Keys (tactile keycap showcase + "Enter Wraeclast").
     StepShortcuts
 }
 
@@ -27,22 +29,24 @@ pub fn initial_onboarding_stage(reduced_motion: bool, now_ms: u64) -> Onboarding
     }
 }
 
-/// Returns the numeric stage index (`0` = Awakening, `1`..`3` = setup steps).
+/// Returns the numeric stage index (`0` = Awakening, `1`..`4` = setup steps).
 pub fn onboarding_stage_index(stage: OnboardingStage) -> u8 {
     match stage {
         .Awakening { .. } => 0u8
         .StepSession => 1u8
         .StepLeague => 2u8
-        .StepShortcuts => 3u8
+        .StepBehavior => 3u8
+        .StepShortcuts => 4u8
     }
 }
 
-/// Returns the arterial progress vessel target fill for each stage (`0.0`, `0.33`, `0.66`, `1.0`).
+/// Returns the arterial progress vessel target fill for each stage (`0.0`, `0.25`, `0.50`, `0.75`, `1.0`).
 pub fn onboarding_stage_progress(stage: OnboardingStage) -> f32 {
     match stage {
         .Awakening { .. } => 0.0
-        .StepSession => 0.33
-        .StepLeague => 0.66
+        .StepSession => 0.25
+        .StepLeague => 0.50
+        .StepBehavior => 0.75
         .StepShortcuts => 1.0
     }
 }
@@ -51,9 +55,10 @@ pub fn onboarding_stage_progress(stage: OnboardingStage) -> f32 {
 pub fn onboarding_step_label(stage: OnboardingStage) -> str {
     match stage {
         .Awakening { .. } => ""
-        .StepSession => "STEP 1 OF 3"
-        .StepLeague => "STEP 2 OF 3"
-        .StepShortcuts => "STEP 3 OF 3"
+        .StepSession => "STEP 1 OF 4"
+        .StepLeague => "STEP 2 OF 4"
+        .StepBehavior => "STEP 3 OF 4"
+        .StepShortcuts => "STEP 4 OF 4"
     }
 }
 
@@ -63,6 +68,7 @@ pub fn onboarding_stage_title(stage: OnboardingStage) -> str {
         .Awakening { .. } => "VEIN"
         .StepSession => "Connect PoE 2 Session"
         .StepLeague => "Choose Active League"
+        .StepBehavior => "Price Check & Loot Filter"
         .StepShortcuts => "Master Your Keys"
     }
 }
@@ -73,6 +79,7 @@ pub fn onboarding_stage_subtitle(stage: OnboardingStage) -> str {
         .Awakening { .. } => "Path of Exile 2 Price Checker"
         .StepSession => "Sync your POESESSID so live trade2 queries and Hideout travel work immediately."
         .StepLeague => "Align trade searches and economy prices with the Wraeclast league you are playing."
+        .StepBehavior => "Choose when searches fire, which ruleset preselects mods, and optionally connect your .filter file."
         .StepShortcuts => "Fast obsidian keybinds designed to keep your hands on Path of Exile 2."
     }
 }
@@ -82,7 +89,8 @@ pub fn onboarding_next_stage(stage: OnboardingStage) -> OnboardingStage {
     match stage {
         .Awakening { .. } => .StepSession
         .StepSession => .StepLeague
-        .StepLeague => .StepShortcuts
+        .StepLeague => .StepBehavior
+        .StepBehavior => .StepShortcuts
         .StepShortcuts => .StepShortcuts
     }
 }
@@ -93,7 +101,8 @@ pub fn onboarding_prev_stage(stage: OnboardingStage) -> OnboardingStage {
         .Awakening { .. } => .StepSession
         .StepSession => .StepSession
         .StepLeague => .StepSession
-        .StepShortcuts => .StepLeague
+        .StepBehavior => .StepLeague
+        .StepShortcuts => .StepBehavior
     }
 }
 

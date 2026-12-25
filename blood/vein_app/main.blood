@@ -461,7 +461,13 @@ priv fn run_app() -> u8 needs {
     let (init_ob_stage, init_ob_prog) = if init_ob_open || screen is .Guide {
         active_onboarding_init(settings.reduced_motion || os_reduced, init_now_ms)
     } else {
-        (OnboardingStage.StepSession, 0.33f32)
+        (OnboardingStage.StepSession, 0.25f32)
+    }
+    let discovered_filters = vein_platform.discover_poe2_loot_filters()
+    let first_filter: Option<str> = if discovered_filters.is_empty() {
+        .None
+    } else {
+        .Some(discovered_filters[0].clone())
     }
     let model = Model {
         screen
@@ -484,10 +490,8 @@ priv fn run_app() -> u8 needs {
             let paths = vein_platform.discover_poe2_client_txt()
             if paths.is_empty() { .None } else { .Some(paths[0].clone()) }
         }
-        detected_loot_filter: {
-            let filters = vein_platform.discover_poe2_loot_filters()
-            if filters.is_empty() { .None } else { .Some(filters[0].clone()) }
-        }
+        detected_loot_filter: first_filter
+        detected_loot_filters: discovered_filters
         onboarding_open: init_ob_open
         onboarding_stage: init_ob_stage
         onboarding_progress_from: init_ob_prog

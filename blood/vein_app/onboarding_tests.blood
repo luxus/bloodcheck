@@ -4,21 +4,24 @@ test "onboarding stage indices, progress, and labels" {
     assert onboarding_stage_index(.Awakening { started_ms: 1 }) == 0u8
     assert onboarding_stage_index(.StepSession) == 1u8
     assert onboarding_stage_index(.StepLeague) == 2u8
-    assert onboarding_stage_index(.StepShortcuts) == 3u8
+    assert onboarding_stage_index(.StepBehavior) == 3u8
+    assert onboarding_stage_index(.StepShortcuts) == 4u8
 
     assert onboarding_stage_progress(.Awakening { started_ms: 1 }) == 0.0
-    assert onboarding_stage_progress(.StepSession) == 0.33
-    assert onboarding_stage_progress(.StepLeague) == 0.66
+    assert onboarding_stage_progress(.StepSession) == 0.25
+    assert onboarding_stage_progress(.StepLeague) == 0.50
+    assert onboarding_stage_progress(.StepBehavior) == 0.75
     assert onboarding_stage_progress(.StepShortcuts) == 1.0
 
     assert onboarding_step_label(.Awakening { started_ms: 1 }) == ""
-    assert onboarding_step_label(.StepSession) == "STEP 1 OF 3"
-    assert onboarding_step_label(.StepLeague) == "STEP 2 OF 3"
-    assert onboarding_step_label(.StepShortcuts) == "STEP 3 OF 3"
+    assert onboarding_step_label(.StepSession) == "STEP 1 OF 4"
+    assert onboarding_step_label(.StepLeague) == "STEP 2 OF 4"
+    assert onboarding_step_label(.StepBehavior) == "STEP 3 OF 4"
+    assert onboarding_step_label(.StepShortcuts) == "STEP 4 OF 4"
     assert onboarding_is_first_step(.StepSession)
     assert !onboarding_is_first_step(.StepLeague)
     assert onboarding_is_last_step(.StepShortcuts)
-    assert !onboarding_is_last_step(.StepLeague)
+    assert !onboarding_is_last_step(.StepBehavior)
 }
 
 test "onboarding next, prev, skip clamping and reduced_motion bypass" {
@@ -27,13 +30,15 @@ test "onboarding next, prev, skip clamping and reduced_motion bypass" {
 
     assert onboarding_next_stage(.Awakening { started_ms: 100 }) is .StepSession
     assert onboarding_next_stage(.StepSession) is .StepLeague
-    assert onboarding_next_stage(.StepLeague) is .StepShortcuts
+    assert onboarding_next_stage(.StepLeague) is .StepBehavior
+    assert onboarding_next_stage(.StepBehavior) is .StepShortcuts
     assert onboarding_next_stage(.StepShortcuts) is .StepShortcuts
 
     assert onboarding_prev_stage(.Awakening { started_ms: 100 }) is .StepSession
     assert onboarding_prev_stage(.StepSession) is .StepSession
     assert onboarding_prev_stage(.StepLeague) is .StepSession
-    assert onboarding_prev_stage(.StepShortcuts) is .StepLeague
+    assert onboarding_prev_stage(.StepBehavior) is .StepLeague
+    assert onboarding_prev_stage(.StepShortcuts) is .StepBehavior
 
     assert onboarding_skip_stage(.Awakening { started_ms: 100 }) is .StepSession
     assert onboarding_skip_stage(.StepLeague) is .StepLeague
@@ -146,7 +151,7 @@ test "onboarding apply transitions, curl toggle, and Escape behavior" {
     let m = apply(m, .ToggleOnboardingCurl)
     assert m.onboarding_curl_expanded
 
-    // Step forward through League -> Shortcuts -> finish
+    // Step forward through League -> Behavior -> Shortcuts -> finish
     let m = apply(m, .OnboardingNext)
     assert m.onboarding_stage is .StepLeague
     let m = apply(m, .OnboardingPrev)
@@ -154,6 +159,8 @@ test "onboarding apply transitions, curl toggle, and Escape behavior" {
     let m = apply(m, .OnboardingPrev)
     assert m.onboarding_stage is .StepSession
     let m = apply(m, .OnboardingNext)
+    let m = apply(m, .OnboardingNext)
+    assert m.onboarding_stage is .StepBehavior
     let m = apply(m, .OnboardingNext)
     assert m.onboarding_stage is .StepShortcuts
     let m = apply(m, .OnboardingNext)

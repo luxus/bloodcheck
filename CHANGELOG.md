@@ -4,9 +4,19 @@ All notable changes to `vein` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-25
+
 ### Added
 
+- **True 1:1 `pkg/ui/web` Blood-WASM Overlay (`vein.luxus.ai`):** Vendored Blood `v0.0.23`'s official zero-import `ui.web.Surface<Msg>` adapter (`blood/vendor/ui/web/`) and built `blood/vein_web_ui` → `vein-ui.wasm` (zero Wasm imports, automatic WebGPU with Canvas 2D fallback), mounting Vein's **exact desktop `vein_app` UI** 1:1 in the browser with preset switching, screen tabs (`Price Check`, `Economy Search`, `Settings`, `Guide`), and live PoE 2 `Ctrl+C` item pasting.
+- **Multi-Loot-Filter Discovery & Picker:** Preserved all discovered `*.filter` files (`detected_loot_filters`) and rendered clickable filter chips + `Off` in both Settings and Onboarding Guide instead of only keeping index 0.
+- **4-Step Onboarding Guide (`StepBehavior`):** Added a dedicated step between League/Language and Shortcuts for configuring Search Trigger (`Delay (500ms)` / `Instant` / `Manual`), Rules Preset (`Vein Smart` / `EE2 Parity`), and optional Loot Filter selection.
 - **Windows Installer (`Inno Setup 6`):** Added `packaging/vein.iss` and multi-resolution `packaging/vein.ico` (16–256 px) to produce `vein-<version>-windows-x86_64-setup.exe` with Start Menu & optional Desktop shortcuts, per-user UAC-free install to `%LOCALAPPDATA%\Programs\Vein`, clean separation of settings (`%APPDATA%\vein\`) and cache (`%LOCALAPPDATA%\vein\cache\`), optional autostart, clean uninstaller (preserving user data by default), silent in-app self-update compatibility, CI silent install/uninstall smoke testing, and updated website/README download entries.
+- **Refreshed `v0.7.0` Screenshots:** Regenerated all screenshots in `docs/screenshots/` (`rare-item.png`, `unique-item.png`, `currency.png`, `item-search.png`, `settings.png`, `listing-preview.png`, `onboarding-behavior.png`) directly from the current binary.
+
+### Changed
+
+- **`Vein Smart` Default Rules Preset:** Switched `AppSettings.rules_preset` and `normalize_rules_preset` default from `"ee2"` to `"smart"` (`smart_rules.json`) so new installs get weighted scoring, Magic/Normal base auto-select, rune-free pseudos, and unique roll-percentile filtering out of the box (`EE2 Parity` remains selectable in Settings & Guide).
 
 ## [0.6.0] - 2026-12-25
 

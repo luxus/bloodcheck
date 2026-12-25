@@ -26,4 +26,27 @@ nix develop "path:$REPO_ROOT" -c env BLOOD_CC="$UNWRAPPED_CLANG" bash -c "
     blood build . --emit cdylib --target wasm32-unknown-unknown -o '$OUT_WASM'
 "
 
-ls -lh "$OUT_WASM"
+OUT_UI_WASM="$SCRIPT_DIR/../public/vein-ui.wasm"
+echo "==> building vein-ui.wasm (1:1 pkg/ui/web overlay) with BLOOD_CC=$UNWRAPPED_CLANG"
+nix develop "path:$REPO_ROOT" -c env BLOOD_CC="$UNWRAPPED_CLANG" bash -c "
+    set -euo pipefail
+    cd '$REPO_ROOT/blood'
+    blood build vein_web_ui --emit cdylib --target wasm32-unknown-unknown -o '$OUT_UI_WASM'
+"
+
+if command -v node >/dev/null 2>&1; then
+    node -e "
+        const fs = require('fs');
+        for (const p of ['$OUT_WASM', '$OUT_UI_WASM']) {
+            const m = new WebAssembly.Module(fs.readFileSync(p));
+            const imps = WebAssembly.Module.imports(m);
+            if (imps.length !== 0) {
+                console.error('ERROR: unexpected WASM imports in', p, imps);
+                process.exit(1);
+            }
+            console.log('OK zero-import:', p);
+        }
+    "
+fi
+
+ls -lh "$OUT_WASM" "$OUT_UI_WASM"

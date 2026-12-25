@@ -1,0 +1,457 @@
+/// Zero-import browser WebAssembly wrapper binding Vein's real `vein_app` UI (`render` / `apply`)
+/// directly to `ui.web.Surface<vein_app.Msg>` for 1:1 desktop parity on `vein.luxus.ai`.
+namespace vein_web_ui
+
+priv const DEMO_LEAGUE: str = "Conquerors of Wraeclast"
+priv const DEMO_NOW_UNIX: u64 = 1_760_000_000u64
+
+priv const WEB_STATS_JSON: str = """
+{"result":[
+{"id":"explicit","entries":[
+{"id":"explicit.stat_3299347043","text":"+# to maximum Life","type":"explicit"},
+{"id":"explicit.stat_1050105434","text":"+# to maximum Mana","type":"explicit"},
+{"id":"explicit.stat_3372524247","text":"+#% to Fire Resistance","type":"explicit"},
+{"id":"explicit.stat_4220027924","text":"+#% to Cold Resistance","type":"explicit"},
+{"id":"explicit.stat_1671376347","text":"+#% to Lightning Resistance","type":"explicit"},
+{"id":"explicit.stat_2923486259","text":"+#% to Chaos Resistance","type":"explicit"},
+{"id":"explicit.stat_2901986750","text":"+#% to all Elemental Resistances","type":"explicit"},
+{"id":"explicit.stat_1999113824","text":"#% increased Evasion and Energy Shield","type":"explicit"},
+{"id":"explicit.stat_1062208444","text":"#% increased Armour","type":"explicit"},
+{"id":"explicit.stat_4052037485","text":"+# to maximum Energy Shield","type":"explicit"},
+{"id":"explicit.stat_4080418644","text":"+# to Strength","type":"explicit"},
+{"id":"explicit.stat_3261801346","text":"+# to Dexterity","type":"explicit"},
+{"id":"explicit.stat_328541901","text":"+# to Intelligence","type":"explicit"},
+{"id":"explicit.stat_2250533757","text":"#% increased Movement Speed","type":"explicit"},
+{"id":"explicit.stat_2891184298","text":"#% increased Cast Speed","type":"explicit"},
+{"id":"explicit.stat_681332047","text":"#% increased Attack Speed","type":"explicit"},
+{"id":"explicit.stat_2974417149","text":"#% increased Spell Damage","type":"explicit"},
+{"id":"explicit.stat_124131830","text":"+# to Level of all Spell Skills","type":"explicit"},
+{"id":"explicit.stat_3325883026","text":"# Life Regeneration per second","type":"explicit"},
+{"id":"explicit.stat_2065500219","text":"Monsters have #% increased Effectiveness","type":"explicit"},
+{"id":"explicit.stat_113503923","text":"Melee Skills have #% increased Detonation Time","type":"explicit"},
+{"id":"explicit.stat_3015669065","text":"Gain #% of Damage as Extra Lightning Damage","type":"explicit"},
+{"id":"explicit.stat_2505884597","text":"Gain #% of Damage as Extra Cold Damage","type":"explicit"},
+{"id":"explicit.stat_3278136794","text":"Gain #% of Damage as Extra Fire Damage","type":"explicit"},
+{"id":"explicit.stat_701564564","text":"Gain #% of Elemental Damage as Extra Lightning Damage","type":"explicit"},
+{"id":"explicit.stat_1158842087","text":"Gain #% of Elemental Damage as Extra Cold Damage","type":"explicit"},
+{"id":"explicit.stat_3550887155","text":"Gain #% of Elemental Damage as Extra Fire Damage","type":"explicit"},
+{"id":"explicit.stat_1573130764","text":"Adds # to # Lightning Damage to Attacks","type":"explicit"},
+{"id":"explicit.stat_4067062424","text":"Adds # to # Cold Damage to Attacks","type":"explicit"},
+{"id":"explicit.stat_1754445556","text":"Adds # to # Fire Damage to Attacks","type":"explicit"},
+{"id":"explicit.stat_3981240776","text":"+# to Spirit","type":"explicit"}
+]},
+{"id":"implicit","entries":[
+{"id":"implicit.stat_3372524247","text":"+#% to Fire Resistance","type":"implicit"},
+{"id":"implicit.stat_4220027924","text":"+#% to Cold Resistance","type":"implicit"},
+{"id":"implicit.stat_1671376347","text":"+#% to Lightning Resistance","type":"implicit"},
+{"id":"implicit.stat_2923486259","text":"+#% to Chaos Resistance","type":"implicit"},
+{"id":"implicit.stat_4041853756","text":"# uses remaining","type":"implicit"}
+]},
+{"id":"rune","entries":[
+{"id":"rune.stat_3372524247","text":"+#% to Fire Resistance","type":"rune"},
+{"id":"rune.stat_4220027924","text":"+#% to Cold Resistance","type":"rune"},
+{"id":"rune.stat_1671376347","text":"+#% to Lightning Resistance","type":"rune"},
+{"id":"rune.stat_124131830","text":"+# to Level of all Spell Skills","type":"rune"}
+]}
+]}
+"""
+
+priv const DEMO_MAGIC_RING_TEXT: str = "Item Class: Rings\nRarity: Magic\nElectrocuting Ruby Ring of the Hearth\nRuby Ring\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\n+23(20-30)% to Fire Resistance\n--------\n{ Prefix Modifier \"Electrocuting\" (Tier: 1) }\nAdds 4(1-4) to 70(60-71) Lightning Damage to Attacks\n{ Suffix Modifier \"of the Hearth\" (Tier: 4) }\n+28(26-30)% to Fire Resistance"
+
+priv const DEMO_TABLET_TEXT: str = "Item Class: Tablet\nRarity: Magic\nChallenger's Breach Tablet of the Hand\n--------\nItem Level: 79\n--------\n{ Implicit Modifier }\nAdds an Otherworldly Breach to a Map\n10 uses remaining\n--------\n{ Prefix Modifier \"Challenger's\" (Tier: 1) }\nMonsters have 14(10-15)% increased Effectiveness\n{ Suffix Modifier \"of the Hand\" (Tier: 1) }\n13(5-20)% increased Effectiveness of Rare Breach Monsters in Map\n--------\nCan be used in a personal Map Device to add modifiers to a Map."
+
+struct WebState {
+    model: vein_app.Model
+    surface: ui.web.Surface<vein_app.Msg>
+    db: vein_core.StatDatabase
+    now_unix: u64
+}
+
+priv fn load_web_stat_db() -> Option<vein_core.StatDatabase> {
+    let s = std.bytes.of_str(WEB_STATS_JSON)
+    let a = std.bytes.of_str("{}")
+    if vein_core.load_stat_database(s.view_of(), a.view_of()) is .Some(db) {
+        return .Some(db)
+    }
+    let empty_s = std.bytes.of_str("{\"result\":[]}")
+    vein_core.load_stat_database(empty_s.view_of(), a.view_of())
+}
+
+priv fn simulated_results_for_check(check: vein_overlay.ActiveCheck, now_unix: u64) -> vein_trade.PriceCheckResult {
+    let inc = check.included_mod_count()
+    let eff_min = check.effective_min_match_count()
+    let is_strict = eff_min.is_none() && inc >= 5 && check.item_filters.exact_values
+    if is_strict {
+        return vein_trade.PriceCheckResult {
+            query_id: "web-strict"
+            total: 1
+            browser_url: check.browser_url()
+            session_authenticated: true
+            distribution: .Some(vein_trade.PriceDistribution {
+                currency: "exalted"
+                count: 1
+                min: 220.0
+                p25: 220.0
+                median: 220.0
+                p75: 220.0
+                max: 220.0
+                typical: 220.0
+            })
+            listings: [
+                vein_trade.TradeListing {
+                    id: "w_strict_1"
+                    account_name: "RareCollector"
+                    amount: 220.0
+                    currency: "exalted"
+                    indexed: .Some("2025-10-09T08:48:00Z")
+                    listed_times: 1
+                    has_buyout: true
+                }
+            ]
+        }
+    }
+    let _ = now_unix
+    vein_trade.PriceCheckResult {
+        query_id: "web-demo"
+        total: 28
+        browser_url: check.browser_url()
+        session_authenticated: true
+        distribution: .Some(vein_trade.PriceDistribution {
+            currency: "exalted"
+            count: 6
+            min: 8.0
+            p25: 28.0
+            median: 35.0
+            p75: 50.0
+            max: 85.0
+            typical: 30.0
+        })
+        listings: [
+            vein_trade.TradeListing { id: "wl1", account_name: "LowBait99", amount: 8.0, currency: "exalted", indexed: .Some("2025-10-09T00:00:00Z"), listed_times: 3, has_buyout: true },
+            vein_trade.TradeListing { id: "wl2", account_name: "Kaelen_PoE2", amount: 28.0, currency: "exalted", indexed: .Some("2025-10-09T08:52:00Z"), listed_times: 1, has_buyout: true },
+            vein_trade.TradeListing { id: "wl3", account_name: "SableWarden", amount: 32.0, currency: "exalted", indexed: .Some("2025-10-09T08:45:00Z"), listed_times: 1, has_buyout: true },
+            vein_trade.TradeListing { id: "wl4", account_name: "IronVault", amount: 38.0, currency: "exalted", indexed: .Some("2025-10-09T08:30:00Z"), listed_times: 1, has_buyout: true },
+            vein_trade.TradeListing { id: "wl5", account_name: "VesperTrade", amount: 50.0, currency: "exalted", indexed: .Some("2025-10-09T07:10:00Z"), listed_times: 1, has_buyout: true },
+            vein_trade.TradeListing { id: "wl6", account_name: "AmberRelic", amount: 85.0, currency: "exalted", indexed: .Some("2025-10-08T12:00:00Z"), listed_times: 1, has_buyout: true },
+        ]
+    }
+}
+
+priv fn build_custom_check(raw: str, db: vein_core.StatDatabase, now_unix: u64) -> Option<vein_overlay.ActiveCheck> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let item = match vein_core.parse_item(trimmed, db) {
+        .Ok(parsed) => parsed
+        .Err(_) => return .None
+    }
+    let rules = vein_core.SmartRuleSet.default_rules()
+    let chk = vein_overlay.ActiveCheck.new_with_layers(
+        item,
+        trimmed,
+        DEMO_LEAGUE,
+        12,
+        0.9,
+        "securable",
+        "exalted",
+        .Smart,
+        vein_core.PreselectOverrides {},
+        .None,
+        .None,
+        rules,
+        .None,
+        .None,
+    )
+    chk.search_ms = .Some(142)
+    chk.outcome = .Results { result: simulated_results_for_check(chk, now_unix) }
+    .Some(chk)
+}
+
+priv fn preset_check(preset_id: u32, db: vein_core.StatDatabase, now_unix: u64) -> vein_overlay.ActiveCheck {
+    match preset_id {
+        1u32 => vein_overlay.sample_demo_unique(DEMO_LEAGUE, "securable", db, now_unix)
+        2u32 => build_custom_check(DEMO_MAGIC_RING_TEXT, db, now_unix) ?? vein_overlay.sample_demo_rare(DEMO_LEAGUE, "securable", db, now_unix)
+        3u32 => build_custom_check(DEMO_TABLET_TEXT, db, now_unix) ?? vein_overlay.sample_demo_rare(DEMO_LEAGUE, "securable", db, now_unix)
+        4u32 => vein_overlay.sample_demo_currency(DEMO_LEAGUE, db)
+        _ => vein_overlay.sample_demo_rare(DEMO_LEAGUE, "securable", db, now_unix)
+    }
+}
+
+priv fn build_initial_model(db: vein_core.StatDatabase, now_unix: u64) -> vein_app.Model {
+    let snap = vein_overlay.sample_item_search_snapshot(DEMO_LEAGUE, now_unix)
+    let filters: Vec<str> = [
+        "C:\\Users\\player\\Documents\\My Games\\Path of Exile 2\\NeverSink_VeryStrict.filter",
+        "C:\\Users\\player\\Documents\\My Games\\Path of Exile 2\\NeverSink_Strict.filter",
+        "C:\\Users\\player\\Documents\\My Games\\Path of Exile 2\\NeverSink_Regular.filter",
+    ]
+    let m = vein_app.Model {
+        screen: .Popup
+        settings: vein_platform.AppSettings {
+            league: DEMO_LEAGUE
+            rules_preset: "smart"
+            setup_dismissed: true
+            loot_filter_path: .Some(filters[0].clone())
+            ..vein_platform.AppSettings {}
+        }
+        item_search: vein_overlay.ItemSearchState {
+            league: DEMO_LEAGUE
+            primary_currency: "exalted"
+        }
+        economy_snapshot: .Some(snap)
+        economy_status: "Demo economy snapshot · live rates on vein.luxus.ai"
+        smart_rules_status: "smart_rules.json"
+        detected_loot_filter: .Some(filters[0].clone())
+        detected_loot_filters: filters
+        loot_filter_status: "NeverSink · Very Strict (142 bases)"
+        has_poesessid: true
+        creds_from_chrome_sync: true
+        creds_status: "Demo session connected"
+        chrome_host_registered: true
+        chrome_host_status: "io.vein.sync demo mode"
+        hotkey_backend_label: "Browser WASM"
+        leagues: [DEMO_LEAGUE, "Standard", "Hardcore", "Dawn of the Hunt"]
+        now_unix: now_unix
+        card_w: 920.0
+        card_h: 560.0
+    }
+    let c_unique = preset_check(1u32, db, now_unix)
+    let c_ring = preset_check(2u32, db, now_unix)
+    let c_rare = preset_check(0u32, db, now_unix)
+    vein_app.record_check_history(mut m, c_unique)
+    vein_app.record_check_history(mut m, c_ring)
+    vein_app.record_check_history(mut m, c_rare.clone())
+    m.phase = .Active { check: c_rare }
+    m
+}
+
+priv fn draw_web(model: vein_app.Model, mut v: ui.View<vein_app.Msg>) {
+    let _ = vein_app.render(model.clone(), mut v)
+}
+
+priv fn on_web(mut model: vein_app.Model, move msg: vein_app.Msg, move cmds: ui.Cmds<vein_app.Msg>) -> ui.Cmds<vein_app.Msg> {
+    let next = vein_app.apply(model.clone(), move msg)
+    let effects = std.mem.replace(mut next.pending_effects, [])
+    for eff in move effects {
+        match move eff {
+            .RunPriceSearch { .. } => {
+                if next.phase is .Active { check } {
+                    let updated = check.clone()
+                    updated.search_ms = .Some(118)
+                    updated.outcome = .Results {
+                        result: simulated_results_for_check(updated, next.now_unix)
+                    }
+                    let hist_copy = updated.clone()
+                    next.phase = .Active { check: updated }
+                    vein_app.update_active_history(mut next, hist_copy)
+                }
+            }
+            .OpenUrl { url } => {
+                next.toast = "Demo link: $url"
+            }
+            .CloseApp => {
+                // Keep the interactive demo open in the browser.
+                next.toast = ""
+            }
+            _ => {}
+        }
+    }
+    model = next
+    move cmds
+}
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    let .Some(db) = load_web_stat_db() else { return 0u64 }
+    let model = build_initial_model(db, DEMO_NOW_UNIX)
+    let surface = ui.web.Surface.open<vein_app.Msg>(width, height, reduced)
+    std.hot.box_new<WebState>(WebState {
+        model
+        surface
+        db
+        now_unix: DEMO_NOW_UNIX
+    })
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) -> bool {
+    std.hot.try_box_drop<WebState>(handle)
+}
+
+@export("step_surface")
+pub fn step_surface(
+    handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32],
+) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    s.model.anim_now_ms = now_ns / 1_000_000u64
+    let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, draw_web, on_web)
+    ui.web.write_header(h, mut header)
+}
+
+@export("edit_surface")
+pub fn edit_surface(
+    handle: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8],
+) -> bool {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, draw_web, on_web)
+}
+
+@export("vein_ui_load_preset")
+pub fn vein_ui_load_preset(handle: u64, preset_id: u32) -> bool {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let chk = preset_check(preset_id, s.db, s.now_unix)
+    s.model.screen = .Popup
+    s.model.popup_hovered_listing = .None
+    s.model.popup_listing_cursor = 0
+    s.model.popup_mod_cursor = 0
+    vein_app.record_check_history(mut s.model, chk.clone())
+    s.model.phase = .Active { check: chk }
+    s.surface.invalidate()
+    true
+}
+
+@export("vein_ui_set_screen")
+pub fn vein_ui_set_screen(handle: u64, screen_id: u32) -> bool {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    match screen_id {
+        1u32 => {
+            s.model.screen = .Search
+            s.model.onboarding_open = false
+        }
+        2u32 => {
+            s.model.screen = .Settings
+            s.model.settings_tab = .General
+            s.model.onboarding_open = false
+        }
+        3u32 => {
+            s.model.screen = .Guide
+            s.model.onboarding_open = false
+            s.model.onboarding_stage = .StepBehavior
+            s.model.onboarding_progress_from = 0.75
+            s.model.onboarding_progress_to = 0.75
+            s.model.onboarding_progress_anim_start_ms = 0
+        }
+        _ => {
+            s.model.screen = .Popup
+            s.model.onboarding_open = false
+        }
+    }
+    s.surface.invalidate()
+    true
+}
+
+@export("vein_ui_parse_text")
+pub fn vein_ui_parse_text(handle: u64, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let text = std.text.from_utf8_lossy(data)
+    let .Some(chk) = build_custom_check(text, s.db, s.now_unix) else { return false }
+    s.model.screen = .Popup
+    s.model.popup_hovered_listing = .None
+    s.model.popup_listing_cursor = 0
+    s.model.popup_mod_cursor = 0
+    vein_app.record_check_history(mut s.model, chk.clone())
+    s.model.phase = .Active { check: chk }
+    s.surface.invalidate()
+    true
+}
+
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_text(mut out[0u64..len])
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_quads(mut out[0u64..len])
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_tris(mut out[0u64..len])
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_icons(mut out[0u64..len])
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_runs(mut out[0u64..len])
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_glyphs(mut out[0u64..len])
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_strokes(mut out[0u64..len])
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_images(mut out[0u64..len])
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_clips(mut out[0u64..len])
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_controls(mut out[0u64..len])
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_names(mut out[0u64..len])
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_surfaces(mut out[0u64..len])
+}

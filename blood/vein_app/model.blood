@@ -99,6 +99,7 @@ pub struct Model {
     pub hotkey_backend_label: str = "Manual"
     pub detected_client_txt: Option<str> = .None
     pub detected_loot_filter: Option<str> = .None
+    pub detected_loot_filters: Vec<str> = []
     pub loot_filter_status: str = "Not configured"
     pub smart_rules_status: str = "Built-in rules"
     pub market_rules: vein_core.MarketAnalysisRules = vein_core.MarketAnalysisRules {}
@@ -266,6 +267,7 @@ pub enum Msg {
     SetResultsPosition(str)
     SetGameLanguage(str)
     SetLootFilterPath(str)
+    PickLootFilter(str)
     DetectLootFilter
     ReloadLootFilter
     ClearLootFilter
@@ -1010,6 +1012,14 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
             model.pending_effects.push(.SaveSettings)
         }
         .SetLootFilterPath(text) => model.settings.loot_filter_path = opt_text(text)
+        .PickLootFilter(path) => {
+            let trimmed = path.trim().clone()
+            if !trimmed.is_empty() {
+                model.settings.loot_filter_path = .Some(trimmed.clone())
+                model.pending_effects.push(.SaveSettings)
+                model.pending_effects.push(.ReloadLootFilter { path: .Some(trimmed) })
+            }
+        }
         .DetectLootFilter => {
             if model.detected_loot_filter is .Some(found) {
                 let path = found.clone()
@@ -1096,6 +1106,24 @@ priv fn history_price_label(check: vein_overlay.ActiveCheck) -> str {
 
 priv fn history_entry_title(item: vein_core.ParsedItem) -> str {
     item.name.clone() ?? (item.base_type.clone() ?? item.item_class.clone())
+}
+
+/// Returns a clean display name for a `.filter` path (basename without extension, POSIX & Windows).
+pub fn filter_display_name(path: str) -> str {
+    let norm = path.replace("\\", "/")
+    let n = norm.len()
+    let start: u64 = 0
+    for i in 0..n {
+        if norm.byte(i) == '/' {
+            start = i + 1
+        }
+    }
+    let leaf = if start < n { norm[start..n].clone() } else { norm }
+    if leaf.ends_with(".filter") && leaf.len() > 7 {
+        leaf[0..leaf.len() - 7].clone()
+    } else {
+        leaf
+    }
 }
 
 /// Inserts or promotes `check` to the front of `model.check_history` (deduped by `raw_text`, capped at 15).

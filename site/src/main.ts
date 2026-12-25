@@ -107,15 +107,16 @@ function wireCopyButton(): void {
 
 async function boot(): Promise<void> {
   wireCopyButton();
-  let liveDivineExalts: number | null = null;
   void hydrateRelease();
-  void hydrateEconomy((v) => {
-    liveDivineExalts = v;
-  });
+  void hydrateEconomy(() => {});
 
   const heroCanvas = document.querySelector<HTMLCanvasElement>("#hero-splash-canvas");
   const wasmPill = document.querySelector<HTMLElement>("[data-wasm-pill]");
   const pgRoot = document.querySelector<HTMLElement>("#playground-root");
+
+  if (pgRoot) {
+    void mountPlayground(pgRoot);
+  }
 
   try {
     const wasm = await loadVeinWasm("/vein-web.wasm");
@@ -128,9 +129,6 @@ async function boot(): Promise<void> {
     document.querySelectorAll<HTMLElement>("[data-drip-btn]").forEach((btn) => {
       attachButtonBloodDrip(btn, wasm, btn.dataset.dripBtn === "primary");
     });
-    if (pgRoot) {
-      mountPlayground(pgRoot, wasm, () => liveDivineExalts);
-    }
   } catch (err) {
     if (wasmPill) {
       wasmPill.textContent = `WASM failed to load: ${err instanceof Error ? err.message : String(err)}`;

@@ -15,7 +15,7 @@ priv fn make_clean_repo() needs { std.sys.Fs } fails { std.sys.IoError } {
     let packages: Vec<str> = [
         "vein_tool", "vein_core", "vein_trade",
         "vein_platform", "vein_overlay", "vein_app",
-        "vein_chrome_sync", "promo_video",
+        "vein_chrome_sync", "promo_video", "vein_web_ui",
     ]
     for i in 0..packages.len() {
         write_mem("blood/${packages[i]}/package.blood", "Package { name: \"${packages[i]}\" }\n")?

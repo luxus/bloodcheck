@@ -1,531 +1,361 @@
-import { mountFissureLine, attachButtonBloodDrip, type FissureController } from "./fx-canvas";
-import type { ParsedItem, VeinWasmEngine } from "./wasm";
+import { EV } from "./ui-web/abi.js";
+import { renderer, type UiWebDrawFn } from "./ui-web/render.js";
+import { openWindow, type UiWebFrame, type UiWebWindow } from "./ui-web/window.js";
 
-interface PresetItem {
-  id: string;
+const LOGICAL_W = 920;
+const LOGICAL_H = 560;
+
+interface PresetBtn {
+  id: number;
   label: string;
-  tag: string;
-  clipboard: string;
-  listings: Array<{ price: string; currency: string; age: string; seller: string; roll: string }>;
-  scoutPrice: string;
-  trend: string;
 }
 
-const PRESETS: PresetItem[] = [
-  {
-    id: "ghostwrithe",
-    label: "Ghostwrithe",
-    tag: "Unique",
-    scoutPrice: "5.2 div",
-    trend: "+12%",
-    clipboard: `Item Class: Body Armours
-Rarity: Unique
-Ghostwrithe
-Tattered Robe
---------
-Quality: +20% (augmented)
-Energy Shield: 154 (augmented)
---------
-Requirements:
-Level: 30
---------
-Sockets: S S
---------
-Item Level: 81
---------
-+12 to Dexterity (rune)
-18% increased Mana Regeneration Rate (rune)
---------
-+100 to maximum Energy Shield
-+33(29-37)% to Chaos Resistance
-35% of Maximum Life Converted to Energy Shield`,
-    listings: [
-      { price: "4.8", currency: "div", age: "2m ago", seller: "VaalWeaver", roll: "+31% Chaos Res" },
-      { price: "5.0", currency: "div", age: "7m ago", seller: "BloodScribe", roll: "+33% Chaos Res" },
-      { price: "5.5", currency: "div", age: "11m ago", seller: "KalandraHex", roll: "+36% Chaos Res" },
-      { price: "6.0", currency: "div", age: "19m ago", seller: "IronTide", roll: "+37% Chaos Res" },
-    ],
-  },
-  {
-    id: "ruby-ring",
-    label: "Electrocuting Ruby Ring",
-    tag: "Magic + Pseudo",
-    scoutPrice: "85 ex",
-    trend: "+6%",
-    clipboard: `Item Class: Rings
-Rarity: Magic
-Electrocuting Ruby Ring of the Hearth
-Ruby Ring
---------
-Item Level: 81
---------
-{ Implicit Modifier }
-+23(20-30)% to Fire Resistance
---------
-{ Prefix Modifier "Electrocuting" (Tier: 1) }
-Adds 4(1-4) to 70(60-71) Lightning damage to Attacks
-{ Suffix Modifier "of the Hearth" (Tier: 4) }
-+28(26-30)% to Fire Resistance`,
-    listings: [
-      { price: "70", currency: "ex", age: "1m ago", seller: "SparkRunner", roll: "51% Ele Res" },
-      { price: "85", currency: "ex", age: "5m ago", seller: "HearthCraft", roll: "53% Ele Res" },
-      { price: "100", currency: "ex", age: "14m ago", seller: "StormForge", roll: "57% Ele Res" },
-      { price: "1.1", currency: "div", age: "28m ago", seller: "ApexRings", roll: "59% Ele Res" },
-    ],
-  },
-  {
-    id: "breach-tablet",
-    label: "Breach Tablet",
-    tag: "Tablet",
-    scoutPrice: "42 ex",
-    trend: "+18%",
-    clipboard: `Item Class: Tablet
-Rarity: Magic
-Challenger's Breach Tablet of the Hand
---------
-Item Level: 79
---------
-{ Implicit Modifier }
-Adds an Otherworldly Breach to a Map
-10 uses remaining
---------
-{ Prefix Modifier "Challenger's" (Tier: 1) }
-Monsters have 14(10-15)% increased Effectiveness
-{ Suffix Modifier "of the Hand" (Tier: 1) }
-13(5-20)% increased Effectiveness of Rare Breach Monsters in Map
---------
-Can be used in a personal Map Device to add modifiers to a Map.`,
-    listings: [
-      { price: "35", currency: "ex", age: "3m ago", seller: "BreachLord", roll: "14% / 12%" },
-      { price: "42", currency: "ex", age: "8m ago", seller: "MapJuicer", roll: "14% / 15%" },
-      { price: "50", currency: "ex", age: "17m ago", seller: "RiftDelver", roll: "15% / 18%" },
-      { price: "65", currency: "ex", age: "31m ago", seller: "AtlasKing", roll: "15% / 20%" },
-    ],
-  },
-  {
-    id: "brood-coat",
-    label: "Brood Coat",
-    tag: "Rare + Neg Mod",
-    scoutPrice: "3.4 div",
-    trend: "-4%",
-    clipboard: `Item Class: Body Armours
+interface ScreenBtn {
+  id: number;
+  label: string;
+}
+
+const PRESETS: PresetBtn[] = [
+  { id: 0, label: "Rare · Brood Coat" },
+  { id: 1, label: "Unique · Byrnabas" },
+  { id: 2, label: "Magic · Ruby Ring" },
+  { id: 3, label: "Tablet · Breach" },
+  { id: 4, label: "Currency · Artificer" },
+];
+
+const SCREENS: ScreenBtn[] = [
+  { id: 0, label: "Price Check" },
+  { id: 1, label: "Economy Search" },
+  { id: 2, label: "Settings" },
+  { id: 3, label: "Guide (4-Step)" },
+];
+
+const SAMPLE_PASTE = `Item Class: Rings
 Rarity: Rare
-Brood Coat
-Vile Robe
---------
-Quality: +20% (augmented)
-Energy Shield: 612 (augmented)
+Grim Coil
+Ruby Ring
 --------
 Item Level: 82
 --------
-{ Prefix Modifier "Serrated" (Tier: 1) }
-+142(130-150) to maximum Energy Shield
-{ Prefix Modifier "Athlete's" (Tier: 2) }
-+114(105-120) to maximum Life
-{ Suffix Modifier "of the Magma" (Tier: 1) }
-+43(41-45)% to Fire Resistance
-{ Suffix Modifier "of the Penguin" (Tier: 2) }
-+36(35-40)% to Cold Resistance
-{ Suffix Modifier "of Weight" }
-12% reduced Movement Speed`,
-    listings: [
-      { price: "2.9", currency: "div", age: "4m ago", seller: "RobeVendor", roll: "79% Ele Res" },
-      { price: "3.4", currency: "div", age: "9m ago", seller: "HexBlade", roll: "82% Ele Res" },
-      { price: "4.0", currency: "div", age: "22m ago", seller: "ESStacker", roll: "86% Ele Res" },
-      { price: "4.5", currency: "div", age: "41m ago", seller: "CitadelGG", roll: "90% Ele Res" },
-    ],
-  },
-  {
-    id: "divine-orb",
-    label: "Divine Orb",
-    tag: "Currency",
-    scoutPrice: "142 ex",
-    trend: "+4.2%",
-    clipboard: `Item Class: Stackable Currency
-Rarity: Currency
-Divine Orb
+{ Implicit Modifier }
++26(20-30)% to Fire Resistance
 --------
-Stack Size: 10/10
---------
-Randomises the values of the random modifiers on an item
---------
-Right click this item then left click a magic, rare or unique item to apply it.`,
-    listings: [
-      { price: "140", currency: "ex", age: "live", seller: "CurrencyEx", roll: "Bulk 50x" },
-      { price: "142", currency: "ex", age: "live", seller: "WraeclastFX", roll: "Bulk 20x" },
-      { price: "143", currency: "ex", age: "live", seller: "DivSwap", roll: "Bulk 100x" },
-      { price: "145", currency: "ex", age: "live", seller: "ExaltBank", roll: "Instant" },
-    ],
-  },
-];
+{ Prefix Modifier "Vigorous" (Tier: 1) }
++84(70-90) to maximum Life
+{ Suffix Modifier "of the Tempest" (Tier: 1) }
++42(41-45)% to Lightning Resistance
+{ Suffix Modifier "of the Magma" (Tier: 2) }
++38(36-40)% to Fire Resistance`;
 
-function escapeHtml(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+function keyMods(e: KeyboardEvent | PointerEvent): number {
+  let m = 0;
+  if (e.shiftKey) m |= 1;
+  if (e.ctrlKey) m |= 2;
+  if (e.altKey) m |= 4;
+  if (e.metaKey) m |= 8;
+  return m;
 }
 
-function rarityClass(rarity: string): string {
-  const r = rarity.toLowerCase();
-  if (r === "unique") return "rarity-unique";
-  if (r === "rare") return "rarity-rare";
-  if (r === "magic") return "rarity-magic";
-  if (r === "currency") return "rarity-currency";
-  return "rarity-normal";
+function keyCodeFor(e: KeyboardEvent): number | null {
+  switch (e.key) {
+    case "ArrowUp": return 126;
+    case "ArrowDown": return 125;
+    case "ArrowLeft": return 123;
+    case "ArrowRight": return 124;
+    case "Enter": return 36;
+    case "Escape": return 53;
+    case "Tab": return 48;
+    case "Backspace": return 51;
+    case "Delete": return 117;
+    case " ": return 49;
+    default: return null;
+  }
 }
 
-function modBadgeClass(kind: string): string {
-  const k = kind.toLowerCase();
-  if (k === "psdo") return "badge-psdo";
-  if (k === "imp") return "badge-imp";
-  if (k === "rune") return "badge-rune";
-  if (k === "pre") return "badge-pre";
-  if (k === "suf") return "badge-suf";
-  if (k === "frac") return "badge-frac";
-  return "badge-exp";
-}
+export async function mountPlayground(root: HTMLElement): Promise<() => void> {
+  let activePreset = 0;
+  let activeScreen = 0;
+  let pasteOpen = false;
+  let disposed = false;
 
-export function mountPlayground(
-  root: HTMLElement,
-  wasm: VeinWasmEngine,
-  getLiveDivineExalts: () => number | null,
-): () => void {
-  let activePreset = PRESETS[1]!;
-  let pasteMode = false;
-  let rawText = activePreset.clipboard;
-  let parsed: ParsedItem | null = null;
-  let parseMs = 0;
-  let selectedMods = new Set<number>();
-  let showJson = false;
-  let searching = false;
-  let showListings = false;
-  let searchTimer = 0;
-  let magicActive = false;
-
-  const cleanups: Array<() => void> = [];
-  let fissure: FissureController | null = null;
-
-  const parseCurrent = () => {
-    try {
-      const res = wasm.parseItem(rawText);
-      parsed = res.item;
-      parseMs = res.parseMs;
-      selectedMods = new Set();
-      parsed.mods.forEach((m, idx) => {
-        if (m.preselected) selectedMods.add(idx);
-      });
-      magicActive = parsed.rarity === "Magic";
-    } catch {
-      parsed = null;
-    }
-  };
-
-  const buildActiveQuery = (): string => {
-    if (!parsed) return "{}";
-    const activeFilters = parsed.mods
-      .map((m, idx) => ({ m, idx }))
-      .filter(({ idx }) => selectedMods.has(idx))
-      .map(({ m }) => ({
-        kind: m.kind,
-        text: m.text,
-        value: m.value ? { min: Number(m.value) } : {},
-      }));
-    const queryObj = {
-      ...parsed.trade_query,
-      rarity_override: magicActive ? "magic" : parsed.rarity.toLowerCase(),
-      stats: [{ type: "and", filters: activeFilters }],
-    };
-    return JSON.stringify(queryObj, null, 2);
-  };
-
-  const runSearch = () => {
-    if (searching) return;
-    searching = true;
-    showListings = false;
-    window.clearTimeout(searchTimer);
-    fissure?.startSearching();
-    updateSearchUi();
-    searchTimer = window.setTimeout(() => {
-      searching = false;
-      showListings = true;
-      fissure?.stopSearching();
-      render();
-    }, 1250);
-  };
-
-  const updateSearchUi = () => {
-    const statusEl = root.querySelector<HTMLElement>("[data-search-status]");
-    const searchBtn = root.querySelector<HTMLButtonElement>("[data-action='search']");
-    if (statusEl) {
-      statusEl.textContent = searching
-        ? "Querying trade2 via Blood-WASM…"
-        : `Parsed in ${parseMs.toFixed(2)} ms · ${selectedMods.size}/${parsed?.mods.length ?? 0} mods active`;
-    }
-    if (searchBtn) {
-      searchBtn.disabled = searching;
-    }
-  };
-
-  const render = () => {
-    const oldDrips = cleanups.splice(0);
-    for (const fn of oldDrips) fn();
-    fissure?.destroy();
-    fissure = null;
-
-    const liveDiv = getLiveDivineExalts();
-    const scoutLabel =
-      activePreset.id === "divine-orb" && liveDiv !== null
-        ? `${liveDiv} ex`
-        : activePreset.scoutPrice;
-
-    const modsHtml =
-      parsed && parsed.mods.length > 0
-        ? parsed.mods
-            .map((m, idx) => {
-              const checked = selectedMods.has(idx);
-              const valClass = m.positive ? "mod-pos" : "mod-neg";
-              return `
-                <button type="button" class="mod-row ${checked ? "mod-checked" : ""} ${m.positive ? "" : "mod-is-neg"}" data-mod-idx="${idx}">
-                  <span class="mod-check">${checked ? "+" : ""}</span>
-                  <span class="mod-badge ${modBadgeClass(m.kind)}">${escapeHtml(m.kind)}</span>
-                  ${m.tier ? `<span class="mod-tier">${escapeHtml(m.tier)}</span>` : ""}
-                  <span class="mod-text ${valClass}">${escapeHtml(m.text)}</span>
-                  <span class="mod-val">${m.fixed ? '<em class="mod-fixed">Fixed</em>' : m.value ? `<span class="val-pill">${escapeHtml(m.value)}</span>` : ""}</span>
-                </button>`;
-            })
-            .join("")
-        : `<div class="mod-empty">No explicit modifiers parsed (currency or empty clipboard).</div>`;
-
-    const listingsHtml = showListings
-      ? `
-        <div class="listings-panel">
-          <div class="listings-head">
-            <span>Matching Trade2 Listings (preview)</span>
-            <span class="listings-count">${activePreset.listings.length} online</span>
-          </div>
-          ${activePreset.listings
-            .map(
-              (l) => `
-              <div class="listing-row">
-                <span class="listing-price">${escapeHtml(l.price)} <span class="listing-cur">${escapeHtml(l.currency)}</span></span>
-                <span class="listing-roll">${escapeHtml(l.roll)}</span>
-                <span class="listing-seller">${escapeHtml(l.seller)}</span>
-                <span class="listing-age">${escapeHtml(l.age)}</span>
-              </div>`,
-            )
-            .join("")}
-        </div>`
-      : "";
-
-    const defencesPills: string[] = [];
-    if (parsed) {
-      if (parsed.defences.armour > 0) defencesPills.push(`AR ${parsed.defences.armour}`);
-      if (parsed.defences.evasion > 0) defencesPills.push(`EV ${parsed.defences.evasion}`);
-      if (parsed.defences.energy_shield > 0) defencesPills.push(`ES ${parsed.defences.energy_shield}`);
-      if (parsed.sockets > 0) defencesPills.push(`Sock ${parsed.sockets}`);
-      if (parsed.quality > 0) defencesPills.push(`Q${parsed.quality}`);
-      if (parsed.ilvl > 0) defencesPills.push(`ilvl ${parsed.ilvl}`);
-      if (parsed.uses_remaining > 0) defencesPills.push(`${parsed.uses_remaining} uses`);
-      if (parsed.stack_size) defencesPills.push(`Stack ${parsed.stack_size}`);
-    }
-
-    root.innerHTML = `
-      <div class="pg-tabs" role="tablist" aria-label="Item presets">
-        ${PRESETS.map(
-          (p) => `
-          <button
-            type="button"
-            role="tab"
-            aria-selected="${!pasteMode && activePreset.id === p.id}"
-            class="pg-tab ${!pasteMode && activePreset.id === p.id ? "is-active" : ""}"
-            data-preset="${p.id}">
-            <span>${escapeHtml(p.label)}</span>
-            <small>${escapeHtml(p.tag)}</small>
-          </button>`,
-        ).join("")}
-        <button
-          type="button"
-          role="tab"
-          aria-selected="${pasteMode}"
-          class="pg-tab pg-tab-paste ${pasteMode ? "is-active" : ""}"
-          data-preset="__paste__">
-          <span>Paste Item</span>
-          <small>Ctrl+V</small>
-        </button>
+  root.innerHTML = `
+    <div class="vein-ui-shell">
+      <div class="vein-ui-bar">
+        <div class="vein-ui-group" data-presets>
+          ${PRESETS.map(
+            (p) =>
+              `<button type="button" class="vein-ui-chip${p.id === activePreset ? " is-active" : ""}" data-preset="${p.id}">${p.label}</button>`,
+          ).join("")}
+        </div>
+        <div class="vein-ui-bar-sep"></div>
+        <div class="vein-ui-group" data-screens>
+          ${SCREENS.map(
+            (s) =>
+              `<button type="button" class="vein-ui-chip${s.id === activeScreen ? " is-active" : ""}" data-screen="${s.id}">${s.label}</button>`,
+          ).join("")}
+          <button type="button" class="vein-ui-chip vein-ui-chip-paste" data-toggle-paste>Paste Item</button>
+        </div>
       </div>
 
-      ${
-        pasteMode
-          ? `
-          <div class="pg-paste-box">
-            <label for="poe2-clip-input">Paste any PoE 2 <code>Ctrl+C</code> clipboard text (English, German, French, Spanish, Russian…):</label>
-            <textarea id="poe2-clip-input" spellcheck="false" rows="6">${escapeHtml(rawText)}</textarea>
-            <div class="pg-paste-actions">
-              <button type="button" class="btn-vein btn-secondary" data-action="parse-clip">Parse with Blood-WASM</button>
-              <span class="pg-latency">0 host imports · instant client-side parse</span>
-            </div>
-          </div>`
-          : ""
-      }
-
-      <div class="overlay-shell">
-        <div class="overlay-header">
-          <div class="overlay-title-col">
-            <div class="overlay-item-name ${parsed ? rarityClass(parsed.rarity) : ""}">
-              ${escapeHtml(parsed?.name || "Unknown Item")}
-            </div>
-            <div class="overlay-item-sub">
-              <span>${escapeHtml(parsed?.base_type || "")}</span>
-              ${parsed?.item_class ? `<span class="sep">·</span><span>${escapeHtml(parsed.item_class)}</span>` : ""}
-            </div>
-          </div>
-          <div class="overlay-header-right">
-            <div class="econ-pill">
-              <span class="econ-price">${escapeHtml(scoutLabel)}</span>
-              <span class="econ-trend ${activePreset.trend.startsWith("-") ? "is-neg" : "is-pos"}">${escapeHtml(activePreset.trend)}</span>
-            </div>
-            <button type="button" class="icon-btn" data-action="refresh" title="Double-click for Refresh shockwave">
-              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/>
-                <path d="M13.5 2.5v3h-3"/>
-              </svg>
-            </button>
-          </div>
-        </div>
-
-        <canvas class="fissure-canvas" aria-hidden="true"></canvas>
-
-        <div class="overlay-chips">
-          ${parsed?.base_type ? `<span class="chip chip-active">${escapeHtml(parsed.base_type)}</span>` : ""}
-          <span class="chip ${parsed?.corrupted ? "chip-corrupted" : "chip-clean"}">${parsed?.corrupted ? "Corrupted" : "Uncorrupted"}</span>
-          ${
-            parsed?.can_toggle_magic
-              ? `<button type="button" class="chip chip-toggle ${magicActive ? "chip-magic" : ""}" data-action="toggle-magic">Magic ${magicActive ? "ON" : "OFF"}</button>`
-              : ""
-          }
-          ${defencesPills.map((d) => `<span class="chip chip-stat">${escapeHtml(d)}</span>`).join("")}
-        </div>
-
-        <div class="mods-section">
-          <div class="mods-section-head">
-            <span>Modifiers (${selectedMods.size}/${parsed?.mods.length ?? 0})</span>
-            <button type="button" class="link-toggle" data-action="toggle-json">
-              ${showJson ? "Hide trade2 JSON" : "Inspect trade2 JSON"}
-            </button>
-          </div>
-          <div class="mods-list">${modsHtml}</div>
-          ${showJson ? `<pre class="json-drawer">${escapeHtml(buildActiveQuery())}</pre>` : ""}
-        </div>
-
-        ${listingsHtml}
-
-        <div class="overlay-footer">
-          <div class="overlay-footer-btns">
-            <button type="button" class="btn-vein btn-primary" data-action="search" ${searching ? "disabled" : ""}>
-              <span>Search</span>
-              <kbd>S</kbd>
-            </button>
-            <button type="button" class="btn-vein btn-secondary" data-action="refresh-click">
-              <span>Refresh Burst</span>
-            </button>
-          </div>
-          <div class="overlay-status" data-search-status>
-            Parsed in ${parseMs.toFixed(2)} ms · ${selectedMods.size}/${parsed?.mods.length ?? 0} mods active
-          </div>
+      <div class="vein-ui-paste" data-paste-panel hidden>
+        <textarea data-paste-input spellcheck="false" placeholder="Paste any PoE 2 Ctrl+C item here…">${SAMPLE_PASTE}</textarea>
+        <div class="vein-ui-paste-actions">
+          <span class="vein-ui-paste-note" data-paste-note>Parsed directly by vein_core inside vein-ui.wasm</span>
+          <button type="button" class="vein-ui-btn-parse" data-parse-submit>Parse in Blood WASM</button>
         </div>
       </div>
-    `;
 
-    const fissCanvas = root.querySelector<HTMLCanvasElement>(".fissure-canvas");
-    if (fissCanvas) {
-      fissure = mountFissureLine(fissCanvas, wasm);
-      if (searching) fissure.startSearching();
-    }
+      <div class="vein-ui-frame">
+        <div class="vein-ui-surface" data-ui-surface tabindex="0" aria-label="Interactive Vein PoE 2 Price Checker running Blood pkg/ui via WebAssembly">
+          <canvas id="vein-ui-back"></canvas>
+          <canvas id="vein-ui-labels" aria-hidden="true"></canvas>
+          <canvas id="vein-ui-overlay" aria-hidden="true"></canvas>
+          <canvas id="vein-ui-overlay-labels" aria-hidden="true"></canvas>
+        </div>
+      </div>
 
+      <div class="vein-ui-meta">
+        <span class="vein-ui-badge" data-ui-backend>Loading vein-ui.wasm…</span>
+        <span>Real Blood <code>pkg/ui/web</code> · 0 imports · 1:1 Desktop Overlay</span>
+      </div>
+    </div>
+  `;
+
+  const surface = root.querySelector<HTMLElement>("[data-ui-surface]")!;
+  const backCanvas = root.querySelector<HTMLCanvasElement>("#vein-ui-back")!;
+  const labelsCanvas = root.querySelector<HTMLCanvasElement>("#vein-ui-labels")!;
+  const overlayCanvas = root.querySelector<HTMLCanvasElement>("#vein-ui-overlay")!;
+  const overlayLabelsCanvas = root.querySelector<HTMLCanvasElement>("#vein-ui-overlay-labels")!;
+  const backendBadge = root.querySelector<HTMLElement>("[data-ui-backend]")!;
+  const pastePanel = root.querySelector<HTMLElement>("[data-paste-panel]")!;
+  const pasteInput = root.querySelector<HTMLTextAreaElement>("[data-paste-input]")!;
+  const pasteNote = root.querySelector<HTMLElement>("[data-paste-note]")!;
+
+  const updateActiveChips = () => {
     root.querySelectorAll<HTMLButtonElement>("[data-preset]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.dataset.preset;
-        if (id === "__paste__") {
-          pasteMode = true;
-        } else {
-          const found = PRESETS.find((p) => p.id === id);
-          if (found) {
-            pasteMode = false;
-            activePreset = found;
-            rawText = found.clipboard;
-            showListings = false;
-            parseCurrent();
-          }
-        }
-        render();
+      btn.classList.toggle("is-active", activeScreen === 0 && Number(btn.dataset.preset) === activePreset);
+    });
+    root.querySelectorAll<HTMLButtonElement>("[data-screen]").forEach((btn) => {
+      btn.classList.toggle("is-active", Number(btn.dataset.screen) === activeScreen);
+    });
+  };
+
+  let drawFn: UiWebDrawFn | null = null;
+  let destroyRenderer: (() => void) | null = null;
+  let win: UiWebWindow | null = null;
+  let raf = 0;
+  let timer = 0;
+  let lastFrame: UiWebFrame | null = null;
+
+  const getScale = () => Math.min(Math.max(window.devicePixelRatio || 1, 1), 2.5);
+  const sizeCanvases = () => {
+    const scale = getScale();
+    const cw = Math.round(LOGICAL_W * scale);
+    const ch = Math.round(LOGICAL_H * scale);
+    for (const c of surface.querySelectorAll("canvas")) {
+      c.width = cw;
+      c.height = ch;
+    }
+    return scale;
+  };
+
+  const fail = (err: unknown) => {
+    backendBadge.textContent = `UI error: ${err instanceof Error ? err.message : String(err)}`;
+  };
+
+  const clearSched = () => {
+    if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+    if (timer) {
+      window.clearTimeout(timer);
+      timer = 0;
+    }
+  };
+
+  const step = (kind = 0, mods = 0, a = 0, b = 0) => {
+    if (disposed || !win || win.dead || !drawFn) return;
+    try {
+      const frame = win.step(performance.now(), kind, mods, a, b);
+      lastFrame = frame;
+      const scale = getScale();
+      const baseInk = (surface.querySelector("#vein-ui-labels") as HTMLCanvasElement | null)?.getContext("2d") ?? null;
+      const overlayInk = (surface.querySelector("#vein-ui-overlay-labels") as HTMLCanvasElement | null)?.getContext("2d") ?? null;
+      drawFn(frame, LOGICAL_W, LOGICAL_H, scale, {
+        baseInk,
+        overlayInk,
+        showShapes: true,
+        showLabels: true,
       });
-    });
-
-    root.querySelectorAll<HTMLButtonElement>("[data-mod-idx]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const idx = Number(btn.dataset.modIdx);
-        if (selectedMods.has(idx)) selectedMods.delete(idx);
-        else selectedMods.add(idx);
-        render();
-      });
-    });
-
-    root.querySelector("[data-action='toggle-magic']")?.addEventListener("click", () => {
-      magicActive = !magicActive;
-      render();
-    });
-
-    root.querySelector("[data-action='toggle-json']")?.addEventListener("click", () => {
-      showJson = !showJson;
-      render();
-    });
-
-    root.querySelector("[data-action='parse-clip']")?.addEventListener("click", () => {
-      const ta = root.querySelector<HTMLTextAreaElement>("#poe2-clip-input");
-      if (ta) {
-        rawText = ta.value;
-        showListings = false;
-        parseCurrent();
-        render();
+      clearSched();
+      if (frame.wakeup.kind === "now") {
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          step();
+        });
+      } else if (frame.wakeup.kind === "at" && typeof frame.wakeup.deadline === "number") {
+        const waitMs = Math.max(0, Math.min(2_147_483_647, Math.ceil(frame.wakeup.deadline - performance.now())));
+        timer = window.setTimeout(() => {
+          timer = 0;
+          step();
+        }, waitMs);
       }
-    });
-
-    const searchBtn = root.querySelector<HTMLButtonElement>("[data-action='search']");
-    if (searchBtn) {
-      searchBtn.addEventListener("click", runSearch);
-      cleanups.push(attachButtonBloodDrip(searchBtn, wasm, true));
+    } catch (err) {
+      fail(err);
     }
-
-    const refreshBurstBtn = root.querySelector<HTMLButtonElement>("[data-action='refresh-click']");
-    if (refreshBurstBtn) {
-      refreshBurstBtn.addEventListener("click", () => fissure?.triggerRefreshBurst());
-      cleanups.push(attachButtonBloodDrip(refreshBurstBtn, wasm, false));
-    }
-
-    const refreshIcon = root.querySelector<HTMLButtonElement>("[data-action='refresh']");
-    refreshIcon?.addEventListener("dblclick", () => fissure?.triggerRefreshBurst());
-    refreshIcon?.addEventListener("click", () => fissure?.triggerRefreshBurst());
   };
 
-  parseCurrent();
-  render();
+  const readPoint = (e: PointerEvent | WheelEvent): [number, number] | null => {
+    const box = surface.getBoundingClientRect();
+    if (!box.width || !box.height) return null;
+    const x = Math.round((16 * (e.clientX - box.left) * LOGICAL_W) / box.width);
+    const y = Math.round((16 * (e.clientY - box.top) * LOGICAL_H) / box.height);
+    return Number.isFinite(x) && Number.isFinite(y) ? [x, y] : null;
+  };
 
+  try {
+    const [backendName, nextDraw, nextDestroy] = await renderer(backCanvas, fail, overlayCanvas);
+    if (disposed) {
+      nextDestroy();
+      return () => {};
+    }
+    drawFn = nextDraw;
+    destroyRenderer = nextDestroy;
+    sizeCanvases();
+
+    const resp = await fetch("/vein-ui.wasm");
+    if (!resp.ok) throw new Error(`HTTP ${resp.status} loading vein-ui.wasm`);
+    const bytes = await resp.arrayBuffer();
+    if (disposed) return () => {};
+
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    win = await openWindow(bytes, LOGICAL_W, LOGICAL_H, reduced);
+    if (disposed) {
+      win.close();
+      return () => {};
+    }
+    backendBadge.textContent = `vein-ui.wasm · ${(bytes.byteLength / (1024 * 1024)).toFixed(1)} MB · ${backendName}`;
+    step(0, 0, 0, 0);
+  } catch (err) {
+    fail(err);
+    return () => {};
+  }
+
+  // Keep references clean if renderer replaced canvas nodes for Canvas 2D fallback.
+  void labelsCanvas;
+  void overlayLabelsCanvas;
+
+  const onPointerMove = (e: PointerEvent) => {
+    const pt = readPoint(e);
+    if (pt) step(EV.move, keyMods(e), pt[0], pt[1]);
+  };
+  const onPointerDown = (e: PointerEvent) => {
+    surface.focus({ preventScroll: true });
+    const pt = readPoint(e);
+    if (pt) step(EV.down, keyMods(e), pt[0], pt[1]);
+  };
+  const onPointerUp = (e: PointerEvent) => {
+    const pt = readPoint(e);
+    if (pt) step(EV.up, keyMods(e), pt[0], pt[1]);
+  };
+  const onWheel = (e: WheelEvent) => {
+    const pt = readPoint(e);
+    if (!pt) return;
+    e.preventDefault();
+    step(EV.move, 0, pt[0], pt[1]);
+    step(EV.scroll, 0, Math.round(e.deltaX * 16), Math.round(e.deltaY * 16));
+  };
   const onKeyDown = (e: KeyboardEvent) => {
-    const tag = (e.target as HTMLElement | null)?.tagName;
-    if (tag === "TEXTAREA" || tag === "INPUT") return;
-    if (e.key.toLowerCase() === "s" && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      e.preventDefault();
-      runSearch();
+    const code = keyCodeFor(e);
+    if (code !== null) {
+      if (e.key.startsWith("Arrow") || e.key === " ") e.preventDefault();
+      step(EV.key, keyMods(e), code, 0);
+      return;
+    }
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) {
+      step(EV.text, keyMods(e), 0, e.key.charCodeAt(0));
+    } else if (e.key.length === 1) {
+      step(EV.key, keyMods(e), e.key.toLowerCase().charCodeAt(0), 0);
     }
   };
-  document.addEventListener("keydown", onKeyDown);
+  const onResize = () => {
+    sizeCanvases();
+    if (lastFrame) {
+      step(EV.resize, 0, Math.round(LOGICAL_W * 16), Math.round(LOGICAL_H * 16));
+    }
+  };
+
+  surface.addEventListener("pointermove", onPointerMove);
+  surface.addEventListener("pointerdown", onPointerDown);
+  surface.addEventListener("pointerup", onPointerUp);
+  surface.addEventListener("wheel", onWheel, { passive: false });
+  surface.addEventListener("keydown", onKeyDown);
+  window.addEventListener("resize", onResize);
+
+  root.querySelectorAll<HTMLButtonElement>("[data-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!win) return;
+      activePreset = Number(btn.dataset.preset);
+      activeScreen = 0;
+      win.loadPreset(activePreset);
+      updateActiveChips();
+      step();
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-screen]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!win) return;
+      activeScreen = Number(btn.dataset.screen);
+      win.setScreen(activeScreen);
+      updateActiveChips();
+      step();
+    });
+  });
+
+  const togglePasteBtn = root.querySelector<HTMLButtonElement>("[data-toggle-paste]");
+  togglePasteBtn?.addEventListener("click", () => {
+    pasteOpen = !pasteOpen;
+    pastePanel.hidden = !pasteOpen;
+    togglePasteBtn.classList.toggle("is-active", pasteOpen);
+  });
+
+  root.querySelector<HTMLButtonElement>("[data-parse-submit]")?.addEventListener("click", () => {
+    if (!win) return;
+    const raw = pasteInput.value.trim();
+    if (!raw) {
+      pasteNote.textContent = "Paste a PoE 2 Ctrl+C item first.";
+      return;
+    }
+    const ok = win.parseText(raw);
+    if (ok) {
+      activeScreen = 0;
+      updateActiveChips();
+      pasteNote.textContent = "Parsed live inside Blood vein-ui.wasm!";
+      pasteOpen = false;
+      pastePanel.hidden = true;
+      togglePasteBtn?.classList.remove("is-active");
+      step();
+    } else {
+      pasteNote.textContent = "Could not parse item — make sure it starts with Item Class: / Rarity:.";
+    }
+  });
 
   return () => {
-    window.clearTimeout(searchTimer);
-    document.removeEventListener("keydown", onKeyDown);
-    fissure?.destroy();
-    for (const fn of cleanups) fn();
+    disposed = true;
+    clearSched();
+    surface.removeEventListener("pointermove", onPointerMove);
+    surface.removeEventListener("pointerdown", onPointerDown);
+    surface.removeEventListener("pointerup", onPointerUp);
+    surface.removeEventListener("wheel", onWheel);
+    surface.removeEventListener("keydown", onKeyDown);
+    window.removeEventListener("resize", onResize);
+    try {
+      destroyRenderer?.();
+    } catch {}
+    try {
+      win?.close();
+    } catch {}
   };
 }

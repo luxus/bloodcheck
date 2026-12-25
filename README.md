@@ -53,7 +53,7 @@ A portable `vein-<version>-windows-x86_64.zip` archive is also published on ever
 
 ```nix
 # In your NixOS flake inputs:
-vein.url = "github:luxus/vein/v0.6.0";
+vein.url = "github:luxus/vein/v0.7.0";
 
 # In environment.systemPackages or home.packages:
 inputs.vein.packages.${pkgs.system}.default

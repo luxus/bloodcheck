@@ -4,9 +4,10 @@ priv const FILE_SIZE_LIMIT: u64 = 1500
 priv const MAX_DIR_BLOOD_FILES: u64 = 40
 priv const BLOOD_REPO_URL: str = "https://github.com/anomalyco/blood.git"
 priv const ALLOWED_HOME_USERS: [str; 5] = ["player", "user", "runner", "builder", "example"]
-priv const BLOOD_PACKAGES: [str; 8] = [
+priv const BLOOD_PACKAGES: [str; 9] = [
     "vein_tool", "vein_core", "vein_trade", "vein_platform",
     "vein_overlay", "vein_app", "vein_chrome_sync", "promo_video",
+    "vein_web_ui",
 ]
 priv const LIBRARY_PACKAGES: [str; 4] = [
     "vein_core", "vein_trade", "vein_platform", "vein_overlay",

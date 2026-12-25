@@ -93,6 +93,7 @@ pub fn render_onboarding_content(model: Model, p: Palette, mut v: ui.View<Msg>) 
                 match model.onboarding_stage {
                     .StepSession => render_stage_session(model, pulse, reduced, p, mut v)
                     .StepLeague => render_stage_league(model, p, mut v)
+                    .StepBehavior => render_stage_behavior(model, p, mut v)
                     .StepShortcuts => render_stage_shortcuts(model, p, mut v)
                     .Awakening { .. } => {}
                 }
@@ -490,6 +491,124 @@ priv fn ob_ready_item(mut v: ui.View<Msg>, key: str, label: str, ok: bool, value
         v.rect("d", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot_st })
         v.text("l", "$label:", text_style(mut v, font_meta(), ui.Color.from_rgb(ROSE_ASH, 1.0)))
         v.text("v", value, text_style(mut v, font_ui(11.5, ui.FACE_SEMIBOLD, .Left), ui.Color.from_rgb(BONE_TEXT, 1.0)))
+    }
+}
+
+priv fn render_stage_behavior(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let s = model.settings
+    let card_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(OBSIDIAN_CARD_BG, 1.0))
+        border: .Some(ui.Color.from_rgb(OBSIDIAN_EDGE, 1.0))
+        border_w: 1.0
+        radius: R_CARD
+        corners: .Squircle
+        pad: ui.Insets.xy(14.0, 11.0)
+    })
+
+    // Card 1: Search Trigger mode (Delay / Instant / Manual)
+    v.col("sb_search_mode", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+        v.row("sb_sm_hdr", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.text("lbl", "When should trade2 search run?", text_style(mut v, font_ui(13.0, ui.FACE_SEMIBOLD, .Left), ui.Color.from_rgb(BONE_TEXT, 1.0)))
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+            v.text("cur", "Change anytime in Settings", text_style(mut v, font_meta(), p.text_faint))
+        }
+        v.row("sb_sm_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            ob_option_card(mut v, "sm_delay", "Delay (500ms)", "Wait briefly so you can toggle mods first", s.auto_search_mode == "delay", p, .SetAutoSearch("delay"))
+            ob_option_card(mut v, "sm_inst", "Instant", "Query GGG immediately on hotkey", s.auto_search_mode == "instant", p, .SetAutoSearch("instant"))
+            ob_option_card(mut v, "sm_man", "Manual", "Open popup and press S when ready", s.auto_search_mode == "manual", p, .SetAutoSearch("manual"))
+        }
+    }
+
+    // Card 2: Smart Rules Preset (Vein Smart default vs EE2 Parity)
+    let is_ee2 = vein_platform.normalize_rules_preset(s.rules_preset.clone()) == "ee2"
+    v.col("sb_preset", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+        v.text("lbl", "Modifier pre-selection preset", text_style(mut v, font_ui(13.0, ui.FACE_SEMIBOLD, .Left), ui.Color.from_rgb(BONE_TEXT, 1.0)))
+        v.row("sb_rp_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            ob_option_card(mut v, "rp_smart", "Vein Smart (Recommended)", "Weighted scoring, Magic bases, roll-percentile filter", !is_ee2, p, .SetRulesPreset("smart"))
+            ob_option_card(mut v, "rp_ee2", "EE2 Parity", "Classic Exiled Exchange 2 pseudo/exact defaults", is_ee2, p, .SetRulesPreset("ee2"))
+        }
+    }
+
+    // Card 3: Optional NeverSink / FilterBlade Loot Filter picker
+    v.col("sb_filter", ui.Box { w: .Fill, h: .Hug, gap: 7.0, style: card_st }) { mut v =>
+        v.row("sb_lf_hdr", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.text("lbl", "Loot Filter (.filter · optional)", text_style(mut v, font_ui(13.0, ui.FACE_SEMIBOLD, .Left), ui.Color.from_rgb(BONE_TEXT, 1.0)))
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+            v.text("st", vein_overlay.clip_line(model.loot_filter_status, 34), text_style(mut v, font_meta(), ui.Color.from_rgb(ROSE_ASH, 0.92)))
+        }
+        if !model.detected_loot_filters.is_empty() {
+            v.row("sb_lf_chips", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                let max_f: u64 = if model.detected_loot_filters.len() > 5 { 5 } else { model.detected_loot_filters.len() }
+                for fi in 0..max_f {
+                    let fpath = model.detected_loot_filters[fi]
+                    let is_sel = match s.loot_filter_path {
+                        .Some(cur) => cur == fpath
+                        .None => false
+                    }
+                    filter_chip(
+                        mut v,
+                        "ob_lf_$fi",
+                        vein_overlay.clip_line(filter_display_name(fpath), 20),
+                        if is_sel { Tone.Accent } else { Tone.Neutral },
+                        !is_sel,
+                        p,
+                        .PickLootFilter(fpath.clone()),
+                    )
+                }
+                let none_sel = s.loot_filter_path.is_none()
+                filter_chip(mut v, "ob_lf_off", "Off", if none_sel { Tone.Neutral } else { Tone.Muted }, !none_sel, p, .ClearLootFilter)
+            }
+        } else {
+            v.text_box(
+                "sb_lf_empty",
+                "No .filter files detected yet — drop NeverSink / FilterBlade filters in your PoE 2 Documents folder or configure one later in Settings.",
+                .Fill,
+                .Hug,
+                text_style(mut v, font_meta(), ui.Color.from_rgb(ROSE_ASH, 0.88)),
+            )
+        }
+    }
+}
+
+priv fn ob_option_card(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    desc: str,
+    selected: bool,
+    p: Palette,
+    move msg: Msg,
+) {
+    let border = if selected {
+        ui.Color.from_rgb(CRIMSON_BRIGHT, 0.85)
+    } else {
+        ui.Color.from_rgb(OBSIDIAN_EDGE, 1.0)
+    }
+    let bg = if selected {
+        ui.Color.from_rgb(CRIMSON_ACCENT, 0.20)
+    } else {
+        ui.Color.from_rgb(OBSIDIAN_WELL_BG, 1.0)
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(if selected { ui.Color.from_rgb(CRIMSON_ACCENT, 0.28) } else { p.key_hover })
+        border: .Some(border)
+        border_w: 1.0
+        radius: R_KEY
+        pad: ui.Insets.xy(11.0, 9.0)
+        transition: detent_spring()
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.row("top", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            let dot_st = v.style(ui.Style {
+                bg: .Some(if selected { ui.Color.from_rgb(CRIMSON_BRIGHT, 1.0) } else { ui.Color.from_rgb(OBSIDIAN_EDGE, 1.0) })
+                corners: .Circle
+            })
+            v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot_st })
+            v.text("t", title, text_style(mut v, font_ui(12.0, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Left), if selected { ui.Color.from_rgb(BONE_TEXT, 1.0) } else { ui.Color.from_rgb(ROSE_ASH, 1.0) }))
+        }
+        v.text_box("d", desc, .Fill, .Hug, text_style(mut v, font_ui(10.0, ui.FACE_REGULAR, .Left), ui.Color.from_rgb(ROSE_ASH, 0.88)))
     }
 }
 

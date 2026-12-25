@@ -1,0 +1,55 @@
+/// Browser WebAssembly adapter exposing the real `vein_app` `pkg/ui` overlay via `ui.web.Surface`.
+Package {
+    name: "vein_web_ui"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
+    deps: [
+        Dep {
+            name: "vein_app"
+            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
+            allow_ffi: true
+        }
+        Dep {
+            name: "vein_core"
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+        Dep {
+            name: "vein_trade"
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+            allow_ffi: true
+        }
+        Dep {
+            name: "vein_platform"
+            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random]
+            allow_ffi: true
+        }
+        Dep {
+            name: "vein_overlay"
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.web" }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "open_surface",
+            "close_surface",
+            "step_surface",
+            "edit_surface",
+            "read_surface_text",
+            "read_surface_quads",
+            "read_surface_tris",
+            "read_surface_icons",
+            "read_surface_runs",
+            "read_surface_glyphs",
+            "read_surface_strokes",
+            "read_surface_images",
+            "read_surface_clips",
+            "read_surface_controls",
+            "read_surface_names",
+            "read_surface_surfaces",
+            "vein_ui_load_preset",
+            "vein_ui_set_screen",
+            "vein_ui_parse_text",
+        ]
+    }
+}

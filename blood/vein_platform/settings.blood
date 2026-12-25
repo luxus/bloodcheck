@@ -59,7 +59,7 @@ pub struct AppSettings {
     pub stat_fill_percent: u32 = 10
     pub primary_currency: str = "exalted"
     pub preselect_mode: str = "smart"
-    pub rules_preset: str = "ee2"
+    pub rules_preset: str = "smart"
     pub always_select_mods: str = ""
     pub always_ignore_mods: str = ""
     pub show_wiki_link: bool = true
@@ -184,11 +184,11 @@ pub fn normalize_hotkey_backend(raw: str) -> str {
     }
 }
 
-/// Validates a smart-mod ruleset preset (`"ee2"` or `"smart"`), defaulting to `"ee2"`.
+/// Validates a smart-mod ruleset preset (`"smart"` or `"ee2"`), defaulting to `"smart"`.
 pub fn normalize_rules_preset(raw: str) -> str {
     match std.text.ascii_lower_str(raw.trim()) {
-        "smart" | "vein" | "vein_smart" => "smart"
-        _ => "ee2"
+        "ee2" | "ee2_parity" | "exiled_exchange" => "ee2"
+        _ => "smart"
     }
 }
 

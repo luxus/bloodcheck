@@ -119,7 +119,7 @@ priv fn render_sidebar(model: Model, p: Palette, mut v: ui.View<Msg>) {
             v.spacer("sb_grow", .Fixed { pt: 1.0 }, .Fill)
 
             v.col("sb_foot", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 16.0, top: 8.0, right: 10.0, bottom: 14.0 } }) { mut v =>
-                v.text("sb_ver", "v0.6.0", text_style(mut v, font_meta(), p.text_faint))
+                v.text("sb_ver", "v0.7.0", text_style(mut v, font_meta(), p.text_faint))
             }
         } else {
             // Collapsed icon rail
@@ -530,13 +530,13 @@ priv fn render_integration_section(model: Model, p: Palette, mut v: ui.View<Msg>
                     mut v,
                     "rrp_c",
                     "Rules preset",
-                    "Exiled Exchange 2 matches EE2 pseudo/exact defaults; Vein Smart adds weighted scoring & Magic/Normal base auto-select.",
+                    "Vein Smart adds weighted scoring, Magic/Normal base auto-select, and roll-percentile filters; EE2 Parity mirrors Exiled Exchange 2 defaults.",
                     p,
                 )
                 let is_ee2 = vein_platform.normalize_rules_preset(s.rules_preset.clone()) == "ee2"
                 v.row("seg_rules", ui.Box { w: .Hug, gap: 2.0, align: .Center, style: seg_track_style(mut v, p) }) { mut v =>
-                    segment_btn(mut v, "rp_ee2", "EE2 Parity", is_ee2, p, .SetRulesPreset("ee2"))
                     segment_btn(mut v, "rp_smart", "Vein Smart", !is_ee2, p, .SetRulesPreset("smart"))
+                    segment_btn(mut v, "rp_ee2", "EE2 Parity", is_ee2, p, .SetRulesPreset("ee2"))
                 }
             }
             divider_h(mut v, "d_i3b", p)
@@ -601,6 +601,30 @@ priv fn render_integration_section(model: Model, p: Palette, mut v: ui.View<Msg>
                     if s.loot_filter_path.is_some() {
                         btn_ghost(mut v, "btn_clear_filter", "Clear", p, .ClearLootFilter)
                     }
+                }
+            }
+            if !model.detected_loot_filters.is_empty() {
+                v.row("r_loot_filter_chips", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 10.0 } }) { mut v =>
+                    v.text("lfc_lbl", "Detected:", text_style(mut v, font_meta(), p.text_faint))
+                    let max_f: u64 = if model.detected_loot_filters.len() > 6 { 6 } else { model.detected_loot_filters.len() }
+                    for fi in 0..max_f {
+                        let fpath = model.detected_loot_filters[fi]
+                        let is_sel = match s.loot_filter_path {
+                            .Some(cur) => cur == fpath
+                            .None => false
+                        }
+                        filter_chip(
+                            mut v,
+                            "lf_pick_$fi",
+                            vein_overlay.clip_line(filter_display_name(fpath), 22),
+                            if is_sel { Tone.Accent } else { Tone.Neutral },
+                            !is_sel,
+                            p,
+                            .PickLootFilter(fpath.clone()),
+                        )
+                    }
+                    let none_sel = s.loot_filter_path.is_none()
+                    filter_chip(mut v, "lf_pick_off", "Off", if none_sel { Tone.Neutral } else { Tone.Muted }, !none_sel, p, .ClearLootFilter)
                 }
             }
             divider_h(mut v, "d_i6", p)

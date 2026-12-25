@@ -25,7 +25,7 @@ impl ui.App<Msg> for OverlayApp {
 pub fn default_preview_size(view: str) -> (f32, f32) {
     match view {
         "settings" | "settings-appearance" | "settings-appearance-open" | "settings-listing-open" | "settings-themes" | "themes"
-        | "settings-collapsed" | "settings-onboarding" | "onboarding-awakening" | "onboarding-step1" | "onboarding-step2" | "onboarding-step3" | "guide"
+        | "settings-collapsed" | "settings-onboarding" | "onboarding-awakening" | "onboarding-step1" | "onboarding-step2" | "onboarding-step3" | "onboarding-step4" | "guide"
         | "settings-shortcuts" | "settings-chat" | "settings-regex"
         | "settings-account" | "settings-account-manual" => (880.0, 640.0)
         "popup-item-search" | "search" | "search-refresh" => (vein_overlay.ITEM_SEARCH_WIDTH, vein_overlay.ITEM_SEARCH_HEIGHT)
@@ -194,6 +194,13 @@ priv fn build_preview_model(view: str, hide_topbar: bool) -> Model needs { std.s
             model.screen = .Settings
             model.settings_tab = .General
             model.smart_rules_status = "smart_rules.json"
+            model.detected_loot_filters = [
+                "/home/player/Documents/NeverSink_VeryStrict.filter",
+                "/home/player/Documents/NeverSink_Strict.filter",
+                "/home/player/Documents/NeverSink_Regular.filter",
+            ]
+            model.detected_loot_filter = .Some(model.detected_loot_filters[0].clone())
+            model.settings.loot_filter_path = .Some(model.detected_loot_filters[0].clone())
             model.loot_filter_status = "NeverSink 1.0.3 · Very Strict (142 bases · 19 chase mods)"
         }
         "settings-listing-open" => {
@@ -243,8 +250,8 @@ priv fn build_preview_model(view: str, hide_topbar: bool) -> Model needs { std.s
             model.screen = .Guide
             model.onboarding_open = false
             model.onboarding_stage = .StepLeague
-            model.onboarding_progress_from = 0.66
-            model.onboarding_progress_to = 0.66
+            model.onboarding_progress_from = 0.50
+            model.onboarding_progress_to = 0.50
             model.anim_now_ms = 1320
             model.leagues = [
                 "Conquerors of Wraeclast",
@@ -257,6 +264,23 @@ priv fn build_preview_model(view: str, hide_topbar: bool) -> Model needs { std.s
             model.settings.setup_dismissed = false
         }
         "onboarding-step3" => {
+            model.screen = .Guide
+            model.onboarding_open = false
+            model.onboarding_stage = .StepBehavior
+            model.onboarding_progress_from = 0.75
+            model.onboarding_progress_to = 0.75
+            model.anim_now_ms = 1320
+            model.detected_loot_filters = [
+                "/home/player/Documents/NeverSink_VeryStrict.filter",
+                "/home/player/Documents/NeverSink_Strict.filter",
+                "/home/player/Documents/NeverSink_Regular.filter",
+            ]
+            model.detected_loot_filter = .Some(model.detected_loot_filters[0].clone())
+            model.settings.loot_filter_path = .Some(model.detected_loot_filters[0].clone())
+            model.loot_filter_status = "NeverSink · Very Strict (142 bases)"
+            model.settings.setup_dismissed = false
+        }
+        "onboarding-step4" => {
             model.screen = .Guide
             model.onboarding_open = false
             model.onboarding_stage = .StepShortcuts
