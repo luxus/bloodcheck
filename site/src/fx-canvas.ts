@@ -32,85 +32,180 @@ function drawRoundedSquircle(
   ctx.closePath();
 }
 
-function drawBloodDrop(
+function fillBloodGradient(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+  alpha: number,
+): CanvasGradient {
+  const g = ctx.createRadialGradient(
+    cx - r * 0.30,
+    cy - r * 0.25,
+    Math.max(0.2, r * 0.14),
+    cx,
+    cy,
+    Math.max(0.8, r * 1.18),
+  );
+  g.addColorStop(0, `rgba(184, 18, 32, ${(alpha * 0.98).toFixed(3)})`);
+  g.addColorStop(0.42, `rgba(92, 3, 9, ${(alpha * 0.99).toFixed(3)})`);
+  g.addColorStop(1, `rgba(30, 1, 4, ${(alpha * 0.95).toFixed(3)})`);
+  return g;
+}
+
+function drawCoalescingDrip(
+  ctx: CanvasRenderingContext2D,
+  ax: number,
+  ay: number,
+  beadY: number,
+  beadR: number,
+  neckW: number,
+  neckActive: number,
+  alpha: number,
+): void {
+  if (alpha <= 0.01 || beadR <= 0.4) return;
+  const grad = fillBloodGradient(ctx, ax, beadY, beadR, alpha);
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  if (neckActive > 0.05 && beadY - ay > beadR * 0.35) {
+    const rootW = Math.max(beadR * 1.25, neckW * 2.0 + 1.8);
+    const waistW = Math.max(0.32, neckW * (0.45 + 0.55 * neckActive));
+    const midY = ay + (beadY - ay) * 0.46;
+    ctx.moveTo(ax - rootW, ay - 0.6);
+    ctx.bezierCurveTo(ax - waistW * 1.2, ay + 2.2, ax - waistW, midY, ax - beadR * 0.94, beadY - beadR * 0.18);
+    ctx.arc(ax, beadY, beadR, Math.PI * 1.06, -Math.PI * 0.06, true);
+    ctx.bezierCurveTo(ax + waistW, midY, ax + waistW * 1.2, ay + 2.2, ax + rootW, ay - 0.6);
+    ctx.quadraticCurveTo(ax, ay + 0.9, ax - rootW, ay - 0.6);
+  } else {
+    ctx.arc(ax, beadY, beadR, 0, Math.PI * 2);
+  }
+  ctx.closePath();
+  ctx.fill();
+
+  // Crisp curved upper-left wet specular highlight
+  ctx.strokeStyle = `rgba(255, 198, 204, ${(alpha * 0.62).toFixed(3)})`;
+  ctx.lineWidth = Math.max(0.55, beadR * 0.18);
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.arc(ax, beadY, beadR * 0.64, Math.PI * 1.12, Math.PI * 1.48, false);
+  ctx.stroke();
+}
+
+function drawFallingTeardrop(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
-  radius: number,
-  tailLen: number,
+  r: number,
+  elong: number,
   alpha: number,
 ): void {
-  if (alpha <= 0.01 || radius <= 0.3) return;
-  const hasTail = tailLen > 1.0;
-  const topY = y - tailLen;
-  const midY = y - tailLen * 0.42;
+  if (alpha <= 0.01 || r <= 0.4) return;
+  const topY = y - r * (1.25 + elong * 0.92);
+  ctx.fillStyle = fillBloodGradient(ctx, x, y + r * 0.12, r * 1.15, alpha);
+  ctx.beginPath();
+  ctx.moveTo(x, topY);
+  ctx.bezierCurveTo(
+    x + r * 0.24,
+    topY + (y - topY) * 0.36,
+    x + r * 1.12,
+    y - r * 0.56,
+    x + r,
+    y + r * 0.05,
+  );
+  ctx.bezierCurveTo(
+    x + r * 0.92,
+    y + r * 1.06,
+    x - r * 0.92,
+    y + r * 1.06,
+    x - r,
+    y + r * 0.05,
+  );
+  ctx.bezierCurveTo(
+    x - r * 1.12,
+    y - r * 0.56,
+    x - r * 0.24,
+    topY + (y - topY) * 0.36,
+    x,
+    topY,
+  );
+  ctx.closePath();
+  ctx.fill();
 
+  // Delicate curved glossy specular highlight on lower-left belly
+  ctx.strokeStyle = `rgba(255, 206, 210, ${(alpha * 0.66).toFixed(3)})`;
+  ctx.lineWidth = Math.max(0.55, r * 0.19);
   ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.arc(x, y, r * 0.62, Math.PI * 1.05, Math.PI * 1.44, false);
+  ctx.stroke();
+}
 
-  // Pass 1: dark coagulated outer occlusion
-  ctx.strokeStyle = `rgba(32, 1, 4, ${(alpha * 0.9).toFixed(3)})`;
-  if (hasTail) {
-    ctx.lineWidth = radius * 0.34;
-    ctx.beginPath();
-    ctx.moveTo(x, topY);
-    ctx.lineTo(x, midY);
-    ctx.stroke();
+const ASH_SHAPES: ReadonlyArray<ReadonlyArray<readonly [number, number]>> = [
+  [[-1.0, -0.25], [-0.25, -0.78], [0.82, -0.35], [1.0, 0.32], [-0.3, 0.68]],
+  [[-0.95, 0.15], [-0.5, -0.68], [0.55, -0.60], [0.95, 0.12], [0.08, 0.72]],
+  [[-0.85, -0.45], [0.22, -0.72], [1.02, -0.08], [0.46, 0.68], [-0.72, 0.42]],
+];
 
-    ctx.lineWidth = radius * 1.15;
+function drawAshFlake(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  rot: number,
+  tumble: number,
+  heat: number,
+  variant: number,
+  alpha: number,
+): void {
+  if (alpha <= 0.02 || size <= 0.3) return;
+  const shape = ASH_SHAPES[Math.abs(Math.round(variant)) % ASH_SHAPES.length] ?? ASH_SHAPES[0]!;
+  const absT = Math.abs(tumble);
+  const flipY = Math.max(0.22, absT);
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.scale(1, flipY);
+
+  // Faint golden glow only on hotter volcanic cinders
+  if (heat > 0.72) {
+    const glowR = size * 2.2;
+    const g = ctx.createRadialGradient(0, 0, size * 0.2, 0, 0, glowR);
+    g.addColorStop(0, `rgba(242, 184, 72, ${((heat - 0.72) * 0.95 * alpha).toFixed(3)})`);
+    g.addColorStop(1, "rgba(242, 184, 72, 0)");
+    ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.moveTo(x, midY);
-    ctx.lineTo(x, y);
+    ctx.arc(0, 0, glowR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.beginPath();
+  for (let i = 0; i < shape.length; i++) {
+    const pt = shape[i]!;
+    if (i === 0) ctx.moveTo(pt[0] * size, pt[1] * size);
+    else ctx.lineTo(pt[0] * size, pt[1] * size);
+  }
+  ctx.closePath();
+
+  // Dark charred soot/obsidian base
+  ctx.fillStyle = heat > 0.30
+    ? `rgba(36, 29, 27, ${(alpha * 0.94).toFixed(3)})`
+    : `rgba(18, 14, 15, ${(alpha * 0.92).toFixed(3)})`;
+  ctx.fill();
+
+  if (heat > 0.30) {
+    const lg = ctx.createLinearGradient(-size, -size * 0.4, size, size * 0.4);
+    lg.addColorStop(0, "rgba(20, 15, 14, 0)");
+    lg.addColorStop(0.45, `rgba(232, 174, 72, ${((heat - 0.15) * 0.78 * alpha).toFixed(3)})`);
+    lg.addColorStop(1, `rgba(255, 226, 146, ${(heat * 0.95 * alpha).toFixed(3)})`);
+    ctx.fillStyle = lg;
+    ctx.fill();
+  } else {
+    ctx.strokeStyle = `rgba(160, 122, 68, ${(alpha * 0.28 * absT).toFixed(3)})`;
+    ctx.lineWidth = 0.55;
     ctx.stroke();
   }
-  ctx.lineWidth = radius * 2.18;
-  ctx.beginPath();
-  ctx.moveTo(x, y);
-  ctx.lineTo(x, y + 0.1);
-  ctx.stroke();
-
-  // Pass 2: deep venous crimson body
-  ctx.strokeStyle = `rgba(108, 3, 10, ${(alpha * 0.98).toFixed(3)})`;
-  if (hasTail) {
-    ctx.lineWidth = radius * 0.22;
-    ctx.beginPath();
-    ctx.moveTo(x, topY + 0.5);
-    ctx.lineTo(x, midY);
-    ctx.stroke();
-
-    ctx.lineWidth = radius * 0.88;
-    ctx.beginPath();
-    ctx.moveTo(x, midY);
-    ctx.lineTo(x, y);
-    ctx.stroke();
-  }
-  ctx.lineWidth = radius * 1.88;
-  ctx.beginPath();
-  ctx.moveTo(x, y);
-  ctx.lineTo(x, y + 0.1);
-  ctx.stroke();
-
-  // Pass 3: arterial crimson core
-  ctx.strokeStyle = `rgba(204, 16, 30, ${(alpha * 0.96).toFixed(3)})`;
-  if (hasTail) {
-    ctx.lineWidth = radius * 0.46;
-    ctx.beginPath();
-    ctx.moveTo(x - radius * 0.1, midY + 1.0);
-    ctx.lineTo(x - radius * 0.14, y);
-    ctx.stroke();
-  }
-  ctx.lineWidth = radius * 1.24;
-  ctx.beginPath();
-  ctx.moveTo(x - radius * 0.18, y - radius * 0.1);
-  ctx.lineTo(x - radius * 0.18, y - radius * 0.02);
-  ctx.stroke();
-
-  // Pass 4: wet glossy specular glint
-  ctx.strokeStyle = `rgba(255, 160, 168, ${(alpha * 0.94).toFixed(3)})`;
-  ctx.lineWidth = radius * 0.42;
-  ctx.beginPath();
-  ctx.moveTo(x - radius * 0.34, y - radius * 0.3);
-  ctx.lineTo(x - radius * 0.34, y - radius * 0.24);
-  ctx.stroke();
+  ctx.restore();
 }
 
 function buildRedFissureGlowMask(img: HTMLImageElement): HTMLCanvasElement {
@@ -172,96 +267,92 @@ export function mountHeroSplash(
     if (!visible || document.hidden) return;
     const reduced = prefersReducedMotion();
     const elapsedMs = now - start;
-    const beat = reduced ? 0.42 : wasm.cardiacPulse(elapsedMs);
+    const beat = reduced ? 0.30 : wasm.cardiacPulse(elapsedMs);
+    const slowBreath = reduced ? 0.35 : 0.5 - 0.5 * Math.cos((elapsedMs / 3400) * Math.PI * 2);
+    const smoothPulse = reduced ? 0.32 : beat * 0.6 + slowBreath * 0.4;
     const cx = SPLASH_W * 0.5;
 
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, SPLASH_W, SPLASH_H);
 
-    // 1. Volcanic crimson breathing aura behind the obsidian stone
-    const breathe = 1 + beat * 0.09;
-    const grad = ctx.createRadialGradient(cx, LOGO_CY, 12, cx, LOGO_CY, 118 * breathe);
-    grad.addColorStop(0, `rgba(200, 16, 30, ${(0.48 + beat * 0.28).toFixed(3)})`);
-    grad.addColorStop(0.55, `rgba(100, 4, 12, ${(0.36 + beat * 0.14).toFixed(3)})`);
+    // 1. Soft atmospheric crimson glow behind the obsidian stone
+    const breathe = 1 + smoothPulse * 0.06;
+    const grad = ctx.createRadialGradient(cx, LOGO_CY, 10, cx, LOGO_CY, 96 * breathe);
+    grad.addColorStop(0, `rgba(145, 10, 18, ${(0.22 + smoothPulse * 0.14).toFixed(3)})`);
+    grad.addColorStop(0.55, `rgba(70, 4, 10, ${(0.14 + smoothPulse * 0.06).toFixed(3)})`);
     grad.addColorStop(1, "rgba(22, 1, 3, 0)");
     ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.arc(cx, LOGO_CY, 124 * breathe, 0, Math.PI * 2);
+    ctx.arc(cx, LOGO_CY, 102 * breathe, 0, Math.PI * 2);
     ctx.fill();
 
-    // 2. Soft wet crimson meniscus lip hugging the bottom stone edge
-    const lipY = 162;
+    // 2. Curved thin wet blood rivulets hugging the bottom stone edge toward 2 pooling points
     ctx.lineCap = "round";
-    ctx.strokeStyle = "rgba(32, 1, 4, 0.84)";
-    ctx.lineWidth = 4.6;
-    ctx.beginPath();
-    ctx.moveTo(cx - 38, lipY);
-    ctx.lineTo(cx + 38, lipY);
-    ctx.stroke();
+    const drawRivulet = (x0: number, y0: number, cpx: number, cpy: number, x1: number, y1: number) => {
+      ctx.strokeStyle = "rgba(30, 1, 4, 0.78)";
+      ctx.lineWidth = 3.1;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.quadraticCurveTo(cpx, cpy, x1, y1);
+      ctx.stroke();
 
-    ctx.strokeStyle = "rgba(108, 3, 10, 0.92)";
-    ctx.lineWidth = 2.8;
-    ctx.beginPath();
-    ctx.moveTo(cx - 36, lipY);
-    ctx.lineTo(cx + 36, lipY);
-    ctx.stroke();
+      ctx.strokeStyle = "rgba(96, 4, 10, 0.90)";
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.quadraticCurveTo(cpx, cpy, x1, y1);
+      ctx.stroke();
 
-    ctx.strokeStyle = "rgba(220, 24, 38, 0.56)";
-    ctx.lineWidth = 0.9;
-    ctx.beginPath();
-    ctx.moveTo(cx - 28, lipY - 0.5);
-    ctx.lineTo(cx + 26, lipY - 0.5);
-    ctx.stroke();
+      ctx.strokeStyle = "rgba(196, 20, 32, 0.42)";
+      ctx.lineWidth = 0.65;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0 - 0.35);
+      ctx.quadraticCurveTo(cpx, cpy - 0.35, x1, y1 - 0.35);
+      ctx.stroke();
+    };
+    drawRivulet(cx - 33, 160.5, cx - 25, 164.0, cx - 17.5, 164.5);
+    drawRivulet(cx - 17.5, 164.5, cx - 7, 165.4, cx + 1.5, 165.5);
+    drawRivulet(cx + 31, 160.5, cx + 18, 164.8, cx + 1.5, 165.5);
 
-    // 3. Five staggered glossy viscous blood streams driven by Blood-WASM
+    // 3. Two staggered coalescing blood drops & 2 converging rim micro-beads from Blood-WASM
     const drips = wasm.dripsStep(elapsedMs, cx, reduced);
-    for (let s = 0; s < 5; s++) {
-      const base = s * 43;
-      // Separate passes eliminate horizontal CAP_ROUND seam stripes
-      const drawPass = (color: string, addW: number, scaleW: number, offX: number) => {
-        ctx.strokeStyle = color;
-        for (let i = 1; i <= 10; i++) {
-          const p0 = base + (i - 1) * 3;
-          const p1 = base + i * 3;
-          ctx.lineWidth = (drips[p1 + 2] ?? 1) * scaleW + addW;
-          ctx.beginPath();
-          ctx.moveTo((drips[p0] ?? 0) + offX, drips[p0 + 1] ?? 0);
-          ctx.lineTo((drips[p1] ?? 0) + offX, drips[p1 + 1] ?? 0);
-          ctx.stroke();
-        }
-      };
-      drawPass("rgba(32, 1, 4, 0.90)", 1.5, 1, 0);
-      drawPass("rgba(108, 3, 10, 0.98)", 0, 1, 0);
-      drawPass("rgba(204, 16, 30, 0.92)", 0, 0.46, -0.55);
+    for (let b = 0; b < 2; b++) {
+      const mBase = 24 + b * 4;
+      const mx = drips[mBase] ?? cx;
+      const my = drips[mBase + 1] ?? 162;
+      const mr = drips[mBase + 2] ?? 0;
+      const ma = drips[mBase + 3] ?? 0;
+      if (ma > 0.02 && mr > 0.25) {
+        drawCoalescingDrip(ctx, mx, my, my, mr, 0, 0, ma);
+      }
+    }
+    for (let i = 0; i < 2; i++) {
+      const base = i * 12;
+      const ax = drips[base] ?? cx;
+      const ay = drips[base + 1] ?? 165;
+      const beadY = drips[base + 2] ?? 166;
+      const beadR = drips[base + 3] ?? 1.5;
+      const neckW = drips[base + 4] ?? 0;
+      const neckActive = drips[base + 5] ?? 0;
+      drawCoalescingDrip(ctx, ax, ay, beadY, beadR, neckW, neckActive, 1);
 
-      const tipBase = base + 33;
-      drawBloodDrop(
-        ctx,
-        drips[tipBase] ?? cx,
-        drips[tipBase + 1] ?? lipY,
-        drips[tipBase + 2] ?? 3,
-        drips[tipBase + 3] ?? 4,
-        1,
-      );
-
-      const dropBase = base + 37;
-      if ((drips[dropBase] ?? 0) > 0.5) {
-        drawBloodDrop(
+      if ((drips[base + 6] ?? 0) > 0.5) {
+        drawFallingTeardrop(
           ctx,
-          drips[dropBase + 1] ?? cx,
-          drips[dropBase + 2] ?? lipY,
-          drips[dropBase + 3] ?? 3,
-          drips[dropBase + 4] ?? 6,
-          drips[dropBase + 5] ?? 0,
+          drips[base + 7] ?? ax,
+          drips[base + 8] ?? ay + 25,
+          drips[base + 9] ?? 3.2,
+          drips[base + 10] ?? 1.4,
+          drips[base + 11] ?? 0,
         );
       }
     }
 
-    // 4. Centered obsidian emblem with subtle red V-fissure heartbeat pulse (NO diagonal shine)
+    // 4. Centered obsidian emblem with quiet dark rim and organic inner V-fissure pulse
     const entryT = reduced ? 1 : Math.min(1, elapsedMs / 480);
     const easedEntry = 1 - Math.pow(1 - entryT, 3);
-    const logoScale = (0.88 + 0.12 * easedEntry) * (1 + (reduced ? 0 : beat * 0.008));
+    const logoScale = 0.90 + 0.10 * easedEntry;
 
     ctx.save();
     ctx.translate(cx, LOGO_CY);
@@ -276,7 +367,7 @@ export function mountHeroSplash(
     if (logoReady) {
       ctx.drawImage(logoImg, LOGO_X, LOGO_Y, LOGO_SIZE, LOGO_SIZE);
       if (glowMask) {
-        const vPulseAlpha = reduced ? 0.14 : 0.04 + beat * 0.42;
+        const vPulseAlpha = reduced ? 0.14 : 0.08 + slowBreath * 0.18 + beat * 0.36;
         ctx.save();
         ctx.globalCompositeOperation = "screen";
         ctx.globalAlpha = vPulseAlpha;
@@ -286,13 +377,10 @@ export function mountHeroSplash(
     }
     ctx.restore();
 
-    // Subtle crimson rim pulsing with heartbeat
+    // Whisper-subtle static dark obsidian edge (no bright flashing red outline)
     drawRoundedSquircle(ctx, LOGO_X, LOGO_Y, LOGO_SIZE, 22);
-    const rimR = Math.round(110 + (224 - 110) * beat);
-    const rimG = Math.round(16 + (38 - 16) * beat);
-    const rimB = Math.round(24 + (50 - 24) * beat);
-    ctx.strokeStyle = `rgba(${rimR}, ${rimG}, ${rimB}, ${(0.72 + beat * 0.18).toFixed(3)})`;
-    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = "rgba(28, 16, 18, 0.36)";
+    ctx.lineWidth = 0.75;
     ctx.stroke();
     ctx.restore();
 
@@ -303,27 +391,21 @@ export function mountHeroSplash(
     ctx.textBaseline = "top";
     ctx.fillText("V  E  I  N", cx, 24);
 
-    // 6. Seven drifting ember sparks driven by Blood-WASM
-    const embers = wasm.embersStep(elapsedMs, beat, reduced);
-    for (let i = 0; i < 7; i++) {
-      const ex = embers[i * 3] ?? 0;
-      const ey = embers[i * 3 + 1] ?? 0;
-      const ea = embers[i * 3 + 2] ?? 0;
-      if (ea > 0.04) {
-        ctx.strokeStyle = `rgba(255, 42, 54, ${(ea * 0.65).toFixed(3)})`;
-        ctx.lineWidth = 4.4;
-        ctx.beginPath();
-        ctx.moveTo(ex, ey);
-        ctx.lineTo(ex, ey + 0.1);
-        ctx.stroke();
-
-        ctx.strokeStyle = `rgba(255, 194, 180, ${(ea * 0.95).toFixed(3)})`;
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.moveTo(ex, ey);
-        ctx.lineTo(ex, ey + 0.1);
-        ctx.stroke();
-      }
+    // 6. Eighteen detailed tumbling gold/black volcanic ash flakes driven by Blood-WASM
+    const flakes = wasm.embersStep(elapsedMs, beat, reduced);
+    for (let i = 0; i < 18; i++) {
+      const fBase = i * 8;
+      drawAshFlake(
+        ctx,
+        flakes[fBase] ?? 0,
+        flakes[fBase + 1] ?? 0,
+        flakes[fBase + 2] ?? 2.2,
+        flakes[fBase + 3] ?? 0,
+        flakes[fBase + 4] ?? 1,
+        flakes[fBase + 5] ?? 0,
+        flakes[fBase + 6] ?? 0,
+        flakes[fBase + 7] ?? 0,
+      );
     }
 
     ctx.restore();
@@ -533,12 +615,14 @@ export function attachButtonBloodDrip(
       const reduced = prefersReducedMotion();
       const out = wasm.buttonDrip(now - hoverStart, w, primary, reduced);
       if ((out[0] ?? 0) > 0.5) {
-        drawBloodDrop(
+        const dr = out[3] ?? 2;
+        const dt = out[4] ?? 2;
+        drawFallingTeardrop(
           ctx,
           out[1] ?? w * 0.5,
           2 + (out[2] ?? 0),
-          out[3] ?? 2,
-          out[4] ?? 2,
+          dr,
+          Math.max(0.8, dt / Math.max(1.2, dr)),
           out[5] ?? 0.9,
         );
       }

@@ -33,17 +33,23 @@ test "button drip strictly falls downward and never retracts upward" {
 }
 
 test "drips and fissure buffers fill exact expected lengths" {
-    let drips: [f32; 215] = [0.0; 215]
-    let dn = vein_web_drips_step(450, 150.0, 0u32, mut drips[0..215])
-    assert(dn == 215u32)
+    let drips: [f32; 32] = [0.0; 32]
+    let dn = vein_web_drips_step(450, 150.0, 0u32, mut drips[0..32])
+    assert(dn == 32u32)
 
     let fiss: [f32; 69] = [0.0; 69]
     let fn_len = vein_web_fissure_step(400.0, 12.0, 0.5, 0.8, 1.0, 2.2, 77u32, 0u32, mut fiss[0..69])
     assert(fn_len == 69u32)
 
-    let emb: [f32; 21] = [0.0; 21]
-    let en = vein_web_embers_step(1000, 0.6, 0u32, mut emb[0..21])
-    assert(en == 21u32)
+    let emb: [f32; 144] = [0.0; 144]
+    let en = vein_web_embers_step(1000, 0.6, 0u32, mut emb[0..144])
+    assert(en == 144u32)
+    for i in 0..18 {
+        let a = emb[i * 8 + 7]
+        assert(a >= 0.0 && a <= 1.0)
+        assert(emb[i * 8] > 0.0 && emb[i * 8] < 320.0)
+        assert(emb[i * 8 + 1] > -40.0 && emb[i * 8 + 1] < 300.0)
+    }
 }
 
 test "parses Ghostwrithe unique with rune and fixed mods" {

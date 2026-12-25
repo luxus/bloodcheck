@@ -115,9 +115,9 @@ export interface VeinWasmEngine {
   parseItem: (clipboard: string) => { item: ParsedItem; parseMs: number };
 }
 
-const DRIPS_FLOATS = 5 * 43;
+const DRIPS_FLOATS = 32;
 const FISSURE_FLOATS = 23 * 3;
-const EMBERS_FLOATS = 7 * 3;
+const EMBERS_FLOATS = 18 * 8;
 const BTN_DRIP_FLOATS = 6;
 const TEXT_IN_CAP = 16384;
 const TEXT_OUT_CAP = 32768;
@@ -166,8 +166,10 @@ export async function loadVeinWasm(url = "/vein-web.wasm"): Promise<VeinWasmEngi
         dripsPtr,
         DRIPS_FLOATS,
       );
-      if (n > 0) {
+      if (n === DRIPS_FLOATS) {
         dripsOut.set(new Float32Array(api.memory.buffer, dripsPtr, n));
+      } else {
+        dripsOut.fill(0);
       }
       return dripsOut;
     },
@@ -208,8 +210,10 @@ export async function loadVeinWasm(url = "/vein-web.wasm"): Promise<VeinWasmEngi
         embersPtr,
         EMBERS_FLOATS,
       );
-      if (n > 0) {
+      if (n === EMBERS_FLOATS) {
         embersOut.set(new Float32Array(api.memory.buffer, embersPtr, n));
+      } else {
+        embersOut.fill(0);
       }
       return embersOut;
     },

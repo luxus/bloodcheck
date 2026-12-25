@@ -58,6 +58,7 @@ pub fn data_search_roots() -> Vec<str> needs { std.sys.Env, std.sys.Process } {
         if (try std.path.parent(exe.clone())) is .Ok(bin_dir) {
             out.push(std.path.join(bin_dir.clone(), "data"))
             if (try std.path.parent(bin_dir.clone())) is .Ok(parent1) {
+                out.push(std.path.join(parent1.clone(), "vein_app/data"))
                 out.push(std.path.join(parent1.clone(), "share/vein/data"))
                 if (try std.path.parent(parent1)) is .Ok(parent2) {
                     out.push(std.path.join(parent2, "share/vein/data"))

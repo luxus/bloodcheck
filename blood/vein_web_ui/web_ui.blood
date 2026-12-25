@@ -178,6 +178,37 @@ priv fn preset_check(preset_id: u32, db: vein_core.StatDatabase, now_unix: u64) 
     }
 }
 
+priv fn bind_web_slot(mut icons: vein_app.IconGpuStore, slot_num: u32, key: str, mark_currency: bool) {
+    if ui.ExternalSlot.new(slot_num) is .Some(slot) {
+        icons.insert(key, ui.ImageId.external(slot))
+        if mark_currency {
+            icons.mark_real(key)
+        }
+    }
+}
+
+priv fn seed_web_icons(mut icons: vein_app.IconGpuStore) {
+    bind_web_slot(mut icons, 1u32, "brand:vein", false)
+    bind_web_slot(mut icons, 2u32, "currency:exalted", true)
+    bind_web_slot(mut icons, 2u32, "https://assets.poe.ninja/poe2/items/stackablecurrency/currencyaddmodtorare.webp", false)
+    bind_web_slot(mut icons, 3u32, "currency:divine", true)
+    bind_web_slot(mut icons, 3u32, "https://assets.poe.ninja/poe2/items/stackablecurrency/currencymodvalues.webp", false)
+    bind_web_slot(mut icons, 4u32, "currency:chaos", true)
+    bind_web_slot(mut icons, 4u32, "https://assets.poe.ninja/poe2/items/stackablecurrency/currencyrerollrare.webp", false)
+    bind_web_slot(mut icons, 5u32, "currency:regal", true)
+    bind_web_slot(mut icons, 6u32, "currency:alchemy", true)
+    bind_web_slot(mut icons, 7u32, "currency:vaal", true)
+    bind_web_slot(mut icons, 8u32, "currency:annul", true)
+    bind_web_slot(mut icons, 9u32, "currency:artificer", true)
+    bind_web_slot(mut icons, 9u32, "https://assets.poe.ninja/poe2/items/stackablecurrency/currencyaddequipmentsocket.webp", false)
+    bind_web_slot(mut icons, 10u32, "currency:mirror", true)
+    bind_web_slot(mut icons, 11u32, "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQmVsdHMvVW5pcXVlcy9CeXJuYWJhcyIsInciOjIsImgiOjEsInNjYWxlIjoxLCJyZWFsbSI6InBvZTIifV0/f4ee3256e9/Byrnabas.png", false)
+    bind_web_slot(mut icons, 12u32, "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQW11bGV0cy9VbmlxdWVzL0FzdHJhbWVudGlzIiwidyI6MSwiaCI6MSwic2NhbGUiOjEsInJlYWxtIjoicG9lMiJ9XQ/541d1c98f9/Astramentis.png", false)
+    bind_web_slot(mut icons, 13u32, "https://assets.poe.ninja/poe2/items/stackablecurrency/currencyrerollsocketnumbers03.webp", false)
+    bind_web_slot(mut icons, 14u32, "https://assets.poe.ninja/poe2/items/stackablecurrency/fracturingorb.webp", false)
+    bind_web_slot(mut icons, 15u32, "https://assets.poe.ninja/poe2/items/stackablecurrency/greaterlightningessence.webp", false)
+}
+
 priv fn build_initial_model(db: vein_core.StatDatabase, now_unix: u64) -> vein_app.Model {
     let snap = vein_overlay.sample_item_search_snapshot(DEMO_LEAGUE, now_unix)
     let filters: Vec<str> = [
@@ -218,6 +249,7 @@ priv fn build_initial_model(db: vein_core.StatDatabase, now_unix: u64) -> vein_a
     let c_unique = preset_check(1u32, db, now_unix)
     let c_ring = preset_check(2u32, db, now_unix)
     let c_rare = preset_check(0u32, db, now_unix)
+    seed_web_icons(mut m.icons)
     vein_app.record_check_history(mut m, c_unique)
     vein_app.record_check_history(mut m, c_ring)
     vein_app.record_check_history(mut m, c_rare.clone())

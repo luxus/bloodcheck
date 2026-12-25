@@ -1237,7 +1237,7 @@ function paintRun(ink, r, scale) {
       endExceeds(bounds[0], bounds[2], x, w) || endExceeds(bounds[1], bounds[3], y, h)
     ) {
       ink.beginPath()
-      ink.rect(x, y, w, h)
+      ink.rect(x - 0.5, y, w + 1, h)
       ink.clip()
     }
     ink.font = (FACES[face] ?? FACES[0]).replace('{s}', String(size))
@@ -1245,12 +1245,16 @@ function paintRun(ink, r, scale) {
     ink.fillStyle = fill
     const tx = x + (align & 3) * w / 2
     const cy = Math.round((y + h / 2) * scale) / scale
+    const measured = w > 0 ? ink.measureText(text).width : 0
+    const fitW = measured > w && measured <= w * 1.55 ? w : undefined
     if (scaleY !== 1) {
       ink.translate(0, cy)
       ink.scale(1, scaleY)
-      ink.fillText(text, tx, 0)
+      if (fitW !== undefined) ink.fillText(text, tx, 0, fitW)
+      else ink.fillText(text, tx, 0)
     } else {
-      ink.fillText(text, tx, cy)
+      if (fitW !== undefined) ink.fillText(text, tx, cy, fitW)
+      else ink.fillText(text, tx, cy)
     }
   } finally {
     ink.restore()

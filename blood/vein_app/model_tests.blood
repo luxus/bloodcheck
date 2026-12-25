@@ -744,3 +744,23 @@ test "Msg.ApplyRelax updates filter state and immediately triggers a fresh RunPr
     assert !after.item_filters.match_base_type
     assert after.outcome is .Searching { .. }
 }
+
+test "vein-logo.png resolves via data_search_roots and decodes cleanly" {
+    provide { std.sys.Host } {
+        let roots = data_search_roots()
+        assert !roots.is_empty()
+        let found = false
+        for i in 0..roots.len() {
+            if roots[i].is_empty() { continue }
+            let path = std.path.join(roots[i].clone(), "vein-logo.png")
+            if (try std.sys.Fs.read_regular_bounded(path, 2 * 1024 * 1024)) is .Ok(bytes) {
+                if decode_icon_rgba(bytes.view_of()) is .Some((px, w, h)) {
+                    assert w > 0 && h > 0 && px.len() >= w * h * 4
+                    found = true
+                    break
+                }
+            }
+        }
+        assert found
+    }
+}

@@ -32,16 +32,15 @@ interface ReleaseResponse {
   assets: NormalizedAsset[];
 }
 
-interface Poe2ScoutCurrencyItem {
-  text?: string;
-  apiId?: string;
-  currentPrice?: number;
-  priceLogs?: Array<{ price?: number }>;
-  iconUrl?: string;
-}
-
-interface Poe2ScoutPayload {
-  items?: Poe2ScoutCurrencyItem[];
+interface Poe2ScoutLeague {
+  Value?: string;
+  ShortName?: string;
+  IsCurrent?: boolean;
+  DivinePrice?: number;
+  ChaosDivinePrice?: number;
+  BaseCurrencyIconUrl?: string;
+  DivineCurrencyIconUrl?: string;
+  ChaosCurrencyIconUrl?: string;
 }
 
 interface EconomyEntry {
@@ -102,15 +101,13 @@ const FALLBACK_RELEASE: ReleaseResponse = {
 
 const FALLBACK_ECONOMY: EconomyResponse = {
   ok: true,
-  league: "Fate of the Vaal",
+  league: "Conquerors of Wraeclast",
   source: "fallback",
-  divineInExalts: 142,
+  divineInExalts: 373,
   items: [
-    { name: "Divine Orb", chaosValue: 142, divineRatio: 1, changePct: 4.2, iconUrl: "" },
-    { name: "Exalted Orb", chaosValue: 1, divineRatio: 0.007, changePct: 0, iconUrl: "" },
-    { name: "Regal Orb", chaosValue: 0.35, divineRatio: 0.0025, changePct: -2.1, iconUrl: "" },
-    { name: "Chaos Orb", chaosValue: 2.8, divineRatio: 0.02, changePct: 6.4, iconUrl: "" },
-    { name: "Mirror of Kalandra", chaosValue: 84200, divineRatio: 593, changePct: 11.8, iconUrl: "" },
+    { name: "Divine Orb", chaosValue: 373, divineRatio: 1, changePct: 0, iconUrl: "" },
+    { name: "Exalted Orb", chaosValue: 1, divineRatio: 0.0027, changePct: 0, iconUrl: "" },
+    { name: "Chaos Orb", chaosValue: 14.7, divineRatio: 0.0394, changePct: 0, iconUrl: "" },
   ],
 };
 
@@ -175,11 +172,10 @@ async function handleLatestRelease(): Promise<Response> {
 
 async function handleEconomy(): Promise<Response> {
   try {
-    const league = "Fate of the Vaal";
-    const url = `https://poe2scout.com/api/items/currency/currency?league=${encodeURIComponent(league)}`;
+    const url = "https://api.poe2scout.com/poe2/Leagues";
     const res = await fetch(url, {
       headers: {
-        "User-Agent": "vein-site/0.7.0",
+        "User-Agent": "vein-site/0.7.0 (+https://github.com/luxus/vein)",
         Accept: "application/json",
       },
       cf: {
@@ -190,47 +186,55 @@ async function handleEconomy(): Promise<Response> {
     if (!res.ok) {
       return jsonResponse(FALLBACK_ECONOMY, "public, max-age=180");
     }
-    const raw = (await res.json()) as Poe2ScoutPayload;
-    const list = Array.isArray(raw.items) ? raw.items : [];
-    const wanted = new Set([
-      "Divine Orb",
-      "Exalted Orb",
-      "Chaos Orb",
-      "Regal Orb",
-      "Vaal Orb",
-      "Mirror of Kalandra",
-    ]);
-    const divineRow = list.find((it) => it.text === "Divine Orb");
-    const divinePrice =
-      typeof divineRow?.currentPrice === "number" && divineRow.currentPrice > 0
-        ? divineRow.currentPrice
-        : FALLBACK_ECONOMY.divineInExalts;
-
-    const entries: EconomyEntry[] = [];
-    for (const row of list) {
-      const name = row.text ?? "";
-      if (!wanted.has(name) || typeof row.currentPrice !== "number") continue;
-      const logs = Array.isArray(row.priceLogs) ? row.priceLogs : [];
-      const firstLog = logs.length > 0 ? logs[0]?.price : undefined;
-      const prev = typeof firstLog === "number" && firstLog > 0 ? firstLog : row.currentPrice;
-      const changePct = prev > 0 ? Math.round(((row.currentPrice - prev) / prev) * 1000) / 10 : 0;
-      entries.push({
-        name,
-        chaosValue: Math.round(row.currentPrice * 100) / 100,
-        divineRatio: Math.round((row.currentPrice / divinePrice) * 10000) / 10000,
-        changePct,
-        iconUrl: typeof row.iconUrl === "string" && row.iconUrl.startsWith("https://web.poecdn.com/") ? row.iconUrl : "",
-      });
-    }
-    if (entries.length === 0) {
+    const raw = (await res.json()) as Poe2ScoutLeague[];
+    if (!Array.isArray(raw) || raw.length === 0) {
       return jsonResponse(FALLBACK_ECONOMY, "public, max-age=180");
     }
+    const selected =
+      raw.find((l) => l.IsCurrent === true && typeof l.Value === "string" && !l.Value.startsWith("HC ") && typeof l.DivinePrice === "number" && l.DivinePrice > 0) ??
+      raw.find((l) => l.IsCurrent === true && typeof l.DivinePrice === "number" && l.DivinePrice > 0) ??
+      raw.find((l) => typeof l.DivinePrice === "number" && l.DivinePrice > 0);
+    if (!selected || typeof selected.DivinePrice !== "number" || selected.DivinePrice <= 0) {
+      return jsonResponse(FALLBACK_ECONOMY, "public, max-age=180");
+    }
+
+    const league = selected.Value || FALLBACK_ECONOMY.league;
+    const divineInExalts = Math.round(selected.DivinePrice * 10) / 10;
+    const chaosInExalts =
+      typeof selected.ChaosDivinePrice === "number" && selected.ChaosDivinePrice > 0
+        ? Math.round((selected.DivinePrice / selected.ChaosDivinePrice) * 100) / 100
+        : 14.5;
+    const cleanIcon = (u?: string): string =>
+      typeof u === "string" && u.startsWith("https://web.poecdn.com/") ? u.replace("poecdn.com//gen/", "poecdn.com/gen/") : "";
+
     const payload: EconomyResponse = {
       ok: true,
       league,
       source: "poe2scout",
-      divineInExalts: Math.round(divinePrice * 10) / 10,
-      items: entries,
+      divineInExalts,
+      items: [
+        {
+          name: "Divine Orb",
+          chaosValue: divineInExalts,
+          divineRatio: 1,
+          changePct: 0,
+          iconUrl: cleanIcon(selected.DivineCurrencyIconUrl),
+        },
+        {
+          name: "Exalted Orb",
+          chaosValue: 1,
+          divineRatio: Math.round((1 / selected.DivinePrice) * 10000) / 10000,
+          changePct: 0,
+          iconUrl: cleanIcon(selected.BaseCurrencyIconUrl),
+        },
+        {
+          name: "Chaos Orb",
+          chaosValue: chaosInExalts,
+          divineRatio: Math.round((chaosInExalts / selected.DivinePrice) * 10000) / 10000,
+          changePct: 0,
+          iconUrl: cleanIcon(selected.ChaosCurrencyIconUrl),
+        },
+      ],
     };
     return jsonResponse(payload, "public, max-age=600");
   } catch {

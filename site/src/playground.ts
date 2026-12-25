@@ -4,6 +4,97 @@ import { openWindow, type UiWebFrame, type UiWebWindow } from "./ui-web/window.j
 
 const LOGICAL_W = 920;
 const LOGICAL_H = 560;
+const IMAGE_EXTERNAL_BIT = 0x80000000 >>> 0;
+const IMAGE_INST_STRIDE = 64;
+
+interface WebIconSlotSpec {
+  src: string;
+  rounded?: boolean;
+}
+
+const WEB_ICON_SLOTS: Record<number, WebIconSlotSpec> = {
+  1: { src: "/vein-logo.png", rounded: true },
+  2: { src: "/icons/exalted.webp" },
+  3: { src: "/icons/divine.webp" },
+  4: { src: "/icons/chaos.webp" },
+  5: { src: "/icons/regal.png" },
+  6: { src: "/icons/alchemy.png" },
+  7: { src: "/icons/vaal.png" },
+  8: { src: "/icons/annul.png" },
+  9: { src: "/icons/artificer.webp" },
+  10: { src: "/icons/mirror.png" },
+  11: { src: "/icons/byrnabas.png" },
+  12: { src: "/icons/astramentis.png" },
+  13: { src: "/icons/jeweller.webp" },
+  14: { src: "/icons/fracturing.webp" },
+  15: { src: "/icons/essence-electricity.webp" },
+};
+
+function paintWebImages(
+  frame: UiWebFrame,
+  scale: number,
+  baseInk: CanvasRenderingContext2D | null,
+  overlayInk: CanvasRenderingContext2D | null,
+  loadedIcons: Map<number, { img: HTMLImageElement; rounded: boolean }>,
+): void {
+  if (!frame.imageCount || !frame.images || frame.images.byteLength < IMAGE_INST_STRIDE) return;
+  const view = new DataView(
+    frame.images.buffer,
+    frame.images.byteOffset,
+    Math.min(frame.images.byteLength, frame.imageCount * IMAGE_INST_STRIDE),
+  );
+  const count = Math.floor(view.byteLength / IMAGE_INST_STRIDE);
+  for (let i = 0; i < count; i++) {
+    const off = i * IMAGE_INST_STRIDE;
+    const imageId = view.getUint32(off + 56, true);
+    if ((imageId & IMAGE_EXTERNAL_BIT) === 0) continue;
+    const slot = imageId & 0x7fffffff;
+    const entry = loadedIcons.get(slot);
+    if (!entry || !entry.img.complete || entry.img.naturalWidth <= 0 || entry.img.naturalHeight <= 0) continue;
+    const flags = view.getUint32(off + 60, true);
+    const ctx = (flags & 4) !== 0 ? overlayInk : baseInk;
+    if (!ctx) continue;
+
+    const x = view.getFloat32(off, true);
+    const y = view.getFloat32(off + 4, true);
+    const w = view.getFloat32(off + 8, true);
+    const h = view.getFloat32(off + 12, true);
+    if (w <= 0 || h <= 0) continue;
+
+    const cx = view.getFloat32(off + 16, true);
+    const cy = view.getFloat32(off + 20, true);
+    const cw = view.getFloat32(off + 24, true);
+    const ch = view.getFloat32(off + 28, true);
+
+    ctx.save();
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    if (!(cx === 0 && cy === 0 && cw === 0 && ch === 0)) {
+      if (cw <= 0 || ch <= 0) {
+        ctx.restore();
+        continue;
+      }
+      ctx.beginPath();
+      ctx.rect(cx, cy, cw, ch);
+      ctx.clip();
+    }
+    if (entry.rounded) {
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, w * 0.21);
+      ctx.clip();
+      ctx.drawImage(entry.img, x, y, w, h);
+    } else {
+      const iw = entry.img.naturalWidth;
+      const ih = entry.img.naturalHeight;
+      const fit = Math.min(w / iw, h / ih);
+      const dw = iw * fit;
+      const dh = ih * fit;
+      const dx = x + (w - dw) * 0.5;
+      const dy = y + (h - dh) * 0.5;
+      ctx.drawImage(entry.img, dx, dy, dw, dh);
+    }
+    ctx.restore();
+  }
+}
 
 interface PresetBtn {
   id: number;
@@ -145,7 +236,27 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
   let win: UiWebWindow | null = null;
   let raf = 0;
   let timer = 0;
+  let iconPaintRaf = 0;
   let lastFrame: UiWebFrame | null = null;
+  const loadedIcons = new Map<number, { img: HTMLImageElement; rounded: boolean }>();
+  const scheduleIconRepaint = () => {
+    if (disposed || iconPaintRaf || !lastFrame || !drawFn) return;
+    iconPaintRaf = requestAnimationFrame(() => {
+      iconPaintRaf = 0;
+      if (disposed || !lastFrame) return;
+      const scale = getScale();
+      const baseInk = (surface.querySelector("#vein-ui-labels") as HTMLCanvasElement | null)?.getContext("2d") ?? null;
+      const overlayInk = (surface.querySelector("#vein-ui-overlay-labels") as HTMLCanvasElement | null)?.getContext("2d") ?? null;
+      paintWebImages(lastFrame, scale, baseInk, overlayInk, loadedIcons);
+    });
+  };
+  for (const [slotStr, spec] of Object.entries(WEB_ICON_SLOTS)) {
+    const slot = Number(slotStr);
+    const img = new Image();
+    img.src = spec.src;
+    img.onload = scheduleIconRepaint;
+    loadedIcons.set(slot, { img, rounded: Boolean(spec.rounded) });
+  }
 
   const getScale = () => Math.min(Math.max(window.devicePixelRatio || 1, 1), 2.5);
   const sizeCanvases = () => {
@@ -188,6 +299,7 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
         showShapes: true,
         showLabels: true,
       });
+      paintWebImages(frame, scale, baseInk, overlayInk, loadedIcons);
       clearSched();
       if (frame.wakeup.kind === "now") {
         raf = requestAnimationFrame(() => {
@@ -224,7 +336,7 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
     destroyRenderer = nextDestroy;
     sizeCanvases();
 
-    const resp = await fetch("/vein-ui.wasm");
+    const resp = await fetch(`/vein-ui.wasm?v=${__VEIN_UI_HASH__}`);
     if (!resp.ok) throw new Error(`HTTP ${resp.status} loading vein-ui.wasm`);
     const bytes = await resp.arrayBuffer();
     if (disposed) return () => {};
@@ -345,6 +457,10 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
   return () => {
     disposed = true;
     clearSched();
+    if (iconPaintRaf) {
+      cancelAnimationFrame(iconPaintRaf);
+      iconPaintRaf = 0;
+    }
     surface.removeEventListener("pointermove", onPointerMove);
     surface.removeEventListener("pointerdown", onPointerDown);
     surface.removeEventListener("pointerup", onPointerUp);
