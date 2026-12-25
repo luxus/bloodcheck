@@ -1,9 +1,12 @@
+import { connect } from "cloudflare:sockets";
+
 interface Env {
   ASSETS: Fetcher;
   GITHUB_ISSUES_TOKEN?: string;
 }
 
 const MAX_REPORT_BYTES = 24 * 1024;
+const MAX_SOCKET_RESPONSE_BYTES = 2 * 1024 * 1024;
 const RATE_LIMIT_MAX = 3;
 const RATE_LIMIT_WINDOW_SEC = 900;
 const DEDUPE_TTL_SEC = 3600;
@@ -156,22 +159,191 @@ function jsonResponse(body: unknown, cacheControl: string, status = 200): Respon
   });
 }
 
+function concatBytes(parts: Uint8Array[], totalLen: number): Uint8Array {
+  const out = new Uint8Array(totalLen);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  return out;
+}
+
+function findHeaderBoundary(buf: Uint8Array): number {
+  for (let i = 0; i + 3 < buf.byteLength; i++) {
+    if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function decodeChunked(raw: Uint8Array): Uint8Array {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let pos = 0;
+  while (pos < raw.byteLength) {
+    let lineEnd = -1;
+    for (let i = pos; i + 1 < raw.byteLength; i++) {
+      if (raw[i] === 13 && raw[i + 1] === 10) {
+        lineEnd = i;
+        break;
+      }
+    }
+    if (lineEnd === -1) break;
+    const sizeLine = new TextDecoder().decode(raw.subarray(pos, lineEnd));
+    const semiIdx = sizeLine.indexOf(";");
+    const hexPart = (semiIdx >= 0 ? sizeLine.slice(0, semiIdx) : sizeLine).trim();
+    const size = Number.parseInt(hexPart, 16);
+    if (!Number.isFinite(size) || size < 0) break;
+    pos = lineEnd + 2;
+    if (size === 0) break;
+    if (pos + size > raw.byteLength) {
+      const slice = raw.subarray(pos);
+      chunks.push(slice);
+      total += slice.byteLength;
+      break;
+    }
+    const slice = raw.subarray(pos, pos + size);
+    chunks.push(slice);
+    total += slice.byteLength;
+    pos += size;
+    if (pos + 1 < raw.byteLength && raw[pos] === 13 && raw[pos + 1] === 10) {
+      pos += 2;
+    }
+  }
+  return concatBytes(chunks, total);
+}
+
+async function httpsRequestViaSocket(
+  hostname: string,
+  path: string,
+  method: "GET" | "POST",
+  headers: Record<string, string>,
+  body?: string,
+): Promise<{ status: number; bodyText: string }> {
+  if (/[\r\n]/.test(hostname) || /[\r\n]/.test(path)) {
+    throw new Error("Invalid request target");
+  }
+  const encoder = new TextEncoder();
+  const bodyBytes = encoder.encode(body ?? "");
+  const headerLines = [
+    `${method} ${path} HTTP/1.1`,
+    `Host: ${hostname}`,
+    "Accept-Encoding: identity",
+    "Connection: close",
+  ];
+  for (const [k, v] of Object.entries(headers)) {
+    if (/[\r\n]/.test(k) || /[\r\n]/.test(v)) {
+      throw new Error("Invalid header value");
+    }
+    const lower = k.toLowerCase();
+    if (lower === "host" || lower === "accept-encoding" || lower === "connection" || lower === "content-length") {
+      continue;
+    }
+    headerLines.push(`${k}: ${v}`);
+  }
+  if (method === "POST" || bodyBytes.byteLength > 0) {
+    headerLines.push(`Content-Length: ${bodyBytes.byteLength}`);
+  }
+  const headBytes = encoder.encode(`${headerLines.join("\r\n")}\r\n\r\n`);
+  const reqBytes = concatBytes([headBytes, bodyBytes], headBytes.byteLength + bodyBytes.byteLength);
+
+  const socket = connect({ hostname, port: 443 }, { secureTransport: "on", allowHalfOpen: false });
+  try {
+    const writer = socket.writable.getWriter();
+    await writer.write(reqBytes);
+    writer.releaseLock();
+
+    const reader = socket.readable.getReader();
+    const parts: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        total += value.byteLength;
+        if (total > MAX_SOCKET_RESPONSE_BYTES) {
+          throw new Error("Socket response exceeded limit");
+        }
+        parts.push(value);
+      }
+    }
+    reader.releaseLock();
+
+    const full = concatBytes(parts, total);
+    const boundary = findHeaderBoundary(full);
+    if (boundary < 0) {
+      throw new Error("Malformed HTTP response");
+    }
+    const headText = new TextDecoder().decode(full.subarray(0, boundary));
+    const lines = headText.split("\r\n");
+    const statusMatch = /^HTTP\/1\.[01]\s+(\d{3})/.exec(lines[0] ?? "");
+    if (!statusMatch) {
+      throw new Error("Invalid HTTP status line");
+    }
+    const status = Number.parseInt(statusMatch[1], 10);
+    let isChunked = false;
+    for (let i = 1; i < lines.length; i++) {
+      const colon = lines[i].indexOf(":");
+      if (colon < 0) continue;
+      const key = lines[i].slice(0, colon).trim().toLowerCase();
+      const val = lines[i].slice(colon + 1).trim().toLowerCase();
+      if (key === "transfer-encoding" && val.includes("chunked")) {
+        isChunked = true;
+      }
+    }
+    const rawBodyBytes = full.subarray(boundary + 4);
+    const decodedBytes = isChunked ? decodeChunked(rawBodyBytes) : rawBodyBytes;
+    return { status, bodyText: new TextDecoder().decode(decodedBytes) };
+  } finally {
+    try {
+      await socket.close();
+    } catch {
+      // Ignore close errors.
+    }
+  }
+}
+
+async function githubApiRequest(
+  path: string,
+  opts: { method: "GET" | "POST"; headers: Record<string, string>; body?: string; cacheTtl?: number },
+): Promise<{ status: number; bodyText: string }> {
+  const init: RequestInit = {
+    method: opts.method,
+    headers: opts.headers,
+  };
+  if (opts.body !== undefined) {
+    init.body = opts.body;
+  }
+  if (opts.method === "GET" && opts.cacheTtl) {
+    init.cf = {
+      cacheTtl: opts.cacheTtl,
+      cacheEverything: true,
+    };
+  }
+  const res = await fetch(`https://api.github.com${path}`, init);
+  if (res.status !== 525) {
+    return { status: res.status, bodyText: await res.text() };
+  }
+  console.warn("GitHub fetch returned 525 (workerd#7042), falling back to cloudflare:sockets");
+  return httpsRequestViaSocket("api.github.com", path, opts.method, opts.headers, opts.body);
+}
+
 async function handleLatestRelease(): Promise<Response> {
   try {
-    const res = await fetch("https://api.github.com/repos/luxus/vein/releases/latest", {
+    const { status, bodyText } = await githubApiRequest("/repos/luxus/vein/releases/latest", {
+      method: "GET",
       headers: {
         "User-Agent": "vein-site/0.7.1",
         Accept: "application/vnd.github+json",
       },
-      cf: {
-        cacheTtl: 300,
-        cacheEverything: true,
-      },
+      cacheTtl: 300,
     });
-    if (!res.ok) {
+    if (status < 200 || status >= 300) {
       return jsonResponse(FALLBACK_RELEASE, "public, max-age=120");
     }
-    const raw = (await res.json()) as GitHubRelease;
+    const raw = JSON.parse(bodyText) as GitHubRelease;
     const assets: NormalizedAsset[] = Array.isArray(raw.assets)
       ? raw.assets.map((a) => ({
           name: a.name,
@@ -433,9 +605,9 @@ async function handleReport(
 
   const issueBody = `${sanitizeMentions(rawBodyMd)}\n\n---\n_Submitted anonymously via [vein.luxus.ai](https://vein.luxus.ai/#demo) (\`Something wrong?\`)._`;
 
-  let ghRes: Response;
+  let ghRes: { status: number; bodyText: string };
   try {
-    ghRes = await fetch("https://api.github.com/repos/luxus/vein/issues", {
+    ghRes = await githubApiRequest("/repos/luxus/vein/issues", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,
@@ -450,18 +622,19 @@ async function handleReport(
         labels: ["bug", "web-report"],
       }),
     });
-  } catch {
+  } catch (err) {
+    console.error("GitHub issue request error:", err instanceof Error ? err.message : String(err));
     return jsonResponse({ ok: false, error: "upstream_failed" }, "no-store", 502);
   }
 
-  if (!ghRes.ok) {
+  if (ghRes.status < 200 || ghRes.status >= 300) {
     console.error("GitHub issue creation failed:", ghRes.status);
     return jsonResponse({ ok: false, error: "upstream_failed" }, "no-store", 502);
   }
 
   let created: { number?: unknown; html_url?: unknown };
   try {
-    created = (await ghRes.json()) as { number?: unknown; html_url?: unknown };
+    created = JSON.parse(ghRes.bodyText) as { number?: unknown; html_url?: unknown };
   } catch {
     return jsonResponse({ ok: false, error: "upstream_failed" }, "no-store", 502);
   }
