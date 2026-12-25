@@ -67,13 +67,13 @@ pub fn cat_from_ee2_category(raw: str) -> ItemCat {
         "flask" => .Flask
         "charm" => .Charm
         "map" | "waystone" => .Waystone
-        "tablet" => .Tablet
+        "tablet" | "toweraugment" => .Tablet
         "mapfragment" | "map fragment" | "breachstone" | "pinnaclekey" | "vaultkey" | "expeditionlogbook" => .MapFragment
         "active skill gem" | "uncutskillgem" => .SkillGem
         "support skill gem" => .SupportGem
         "metaskillgem" => .MetaGem
         "currency" | "omen" => .Currency
-        "toweraugment" | "rune" => .Rune
+        "rune" => .Rune
         "soulcore" | "soul core" => .SoulCore
         _ => cat_from_item_class(raw)
     }
@@ -243,6 +243,67 @@ pub fn ItemDatabase.lookup_base(db: ItemDatabase, base_type: str) -> Option<Item
 pub fn ItemDatabase.lookup_gem(db: ItemDatabase, name: str) -> Option<ItemDbEntry> {
     let idx = db.by_gem.get_cloned(ascii_lower_str(name.trim()))?
     if idx < db.entries.len() { .Some(clone_entry(db.entries[idx])) } else { .None }
+}
+
+priv fn contains_whole_word(haystack: str, needle: str) -> bool {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return false
+    }
+    let start: u64 = 0
+    while start + needle.len() <= haystack.len() {
+        let pos = try { haystack.find_from(needle, start)? } catch { NotFound { .. } => return false }
+        let before_ok = pos == 0 || haystack.byte(pos - 1) == ' '
+        let after = pos + needle.len()
+        let after_ok = after == haystack.len() || haystack.byte(after) == ' '
+        if before_ok && after_ok {
+            return true
+        }
+        start = pos + 1
+    }
+    false
+}
+
+/// Finds the longest `ItemDbKind.Item` base type occurring at whole-word boundaries inside
+/// a Magic item name (e.g. `"Challenger's Breach Tablet of the Hand"` -> `"Breach Tablet"`).
+/// Prefers entries matching `expected_cat` when provided.
+pub fn ItemDatabase.find_magic_base(
+    db: ItemDatabase,
+    raw_name: str,
+    expected_cat: Option<ItemCat>,
+) -> Option<ItemDbEntry> {
+    let raw_lower = ascii_lower_str(raw_name.trim())
+    if raw_lower.is_empty() {
+        return .None
+    }
+    let want_cat: Option<ItemCat> = match expected_cat {
+        .Some(.Unknown) | .None => .None
+        .Some(c) => .Some(c)
+    }
+    let best_cat_idx: Option<u64> = .None
+    let best_cat_len: u64 = 0
+    let best_any_idx: Option<u64> = .None
+    let best_any_len: u64 = 0
+    for i in 0..db.entries.len() {
+        let e = db.entries[i]
+        if e.kind != .Item { continue }
+        let name_lower = ascii_lower_str(e.name.trim())
+        if name_lower.is_empty() { continue }
+        if !contains_whole_word(raw_lower, name_lower) { continue }
+        let nlen = name_lower.len()
+        if nlen > best_any_len {
+            best_any_len = nlen
+            best_any_idx = .Some(i)
+        }
+        if want_cat is .Some(c) && e.category == c && nlen > best_cat_len {
+            best_cat_len = nlen
+            best_cat_idx = .Some(i)
+        }
+    }
+    let chosen = if best_cat_idx is .Some(_) { best_cat_idx } else { best_any_idx }
+    match chosen {
+        .Some(idx) => .Some(clone_entry(db.entries[idx]))
+        .None => .None
+    }
 }
 
 /// Resolves the best matching `ItemDbEntry` for a parsed item in O(1) time.

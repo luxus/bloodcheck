@@ -215,7 +215,8 @@ pub fn collect_missing_startup_icons(
     missing
 }
 
-/// Uploads a decoded icon RGBA buffer once (avoiding `MAX_IMAGES` slot exhaustion) and aliases core currency keys.
+/// Uploads a decoded icon RGBA buffer once (avoiding `MAX_IMAGES` slot exhaustion), replacing
+/// procedural fallback textures for core currencies and aliasing economy currency keys.
 pub fn upload_decoded_icon(
     mut model: Model,
     mut sh: ui.Window,
@@ -224,10 +225,25 @@ pub fn upload_decoded_icon(
     w: u64,
     h: u64,
 ) needs { ui.WindowHost } {
+    let replace_cur_key: Option<str> = .None
+    for ci in 0..CORE_ICON_URLS.len() {
+        let (cur_key, core_url) = CORE_ICON_URLS[ci]
+        if core_url == url {
+            replace_cur_key = .Some(cur_key.clone())
+            break
+        }
+    }
     let id = match model.icons.get(url.clone()) {
         .Some(existing) => existing
         .None => {
-            let uploaded = sh.upload_image(rgba, w, h)
+            let uploaded = if replace_cur_key is .Some(ck) && !model.icons.has_real(ck) {
+                match model.icons.get(ck) {
+                    .Some(old_id) => sh.replace_image(old_id, rgba, w, h)
+                    .None => sh.upload_image(rgba, w, h)
+                }
+            } else {
+                sh.upload_image(rgba, w, h)
+            }
             model.icons.insert(url.clone(), uploaded)
             uploaded
         }
@@ -239,6 +255,7 @@ pub fn upload_decoded_icon(
         let (cur_key, core_url) = CORE_ICON_URLS[ci]
         if core_url == url {
             model.icons.insert(cur_key, id)
+            model.icons.mark_real(cur_key)
         }
     }
     if model.economy_snapshot is .Some(snap) {
@@ -246,6 +263,7 @@ pub fn upload_decoded_icon(
             if snap.entries[i].icon_url is .Some(eu) && eu == url {
                 if currency_store_key_for_name(snap.entries[i].name) is .Some(key) {
                     model.icons.insert(key, id)
+                    model.icons.mark_real(key)
                 }
             }
         }

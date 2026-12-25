@@ -280,8 +280,10 @@ priv fn render_left_tray(
 
         divider_h(mut v, "mod_foot_div", p)
         v.row("mod_actions", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 9.0) }) { mut v =>
-            btn_with_kbd(mut v, "mod_search", "Search", "S", true, p, .TriggerSearch)
-            btn_with_kbd(mut v, "mod_browser", "Open in Browser", "B", false, p, .OpenBrowser)
+            let sh_ms = model.anim_now_ms
+            let sh_reduced = effective_reduced_motion(model)
+            btn_with_kbd_shimmer(mut v, "mod_search", "Search", "S", .Primary, sh_ms, sh_reduced, p, .TriggerSearch)
+            btn_with_kbd_shimmer(mut v, "mod_browser", "Open in Browser", "B", .Secondary, sh_ms, sh_reduced, p, .OpenBrowser)
             v.spacer("ma_sp", .Fill, .Fixed { pt: 1.0 })
             btn_neutral(mut v, "mod_status", status_lbl, p, .CycleListingStatus)
         }
@@ -628,17 +630,17 @@ priv fn render_outcome_tray(
                     0
                 }
                 let pulse = search_pulse_intensity(elapsed)
-                let tray_w: f32 = if pure_currency || bottom_layout { model.card_w - 28.0 } else { 364.0 }
-                let tray_h: f32 = if pure_currency { 96.0 } else if bottom_layout { 296.0 } else { model.card_h - 110.0 }
-                let dot_alpha: f32 = if reduced { 0.85 } else { 0.45 + pulse * 0.55 }
-                let dot_col = ui.Color { r: p.text_accent.r, g: p.text_accent.g, b: p.text_accent.b, a: dot_alpha }
+                let tray_w: f32 = if pure_currency || bottom_layout { model.card_w - 56.0 } else { 336.0 }
+                let dot_alpha: f32 = if reduced { 0.85 } else { 0.50 + pulse * 0.50 }
+                let dot_col = ui.Color.from_rgb(0xE8172Fu32, dot_alpha)
                 let dot_st = v.style(ui.Style { bg: .Some(dot_col), corners: .Circle })
-                v.stack("searching_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                    render_searching_vein_bg(mut v, "tray_vein_bg", tray_w, tray_h, pulse, reduced, p)
-                    v.row("searching", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.all(14.0) }) { mut v =>
-                        v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: dot_st })
+                v.col("searching_wrap", ui.Box { w: .Fill, h: .Fill, gap: 6.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                    v.row("searching", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: dot_st })
                         v.text("msg", "Searching GGG trade2…", text_style(mut v, font_strong(), p.text_base))
                     }
+                    render_searching_pulse_line(mut v, "tray_pulse_line", tray_w, elapsed, reduced, p)
+                    v.text("srch_hint", "Querying active listings…", text_style(mut v, font_meta(), p.text_faint))
                 }
             }
             .Results { result } => {
@@ -939,25 +941,24 @@ priv fn render_footer_bar(
     }
     v.row("footer_bar", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
         if pure_currency {
-            btn_with_kbd(mut v, "ftr_browser", "Open in Browser", "B", false, p, .OpenBrowser)
+            btn_with_kbd_shimmer(mut v, "ftr_browser", "Open in Browser", "B", .Secondary, model.anim_now_ms, effective_reduced_motion(model), p, .OpenBrowser)
             if !hide_status {
                 let status_lbl = vein_overlay.listing_status_label(check.item_filters.listing_status)
                 btn_neutral(mut v, "ftr_status", status_lbl, p, .CycleListingStatus)
             }
-        } else {
-            let narrow = !is_results_expanded(check) || vein_platform.normalize_results_position(model.settings.results_position.clone()) == "bottom"
-            let hints = if narrow {
-                "↑↓ · ↵ Toggle · S Search · B Browser"
-            } else {
-                "↑↓ Move · ←→ Pane · ↵ Toggle · S Search · B Browser · F5"
+            v.spacer("ftr_sp", .Fill, .Fixed { pt: 1.0 })
+            if !source_prefix.is_empty() {
+                v.text("src", source_prefix, text_style(mut v, font_meta(), p.text_faint))
             }
-            v.text("hints", hints, text_style(mut v, font_meta(), p.text_faint))
+            footer_league_btn(mut v, "ftr_league", check.league.clone(), model.league_confirm_armed, p)
+        } else {
+            footer_league_btn(mut v, "ftr_league", check.league.clone(), model.league_confirm_armed, p)
+            if check.economy is .Some(entry) {
+                v.text("src_dot", "·", text_style(mut v, font_meta(), p.text_faint))
+                v.text("src", entry.source.label(), text_style(mut v, font_meta(), p.text_faint))
+            }
+            v.spacer("ftr_sp", .Fill, .Fixed { pt: 1.0 })
         }
-        v.spacer("ftr_sp", .Fill, .Fixed { pt: 1.0 })
-        if !source_prefix.is_empty() {
-            v.text("src", source_prefix, text_style(mut v, font_meta(), p.text_faint))
-        }
-        footer_league_btn(mut v, "ftr_league", check.league.clone(), model.league_confirm_armed, p)
         v.text("dot", "·", text_style(mut v, font_meta(), p.text_faint))
         v.text("timing", ms_text, text_style(mut v, font_meta(), p.text_faint))
         kbd_btn(mut v, "esc_cap", "Esc", p, .DismissPopup)

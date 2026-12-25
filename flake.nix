@@ -19,9 +19,9 @@
   outputs =
     { self, nixpkgs }:
     let
-      version = "0.5.0";
+      version = "0.5.1";
       bloodVersion = "0.0.22";
-      bloodRev = "0d07ddcf89721ce27cff19f8a346029fc0f28937";
+      bloodRev = "08618a7c632b406c9baa69cd545212b9c7b51a90";
       wgpuVersion = "v29.0.1.1";
 
       forLinux = f:
@@ -72,7 +72,7 @@
             owner = "anomalyco";
             repo = "blood";
             rev = bloodRev;
-            hash = "sha256-cKTClYp7lGg7g7yUDybvZFtJP488VRgGp9hx7z3NXhI=";
+            hash = "sha256-P3CaYWHyxmCEOoQ3k8mxOT/5pm4ogKKkumXogTSp+JM=";
           };
 
           bloodToolchain = pkgs.stdenv.mkDerivation {
@@ -210,7 +210,7 @@
             install -Dm755 blood/target/vein "$out/bin/vein"
             install -Dm755 blood/target/vein-chrome-sync "$out/bin/vein-chrome-sync"
             install -Dm755 "${wgpuNative}/lib/libwgpu_native.so" "$out/lib/libwgpu_native.so"
-            install -m644 blood/vein_app/data/*.json blood/vein_app/data/*.ndjson "$out/share/vein/data/"
+            install -m644 blood/vein_app/data/*.json blood/vein_app/data/*.ndjson blood/vein_app/data/*.png "$out/share/vein/data/"
             install -m644 blood/vein_app/data/locales/*.json "$out/share/vein/data/locales/"
             install -m644 blood/vein_app/assets/fonts/*.ttf blood/vein_app/assets/fonts/LICENSE.txt "$out/share/vein/fonts/"
             cp -r extensions/chrome-sync/. "$out/share/vein/extensions/chrome-sync/"

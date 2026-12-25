@@ -22,30 +22,35 @@ adoption, local `vendor/ui` patches, Blood-native guardrails, and module splits.
 
 ## Pins and toolchain
 
-- Blood packages are pinned to **`v0.0.22`** (`0d07ddcf89721ce27cff19f8a346029fc0f28937`)
-  in `blood/*/package.blood` and locked in `blood/package.lock` (17 verified deps,
+- Blood packages are pinned to latest `dev` (`08618a7c632b406c9baa69cd545212b9c7b51a90`)
+  in `blood/*/package.blood` and locked in `blood/package.lock` (18 verified deps,
   including `fuzzy`, `motion`, `color`, and `noise`).
-- `blood/vendor/ui` and `blood/vendor/abi` are synced from `v0.0.22` (upstream
-  `compiler/check/provide/policy.blood` still disallows `Cap.Unsafe` for external
+- `blood/vendor/ui` and `blood/vendor/abi` are synced directly from `08618a7c`
+  (upstream `compiler/check/provide/policy.blood` still disallows `Cap.Unsafe` for external
   `.blood/pkgs/*` dependencies, so local vendoring remains required).
 - `blood/cc.sh` expands Blood's `@response-file` link invocations for wrapped compilers.
 - `blood/scripts/ui-cc.sh` builds the native Linux `pkg/ui` host against Clang,
   `wgpu-native` **`v29.0.1.1`**, and Wayland/XCB/xkbcommon/FreeType/Fontconfig/HarfBuzz.
 
-## Local `vendor/ui` patches (from upstream `anomalyco/blood` after `0d07ddcf`)
+### Upstream Blood Sync Checkpoint
 
-- **Applied `033f14b0`** (`gpu/abi.blood`, `gpu/encode.blood`, `inspect/layout_lint.blood`,
-  `slab/layout.blood`): keep tall single-line text fields vertically centered and
-  unwrapped via `single_line_field_text_band` (using `zoom = 1.0, zoom_y = 1.0` since
-  per-node presentation scaling is absent at `0d07ddcf`).
-- **Applied `100ed29d`** (`win/ui_win.h`, `win/shell_win.c`): Windows Alt chords,
-  scancodes, `EV_TEXT` base key, and key-up events.
-- **Evaluated & N/A at `0d07ddcf`**:
-  - `a0b239fd` (raw `Font` field stamping): all 5 `ui.Font` fields at `0d07ddcf` are
-    already hashed in `slab/rev.blood`.
-  - `756b12d5` (`ui.canvas.scaled` trim window): `scaled()` does not exist at `0d07ddcf`.
-  - `2082d05e` (clip overflowing text runs): touches only `pkg/ui/web/js/render.js`
-    (browser/WASM backend, unused by Vein).
+| Date | Commit (`anomalyco/blood`) | Notes |
+|---|---|---|
+| 2026-12-24 | `0d07ddcf89721ce27cff19f8a346029fc0f28937` (`v0.0.22`) | Initial `v0.5.0` pin + manual local patches `033f14b0`, `100ed29d` |
+| 2026-12-25 | `08618a7c632b406c9baa69cd545212b9c7b51a90` (`dev`, `2026-12-24 18:33:48 -0800`, `#4428`) | Full sync of 18 locked deps + `vendor/ui` + `vendor/abi` + `flake.nix`; verified on `blood 0.0.22 (#63304391, store vintage #ce5d0f30)` |
+
+To inspect everything new in upstream `anomalyco/blood` since the last sync:
+
+```bash
+git -C ../blood fetch origin dev && git -C ../blood log --oneline 08618a7c632b406c9baa69cd545212b9c7b51a90..origin/dev -- pkg/ui pkg/abi pkg/http pkg/tls pkg/image pkg/motion pkg/color pkg/fuzzy pkg/noise pkg/verify pkg/toml pkg/regex pkg/svg pkg/audio pkg/timeline std/
+```
+
+## Local `vendor/ui` patches
+
+- **`blood/vendor/ui/linux/wgpu_linux.c`**: explicitly pass `WGPUInstanceExtras`
+  (`Vulkan | GL` backends) and wire `wgpuSetLogCallback` / `BLOODCHECK_WGPU_LOG`
+  (default `Off`) for NixOS/wgpu-native v29 compatibility.
+- All prior `033f14b0` / `100ed29d` patches are now included directly via the `08618a7c` sync.
 
 ## Progress (`v0.5.0`)
 
@@ -59,17 +64,24 @@ adoption, local `vendor/ui` patches, Blood-native guardrails, and module splits.
 | `vein_tool` | `blood/vein_tool` | `done` | Blood-native `guards.blood` (package boundaries, single rev pin, view/FX event-loop guard, file/folder limits, private strings, lockfile check) and `dep_budget.blood` (`blood/package.lock`), `sync_stats.blood` compact locale generator |
 | `vein_chrome_sync` | `blood/vein_chrome_sync` | `done` (Linux + Windows) | Unix socket on Linux, Named Pipe `\\.\pipe\vein_ipc` on Windows |
 
-## Accepted Linux limitations (waived)
+## Improved / Working at `08618a7c`
 
-1. **Per-rect click-through (`blood_ui_set_overlay_hits`)** is a no-op on Linux; full-surface `ignores_mouse` is supported.
-2. **Right click / horizontal scroll** are absent on Wayland (not required by product scope).
-3. **X11 cursor shapes** return `0`; Wayland is implemented.
-4. **Glass/frost and built-in icon atlas** are absent on Linux; app renders vector icons via `v.canvas_static` and RGBA textures via `sh.upload_image`.
-5. **A11y/IME**: IME is Wayland-only; AT-SPI2 is compiled off.
+1. **Wayland layer-shell overlay** (`zwlr_layer_shell_v1`) — full-canvas overlay with cursor-anchored placement and keyboard exclusivity works on Hyprland.
+2. **Wayland cursor shapes** — `wp_cursor_shape_device_v1` works natively on Wayland.
+3. **Wayland IME** — active and routed through `EV_PREEDIT` / `EV_COMMIT`.
+4. **Symbol / file / emoji icons on Linux** — `linux_lower_icons` (`shell_linux.c:1254-1520`) now lowers `IconRun`s without requiring a BGRA8 atlas.
+5. **Single-line text fields & Windows Alt chords** — upstream `033f14b0` (vertical centering) and `100ed29d` (Alt chords, scancodes, `EV_TEXT` base key, key-up) are synced directly via `08618a7c`.
 
-## Remaining genuine gaps
+## Planned / Later Improvements (Linux & `pkg/ui`)
 
-1. **Upstream `pkg/ui/desktop` system tray**: `desktop_stub.c` remains absent upstream; Vein uses its own working Linux SNI tray (`vein_platform/linux_tray.c` + `tray.blood`) and Win32 tray directly.
-2. **Live Windows runtime check**: CI compiles against Win32/D3D12, but runtime behavior (`WH_KEYBOARD_LL`, `SendInput`, Named Pipe IPC, DPI scaling, Chrome HKCU sync) still warrants interactive desktop verification.
-3. **Mock HTTP tests**: add fake `http.Client` integration tests for `vein_trade`.
-4. **Un-vendoring `vendor/ui`**: blocked upstream by external-dep `Cap.Unsafe` policy in `compiler/check/provide/policy.blood`.
+1. **Wayland right-click & horizontal scroll** (`wayland_linux.c:570-585`) — currently left click (`0x110u`) and vertical axis only. Worth revisiting once upstream adds them so EE2-style right-click mod exclusion becomes possible.
+2. **Per-rect click-through (`blood_ui_set_overlay_hits`)** (`shell_linux.c:2090`) — still a no-op returning `1uLL`; full-surface `ignores_mouse` works. Useful later for non-modal passthrough HUD widgets.
+3. **Full-color BGRA8 icon atlas (`UI_CAP_ICONS`) & blur/frost (`QUAD_FROST`)** — `UI_CAP_GLASS` / `QUAD_FROST` remain macOS-only and `UI_CAP_ICONS` stays unset. Vein uses `sh.upload_image` for crisp PoE 2 item icons and procedural obsidian-crimson glow in the meantime.
+4. **X11 cursor shapes & AT-SPI2 accessibility** — `blood_ui_set_cursor` (`shell_linux.c:2086`) returns `0` on X11; `a11y_linux.c` exists, while `UI_CAP_A11Y` stays gated off (`shell_linux.c:1890`) pending full `org.a11y.Bus` object registration.
+
+## Upstream Blockers & Verification Backlog
+
+1. **Upstream `pkg/ui/desktop` on Linux**: `pkg/ui/desktop/desktop_stub.c` now exists upstream at `08618a7c`, but returns `Unsupported` on Linux (no Linux tray or notifications yet). Vein keeps its working Linux SNI tray (`vein_platform/linux_tray.c` + `tray.blood`), detached `xdg-open` launcher (`vein_platform_linux_open_url`), and Win32 tray/opener.
+2. **Un-vendoring `vendor/ui`**: still blocked upstream by external-dep `Cap.Unsafe` policy in `compiler/check/provide/policy.blood:52`.
+3. **Live Windows runtime check**: CI compiles against Win32/D3D12, but runtime behavior (`WH_KEYBOARD_LL`, `SendInput`, Named Pipe IPC, DPI scaling, Chrome HKCU sync) still warrants interactive desktop verification.
+4. **Mock HTTP tests**: add fake `http.Client` integration tests for `vein_trade`.

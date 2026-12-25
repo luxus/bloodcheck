@@ -102,7 +102,7 @@ jobs:
           install -Dm755 blood/target/vein-chrome-sync "$stage/vein-chrome-sync"
           install -Dm755 "$HOME/.local/wgpu-native/lib/libwgpu_native.so" "$stage/lib/libwgpu_native.so"
           patchelf --set-rpath '$ORIGIN/lib' "$stage/vein"
-          install -m644 blood/vein_app/data/*.json blood/vein_app/data/*.ndjson "$stage/data/"
+          install -m644 blood/vein_app/data/*.json blood/vein_app/data/*.ndjson blood/vein_app/data/*.png "$stage/data/"
           install -m644 blood/vein_app/data/locales/*.json "$stage/data/locales/"
           install -m644 blood/vein_app/assets/fonts/*.ttf blood/vein_app/assets/fonts/LICENSE.txt "$stage/fonts/"
           cp -r extensions/chrome-sync/. "$stage/extensions/chrome-sync/"
@@ -231,7 +231,7 @@ jobs:
 
           Copy-Item "blood\target\vein.exe" "$stage\"
           Copy-Item "blood\target\vein-chrome-sync.exe" "$stage\"
-          Copy-Item "blood\vein_app\data\*.json", "blood\vein_app\data\*.ndjson" "$stage\data\"
+          Copy-Item "blood\vein_app\data\*.json", "blood\vein_app\data\*.ndjson", "blood\vein_app\data\*.png" "$stage\data\"
           Copy-Item "blood\vein_app\data\locales\*.json" "$stage\data\locales\"
           Copy-Item "blood\vein_app\assets\fonts\*.ttf", "blood\vein_app\assets\fonts\LICENSE.txt" "$stage\fonts\"
           Copy-Item "extensions\chrome-sync\*" "$stage\extensions\chrome-sync\" -Recurse

@@ -101,7 +101,7 @@ jobs:
           stage="$RUNNER_TEMP/smoke-linux"
           mkdir -p "$stage/bin" "$stage/share/vein/data" "$stage/share/vein/fonts"
           install -m755 blood/target/vein "$stage/bin/vein"
-          install -m644 blood/vein_app/data/*.json blood/vein_app/data/*.ndjson "$stage/share/vein/data/"
+          install -m644 blood/vein_app/data/*.json blood/vein_app/data/*.ndjson blood/vein_app/data/*.png "$stage/share/vein/data/"
           install -m644 blood/vein_app/assets/fonts/*.ttf "$stage/share/vein/fonts/"
           (cd "$RUNNER_TEMP" && LD_LIBRARY_PATH="$HOME/.local/wgpu-native/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
             bash -c 'printf "Item Class: Body Armours\nRarity: Rare\nBrood Coat\nSlipstrike Vest\n--------\nQuality: +20%% (augmented)\nItem Level: 79\n--------\n+112(100-119) to maximum Life\n" | "$1" parse >/dev/null' _ "$stage/bin/vein")
@@ -115,6 +115,7 @@ jobs:
             blood/target/vein-chrome-sync
             blood/vein_app/data/*.json
             blood/vein_app/data/*.ndjson
+            blood/vein_app/data/*.png
             blood/vein_app/assets/fonts/*.ttf
           if-no-files-found: error
 
@@ -233,6 +234,7 @@ jobs:
             blood/target/vein-chrome-sync.exe
             blood/vein_app/data/*.json
             blood/vein_app/data/*.ndjson
+            blood/vein_app/data/*.png
             blood/vein_app/assets/fonts/*.ttf
           if-no-files-found: error
 

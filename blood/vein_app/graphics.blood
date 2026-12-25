@@ -294,10 +294,11 @@ pub fn draw_sparkline<Msg>(
 /// GPU image registry mapping currency IDs and CDN icon URLs to uploaded `ui.ImageId`s.
 pub struct IconGpuStore {
     pub ids: Map<str, ui.ImageId> = Map.new()
+    pub real_keys: Set<str> = Set.new()
 }
 
 pub fn IconGpuStore.new() -> IconGpuStore {
-    IconGpuStore { ids: Map.new() }
+    IconGpuStore { ids: Map.new(), real_keys: Set.new() }
 }
 
 pub fn IconGpuStore.get(store: IconGpuStore, key: str) -> Option<ui.ImageId> {
@@ -310,7 +311,15 @@ pub fn IconGpuStore.insert(mut store: IconGpuStore, key: str, id: ui.ImageId) {
     }
 }
 
-/// Resolves a currency ID (`"exalted"`, `"ex"`, `"chaos"`, `"divine"`, `"div"`, etc.) to a cached `ImageId`.
+pub fn IconGpuStore.mark_real(mut store: IconGpuStore, key: str) {
+    let _ = store.real_keys.insert(key.clone())
+}
+
+pub fn IconGpuStore.has_real(store: IconGpuStore, key: str) -> bool {
+    store.real_keys.contains(key)
+}
+
+/// Resolves a currency ID (`"exalted"`, `"ex"`, `"chaos"`, `"divine"`, `"div"`, `"regal"`, etc.) to a cached `ImageId`.
 pub fn IconGpuStore.currency_image(store: IconGpuStore, currency: str) -> Option<ui.ImageId> {
     let key = match std.text.ascii_lower_str(currency.trim()) {
         "ex" | "exalted" | "exalted orb" => "currency:exalted"
@@ -322,6 +331,13 @@ pub fn IconGpuStore.currency_image(store: IconGpuStore, currency: str) -> Option
         "annul" | "orb of annulment" => "currency:annul"
         "artificer" | "artificer's orb" => "currency:artificer"
         "mirror" | "mirror of kalandra" => "currency:mirror"
+        "trans" | "transmute" | "orb of transmutation" => "currency:transmute"
+        "aug" | "augmentation" | "orb of augmentation" => "currency:aug"
+        "chance" | "orb of chance" => "currency:chance"
+        "gcp" | "gemcutter's prism" => "currency:gcp"
+        "bauble" | "glassblower's bauble" => "currency:bauble"
+        "whetstone" | "blacksmith's whetstone" => "currency:whetstone"
+        "scrap" | "armourer's scrap" => "currency:scrap"
         other => "currency:$other"
     }
     store.ids.get_cloned(key)
@@ -389,19 +405,31 @@ pub fn seed_orb_images(mut sh: ui.Window, mut store: IconGpuStore) needs { ui.Wi
 }
 
 /// Core currency icon mappings pre-seeded from disk cache and prefetched when missing.
-pub const CORE_ICON_URLS: [(str, str); 3] = [
+pub const CORE_ICON_URLS: [(str, str); 14] = [
     ("currency:exalted", "https://assets.poe.ninja/poe2/items/stackablecurrency/currencyaddmodtorare.webp"),
     ("currency:chaos", "https://assets.poe.ninja/poe2/items/stackablecurrency/currencyrerollrare.webp"),
     ("currency:divine", "https://assets.poe.ninja/poe2/items/stackablecurrency/currencymodvalues.webp"),
+    ("currency:regal", "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lVcGdyYWRlTWFnaWNUb1JhcmUiLCJzY2FsZSI6MSwicmVhbG0iOiJwb2UyIn1d/e8fb148e80/CurrencyUpgradeMagicToRare.png"),
+    ("currency:alchemy", "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lVcGdyYWRlVG9SYXJlIiwic2NhbGUiOjEsInJlYWxtIjoicG9lMiJ9XQ/9b80b44821/CurrencyUpgradeToRare.png"),
+    ("currency:vaal", "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lWYWFsIiwic2NhbGUiOjEsInJlYWxtIjoicG9lMiJ9XQ/72bc84396c/CurrencyVaal.png"),
+    ("currency:annul", "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQW5udWxsT3JiIiwic2NhbGUiOjEsInJlYWxtIjoicG9lMiJ9XQ/2daba8ccca/AnnullOrb.png"),
+    ("currency:artificer", "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lBZGRFcXVpcG1lbnRTb2NrZXQiLCJzY2FsZSI6MSwicmVhbG0iOiJwb2UyIn1d/5131fd4774/CurrencyAddEquipmentSocket.png"),
+    ("currency:mirror", "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lEdXBsaWNhdGUiLCJzY2FsZSI6MSwicmVhbG0iOiJwb2UyIn1d/26bc31680e/CurrencyDuplicate.png"),
+    ("currency:transmute", "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lVcGdyYWRlVG9NYWdpYyIsInNjYWxlIjoxLCJyZWFsbSI6InBvZTIifV0/2f8e1ff9f8/CurrencyUpgradeToMagic.png"),
+    ("currency:aug", "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lBZGRNb2RUb01hZ2ljIiwic2NhbGUiOjEsInJlYWxtIjoicG9lMiJ9XQ/c8ad0ddc84/CurrencyAddModToMagic.png"),
+    ("currency:chance", "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lVcGdyYWRlVG9VbmlxdWUiLCJzY2FsZSI6MSwicmVhbG0iOiJwb2UyIn1d/93c6cc8d5b/CurrencyUpgradeToUnique.png"),
+    ("currency:gcp", "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lHZW1RdWFsaXR5Iiwic2NhbGUiOjEsInJlYWxtIjoicG9lMiJ9XQ/f4bace18d7/CurrencyGemQuality.png"),
+    ("currency:bauble", "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lGbGFza1F1YWxpdHkiLCJzY2FsZSI6MSwicmVhbG0iOiJwb2UyIn1d/1cec279e01/CurrencyFlaskQuality.png"),
 ]
 
-/// Seeds procedural fallback orbs, then overrides currency & item keys with real cached PNG/WebP icons from disk.
+/// Seeds procedural fallback orbs, the bundled Vein stone-fissure brand logo, and real cached PNG/WebP icons from disk.
 pub fn seed_cached_icons(
     mut sh: ui.Window,
     mut store: IconGpuStore,
     extra_urls: [str],
-) needs { ui.WindowHost, std.sys.Env, std.sys.Fs } {
+) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process } {
     seed_orb_images(mut sh, mut store)
+    seed_brand_logo(mut sh, mut store)
     for ci in 0..CORE_ICON_URLS.len() {
         let (cur_key, url) = CORE_ICON_URLS[ci]
         if vein_trade.IconCacheStore.load_cached(url) is .Some(bytes) {
@@ -411,6 +439,7 @@ pub fn seed_cached_icons(
                     .None => sh.upload_image(rgba.view_of(), w, h)
                 }
                 store.insert(cur_key, id)
+                store.mark_real(cur_key)
                 store.insert(url, id)
             }
         }
@@ -429,6 +458,22 @@ pub fn seed_cached_icons(
     }
 }
 
+/// Aliases already-loaded economy currency icon URLs onto `currency:*` keys when no real core icon is bound yet.
+pub fn alias_economy_currency_icons(mut store: IconGpuStore, snap: vein_trade.EconomySnapshot) {
+    for i in 0..snap.entries.len() {
+        if snap.entries[i].icon_url is .Some(url) {
+            if currency_store_key_for_name(snap.entries[i].name) is .Some(cur_key) {
+                if !store.has_real(cur_key) {
+                    if store.get(url) is .Some(id) {
+                        store.insert(cur_key, id)
+                        store.mark_real(cur_key)
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Maps well-known PoE 2 currency names to `currency:*` GPU store keys.
 pub fn currency_store_key_for_name(name: str) -> Option<str> {
     match name {
@@ -441,11 +486,98 @@ pub fn currency_store_key_for_name(name: str) -> Option<str> {
         "Orb of Annulment" => .Some("currency:annul")
         "Artificer's Orb" => .Some("currency:artificer")
         "Mirror of Kalandra" => .Some("currency:mirror")
+        "Orb of Transmutation" => .Some("currency:transmute")
+        "Orb of Augmentation" => .Some("currency:aug")
+        "Orb of Chance" => .Some("currency:chance")
+        "Gemcutter's Prism" => .Some("currency:gcp")
+        "Glassblower's Bauble" => .Some("currency:bauble")
+        "Blacksmith's Whetstone" => .Some("currency:whetstone")
+        "Armourer's Scrap" => .Some("currency:scrap")
         _ => .None
     }
 }
 
-/// Draws the Vein obsidian-and-crimson V-fissure brand emblem at `(size x size)` points.
+pub fn seed_brand_logo(mut sh: ui.Window, mut store: IconGpuStore) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if store.get("brand:vein") is .Some(_) && store.get("brand:vein_glow") is .Some(_) {
+        return
+    }
+    let roots = data_search_roots()
+    let cands: Vec<str> = []
+    for i in 0..roots.len() {
+        if !roots[i].is_empty() {
+            cands.push(std.path.join(roots[i].clone(), "vein-logo.png"))
+        }
+    }
+    cands.push("packaging/vein.png")
+    cands.push("../packaging/vein.png")
+    for i in 0..cands.len() {
+        if (try std.sys.Fs.read_regular_bounded(cands[i], 2 * 1024 * 1024)) is .Ok(bytes) {
+            if decode_icon_rgba(bytes.view_of()) is .Some((rgba, w, h)) {
+                if store.get("brand:vein") is .None {
+                    let id = sh.upload_image(rgba.view_of(), w, h)
+                    store.insert("brand:vein", id)
+                }
+                if store.get("brand:vein_glow") is .None {
+                    let total = w * h * 4
+                    let glow: Vec<u8> = Vec.with_capacity(total)
+                    let idx: u64 = 0
+                    while idx + 3 < total && idx + 3 < rgba.len() {
+                        let r = rgba[idx].to_i32()
+                        let g = rgba[idx + 1].to_i32()
+                        let b = rgba[idx + 2].to_i32()
+                        let a = rgba[idx + 3].to_i32()
+                        let mg = if g > b { g } else { b }
+                        let excess = if r > mg { r - mg } else { 0 }
+                        if a > 0 && excess > 24 {
+                            let raw_k = (excess - 24).to_f32() / 145.0
+                            let boosted = if r > 235 && g > 130 { raw_k + 0.35 } else { raw_k }
+                            let k = if boosted < 0.0 { 0.0 } else if boosted > 1.0 { 1.0 } else { boosted }
+                            let gg = if g + 85 > 255 { 255 } else { g + 85 }
+                            let bb = if b + 55 > 255 { 255 } else { b + 55 }
+                            let aa = (k * (a.to_f32() / 255.0) * 255.0).to_i32()
+                            let aa_c = if aa < 0 { 0 } else if aa > 255 { 255 } else { aa }
+                            glow.push(255u8)
+                            glow.push(gg.to_u8())
+                            glow.push(bb.to_u8())
+                            glow.push(aa_c.to_u8())
+                        } else {
+                            glow.push(0u8)
+                            glow.push(0u8)
+                            glow.push(0u8)
+                            glow.push(0u8)
+                        }
+                        idx += 4
+                    }
+                    let gid = sh.upload_image(glow.view_of(), w, h)
+                    store.insert("brand:vein_glow", gid)
+                }
+                return
+            }
+        }
+    }
+}
+
+/// Renders the real fractured-obsidian `packaging/vein.png` emblem when uploaded,
+/// falling back to the compact vector `draw_vein_logo` glyph if absent.
+pub fn draw_vein_brand_logo<Msg>(mut v: ui.View<Msg>, key: str, size: f32, icons: IconGpuStore, p: Palette) {
+    if icons.get("brand:vein") is .Some(img_id) {
+        let rim = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0x0B0809u32, 1.0))
+            border: .Some(ui.Color.from_rgb(0x6E171Fu32, 0.72))
+            border_w: 1.0
+            radius: size * 0.21
+            corners: .Squircle
+            clip_children: true
+        })
+        v.row(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: rim }) { mut v =>
+            v.image("vl_img", ui.Size { w: size, h: size }, img_id)
+        }
+    } else {
+        draw_vein_logo(mut v, key, size, p)
+    }
+}
+
+/// Draws the Vein obsidian-and-crimson V-fissure brand emblem fallback at `(size x size)` points.
 pub fn draw_vein_logo<Msg>(mut v: ui.View<Msg>, key: str, size: f32, p: Palette) {
     let s = size / 24.0
     let bg_st = v.style(ui.Style {

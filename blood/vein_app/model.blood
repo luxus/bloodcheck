@@ -114,6 +114,7 @@ pub struct Model {
     pub recording_hotkey: Option<HotkeyTarget> = .None
     pub pending_delete: Option<PendingDelete> = .None
     pub focus_league_field: bool = false
+    pub focus_search_field: bool = false
     pub league_confirm_armed: bool = false
     pub refresh_confirm_armed: bool = false
     pub refresh_confirm_until_ms: u64 = 0
@@ -337,6 +338,7 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
             if model.screen is .Search {
                 model.item_search.league = model.settings.league.clone()
                 model.item_search.primary_currency = model.settings.primary_currency.clone()
+                model.focus_search_field = true
             }
         }
         .SetSettingsTab(tab) => model.settings_tab = tab
@@ -559,8 +561,18 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
             }
         }
         .OpenBrowser => {
-            if model.phase is .Active { check } {
+            if model.screen is .Search {
+                let url = selected_search_browser_url(model)
+                if !url.is_empty() {
+                    model.pending_effects.push(.OpenUrl { url })
+                }
+            } else if model.phase is .Active { check } {
                 let url = check.browser_url()
+                if !url.is_empty() {
+                    model.pending_effects.push(.OpenUrl { url })
+                }
+            } else {
+                let url = vein_trade.trade2_browser_url(model.settings.league.clone(), .None)
                 if !url.is_empty() {
                     model.pending_effects.push(.OpenUrl { url })
                 }
@@ -691,6 +703,7 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
         .ClearSearchQuery => {
             model.item_search.query = ""
             model.search_row_cursor = 0
+            model.focus_search_field = true
             model.pending_scroll_follow = .Some(.SearchRow(0))
         }
         .RefreshEconomyNow => {

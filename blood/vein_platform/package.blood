@@ -51,6 +51,7 @@ Package {
             "vein_platform_win_hotkey_set_paused",
             "vein_platform_win_hotkey_poll",
             "vein_platform_win_hotkey_stop",
+            "vein_platform_linux_open_url",
             "vein_platform_linux_prefers_reduced_motion",
             "vein_platform_win_prefers_reduced_motion",
             "vein_platform_linux_apply_update_and_restart",

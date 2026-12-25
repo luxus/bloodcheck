@@ -395,10 +395,109 @@ priv fn is_non_mod_help_line(line: str, item: ParsedItem) -> bool {
         return true
     }
     let is_cf = item.category is .Some(.Charm) || item.category is .Some(.Flask)
-    is_cf && (line.starts_with("Used automatically when")
+    if is_cf && (line.starts_with("Used automatically when")
         || line.starts_with("Right click to drink")
         || line.contains("Can only hold charges while in belt")
-        || line.contains("Refill at Wells"))
+        || line.contains("Refill at Wells")) {
+        return true
+    }
+    item.category is .Some(.Tablet) && line.starts_with("Can be used in a personal Map Device")
+}
+
+priv fn strip_prefix_icase(s: str, prefix: str) -> Option<str> {
+    if str_strip_prefix(s, prefix) is .Some(rest) {
+        return .Some(rest)
+    }
+    let sl = ascii_lower_str(s)
+    let pl = ascii_lower_str(prefix)
+    if pl.len() <= sl.len() && sl.starts_with(pl) && s.is_char_boundary(prefix.len()) {
+        return .Some(s[prefix.len()..s.len()].clone())
+    }
+    .None
+}
+
+priv fn strip_suffix_icase(s: str, suffix: str) -> Option<str> {
+    if str_strip_suffix(s, suffix) is .Some(rest) {
+        return .Some(rest)
+    }
+    let sl = ascii_lower_str(s)
+    let xl = ascii_lower_str(suffix)
+    if xl.len() <= sl.len() && sl.ends_with(xl) {
+        let cut = s.len() - suffix.len()
+        if s.is_char_boundary(cut) {
+            return .Some(s[0..cut].clone())
+        }
+    }
+    .None
+}
+
+priv fn resolve_magic_base_type(
+    mut item: ParsedItem,
+    items_db: Option<ItemDatabase>,
+    locale_db: Option<LocaleDb>,
+) {
+    if !(item.rarity is .Some(.Magic)) || item.name is .Some(_) {
+        return
+    }
+    let .Some(raw_bt_opt) = item.base_type else { return }
+    let raw_bt = raw_bt_opt.trim()
+    if raw_bt.is_empty() {
+        return
+    }
+
+    // Pass 1: exact affix-header stripping from Ctrl+Alt+C `{ Prefix/Suffix Modifier "..." }`.
+    let candidate = raw_bt.clone()
+    for i in 0..item.modifiers.len() {
+        let m = item.modifiers[i]
+        let is_prefix = m.affix_slot is .Some(.Prefix) || m.origin == .Prefix
+        let is_suffix = m.affix_slot is .Some(.Suffix) || m.origin == .Suffix
+        if is_prefix {
+            if m.name is .Some(pname) {
+                let p = pname.trim()
+                if !p.is_empty() {
+                    if strip_prefix_icase(candidate, "$p ") is .Some(rest) {
+                        candidate = rest.trim()
+                    }
+                }
+            }
+        }
+        if is_suffix {
+            if m.name is .Some(sname) {
+                let s = sname.trim()
+                if !s.is_empty() {
+                    if strip_suffix_icase(candidate, " $s") is .Some(rest) {
+                        candidate = rest.trim()
+                    }
+                }
+            }
+        }
+    }
+    if !candidate.is_empty() && candidate != raw_bt {
+        item.name = .Some(raw_bt.clone())
+        let resolved = if locale_db is .Some(ldb) {
+            ldb.normalize_item_name(candidate, item.rarity) ?? candidate
+        } else {
+            candidate
+        }
+        item.base_type = .Some(resolved)
+    }
+
+    // Pass 2: ItemDatabase whole-word fallback for plain Ctrl+C without affix headers.
+    if items_db is .Some(idb) {
+        if item.base_type is .Some(cur_bt) {
+            if idb.lookup_base(cur_bt) is .None {
+                if idb.find_magic_base(cur_bt, item.category) is .Some(entry) {
+                    if item.name is .None {
+                        item.name = .Some(cur_bt.clone())
+                    }
+                    item.base_type = .Some(entry.name.clone())
+                    if (item.category is .None || item.category is .Some(.Unknown)) && entry.category != .Unknown {
+                        item.category = .Some(entry.category)
+                    }
+                }
+            }
+        }
+    }
 }
 
 priv fn detect_inline_origin(line: str) -> Option<ModOrigin> {
@@ -718,6 +817,7 @@ pub fn parse_item_with_db(input: str, stats: StatDatabase, items_db: Option<Item
             }
         }
     }
+    resolve_magic_base_type(mut item, items_db, .None)
     .Ok(item)
 }
 
@@ -1223,5 +1323,6 @@ pub fn parse_item_with_locale(
             }
         }
     }
+    resolve_magic_base_type(mut item, items_db, locale_db)
     .Ok(item)
 }

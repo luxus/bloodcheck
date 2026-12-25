@@ -351,9 +351,20 @@ pub fn build_search_request_with_filters(
     mod_filters: [ModFilterSpec],
 ) -> vein_trade.TradeSearchRequest {
     let name: Option<str> = if item.rarity is .Some(.Unique) { item.name.clone() } else { .None }
-    let item_type: Option<str> = if item_filters.match_base_type { item.base_type.clone() } else { .None }
+    let has_category = match item.category {
+        .Some(category) => category.trade_category_id().is_some()
+        .None => false
+    }
+    // Never send an unstripped Magic affix string as `query.type` when we already have a category.
+    let unstripped_magic = item.rarity is .Some(.Magic) && item.name is .None && has_category
+    let item_type: Option<str> = if item_filters.match_base_type && !unstripped_magic {
+        item.base_type.clone()
+    } else {
+        .None
+    }
 
-    let category_option: Option<vein_trade.FilterOption> = if item_filters.omit_category_when_exact_base && item_filters.match_base_type && item_type.is_some() {
+    let keep_category = item.rarity is .Some(.Magic)
+    let category_option: Option<vein_trade.FilterOption> = if !keep_category && item_filters.omit_category_when_exact_base && item_filters.match_base_type && item_type.is_some() {
         .None
     } else if item.category is .Some(category) {
         category.trade_category_id().map { move id => vein_trade.FilterOption { option: id } }

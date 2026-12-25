@@ -8,7 +8,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-version="${1:-0.5.0}"
+version="${1:-0.5.1}"
 wgpu="${VEIN_WGPU_PREFIX:-$HOME/.local/wgpu-native}"
 
 if [[ ! -f "$root/blood/target/vein" ]]; then
@@ -36,7 +36,7 @@ if [[ -f "$root/blood/target/vein-chrome-sync" ]]; then
   install -Dm755 "$root/blood/target/vein-chrome-sync" "$appdir/usr/bin/vein-chrome-sync"
 fi
 install -Dm755 "$wgpu/lib/libwgpu_native.so" "$appdir/usr/lib/libwgpu_native.so"
-install -m644 "$root/blood/vein_app/data/"*.json "$root/blood/vein_app/data/"*.ndjson \
+install -m644 "$root/blood/vein_app/data/"*.json "$root/blood/vein_app/data/"*.ndjson "$root/blood/vein_app/data/"*.png \
   "$appdir/usr/share/vein/data/"
 install -m644 "$root/blood/vein_app/data/locales/"*.json \
   "$appdir/usr/share/vein/data/locales/"

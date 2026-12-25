@@ -836,6 +836,41 @@ int32_t vein_platform_linux_apply_update_and_restart(const char *staged_path, co
     return 0;
 }
 
+int32_t vein_platform_linux_open_url(const char *url) {
+    if (!url || url[0] == '\0') {
+        return -1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        return -1;
+    }
+    if (pid == 0) {
+        (void)setsid();
+        pid_t grand = fork();
+        if (grand < 0) {
+            _exit(127);
+        }
+        if (grand > 0) {
+            _exit(0);
+        }
+        int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
+        if (devnull >= 0) {
+            (void)dup2(devnull, STDIN_FILENO);
+            (void)dup2(devnull, STDOUT_FILENO);
+            (void)dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) {
+                close(devnull);
+            }
+        }
+        execlp("xdg-open", "xdg-open", url, (char *)NULL);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
+}
+
 int32_t vein_platform_win_prefers_reduced_motion(void) { return 0; }
 int32_t vein_platform_win_apply_update_and_restart(const char *staged_path, const char *target_exe, int32_t is_installer) {
     (void)staged_path; (void)target_exe; (void)is_installer; return -1;

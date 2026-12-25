@@ -1,6 +1,6 @@
 namespace vein_trade
 
-pub const APP_VERSION: str = "0.5.0"
+pub const APP_VERSION: str = "0.5.1"
 pub const UPDATE_ED25519_PUBKEY_HEX: str = ""
 pub const GITHUB_REPO: str = "luxus/vein"
 pub const RELEASES_URL: str = "https://github.com/luxus/vein/releases"

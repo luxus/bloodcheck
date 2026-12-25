@@ -323,6 +323,28 @@ test "NumericFilterField and ItemFilterToggles handle ranges, inversion, and rar
     assert effective_rarity_filter(.Magic, [p1, p2]) is .NonUnique
 }
 
+test "aggregate pseudo modifiers do not disqualify Magic rarity on 1-prefix 1-suffix items" {
+    let pseudo = ModFilterRow { origin: .Pseudo, affix_slot: .None, mode: .Include }
+    let imp = ModFilterRow { origin: .Implicit, mode: .Include }
+    let pre = ModFilterRow { origin: .Prefix, affix_slot: .Some(.Prefix), mode: .Include }
+    let suf = ModFilterRow { origin: .Suffix, affix_slot: .Some(.Suffix), mode: .Include }
+    let exp = ModFilterRow { origin: .Explicit, affix_slot: .None, mode: .Include }
+
+    let (allow_n_ring, allow_m_ring) = allowed_non_unique_rarities([pseudo.clone(), imp.clone(), pre.clone(), suf.clone()])
+    assert !allow_n_ring && allow_m_ring
+    assert effective_rarity_filter(.Magic, [pseudo.clone(), imp.clone(), pre.clone(), suf.clone()]) is .Magic
+
+    let (allow_n_pseudo_only, allow_m_pseudo_only) = allowed_non_unique_rarities([pseudo.clone(), imp.clone()])
+    assert allow_n_pseudo_only && allow_m_pseudo_only
+
+    let (allow_n_two_pre, allow_m_two_pre) = allowed_non_unique_rarities([pseudo.clone(), pre.clone(), pre.clone()])
+    assert !allow_n_two_pre && !allow_m_two_pre
+    assert effective_rarity_filter(.Magic, [pseudo.clone(), pre.clone(), pre.clone()]) is .NonUnique
+
+    let (allow_n_three_exp, allow_m_three_exp) = allowed_non_unique_rarities([exp.clone(), exp.clone(), exp.clone()])
+    assert !allow_n_three_exp && !allow_m_three_exp
+}
+
 test "build_sorted_mod_rows keeps all pseudos, decodes anoints, classifies waystones, and sorts 0..8" {
     let anoint_json = "{\"test notable\": [0, 3, 7]}"
     let .Some(db) = vein_core.load_anointment_db(anoint_json) else { assert false }
@@ -364,4 +386,67 @@ test "build_sorted_mod_rows keeps all pseudos, decodes anoints, classifies wayst
     let .Some((tag, severity)) = rows[8].danger_tag else { assert false }
     assert tag == "Reflect"
     assert severity is .High
+}
+
+test "Magic Breach Tablet trade2 query uses stripped Breach Tablet base type" {
+    let tiny_json = """
+{"result":[{"id":"explicit","entries":[{"id":"explicit.stat_2065500219","text":"Monsters have #% increased Effectiveness","type":"explicit"}]}]}
+"""
+    let .Some(db) = vein_core.load_stat_database(tiny_json, "") else { assert false; return }
+    let raw = """
+Item Class: Tablet
+Rarity: Magic
+Challenger's Breach Tablet of the Hand
+--------
+Item Level: 79
+--------
+{ Prefix Modifier "Challenger's" (Tier: 1) }
+Monsters have 14(10-15)% increased Effectiveness
+{ Suffix Modifier "of the Hand" (Tier: 1) }
+13(5-20)% increased Effectiveness of Rare Breach Monsters in Map
+--------
+Can be used in a personal Map Device to add modifiers to a Map.
+"""
+    let .Ok(item) = vein_core.parse_item(raw, db.clone()) else { assert false; return }
+    assert item.base_type is .Some("Breach Tablet")
+    let chk = ActiveCheck.new_with_layers(
+        item,
+        raw,
+        "Standard",
+        0,
+        0.9,
+        "securable",
+        "exalted",
+        .Smart,
+        vein_core.PreselectOverrides {},
+        .None,
+        .None,
+        vein_core.SmartRuleSet.ee2_parity_rules(),
+        .None,
+        .None,
+    )
+    let req = chk.build_request()
+    assert req.query.name.is_none()
+    assert req.query.item_type is .Some("Breach Tablet")
+}
+
+test "unstripped Magic item omits query.item_type while keeping category filter" {
+    let item = vein_core.ParsedItem {
+        item_class: "Tablet"
+        category: .Some(.Tablet)
+        rarity: .Some(.Magic)
+        name: .None
+        base_type: .Some("Weird Unknown Tablet of Doom")
+    }
+    let filters = ItemFilterSpec {
+        listing_status: "securable"
+        rarity_filter: .NonUnique
+        match_base_type: true
+        omit_category_when_exact_base: true
+    }
+    let req = build_search_request_with_filters(item, filters, [])
+    assert req.query.item_type.is_none()
+    let .Some(tf) = req.query.filters.type_filters else { assert false; return }
+    let .Some(cat) = tf.filters.category else { assert false; return }
+    assert cat.option == "map.tablet"
 }

@@ -68,6 +68,7 @@ priv fn dispatch_trigger_command(
                 }
             } else {
                 model.screen = .Search
+                model.focus_search_field = true
                 if !is_visible {
                     sh.set_visible(true)
                     is_visible = true
@@ -426,6 +427,7 @@ priv fn apply_worker_events(
                         if !missing.is_empty() {
                             let _ = cmd_tx.try_send(.FetchIcons { urls: missing })
                         }
+                        alias_economy_currency_icons(mut model.icons, snapshot.clone())
                         model.economy_snapshot = .Some(snapshot)
                         model.economy_status = status
                     }
@@ -514,5 +516,29 @@ priv fn apply_worker_events(
         }
     }
     (changed, should_quit)
+}
+
+/// Applies deferred one-shot text-field focus requests (e.g. Search input or League field).
+/// Returns `true` when focus moved and the caller should invalidate and restep before polling inputs.
+pub fn apply_pending_field_focus(mut m: Model, mut scene: ui.Scene<Msg>) -> bool {
+    if m.focus_league_field && m.screen is .Settings && m.settings_tab is .General && !scene.slab.v.fields.is_empty() {
+        let fid = scene.slab.v.fields[0].id
+        let _ = scene.eph.focus_to(fid)
+        scene.eph.pointer_focus = false
+        let _ = scene.eph.caret_to(fid, m.settings.league.len().to_u32())
+        m.typing_field = true
+        m.focus_league_field = false
+        return true
+    }
+    if m.focus_search_field && m.screen is .Search && !scene.slab.v.fields.is_empty() {
+        let fid = scene.slab.v.fields[0].id
+        let _ = scene.eph.focus_to(fid)
+        scene.eph.pointer_focus = false
+        let _ = scene.eph.caret_to(fid, m.item_search.query.len().to_u32())
+        m.typing_field = true
+        m.focus_search_field = false
+        return true
+    }
+    false
 }
 

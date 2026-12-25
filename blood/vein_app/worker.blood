@@ -394,7 +394,29 @@ pub fn trade_error_to_outcome(err: vein_trade.TradeError, browser_url: str) -> v
     }
 }
 
+priv fn is_base_type_api_error(err: vein_trade.TradeError) -> bool {
+    match err {
+        .ApiError { status, message, .. } => {
+            if status != 400 {
+                return false
+            }
+            let low = vein_core.ascii_lower_str(message)
+            low.contains("base type") || low.contains("unknown item")
+        }
+        _ => false
+    }
+}
+
+priv fn request_has_category(request: vein_trade.TradeSearchRequest) -> bool {
+    match request.query.filters.type_filters {
+        .Some(tf) => tf.filters.category.is_some()
+        .None => false
+    }
+}
+
 /// Executes one `trade2` search + fetch using real credentials and rate limiter.
+/// Retries once without `item_type` when GGG returns HTTP 400 for an unknown base type
+/// and the query remains scoped to an explicit category.
 pub fn execute_trade_search(
     creds: vein_trade.TradeCredentials,
     league: str,
@@ -411,11 +433,27 @@ pub fn execute_trade_search(
             return (trade_error_to_outcome(err, browser_url), elapsed)
         }
     }
-    let result = client.search_and_fetch_with_currency(league, request, max_fetch, .Some(preferred_currency.clone()))
-    let elapsed = (std.sys.Clock.now() / 1_000_000) - start_ms
+    let result = client.search_and_fetch_with_currency(league.clone(), request.clone(), max_fetch, .Some(preferred_currency.clone()))
     match result {
-        .Ok(res) => (.Results { result: res }, elapsed)
-        .Err(err) => (trade_error_to_outcome(err, browser_url), elapsed)
+        .Ok(res) => {
+            let elapsed = (std.sys.Clock.now() / 1_000_000) - start_ms
+            (.Results { result: res }, elapsed)
+        }
+        .Err(err) => {
+            if is_base_type_api_error(err.clone()) && request.query.item_type is .Some(_) && request_has_category(request.clone()) {
+                let retry_req = request.clone()
+                retry_req.query.item_type = .None
+                let retry_url = vein_trade.trade2_browser_url_with_query(league.clone(), .None, .Some(retry_req.clone()))
+                let retry_res = client.search_and_fetch_with_currency(league, retry_req, max_fetch, .Some(preferred_currency.clone()))
+                let elapsed = (std.sys.Clock.now() / 1_000_000) - start_ms
+                return match retry_res {
+                    .Ok(res) => (.Results { result: res }, elapsed)
+                    .Err(retry_err) => (trade_error_to_outcome(retry_err, retry_url), elapsed)
+                }
+            }
+            let elapsed = (std.sys.Clock.now() / 1_000_000) - start_ms
+            (trade_error_to_outcome(err, browser_url), elapsed)
+        }
     }
 }
 
@@ -471,7 +509,7 @@ priv fn win_join(dir: str, leaf: str) -> str {
     }
 }
 
-priv fn resolve_chrome_sync_binary(override_opt: Option<str>, is_windows: bool) -> Result<str, str> needs { std.sys.Fs, std.sys.Process, vein_platform.WindowsNative } {
+priv fn resolve_chrome_sync_binary(override_opt: Option<str>, is_windows: bool) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, vein_platform.WindowsNative } {
     if override_opt is .Some(p) && !p.trim().is_empty() {
         let trimmed = p.trim().clone()
         return .Ok(if is_windows {
@@ -506,16 +544,41 @@ priv fn resolve_chrome_sync_binary(override_opt: Option<str>, is_windows: bool) 
     if !exe.is_empty() {
         if (try std.path.parent(exe)) is .Ok(dir) {
             let sibling = std.path.join(dir, "vein-chrome-sync")
-            let exists = try {
-                let st = std.sys.Fs.stat(sibling.clone())?
-                st.kind is .File
-            } catch {
-                _ => false
-            }
-            if exists { return .Ok(sibling) }
+            if is_regular_file(sibling.clone()) { return .Ok(sibling) }
         }
     }
-    .Ok("vein-chrome-sync")
+    if std.sys.Env.var("HOME") is .Some(home) && !home.trim().is_empty() {
+        let local_bin = std.path.join(home.trim().clone(), ".local/bin/vein-chrome-sync")
+        if is_regular_file(local_bin.clone()) { return .Ok(local_bin) }
+    }
+    if std.sys.Env.var("PATH") is .Some(path_env) && !path_env.trim().is_empty() {
+        let parts = path_env.split(":")
+        for i in 0..parts.len() {
+            let dir = parts[i].trim()
+            if dir.is_empty() || !dir.starts_with("/") { continue }
+            let cand = std.path.join(dir.clone(), "vein-chrome-sync")
+            if is_regular_file(cand.clone()) { return .Ok(cand) }
+        }
+    }
+    .Err("vein-chrome-sync binary not found next to vein or on PATH")
+}
+
+priv fn is_regular_file(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        st.kind is .File
+    } catch {
+        _ => false
+    }
+}
+
+priv fn is_existing_dir(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        st.kind is .Dir
+    } catch {
+        _ => false
+    }
 }
 
 /// Installs the Chrome Native Messaging host manifest (`io.vein.sync.json`).
@@ -554,10 +617,24 @@ pub fn install_chrome_host_manifest(extension_id: Option<str>, binary_override: 
     let exe = resolve_chrome_sync_binary(binary_override, false)?
     let body = "{\n  \"name\": \"io.vein.sync\",\n  \"description\": \"vein Chrome session sync host\",\n  \"path\": \"${exe}\",\n  \"type\": \"stdio\",\n  \"allowed_origins\": ${origins}\n}\n"
     let dirs: Vec<str> = [
-        std.path.join(home, ".config/google-chrome/NativeMessagingHosts"),
-        std.path.join(home, ".config/chromium/NativeMessagingHosts"),
-        std.path.join(home, ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts"),
+        std.path.join(home.clone(), ".config/google-chrome/NativeMessagingHosts"),
+        std.path.join(home.clone(), ".config/chromium/NativeMessagingHosts"),
+        std.path.join(home.clone(), ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts"),
     ]
+    let optional_roots: [str; 6] = [
+        ".config/google-chrome-beta",
+        ".config/google-chrome-unstable",
+        ".config/vivaldi",
+        ".config/vivaldi-snapshot",
+        ".config/microsoft-edge",
+        ".config/microsoft-edge-dev",
+    ]
+    for j in 0..optional_roots.len() {
+        let root = std.path.join(home.clone(), optional_roots[j])
+        if is_existing_dir(root.clone()) {
+            dirs.push(std.path.join(root, "NativeMessagingHosts"))
+        }
+    }
     let written: u64 = 0
     for i in 0..dirs.len() {
         let dir = dirs[i]
@@ -577,17 +654,14 @@ pub fn install_chrome_host_manifest(extension_id: Option<str>, binary_override: 
 }
 
 /// Opens an HTTPS URL only when it passes the browser host allowlist.
-pub fn safe_open_external_url(url: str) -> bool needs { std.sys.Process, vein_platform.WindowsNative } {
+pub fn safe_open_external_url(url: str) -> bool needs { vein_platform.LinuxNative, vein_platform.WindowsNative } {
     if !vein_overlay.is_allowed_browser_url(url) {
         return false
     }
     if std.os.target() is .Windows {
         return vein_platform.win_open_url(url)
     }
-    let cmd = std.sys.command("xdg-open")
-    cmd.args.push(url.clone())
-    let res: Option<std.sys.Output> = try { .Some(std.sys.Process.run(cmd)?) } catch { _ => .None }
-    res.is_some()
+    vein_platform.linux_open_url(url)
 }
 
 /// Formats a human-readable economy cache status line.
@@ -1022,9 +1096,11 @@ pub fn run_worker_loop(
 /// Collects real HTTPS icon URLs from an economy snapshot for background prefetching.
 pub fn collect_economy_icon_urls(snap: vein_trade.EconomySnapshot) -> Vec<str> {
     let urls: Vec<str> = []
-    let core_names: [str; 8] = [
+    let core_names: [str; 13] = [
         "Exalted Orb", "Divine Orb", "Chaos Orb", "Regal Orb",
-        "Orb of Alchemy", "Orb of Transmutation", "Orb of Augmentation", "Mirror of Kalandra",
+        "Orb of Alchemy", "Vaal Orb", "Orb of Annulment", "Artificer's Orb",
+        "Orb of Transmutation", "Orb of Augmentation", "Orb of Chance",
+        "Gemcutter's Prism", "Mirror of Kalandra",
     ]
     for i in 0..core_names.len() {
         if snap.lookup(core_names[i], .None) is .Some(entry) {

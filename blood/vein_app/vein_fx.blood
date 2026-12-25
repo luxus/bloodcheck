@@ -1,6 +1,6 @@
 namespace vein_app
 
-/// Duration of the spreading vein confirmation burst after double-clicking Refresh.
+/// Duration of the pressurized incandescent fissure surge after double-clicking Refresh.
 pub const REFRESH_VEIN_DURATION_MS: u64 = 650
 /// Timeout after which an armed Refresh confirmation automatically resets.
 pub const REFRESH_CONFIRM_TIMEOUT_MS: u64 = 3000
@@ -11,6 +11,7 @@ pub const CARDIAC_PERIOD_MS: u64 = 1600
 
 priv const PI_F32: f32 = 3.1415927
 priv const TWO_PI: f32 = 6.2831853
+priv const SEAM_SEGS: u64 = 22
 
 /// Returns `true` when animations should be suppressed by user preference or OS setting.
 pub fn effective_reduced_motion(model: Model) -> bool {
@@ -57,7 +58,7 @@ pub fn cardiac_pulse_intensity(elapsed_ms: u64) -> f32 {
     clamp01_fx(beat)
 }
 
-/// Organic cardiac double-beat intensity in `[0.0, 1.0]` for the searching vein background.
+/// Organic cardiac double-beat intensity in `[0.0, 1.0]` for the searching fissure line.
 /// Systolic peak (`lub`) crests at `PULSE_PERIOD_MS / 2` (`1.0`), followed by a softer diastolic beat (`dub`).
 pub fn search_pulse_intensity(elapsed_ms: u64) -> f32 {
     let phase = (elapsed_ms % PULSE_PERIOD_MS).to_f32() / PULSE_PERIOD_MS.to_f32()
@@ -67,7 +68,7 @@ pub fn search_pulse_intensity(elapsed_ms: u64) -> f32 {
     clamp01_fx(beat)
 }
 
-/// Normalized `[0.0, 1.0)` progress of the refresh vein burst, or `.None` when inactive/finished.
+/// Normalized `[0.0, 1.0)` progress of the refresh fissure surge, or `.None` when inactive/finished.
 pub fn refresh_vein_progress(start_ms: u64, now_ms: u64) -> Option<f32> {
     if start_ms == 0 || now_ms < start_ms {
         return .None
@@ -77,6 +78,11 @@ pub fn refresh_vein_progress(start_ms: u64, now_ms: u64) -> Option<f32> {
         return .None
     }
     .Some(elapsed.to_f32() / REFRESH_VEIN_DURATION_MS.to_f32())
+}
+
+/// Returns `true` when visible Popup buttons may animate hover blood FX.
+pub fn has_ambient_ui_animation(model: Model, is_visible: bool) -> bool {
+    is_visible && !effective_reduced_motion(model) && model.screen is .Popup && (model.phase is .Active { .. })
 }
 
 /// Returns `true` when the UI loop should schedule animated frames (~60fps).
@@ -103,7 +109,7 @@ pub fn has_active_vein_animation(model: Model, now_ms: u64) -> bool {
     false
 }
 
-/// Advances search-pulse, refresh-confirm timeout, refresh-vein burst, and onboarding ritual timers.
+/// Advances search-pulse, refresh-confirm timeout, refresh-surge, and onboarding ritual timers.
 /// Returns `true` when the scene should redraw on this tick.
 pub fn tick_vein_timers(mut model: Model, now_ms: u64) -> bool {
     let changed = false
@@ -190,8 +196,12 @@ pub fn tick_vein_timers(mut model: Model, now_ms: u64) -> bool {
     changed
 }
 
-priv fn fx_color(base: ui.Color, alpha: f32) -> ui.Color {
-    ui.Color { r: base.r, g: base.g, b: base.b, a: clamp01_fx(alpha) }
+priv fn fx_rgb(hex: u32, alpha: f32) -> ui.Color {
+    ui.Color.from_rgb(hex, clamp01_fx(alpha))
+}
+
+priv fn fx_mix(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
+    ui.Color.mix_srgb(a, b, clamp01_fx(t))
 }
 
 priv fn fx_stroke(color: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
@@ -206,15 +216,6 @@ priv fn fx_pt(x: f32, y: f32) -> ui.canvas.Pt {
     ui.canvas.Pt.new(x, y)
 }
 
-/// Evaluates the exact point on quadratic Bézier `(p0, ctrl, p1)` at `t` in `[0.0, 1.0]`
-/// so secondary capillaries sprout seamlessly from parent vessels with zero misaligned crossings.
-priv fn q_at(p0: ui.canvas.Pt, ctrl: ui.canvas.Pt, p1: ui.canvas.Pt, t: f32) -> ui.canvas.Pt {
-    let u = 1.0 - t
-    let x = u * u * p0.x + 2.0 * u * t * ctrl.x + t * t * p1.x
-    let y = u * u * p0.y + 2.0 * u * t * ctrl.y + t * t * p1.y
-    fx_pt(x, y)
-}
-
 priv fn ease_snap(t: f32) -> f32 {
     motion.ease_at(motion.Ease.snap(), clamp01_fx(t))
 }
@@ -223,87 +224,219 @@ priv fn ease_crisp(t: f32) -> f32 {
     motion.ease_at(motion.Ease.crisp(), clamp01_fx(t))
 }
 
-priv fn wobble_pt(pt: ui.canvas.Pt, amp: f32, time_s: f32, seed: u32, reduced_motion: bool) -> ui.canvas.Pt {
-    if reduced_motion || amp <= 0.0 {
-        return pt
-    }
-    let n = noise.Noise { seed }
-    let dx = n.perlin2(pt.x * 0.013 + time_s * 0.55, pt.y * 0.013 - time_s * 0.35).value * amp
-    let dy = n.perlin2(pt.y * 0.013 + time_s * 0.42 + 11.3, pt.x * 0.013 + time_s * 0.28).value * amp
-    fx_pt(pt.x + dx, pt.y + dy)
-}
-
 priv fn sub_progress(elapsed: f32, start: f32, end: f32) -> f32 {
     if end <= start { return 1.0 }
     clamp01_fx((elapsed - start) / (end - start))
 }
 
-priv fn crimson_glow_ink(p: Palette) -> ui.Color {
-    if p.dark { ui.Color.from_rgb(0xD91E36u32, 1.0) } else { p.bg_accent }
-}
-
-priv fn crimson_core_ink(p: Palette) -> ui.Color {
-    if p.dark { ui.Color.from_rgb(0xFF4D63u32, 1.0) } else { p.text_accent }
-}
-
-priv fn crimson_plasma_tip(p: Palette) -> ui.Color {
-    if p.dark { ui.Color.from_rgb(0xFF9AA6u32, 1.0) } else { p.text_accent }
-}
-
-/// Draws a curved organic quadratic Bézier vessel trimmed smoothly to `grow` in `[0.0, 1.0]`,
-/// with an optional feathered leading plasma tip directly on the GPU curve.
-priv fn draw_quad_partial(
+/// Emits a Gouraud-shaded quad as 2 triangles with consistent clockwise winding.
+priv fn draw_gouraud_quad(
     mut c: ui.canvas.Ctx,
-    p0: ui.canvas.Pt,
-    ctrl: ui.canvas.Pt,
-    p1: ui.canvas.Pt,
-    grow: f32,
-    width: f32,
-    color: ui.Color,
-    tip_color: Option<ui.Color>,
+    tl: ui.canvas.Pt,
+    tr: ui.canvas.Pt,
+    br: ui.canvas.Pt,
+    bl: ui.canvas.Pt,
+    c_tl: ui.Color,
+    c_tr: ui.Color,
+    c_br: ui.Color,
+    c_bl: ui.Color,
 ) {
-    let g = clamp01_fx(grow)
-    if g <= 0.005 {
+    c.tri(tl, tr, br, c_tl, c_tr, c_br, 0u32)
+    c.tri(tl, br, bl, c_tl, c_br, c_bl, 0u32)
+}
+
+/// Traveling molten pulse intensity along the fissure in `[0.0, 1.0]`.
+priv fn bolus_at(u: f32, center: f32, half_width: f32) -> f32 {
+    let dist = if u >= center { u - center } else { center - u }
+    if dist >= half_width {
+        return 0.0
+    }
+    let t = dist / half_width
+    let k = 0.5 + 0.5 * std.f32.cos(PI_F32 * t)
+    k * k
+}
+
+/// Evaluates the jagged fractured-basalt vertical offset at normalized position `global_u`.
+priv fn fissure_jag(n_src: noise.Noise, global_u: f32, amp: f32) -> f32 {
+    let coarse = n_src.perlin2(global_u * 9.3, 1.4).value
+    let fine = n_src.perlin2(global_u * 27.7 + 4.1, 3.8).value
+    (coarse * 0.62 + fine * 0.38) * amp
+}
+
+/// Renders a fractured obsidian-stone fissure line matching `packaging/vein.png`:
+///   - soft uneven crimson-magma ember halo above & below the crack (`SEAM_SEGS * 4 = 88` tris, strictly <= 128)
+///   - dark carved volcanic trench + chiseled basalt stone lip highlight
+///   - incandescent crimson -> fiery red -> white-pink molten core along the traveling pulse
+///   - zero cartoon droplets, zero floating veins
+priv fn draw_fissure_line(
+    mut c: ui.canvas.Ctx,
+    start_x: f32,
+    span_w: f32,
+    base_y: f32,
+    surge_u: f32,
+    pulse: f32,
+    fill_frac: f32,
+    halo_h: f32,
+    jag_amp: f32,
+    alpha: f32,
+    reduced_motion: bool,
+    seed: u32,
+    symmetric_burst: bool,
+) {
+    let fill = clamp01_fx(fill_frac)
+    if fill <= 0.005 || alpha <= 0.005 || span_w <= 2.0 {
         return
     }
-    let base_st = ui.canvas.StrokeStyle.sliced(fx_stroke(color, width), 0.0, g)
-    c.quad_bezier(p0, ctrl, p1, base_st)
-    if tip_color is .Some(tc) && g > 0.02 && g < 0.995 {
-        let s0 = if g > 0.14 { g - 0.14 } else { 0.0 }
-        let tip_st = fx_stroke(tc, width * 1.15)
-        c.pulse(p0, ctrl, p1, s0, g, 10.0, tip_st)
+    let n_src = noise.Noise { seed }
+    let drawn_w = span_w * fill
+
+    let halo_zero = fx_rgb(0x280104u32, 0.0)
+    let halo_smolder = fx_rgb(0x70060Cu32, alpha * 0.34)
+    let halo_hot = fx_rgb(0xE0141Eu32, alpha * 0.62)
+    let fissure_dim = fx_rgb(0x880810u32, alpha * 0.92)
+    let fissure_red = fx_rgb(0xF51D22u32, alpha * 0.98)
+    let core_hot = fx_rgb(0xFF9A84u32, alpha * 0.98)
+    let core_white = fx_rgb(0xFFE6DCu32, alpha)
+
+    let prev_x = start_x
+    let prev_y = base_y + fissure_jag(n_src, 0.0, jag_amp)
+    let prev_h_up: f32 = 2.0
+    let prev_h_dn: f32 = 3.0
+    let prev_halo_col = halo_smolder
+    let prev_glow_col = fissure_dim
+    let prev_core_col = core_hot
+    let prev_wave: f32 = 0.0
+    let prev_taper: f32 = 0.08
+
+    for i in 0..=SEAM_SEGS {
+        let u = i.to_f32() / SEAM_SEGS.to_f32()
+        let x = start_x + drawn_w * u
+        let global_u = u * fill
+        let wave = if reduced_motion {
+            0.0
+        } else if symmetric_burst {
+            let d = if global_u >= 0.5 { global_u - 0.5 } else { 0.5 - global_u }
+            bolus_at(d, surge_u * 0.44, 0.14)
+        } else {
+            bolus_at(global_u, surge_u, 0.17)
+        }
+        let end_taper: f32 = if i == 0 || i == SEAM_SEGS {
+            0.10
+        } else if i == 1 || i + 1 == SEAM_SEGS {
+            0.60
+        } else {
+            1.0
+        }
+        let y = base_y + fissure_jag(n_src, global_u, jag_amp) * end_taper
+        let hn = 0.55 + 0.45 * (0.5 + 0.5 * n_src.perlin2(global_u * 12.1, 2.9).value)
+        let h_up = (halo_h * 0.65 * hn + wave * halo_h * 0.65 + pulse * 2.5) * end_taper
+        let h_dn = (halo_h * hn + wave * halo_h * 0.90 + pulse * 3.5) * end_taper
+        let heat = clamp01_fx(wave * 0.95 + pulse * 0.24)
+        let halo_col = fx_mix(halo_smolder, halo_hot, heat)
+        let glow_col = fx_mix(fissure_dim, fissure_red, heat)
+        let core_col = fx_mix(fx_rgb(0xFF4436u32, alpha * 0.85), core_white, clamp01_fx(wave * 1.08 + pulse * 0.18))
+
+        if i > 0 {
+            // 1. Upper volcanic ember glow above the stone crack (2 tris)
+            draw_gouraud_quad(
+                mut c,
+                fx_pt(prev_x, prev_y - prev_h_up),
+                fx_pt(x, y - h_up),
+                fx_pt(x, y),
+                fx_pt(prev_x, prev_y),
+                halo_zero, halo_zero, halo_col, prev_halo_col,
+            )
+            // 2. Lower volcanic ember glow below the stone crack (2 tris)
+            draw_gouraud_quad(
+                mut c,
+                fx_pt(prev_x, prev_y),
+                fx_pt(x, y),
+                fx_pt(x, y + h_dn),
+                fx_pt(prev_x, prev_y + prev_h_dn),
+                prev_halo_col, halo_col, halo_zero, halo_zero,
+            )
+
+            let taper_pair = if prev_taper < end_taper { prev_taper } else { end_taper }
+            let seg_heat = clamp01_fx((prev_wave + wave) * 0.52 + pulse * 0.18)
+
+            // 4. Incandescent molten-crimson core fill + bright filament (no segmented beads)
+            let cap_flat = ui.canvas.StrokeStyle { width: (2.2 + seg_heat * 1.45) * taper_pair, ink: fx_mix(prev_glow_col, glow_col, 0.5), caps: ui.CAP_ROUND }
+            let core_flat = ui.canvas.StrokeStyle { width: (0.85 + seg_heat * 1.0) * taper_pair, ink: fx_mix(prev_core_col, core_col, 0.5), caps: ui.CAP_ROUND }
+            c.line(fx_pt(prev_x, prev_y), fx_pt(x, y), cap_flat)
+            c.line(fx_pt(prev_x, prev_y), fx_pt(x, y), core_flat)
+        }
+        prev_x = x
+        prev_y = y
+        prev_h_up = h_up
+        prev_h_dn = h_dn
+        prev_halo_col = halo_col
+        prev_glow_col = glow_col
+        prev_core_col = core_col
+        prev_wave = wave
+        prev_taper = end_taper
     }
 }
 
-priv fn draw_quad_layered(
+/// Short angular rock micro-fractures branching tightly (`3–11pt`) off the main obsidian crack.
+/// Dim smoldering red at rest; flare fiery crimson-orange as the traveling pulse wave crosses them.
+priv fn draw_fissure_microcracks(
     mut c: ui.canvas.Ctx,
-    p0: ui.canvas.Pt,
-    ctrl: ui.canvas.Pt,
-    p1: ui.canvas.Pt,
-    grow: f32,
-    is_main: bool,
-    glow: ui.Color,
-    mid: ui.Color,
-    core: ui.Color,
-    tip: Option<ui.Color>,
+    start_x: f32,
+    span_w: f32,
+    base_y: f32,
+    surge_u: f32,
+    pulse: f32,
+    fill_frac: f32,
+    jag_amp: f32,
+    alpha: f32,
+    reduced_motion: bool,
+    seed: u32,
+    symmetric_burst: bool,
 ) {
-    let g = clamp01_fx(grow)
-    if g <= 0.005 {
+    let fill = clamp01_fx(fill_frac)
+    if fill <= 0.12 || alpha <= 0.02 || span_w <= 20.0 {
         return
     }
-    if is_main {
-        draw_quad_partial(mut c, p0, ctrl, p1, g, 5.4, glow, .None)
-        draw_quad_partial(mut c, p0, ctrl, p1, g, 1.9, mid, .None)
-        draw_quad_partial(mut c, p0, ctrl, p1, g, 0.85, core, tip)
-    } else {
-        draw_quad_partial(mut c, p0, ctrl, p1, g, 3.0, glow, .None)
-        draw_quad_partial(mut c, p0, ctrl, p1, g, 1.05, mid, .None)
-        draw_quad_partial(mut c, p0, ctrl, p1, g, 0.55, core, tip)
+    let n_src = noise.Noise { seed }
+    let slots: [f32; 7] = [0.09, 0.22, 0.36, 0.50, 0.65, 0.78, 0.91]
+    let dirs_y: [f32; 7] = [1.0, -1.0, 1.0, 1.0, -1.0, 1.0, -1.0]
+    let lens: [f32; 7] = [7.5, 5.5, 9.5, 11.0, 6.0, 8.5, 5.0]
+    for i in 0..7 {
+        let su = slots[i]
+        if su > fill - 0.04 {
+            continue
+        }
+        let wave = if reduced_motion {
+            0.0
+        } else if symmetric_burst {
+            let d = if su >= 0.5 { su - 0.5 } else { 0.5 - su }
+            bolus_at(d, surge_u * 0.44, 0.16)
+        } else {
+            bolus_at(su, surge_u, 0.19)
+        }
+        let heat = clamp01_fx(wave * 0.95 + pulse * 0.20)
+        let x0 = start_x + span_w * su
+        let y0 = base_y + fissure_jag(n_src, su, jag_amp)
+        let skew = n_src.perlin2(su * 16.3, 4.7).value
+        let dy = dirs_y[i]
+        let l = lens[i] * (0.78 + heat * 0.28)
+        let x1 = x0 + skew * 7.5 + (if dy > 0.0 { 3.2 } else { -2.8 })
+        let y1 = y0 + dy * l * 0.55
+        let x2 = x1 + (if skew >= 0.0 { 4.2 } else { -4.2 })
+        let y2 = y1 + dy * l * 0.52
+
+        let crack_outer = fx_mix(fx_rgb(0x4E0409u32, alpha * 0.52), fx_rgb(0xE81820u32, alpha * 0.88), heat)
+        let crack_core = fx_mix(fx_rgb(0x9E0D15u32, alpha * 0.35), fx_rgb(0xFFB09Cu32, alpha * 0.92), heat)
+
+        c.line(fx_pt(x0, y0), fx_pt(x1, y1), fx_stroke(crack_outer, 1.35))
+        c.line(fx_pt(x1, y1), fx_pt(x2, y2), fx_stroke(crack_outer, 0.80))
+        if heat > 0.18 {
+            c.line(fx_pt(x0, y0), fx_pt(x1, y1), fx_stroke(crack_core, 0.65))
+        }
     }
 }
 
-/// Draws a restrained, architectural organic `quad_bezier` arterial network in the background
-/// while a price check is in flight. When `reduced_motion` is true, renders a faint static lattice.
+/// Top-edge fractured obsidian fissure seam while a price check is in flight (zero floating veins).
 pub fn render_searching_vein_bg(
     mut v: ui.View<Msg>,
     key: str,
@@ -313,71 +446,114 @@ pub fn render_searching_vein_bg(
     reduced_motion: bool,
     p: Palette,
 ) {
-    let alpha = if reduced_motion {
-        0.09
-    } else {
-        0.055 + clamp01_fx(intensity) * 0.16
-    }
-    let glow_base = crimson_glow_ink(p)
-    let core_base = crimson_core_ink(p)
-    let glow = fx_color(glow_base, alpha * 0.34)
-    let mid = fx_color(glow_base, alpha * 0.78)
-    let core = fx_color(core_base, alpha * 0.92)
-    let tip_opt: Option<ui.Color> = if reduced_motion {
-        .None
-    } else {
-        .Some(fx_color(crimson_plasma_tip(p), alpha * 0.95))
-    }
+    let _ = p
+    let strip_h: f32 = if h < 30.0 { h } else { 30.0 }
+    let pulse = if reduced_motion { 0.25 } else { clamp01_fx(intensity) }
+    let surge_u = if reduced_motion { 0.38 } else { clamp01_fx(intensity) }
+    let alpha: f32 = if reduced_motion { 0.58 } else { 0.78 + pulse * 0.22 }
+    let ov_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
 
-    let bg_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
-    let t_s = clamp01_fx(intensity) * 1.4
-    v.canvas_styled(key, ui.Size { w, h }, bg_st) { mut c, _t =>
-        // Smooth organic S-curve diagonal arterial spine built from joined Bézier segments
-        let s1_0 = fx_pt(w * 0.04, h * 0.90)
-        let s1_c = wobble_pt(fx_pt(w * 0.14, h * 0.68), 6.0, t_s, 11u32, reduced_motion)
-        let s1_1 = fx_pt(w * 0.36, h * 0.57)
-        let s2_c = wobble_pt(fx_pt(w * 0.58, h * 0.46), 7.0, t_s, 23u32, reduced_motion)
-        let s2_1 = fx_pt(w * 0.69, h * 0.33)
-        let s3_c = wobble_pt(fx_pt(w * 0.78, h * 0.22), 5.0, t_s, 37u32, reduced_motion)
-        let s3_1 = fx_pt(w * 0.95, h * 0.08)
-
-        draw_quad_layered(mut c, s1_0, s1_c, s1_1, 1.0, true, glow, mid, core, .None)
-        draw_quad_layered(mut c, s1_1, s2_c, s2_1, 1.0, true, glow, mid, core, .None)
-        draw_quad_layered(mut c, s2_1, s3_c, s3_1, 1.0, true, glow, mid, core, .None)
-
-        // Seamless secondary capillary forks sprouting directly from exact points on the parent spine
-        let f1 = q_at(s1_0, s1_c, s1_1, 0.58)
-        let f1_c = fx_pt(w * 0.14, h * 0.48)
-        let f1_1 = fx_pt(w * 0.09, h * 0.24)
-        draw_quad_layered(mut c, f1, f1_c, f1_1, 1.0, false, glow, mid, core, .None)
-        draw_quad_layered(mut c, q_at(f1, f1_c, f1_1, 0.55), fx_pt(w * 0.23, h * 0.35), fx_pt(w * 0.27, h * 0.16), 1.0, false, glow, mid, core, .None)
-
-        let f2 = q_at(s1_1, s2_c, s2_1, 0.24)
-        let f2_c = fx_pt(w * 0.45, h * 0.68)
-        let f2_1 = fx_pt(w * 0.62, h * 0.89)
-        draw_quad_layered(mut c, f2, f2_c, f2_1, 1.0, false, glow, mid, core, .None)
-        draw_quad_layered(mut c, q_at(f2, f2_c, f2_1, 0.52), fx_pt(w * 0.63, h * 0.67), fx_pt(w * 0.78, h * 0.73), 1.0, false, glow, mid, core, .None)
-
-        let f3 = q_at(s1_1, s2_c, s2_1, 0.56)
-        draw_quad_layered(mut c, f3, fx_pt(w * 0.46, h * 0.29), fx_pt(w * 0.51, h * 0.07), 1.0, false, glow, mid, core, .None)
-
-        draw_quad_layered(mut c, s2_1, fx_pt(w * 0.83, h * 0.45), fx_pt(w * 0.94, h * 0.67), 1.0, false, glow, mid, core, .None)
-        draw_quad_layered(mut c, q_at(s2_1, s3_c, s3_1, 0.36), fx_pt(w * 0.71, h * 0.16), fx_pt(w * 0.76, h * 0.05), 1.0, false, glow, mid, core, .None)
-
-        // Subtle travelling plasma pulse moving smoothly along the exact middle segment
-        if tip_opt is .Some(tc) {
-            let s0 = clamp01_fx(intensity - 0.24)
-            let s1 = clamp01_fx(intensity + 0.04)
-            if s1 > s0 {
-                let p_st = fx_stroke(tc, 1.55)
-                c.pulse(s1_1, s2_c, s2_1, s0, s1, 14.0, p_st)
+    v.canvas_styled(key, ui.Size { w, h: strip_h }, ov_st) { mut c, _t =>
+        draw_fissure_line(mut c, 0.0, w, 2.5, surge_u, pulse, 1.0, 13.0, 1.4, alpha, reduced_motion, 31u32, false)
+        draw_fissure_microcracks(mut c, 0.0, w, 2.5, surge_u, pulse, 1.0, 1.4, alpha * 0.85, reduced_motion, 31u32, false)
+        if !reduced_motion && w > 40.0 {
+            let offsets: [f32; 5] = [-0.08, -0.03, 0.01, 0.05, 0.11]
+            let r_offs: [f32; 5] = [0.2, 0.65, 0.4, 0.8, 0.1]
+            for i in 0..5 {
+                let u = surge_u + offsets[i]
+                if u > 0.02 && u < 0.98 {
+                    let phase = (pulse + r_offs[i])
+                    let lf = phase - phase.to_i64().to_f32()
+                    let sa = alpha * clamp01_fx(std.f32.sin(lf * PI_F32))
+                    if sa > 0.05 {
+                        let px = w * u
+                        let py = 3.5 + lf * 14.0
+                        c.line(fx_pt(px, py), fx_pt(px, py + 0.1), fx_stroke(fx_rgb(0xFF2834u32, sa * 0.55), 3.6))
+                        c.line(fx_pt(px, py), fx_pt(px, py + 0.1), fx_stroke(fx_rgb(0xFFD0C0u32, sa * 0.90), 1.3))
+                    }
+                }
             }
         }
     }
 }
 
-/// Draws a curved organic arterial burst radiating outward from `(origin_x, origin_y)`
-/// when the user confirms a Refresh double-click. Non-blocking (`overlay: true`).
+/// Full-width continuous left-to-right incandescent obsidian-fissure pulse line
+/// inside the Searching tray directly beneath `"Searching GGG trade2…"`.
+/// Includes 3 glossy micro-drips hanging from fracture points and drifting embers (all 0 tris).
+pub fn render_searching_pulse_line(
+    mut v: ui.View<Msg>,
+    key: str,
+    w: f32,
+    elapsed_ms: u64,
+    reduced_motion: bool,
+    p: Palette,
+) {
+    let _ = p
+    let line_h: f32 = 54.0
+    let base_y: f32 = 18.0
+    let period: u64 = PULSE_PERIOD_MS
+    let surge_u = if reduced_motion { 0.44 } else { (elapsed_ms % period).to_f32() / period.to_f32() }
+    let pulse = if reduced_motion { 0.28 } else { search_pulse_intensity(elapsed_ms) }
+    let alpha: f32 = if reduced_motion { 0.80 } else { 0.98 }
+    let bg_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let e_f = elapsed_ms.to_f32()
+
+    v.canvas_styled(key, ui.Size { w, h: line_h }, bg_st) { mut c, _t =>
+        // Recessed dark basalt fracture channel across full width
+        c.line(fx_pt(0.0, base_y), fx_pt(w, base_y), fx_stroke(fx_rgb(0x140D0Fu32, 0.96), 4.6))
+        draw_fissure_line(mut c, 0.0, w, base_y, surge_u, pulse, 1.0, 16.0, 2.2, alpha, reduced_motion, 71u32, false)
+        draw_fissure_microcracks(mut c, 0.0, w, base_y, surge_u, pulse, 1.0, 2.2, alpha, reduced_motion, 71u32, false)
+
+        // 3 glossy crimson micro-drips swelling and releasing tiny drops along the crack
+        let drip_us: [f32; 3] = [0.24, 0.52, 0.78]
+        let drip_off: [f32; 3] = [0.0, 680.0, 1340.0]
+        let drip_r: [f32; 3] = [2.6, 3.1, 2.4]
+        for i in 0..3 {
+            let dx = w * drip_us[i]
+            let cyc = if reduced_motion {
+                0.35 + i.to_f32() * 0.1
+            } else {
+                let sh = e_f + drip_off[i]
+                let dp: f32 = 2100.0
+                clamp01_fx((sh - (sh / dp).to_i64().to_f32() * dp) / dp)
+            }
+            let hang_len = if cyc <= 0.62 { 4.0 + ease_crisp(cyc / 0.62) * 8.0 } else { 4.0 }
+            let dr = drip_r[i]
+            draw_blood_drop(mut c, dx, base_y + hang_len, dr * (0.72 + (if cyc <= 0.62 { cyc * 0.45 } else { 0.0 })), hang_len, alpha * 0.95)
+            if !reduced_motion && cyc >= 0.58 {
+                let ft = clamp01_fx((cyc - 0.58) / 0.42)
+                let drop_y = base_y + 12.0 + 26.0 * ft * ft
+                let fade = 1.0 - sub_progress(drop_y, 38.0, 52.0)
+                if fade > 0.03 {
+                    draw_blood_drop(mut c, dx, drop_y, dr * (0.86 - ft * 0.14), dr * (1.8 + ft * 1.4), alpha * fade)
+                }
+            }
+        }
+
+        // 6 subtle glowing ember sparks lifting off the molten surge crest
+        if !reduced_motion && w > 40.0 {
+            let sp_off: [f32; 6] = [-0.14, -0.08, -0.02, 0.03, 0.09, 0.15]
+            let sp_ph: [f32; 6] = [0.15, 0.45, 0.72, 0.28, 0.60, 0.88]
+            for i in 0..6 {
+                let su = surge_u + sp_off[i]
+                if su > 0.02 && su < 0.98 {
+                    let raw = (e_f / 900.0) + sp_ph[i]
+                    let lf = raw - raw.to_i64().to_f32()
+                    let sa = alpha * clamp01_fx(std.f32.sin(lf * PI_F32))
+                    if sa > 0.05 {
+                        let px = w * su + std.f32.sin(lf * TWO_PI) * 3.0
+                        let py = base_y - 2.0 - lf * 14.0
+                        c.line(fx_pt(px, py), fx_pt(px, py + 0.1), fx_stroke(fx_rgb(0xFF2834u32, sa * 0.58), 3.6))
+                        c.line(fx_pt(px, py), fx_pt(px, py + 0.1), fx_stroke(fx_rgb(0xFFD6C4u32, sa * 0.95), 1.3))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Pressurized horizontal incandescent fissure surge racing along the top border of the Search
+/// results card (`y = 90.0`) when Refresh is double-clicked, with radiating embers and blood droplets.
 pub fn render_refresh_vein_burst(
     mut v: ui.View<Msg>,
     w: f32,
@@ -387,53 +563,137 @@ pub fn render_refresh_vein_burst(
     progress: f32,
     p: Palette,
 ) {
+    let _ = origin_x
+    let _ = origin_y
+    let _ = p
     let clamped = clamp01_fx(progress)
-    let grow = ease_snap(clamped)
-    let fade = 1.0 - motion.ease_at(motion.Ease.exit(), sub_progress(clamped, 0.50, 1.0))
-    let alpha = fade * 0.68
-    let t_s = clamped * 2.2
+    let expand = ease_snap(clamped)
+    let fade = 1.0 - motion.ease_at(motion.Ease.exit(), sub_progress(clamped, 0.56, 1.0))
+    let alpha = fade * 0.98
+    let pad_x: f32 = 14.0
+    let span = w - pad_x * 2.0
+    let seam_y: f32 = if h > 160.0 { 90.0 } else { 8.0 }
+    let band_h: f32 = seam_y + 64.0
+    let cx = w * 0.5
+    let half_w = (span * 0.5) * expand
+    let left_x = cx - half_w
+    let cur_w = half_w * 2.0
+    let ov_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
 
-    let glow = fx_color(crimson_glow_ink(p), alpha * 0.34)
-    let mid = fx_color(crimson_glow_ink(p), alpha * 0.85)
-    let core = fx_color(crimson_core_ink(p), alpha * 0.94)
-    let tip = fx_color(crimson_plasma_tip(p), alpha)
+    v.canvas_styled("refresh_vein_burst", ui.Size { w, h: band_h }, ov_st) { mut c, _t =>
+        c.line(fx_pt(pad_x, seam_y), fx_pt(w - pad_x, seam_y), fx_stroke(fx_rgb(0x16090Bu32, alpha * 0.72), 3.4))
+        draw_fissure_line(mut c, left_x, cur_w, seam_y, expand, 1.0 - clamped * 0.30, 1.0, 20.0, 2.0, alpha, false, 97u32, true)
+        draw_fissure_microcracks(mut c, pad_x, span, seam_y, expand, 1.0 - clamped * 0.25, expand, 2.0, alpha * 0.95, false, 97u32, true)
 
-    let ov_st = v.style(ui.Style {
-        overlay: true
-        bg: .Some(ui.Color.clear())
-    })
-    v.canvas_styled("refresh_vein_burst", ui.Size { w, h }, ov_st) { mut c, _t =>
-        // Expanding origin ring ripple
-        let ring_r = 6.0 + grow * 64.0
-        c.arc(fx_pt(origin_x, origin_y), ring_r, 0.0, TWO_PI, fx_stroke(fx_color(crimson_core_ink(p), alpha * 0.32), 1.0))
+        // 10 incandescent ember sparks bursting outward from the seam
+        let spark_dir: [f32; 10] = [-0.42, -0.30, -0.19, -0.09, -0.03, 0.04, 0.11, 0.22, 0.31, 0.43]
+        let spark_vy: [f32; 10] = [-16.0, -28.0, -19.0, -34.0, -22.0, -30.0, -18.0, -26.0, -15.0, -24.0]
+        for i in 0..10 {
+            let sx = cx + spark_dir[i] * span * (0.55 + expand * 0.55)
+            let sy = seam_y + spark_vy[i] * ease_crisp(clamped)
+            if sx > pad_x && sx < w - pad_x && sy > 2.0 {
+                let sa = alpha * (1.0 - clamped * 0.45)
+                c.line(fx_pt(sx, sy), fx_pt(sx, sy + 0.1), fx_stroke(fx_rgb(0xFF2834u32, sa * 0.65), 4.2))
+                c.line(fx_pt(sx, sy), fx_pt(sx, sy + 0.1), fx_stroke(fx_rgb(0xFFD8C6u32, sa * 0.96), 1.5))
+            }
+        }
 
-        // Six curved arterial roots with exact parent-sprouted capillary forks
-        let r1_0 = fx_pt(origin_x, origin_y)
-        let r1_c = wobble_pt(fx_pt(origin_x - 52.0, origin_y - 98.0), 8.0, t_s, 41u32, false)
-        let r1_1 = fx_pt(origin_x - 142.0, origin_y - 168.0)
-        let r2_c = wobble_pt(fx_pt(origin_x - 18.0, origin_y - 118.0), 8.0, t_s, 53u32, false)
-        let r2_1 = fx_pt(origin_x + 28.0, origin_y - 216.0)
-        let r3_c = wobble_pt(fx_pt(origin_x + 96.0, origin_y - 84.0), 8.0, t_s, 67u32, false)
-        let r3_1 = fx_pt(origin_x + 220.0, origin_y - 152.0)
-
-        draw_quad_layered(mut c, r1_0, r1_c, r1_1, grow, true, glow, mid, core, .Some(tip))
-        draw_quad_layered(mut c, r1_0, r2_c, r2_1, grow, true, glow, mid, core, .Some(tip))
-        draw_quad_layered(mut c, r1_0, r3_c, r3_1, grow, true, glow, mid, core, .Some(tip))
-        draw_quad_layered(mut c, r1_0, fx_pt(origin_x + 132.0, origin_y - 12.0), fx_pt(origin_x + 278.0, origin_y - 32.0), grow, false, glow, mid, core, .Some(tip))
-        draw_quad_layered(mut c, r1_0, fx_pt(origin_x - 74.0, origin_y - 20.0), fx_pt(origin_x - 154.0, origin_y - 36.0), grow, false, glow, mid, core, .Some(tip))
-        draw_quad_layered(mut c, q_at(r1_0, r3_c, r3_1, 0.38), fx_pt(origin_x + 84.0, origin_y - 118.0), fx_pt(origin_x + 114.0, origin_y - 158.0), clamp01_fx((grow - 0.16) / 0.84), false, glow, mid, core, .Some(tip))
-
-        // Delicate capillary forks emerging mid-burst from exact points along parent roots
-        let cap_grow = clamp01_fx((grow - 0.25) / 0.75)
-        draw_quad_layered(mut c, q_at(r1_0, r1_c, r1_1, 0.54), fx_pt(origin_x - 108.0, origin_y - 84.0), fx_pt(origin_x - 150.0, origin_y - 112.0), cap_grow, false, glow, mid, core, .None)
-        draw_quad_layered(mut c, q_at(r1_0, r3_c, r3_1, 0.62), fx_pt(origin_x + 194.0, origin_y - 84.0), fx_pt(origin_x + 250.0, origin_y - 94.0), cap_grow, false, glow, mid, core, .None)
-        draw_quad_layered(mut c, q_at(r1_0, r2_c, r2_1, 0.60), fx_pt(origin_x - 42.0, origin_y - 158.0), fx_pt(origin_x - 62.0, origin_y - 196.0), cap_grow, false, glow, mid, core, .None)
+        // 5 glossy crimson droplets arcing gently downward below `seam_y`
+        let drop_us: [f32; 5] = [-0.30, -0.14, 0.0, 0.16, 0.32]
+        let drop_rs: [f32; 5] = [2.8, 3.2, 3.8, 3.0, 2.6]
+        let drop_g: [f32; 5] = [34.0, 44.0, 52.0, 40.0, 30.0]
+        for i in 0..5 {
+            let dx = cx + drop_us[i] * span * (0.65 + clamped * 0.25)
+            let dy = seam_y + 4.0 + drop_g[i] * clamped * clamped
+            let tail = drop_rs[i] * (1.2 + clamped * 2.1)
+            draw_blood_drop(mut c, dx, dy, drop_rs[i] * (1.0 - clamped * 0.20), tail, alpha * 0.94)
+        }
     }
 }
 
-/// Multi-layered GPU `ui.canvas` Awakening ritual centerpiece:
-/// expanding concentric crimson pulse rings, curved arterial vessels blooming outward with
-/// plasma tips, cardiac double-beat sigil core, and a crisp ring progress arc.
+/// Deep volcanic crimson crevice glow fan behind the centered `vein.png` emblem (36 × 3 = 108 tris).
+priv fn draw_ember_pool(
+    mut c: ui.canvas.Ctx,
+    cx: f32,
+    cy: f32,
+    base_rx: f32,
+    base_ry: f32,
+    pulse: f32,
+    bloom: f32,
+    reduced_motion: bool,
+) {
+    let slices: u64 = 36
+    let n_src = noise.Noise { seed: 131u32 }
+    let t_s = if reduced_motion { 0.0 } else { pulse * 0.20 }
+    let inner_col = fx_rgb(0xB80E18u32, (0.44 + pulse * 0.24) * bloom)
+    let mid_col = fx_rgb(0x52040Au32, (0.50 + pulse * 0.14) * bloom)
+    let outer_col = fx_rgb(0x120103u32, 0.0)
+
+    let center_pt = fx_pt(cx, cy)
+    let prev_in = fx_pt(cx, cy)
+    let prev_out = fx_pt(cx, cy)
+    let first_in = fx_pt(cx, cy)
+    let first_out = fx_pt(cx, cy)
+
+    for i in 0..=slices {
+        let ang = (i.to_f32() / slices.to_f32()) * TWO_PI
+        let ca = std.f32.cos(ang)
+        let sa = std.f32.sin(ang)
+        let warp = n_src.perlin2(ca * 2.2 + t_s, sa * 2.2 - t_s).value
+        let ripple = n_src.perlin2(ca * 4.8 + 2.7, sa * 4.8 - 1.1).value
+        let r_scale = (0.80 + 0.24 * warp + 0.08 * ripple) * (0.42 + bloom * 0.58)
+        let pulse_expand = 1.0 + pulse * 0.06
+
+        let p_in = fx_pt(cx + ca * base_rx * 0.46 * r_scale * pulse_expand, cy + sa * base_ry * 0.46 * r_scale * pulse_expand)
+        let p_out = fx_pt(cx + ca * base_rx * r_scale, cy + sa * base_ry * r_scale)
+
+        if i == 0 {
+            first_in = p_in
+            first_out = p_out
+        } else {
+            let cur_in = if i == slices { first_in } else { p_in }
+            let cur_out = if i == slices { first_out } else { p_out }
+            c.tri(center_pt, prev_in, cur_in, inner_col, mid_col, mid_col, 0u32)
+            draw_gouraud_quad(mut c, prev_in, cur_in, cur_out, prev_out, mid_col, mid_col, outer_col, outer_col)
+            prev_in = cur_in
+            prev_out = cur_out
+            continue
+        }
+        prev_in = p_in
+        prev_out = p_out
+    }
+}
+
+/// Shared diagonal molten-crimson shimmer sheen swept across an obsidian emblem (4 tris).
+pub fn draw_logo_shimmer_sheen(
+    mut c: ui.canvas.Ctx,
+    size: f32,
+    sweep_u: f32,
+    beat: f32,
+    env: f32,
+) {
+    let sx = -36.0 + clamp01_fx(sweep_u) * (size + 72.0)
+    let zero_red = fx_rgb(0xE01420u32, 0.0)
+    let mid_red = fx_rgb(0xFF2834u32, (0.24 + beat * 0.16) * env)
+    let hot_red = fx_rgb(0xFF6E5Eu32, (0.22 + beat * 0.18) * env)
+    draw_gouraud_quad(
+        mut c,
+        fx_pt(sx - 18.0, 0.0), fx_pt(sx, 0.0),
+        fx_pt(sx - 28.0, size), fx_pt(sx - 46.0, size),
+        zero_red, mid_red, hot_red, zero_red,
+    )
+    draw_gouraud_quad(
+        mut c,
+        fx_pt(sx, 0.0), fx_pt(sx + 18.0, 0.0),
+        fx_pt(sx - 10.0, size), fx_pt(sx - 28.0, size),
+        mid_red, zero_red, zero_red, hot_red,
+    )
+}
+
+/// Fractured obsidian Awakening backdrop layered beneath the real `112×112` `vein.png` emblem:
+///   Layer 1: Volcanic crimson ember crevice glow (108 tris)
+///   Layer 2: 5 glossy viscous blood drips + 8 drifting embers (0 tris)
+///   Layer 3: Horizontal incandescent fissure progress line + advancing tip sparks (<= 88 tris)
 pub fn render_awakening_canvas(
     mut v: ui.View<Msg>,
     key: str,
@@ -443,149 +703,93 @@ pub fn render_awakening_canvas(
     reduced_motion: bool,
     p: Palette,
 ) {
+    let _ = p
     let e = elapsed_ms.to_f32()
     let total = AWAKENING_DURATION_MS.to_f32()
     let overall = clamp01_fx(e / total)
     let pulse = if reduced_motion { 0.35 } else { cardiac_pulse_intensity(elapsed_ms) }
-    let bloom = if reduced_motion { 1.0 } else { ease_snap(sub_progress(e, 60.0, 1550.0)) }
-    let cap_bloom = if reduced_motion { 1.0 } else { ease_crisp(sub_progress(e, 340.0, 1780.0)) }
-    let sigil_grow = if reduced_motion { 1.0 } else { ease_snap(sub_progress(e, 200.0, 1080.0)) }
-    let t_s = e * 0.001
+    let bloom = if reduced_motion { 1.0 } else { ease_crisp(sub_progress(e, 40.0, 1180.0)) }
+    let crack_grow = if reduced_motion { 1.0 } else { ease_snap(sub_progress(e, 180.0, 960.0)) }
 
     let cx = w * 0.5
-    let cy = h * 0.41
-    let g_col = crimson_glow_ink(p)
-    let c_col = crimson_core_ink(p)
-    let t_col = crimson_plasma_tip(p)
+    let cy = h * 0.36
+    let line_w: f32 = 360.0
+    let line_x = cx - line_w * 0.5
+    let line_y = cy + 104.0
     let clear_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let ov_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
 
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: clear_st }) { mut v =>
-        // Layer 1: Architectural hairline frame ticks & expanding concentric crimson pulse rings
-        v.canvas_styled("${key}_rings", ui.Size { w, h }, clear_st) { mut c, _t =>
-            let tick_ink = fx_color(p.border_strong, 0.42)
-            let tick_st = fx_stroke(tick_ink, 0.85)
-            // Subtle cardinal crosshair guidelines framing the central sigil
-            c.line(fx_pt(cx - 190.0, cy), fx_pt(cx - 66.0, cy), tick_st)
-            c.line(fx_pt(cx + 66.0, cy), fx_pt(cx + 190.0, cy), tick_st)
-            c.line(fx_pt(cx, cy - 118.0), fx_pt(cx, cy - 62.0), tick_st)
-            c.line(fx_pt(cx, cy + 62.0), fx_pt(cx, cy + 92.0), tick_st)
-
-            // Static architectural inner & outer compass circles
-            c.arc(fx_pt(cx, cy), 52.0, 0.0, TWO_PI, fx_stroke(fx_color(g_col, 0.22 + pulse * 0.14), 0.9))
-            c.arc(fx_pt(cx, cy), 88.0, 0.0, TWO_PI, fx_stroke(fx_color(p.border_strong, 0.24), 0.7))
-
-            // Expanding concentric cardiac ripple rings
-            let wave1 = clamp01_fx(sub_progress(e, 140.0, 1420.0))
-            if wave1 > 0.0 && wave1 < 1.0 {
-                let r1 = 36.0 + ease_crisp(wave1) * 195.0
-                let a1 = (1.0 - wave1) * (0.28 + pulse * 0.22)
-                c.arc(fx_pt(cx, cy), r1, 0.0, TWO_PI, fx_stroke(fx_color(c_col, a1), 1.3))
+        v.canvas_styled("${key}_glow", ui.Size { w, h }, clear_st) { mut c, _t =>
+            draw_ember_pool(mut c, cx, cy, 200.0, 134.0, pulse, bloom, reduced_motion)
+        }
+        v.canvas_styled("${key}_drips", ui.Size { w, h }, ov_st) { mut c, _t =>
+            let drip_env = bloom * 0.96
+            let xs: [f32; 5] = [cx - 34.0, cx - 17.0, cx, cx + 16.0, cx + 33.0]
+            let lens: [f32; 5] = [20.0, 32.0, 44.0, 28.0, 18.0]
+            let rs: [f32; 5] = [3.0, 3.6, 4.4, 3.4, 2.8]
+            let offs: [f32; 5] = [140.0, 560.0, 0.0, 820.0, 380.0]
+            let y0 = cy + 54.0
+            for i in 0..5 {
+                let cyc = if reduced_motion {
+                    0.42 + i.to_f32() * 0.06
+                } else {
+                    let sh = e + offs[i]
+                    let dp: f32 = 2200.0
+                    clamp01_fx((sh - (sh / dp).to_i64().to_f32() * dp) / dp)
+                }
+                let t_u = if cyc <= 0.65 { ease_crisp(cyc / 0.65) } else { 0.25 }
+                let len = 6.0 + lens[i] * t_u
+                draw_blood_drop(mut c, xs[i], y0 + len, rs[i] * (0.72 + t_u * 0.28), len, drip_env)
+                if !reduced_motion && cyc >= 0.60 {
+                    let ft = clamp01_fx((cyc - 0.60) / 0.40)
+                    let dy = y0 + len + 48.0 * ft * ft
+                    let df = 1.0 - sub_progress(dy, line_y - 12.0, line_y + 4.0)
+                    if df > 0.04 {
+                        draw_blood_drop(mut c, xs[i], dy, rs[i] * 0.85, rs[i] * 2.2, drip_env * df)
+                    }
+                }
             }
-            let wave2 = clamp01_fx(sub_progress(e, 680.0, 2060.0))
-            if wave2 > 0.0 && wave2 < 1.0 {
-                let r2 = 34.0 + ease_crisp(wave2) * 235.0
-                let a2 = (1.0 - wave2) * (0.24 + pulse * 0.20)
-                c.arc(fx_pt(cx, cy), r2, 0.0, TWO_PI, fx_stroke(fx_color(g_col, a2), 1.1))
+            // 8 drifting crimson ember sparks around the Awakening emblem
+            let exs: [f32; 8] = [cx - 92.0, cx - 72.0, cx - 44.0, cx + 48.0, cx + 76.0, cx + 96.0, cx - 108.0, cx + 112.0]
+            let eys: [f32; 8] = [cy + 14.0, cy - 34.0, cy + 44.0, cy - 42.0, cy + 28.0, cy - 12.0, cy - 10.0, cy + 8.0]
+            let phs: [f32; 8] = [0.05, 0.22, 0.38, 0.54, 0.68, 0.82, 0.14, 0.48]
+            for i in 0..8 {
+                let u = if reduced_motion { 0.45 } else {
+                    let raw = overall * 1.5 + phs[i]
+                    raw - raw.to_i64().to_f32()
+                }
+                let ea = bloom * clamp01_fx(std.f32.sin(u * PI_F32)) * (0.65 + pulse * 0.35)
+                if ea > 0.04 {
+                    let px = exs[i] + std.f32.sin((u + phs[i]) * TWO_PI) * 5.0
+                    let py = eys[i] - u * 30.0
+                    c.line(fx_pt(px, py), fx_pt(px, py + 0.1), fx_stroke(fx_rgb(0xFF2A36u32, ea * 0.62), 4.2))
+                    c.line(fx_pt(px, py), fx_pt(px, py + 0.1), fx_stroke(fx_rgb(0xFFC8B8u32, ea * 0.95), 1.5))
+                }
             }
         }
-
-        // Layer 2: Curved organic arterial vessels blooming outward around a clean typography corridor
-        let ov_st = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.clear()) })
-        v.canvas_styled("${key}_vessels", ui.Size { w, h }, ov_st) { mut c, _t =>
-            let glow_a = 0.13 + pulse * 0.16
-            let mid_a = 0.30 + pulse * 0.28
-            let core_a = 0.52 + pulse * 0.34
-            let glow = fx_color(g_col, glow_a)
-            let mid = fx_color(g_col, mid_a)
-            let core = fx_color(c_col, core_a)
-            let tip = fx_color(t_col, 0.90)
-
-            // 6 graceful swept primary vessels parting symmetrically away from center copy (subtle Perlin wobble)
-            let ul0 = fx_pt(cx - 32.0, cy - 18.0)
-            let ulc = wobble_pt(fx_pt(cx - 175.0, cy - 122.0), 7.5, t_s, 101u32, reduced_motion)
-            let ul1 = fx_pt(w * 0.05, h * 0.10)
-            draw_quad_layered(mut c, ul0, ulc, ul1, bloom, true, glow, mid, core, .Some(tip))
-
-            let ur0 = fx_pt(cx + 32.0, cy - 18.0)
-            let urc = wobble_pt(fx_pt(cx + 178.0, cy - 120.0), 7.5, t_s, 103u32, reduced_motion)
-            let ur1 = fx_pt(w * 0.95, h * 0.11)
-            draw_quad_layered(mut c, ur0, urc, ur1, bloom, true, glow, mid, core, .Some(tip))
-
-            let ml0 = fx_pt(cx - 42.0, cy + 2.0)
-            let mlc = wobble_pt(fx_pt(cx - 196.0, cy - 22.0), 7.0, t_s, 107u32, reduced_motion)
-            let ml1 = fx_pt(w * 0.03, h * 0.56)
-            draw_quad_layered(mut c, ml0, mlc, ml1, bloom * 0.96, true, glow, mid, core, .Some(tip))
-
-            let mr0 = fx_pt(cx + 42.0, cy + 2.0)
-            let mrc = wobble_pt(fx_pt(cx + 196.0, cy - 20.0), 7.0, t_s, 109u32, reduced_motion)
-            let mr1 = fx_pt(w * 0.97, h * 0.56)
-            draw_quad_layered(mut c, mr0, mrc, mr1, bloom * 0.96, true, glow, mid, core, .Some(tip))
-
-            let dl0 = fx_pt(cx - 28.0, cy + 24.0)
-            let dlc = wobble_pt(fx_pt(cx - 198.0, cy + 68.0), 7.5, t_s, 113u32, reduced_motion)
-            let dl1 = fx_pt(w * 0.09, h * 0.91)
-            draw_quad_layered(mut c, dl0, dlc, dl1, bloom * 0.92, true, glow, mid, core, .Some(tip))
-
-            let dr0 = fx_pt(cx + 28.0, cy + 24.0)
-            let drc = wobble_pt(fx_pt(cx + 198.0, cy + 68.0), 7.5, t_s, 127u32, reduced_motion)
-            let dr1 = fx_pt(w * 0.91, h * 0.91)
-            draw_quad_layered(mut c, dr0, drc, dr1, bloom * 0.92, true, glow, mid, core, .Some(tip))
-
-            // Seamless secondary capillary forks sprouting from exact parent curve points
-            draw_quad_layered(mut c, q_at(ul0, ulc, ul1, 0.42), fx_pt(cx - 165.0, cy - 152.0), fx_pt(w * 0.24, h * 0.03), cap_bloom, false, glow, mid, core, .Some(tip))
-            draw_quad_layered(mut c, q_at(ur0, urc, ur1, 0.42), fx_pt(cx + 165.0, cy - 152.0), fx_pt(w * 0.76, h * 0.03), cap_bloom, false, glow, mid, core, .Some(tip))
-            draw_quad_layered(mut c, q_at(ml0, mlc, ml1, 0.52), fx_pt(cx - 238.0, cy + 44.0), fx_pt(w * 0.04, h * 0.76), cap_bloom * 0.92, false, glow, mid, core, .None)
-            draw_quad_layered(mut c, q_at(mr0, mrc, mr1, 0.52), fx_pt(cx + 238.0, cy + 44.0), fx_pt(w * 0.96, h * 0.76), cap_bloom * 0.92, false, glow, mid, core, .None)
-            draw_quad_layered(mut c, q_at(dl0, dlc, dl1, 0.56), fx_pt(cx - 196.0, cy + 166.0), fx_pt(w * 0.24, h * 0.96), cap_bloom * 0.86, false, glow, mid, core, .None)
-            draw_quad_layered(mut c, q_at(dr0, drc, dr1, 0.56), fx_pt(cx + 196.0, cy + 166.0), fx_pt(w * 0.76, h * 0.96), cap_bloom * 0.86, false, glow, mid, core, .None)
-        }
-
-        // Layer 3: Crystallizing Vein V-fissure sigil + cardiac progress arc
-        v.canvas_styled("${key}_sigil", ui.Size { w, h }, ov_st) { mut c, _t =>
-            let r_med: f32 = 42.0
-            let diamond_a = 0.36 + sigil_grow * 0.54
-            let d_st = fx_stroke(fx_color(ui.Color.from_rgb(0x7A1826u32, 1.0), diamond_a), 1.2)
-            // Hairline diamond frame around the sigil
-            draw_quad_partial(mut c, fx_pt(cx, cy - r_med), fx_pt(cx + r_med * 0.55, cy - r_med * 0.45), fx_pt(cx + r_med, cy), sigil_grow, 1.1, fx_color(p.border_strong, diamond_a), .None)
-            draw_quad_partial(mut c, fx_pt(cx + r_med, cy), fx_pt(cx + r_med * 0.55, cy + r_med * 0.45), fx_pt(cx, cy + r_med), sigil_grow, 1.1, fx_color(ui.Color.from_rgb(0x7A1826u32, 1.0), diamond_a), .None)
-            draw_quad_partial(mut c, fx_pt(cx, cy + r_med), fx_pt(cx - r_med * 0.55, cy + r_med * 0.45), fx_pt(cx - r_med, cy), sigil_grow, 1.1, fx_color(ui.Color.from_rgb(0x7A1826u32, 1.0), diamond_a), .None)
-            draw_quad_partial(mut c, fx_pt(cx - r_med, cy), fx_pt(cx - r_med * 0.55, cy - r_med * 0.45), fx_pt(cx, cy - r_med), sigil_grow, 1.1, fx_color(p.border_strong, diamond_a), .None)
-            let _ = d_st
-
-            // Outer progress ring completing clockwise around the medallion
-            let ring_col = fx_color(c_col, 0.52 + pulse * 0.40)
-            c.ring(fx_pt(cx, cy), 52.0, -1.5707963, 4.7123890, overall, fx_stroke(ring_col, 1.65))
-
-            // Arterial V-fissure sigil crystallizing at center
-            let glow_w = 5.4 + pulse * 2.2
-            let sig_glow = fx_color(g_col, 0.36 + pulse * 0.32)
-            let sig_mid = fx_color(ui.Color.from_rgb(0xE52338u32, 1.0), 0.72 + pulse * 0.28)
-            let sig_core = fx_color(ui.Color.from_rgb(0xFF9AA6u32, 1.0), 0.68 + pulse * 0.32)
-            let tip = fx_color(t_col, 0.96)
-
-            let top_l = fx_pt(cx - 17.0, cy - 15.0)
-            let top_r = fx_pt(cx + 17.0, cy - 15.0)
-            let apex = fx_pt(cx, cy + 20.0)
-            let ctrl_l = fx_pt(cx - 9.0, cy + 4.0)
-            let ctrl_r = fx_pt(cx + 9.0, cy + 4.0)
-
-            draw_quad_partial(mut c, top_l, ctrl_l, apex, sigil_grow, glow_w, sig_glow, .None)
-            draw_quad_partial(mut c, top_r, ctrl_r, apex, sigil_grow, glow_w, sig_glow, .None)
-            draw_quad_partial(mut c, top_l, ctrl_l, apex, sigil_grow, 2.7, sig_mid, .None)
-            draw_quad_partial(mut c, top_r, ctrl_r, apex, sigil_grow, 2.7, sig_mid, .None)
-            draw_quad_partial(mut c, top_l, ctrl_l, apex, sigil_grow, 1.05, sig_core, .Some(tip))
-            draw_quad_partial(mut c, top_r, ctrl_r, apex, sigil_grow, 1.05, sig_core, .Some(tip))
-
-            // Fine sigil micro-fissures at the crest & apex
-            let f_grow = clamp01_fx((sigil_grow - 0.55) / 0.45)
-            draw_quad_partial(mut c, fx_pt(cx - 9.0, cy + 5.0), fx_pt(cx - 16.0, cy + 10.0), fx_pt(cx - 21.0, cy + 14.0), f_grow, 0.75, fx_color(g_col, 0.55), .None)
-            draw_quad_partial(mut c, fx_pt(cx + 9.0, cy + 5.0), fx_pt(cx + 16.0, cy + 10.0), fx_pt(cx + 21.0, cy + 14.0), f_grow, 0.75, fx_color(g_col, 0.55), .None)
-            draw_quad_partial(mut c, apex, fx_pt(cx, cy + 28.0), fx_pt(cx, cy + 36.0), f_grow, 0.85, fx_color(c_col, 0.65), .None)
+        v.canvas_styled("${key}_line", ui.Size { w, h }, ov_st) { mut c, _t =>
+            let _ = crack_grow
+            c.line(fx_pt(line_x, line_y), fx_pt(line_x + line_w, line_y), fx_stroke(fx_rgb(0x160C0Eu32, 0.94), 4.2))
+            let surge_u = if reduced_motion { 0.5 } else { overall }
+            draw_fissure_line(mut c, line_x, line_w, line_y, surge_u, pulse, overall, 15.5, 1.6, 0.98, reduced_motion, 157u32, false)
+            draw_fissure_microcracks(mut c, line_x, line_w, line_y, surge_u, pulse, overall, 1.6, 0.90, reduced_motion, 157u32, false)
+            if !reduced_motion && overall > 0.06 && overall < 0.98 {
+                let tip_x = line_x + line_w * overall
+                let offsets: [f32; 4] = [-10.0, -3.0, 2.0, 8.0]
+                let rises: [f32; 4] = [10.0, 18.0, 14.0, 8.0]
+                for i in 0..4 {
+                    let sx = tip_x + offsets[i]
+                    let sy = line_y - rises[i] * (0.4 + 0.6 * pulse)
+                    c.line(fx_pt(sx, sy), fx_pt(sx, sy + 0.1), fx_stroke(fx_rgb(0xFF2E38u32, 0.68), 3.6))
+                    c.line(fx_pt(sx, sy), fx_pt(sx, sy + 0.1), fx_stroke(fx_rgb(0xFFE0D0u32, 0.96), 1.3))
+                }
+            }
         }
     }
 }
 
-/// Subtle full-card arterial vein backdrop behind the staged onboarding ritual content.
+/// Restrained dark smoldering crevice glow at the top edge behind onboarding steps.
 pub fn render_onboarding_backdrop(
     mut v: ui.View<Msg>,
     key: str,
@@ -596,38 +800,40 @@ pub fn render_onboarding_backdrop(
     reduced_motion: bool,
     p: Palette,
 ) {
-    let alpha = if reduced_motion {
-        0.075
-    } else {
-        0.055 + clamp01_fx(pulse) * 0.085
-    }
-    let glow = fx_color(crimson_glow_ink(p), alpha * 0.34)
-    let mid = fx_color(crimson_glow_ink(p), alpha * 0.74)
-    let core = fx_color(crimson_core_ink(p), alpha * 0.88)
-    let prog = clamp01_fx(0.45 + progress * 0.55)
+    let _ = p
+    let segs: u64 = 24
+    let n_src = noise.Noise { seed: 211u32 }
+    let t_s = if reduced_motion { 0.0 } else { pulse * 0.22 }
+    let glow_a = if reduced_motion { 0.22 } else { 0.20 + clamp01_fx(pulse) * 0.12 }
+    let top_col = fx_rgb(0x5A060Cu32, glow_a * (0.75 + clamp01_fx(progress) * 0.25))
+    let bot_col = fx_rgb(0x050203u32, 0.36)
+    let clear_col = fx_rgb(0x100204u32, 0.0)
     let bg_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
 
     v.canvas_styled(key, ui.Size { w, h }, bg_st) { mut c, _t =>
-        // Corner framing vessels hugging the perimeter with exact parent-sprouted capillary forks
-        let bl0 = fx_pt(0.0, h * 0.78)
-        let blc = fx_pt(w * 0.14, h * 0.86)
-        let bl1 = fx_pt(w * 0.27, h)
-        draw_quad_layered(mut c, bl0, blc, bl1, prog, true, glow, mid, core, .None)
-        draw_quad_layered(mut c, q_at(bl0, blc, bl1, 0.45), fx_pt(w * 0.15, h * 0.74), fx_pt(w * 0.11, h * 0.62), prog * 0.88, false, glow, mid, core, .None)
-
-        let br0 = fx_pt(w, h * 0.76)
-        let brc = fx_pt(w * 0.86, h * 0.85)
-        let br1 = fx_pt(w * 0.71, h)
-        draw_quad_layered(mut c, br0, brc, br1, prog, true, glow, mid, core, .None)
-        draw_quad_layered(mut c, q_at(br0, brc, br1, 0.45), fx_pt(w * 0.85, h * 0.71), fx_pt(w * 0.90, h * 0.58), prog * 0.88, false, glow, mid, core, .None)
-
-        draw_quad_layered(mut c, fx_pt(0.0, h * 0.24), fx_pt(w * 0.08, h * 0.12), fx_pt(w * 0.17, 0.0), prog, false, glow, mid, core, .None)
-        draw_quad_layered(mut c, fx_pt(w, h * 0.22), fx_pt(w * 0.91, h * 0.11), fx_pt(w * 0.82, 0.0), prog, false, glow, mid, core, .None)
+        let prev_x: f32 = 0.0
+        let prev_top_h: f32 = 18.0
+        let prev_bot_y: f32 = h - 24.0
+        for i in 0..=segs {
+            let u = i.to_f32() / segs.to_f32()
+            let x = w * u
+            let w_top = 0.5 + 0.5 * n_src.perlin2(u * 6.8 + t_s, 1.3).value
+            let top_h = 14.0 + w_top * 20.0
+            let w_bot = 0.5 + 0.5 * n_src.perlin2(u * 5.1, 7.1).value
+            let bot_y = h - (14.0 + w_bot * 18.0)
+            if i > 0 {
+                draw_gouraud_quad(mut c, fx_pt(prev_x, 0.0), fx_pt(x, 0.0), fx_pt(x, top_h), fx_pt(prev_x, prev_top_h), top_col, top_col, clear_col, clear_col)
+                draw_gouraud_quad(mut c, fx_pt(prev_x, prev_bot_y), fx_pt(x, bot_y), fx_pt(x, h), fx_pt(prev_x, h), clear_col, clear_col, bot_col, bot_col)
+            }
+            prev_x = x
+            prev_top_h = top_h
+            prev_bot_y = bot_y
+        }
     }
 }
 
-/// Canvas-drawn arterial blood vessel progress bar across the top of the onboarding ritual card.
-/// Smoothly fills from `0.0 -> 0.33 -> 0.66 -> 1.0` with a pulsing meniscus tip and stage nodes.
+/// Recessed chiseled obsidian fissure progress channel across the top of onboarding steps.
+/// Fills smoothly `0.0 -> 0.33 -> 0.66 -> 1.0` with faceted crimson diamond step nodes (zero teardrops).
 pub fn render_onboarding_progress_vessel(
     mut v: ui.View<Msg>,
     key: str,
@@ -640,46 +846,485 @@ pub fn render_onboarding_progress_vessel(
 ) {
     let fill = clamp01_fx(progress)
     let cy = h * 0.5
-    let pad_x: f32 = 2.0
+    let pad_x: f32 = 4.0
     let span = w - pad_x * 2.0
-    let g_col = crimson_glow_ink(p)
-    let c_col = crimson_core_ink(p)
-    let t_col = crimson_plasma_tip(p)
-    let glow_a = if reduced_motion { 0.24 } else { 0.22 + clamp01_fx(pulse) * 0.26 }
     let bg_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
 
     v.canvas_styled(key, ui.Size { w, h }, bg_st) { mut c, _t =>
-        let p0 = fx_pt(pad_x, cy)
-        let ctrl = fx_pt(pad_x + span * 0.5, cy + 0.6)
-        let p1 = fx_pt(pad_x + span, cy)
+        // Chiseled dark stone groove track
+        c.line(fx_pt(pad_x, cy), fx_pt(pad_x + span, cy), fx_stroke(fx_rgb(0x2A2225u32, 0.90), 4.2))
+        c.line(fx_pt(pad_x, cy), fx_pt(pad_x + span, cy), fx_stroke(fx_rgb(0x090507u32, 0.98), 2.4))
 
-        // Recessed hairline track
-        c.line(p0, p1, fx_stroke(fx_color(p.well_edge, 0.95), 2.4))
-        c.line(p0, p1, fx_stroke(fx_color(p.bg_deep, 0.9), 1.2))
-
-        // Filled arterial vessel stream
         if fill > 0.005 {
-            draw_quad_partial(mut c, p0, ctrl, p1, fill, 6.2, fx_color(g_col, glow_a), .None)
-            draw_quad_partial(mut c, p0, ctrl, p1, fill, 2.6, fx_color(g_col, 0.88), .None)
-            draw_quad_partial(mut c, p0, ctrl, p1, fill, 1.1, fx_color(c_col, 0.96), .None)
-
-            // Subtle bright meniscus tip at the leading edge
-            let tip_x = pad_x + span * fill
-            let tip_alpha = if reduced_motion { 0.85 } else { 0.65 + clamp01_fx(pulse) * 0.35 }
-            c.arc(fx_pt(tip_x, cy), 3.0, 0.0, TWO_PI, fx_stroke(fx_color(t_col, tip_alpha), 1.8))
-            c.arc(fx_pt(tip_x, cy), 5.2, 0.0, TWO_PI, fx_stroke(fx_color(g_col, tip_alpha * 0.45), 1.1))
+            let surge_u = if reduced_motion {
+                fill * 0.6
+            } else {
+                fill * (0.25 + 0.75 * (0.5 + 0.5 * std.f32.sin(pulse * PI_F32 * 2.0)))
+            }
+            draw_fissure_line(mut c, pad_x, span, cy, surge_u, pulse, fill, 9.5, 1.2, 0.98, reduced_motion, 251u32, false)
         }
 
-        // Milestone pips at 33%, 66%, and 100%
+        // Faceted obsidian-and-crimson diamond milestone nodes at 33%, 66%, and 100%
         let marks: [f32; 3] = [0.33, 0.66, 1.0]
         for i in 0..3 {
             let m = marks[i]
             let mx = pad_x + span * m
             let lit = fill + 0.01 >= m
-            let ring_col = if lit { fx_color(c_col, 0.92) } else { fx_color(p.border_strong, 0.65) }
-            let dot_col = if lit { fx_color(t_col, 0.95) } else { fx_color(p.well_tray, 0.95) }
-            c.arc(fx_pt(mx, cy), 3.6, 0.0, TWO_PI, fx_stroke(ring_col, 1.2))
-            c.arc(fx_pt(mx, cy), 1.4, 0.0, TWO_PI, fx_stroke(dot_col, 2.0))
+            if lit {
+                let glow_a = if reduced_motion { 0.28 } else { 0.22 + pulse * 0.24 }
+                c.line(fx_pt(mx, cy), fx_pt(mx, cy + 0.1), fx_stroke(fx_rgb(0xFF2834u32, glow_a), 14.0))
+            }
+            let r: f32 = 4.6
+            let top = fx_pt(mx, cy - r)
+            let right = fx_pt(mx + r, cy)
+            let bot = fx_pt(mx, cy + r)
+            let left = fx_pt(mx - r, cy)
+            let rim = if lit { fx_rgb(0xFF3E34u32, 0.96) } else { p.border_strong }
+            let fill_c = if lit { fx_rgb(0xFFE0D4u32, 0.96) } else { fx_rgb(0x160D10u32, 0.96) }
+            let outer_c = if lit { fx_rgb(0xA80E16u32, 0.96) } else { fx_rgb(0x1E1418u32, 0.96) }
+            draw_gouraud_quad(mut c, top, right, bot, left, fill_c, outer_c, outer_c, fill_c)
+            c.line(top, right, fx_stroke(rim, 1.05))
+            c.line(right, bot, fx_stroke(rim, 1.05))
+            c.line(bot, left, fx_stroke(rim, 1.05))
+            c.line(left, top, fx_stroke(rim, 1.05))
         }
     }
+}
+
+/// Dimensions and duration of the transparent startup splash HUD.
+pub const STARTUP_SPLASH_W: f32 = 300.0
+pub const STARTUP_SPLASH_H: f32 = 340.0
+pub const STARTUP_SPLASH_DURATION_MS: u64 = 3200
+pub const STARTUP_SPLASH_REDUCED_MS: u64 = 1800
+
+/// Frame state passed to `draw_startup_splash` on the transparent startup HUD window.
+pub struct StartupSplashState {
+    pub logo: Option<ui.ImageId> = .None
+    pub logo_glow: Option<ui.ImageId> = .None
+    pub elapsed_ms: u64 = 0
+    pub reduced_motion: bool = false
+    pub theme: str = "vein"
+    pub dark_mode: bool = true
+}
+
+/// Draws the transparent startup splash graphic (`300×340`) with no backing card.
+pub fn draw_startup_splash(s: StartupSplashState, mut v: ui.View<Msg>) {
+    let p = active_palette(s.theme.clone(), s.dark_mode)
+    render_startup_splash(s, p, mut v)
+}
+
+priv fn splash_envelope(elapsed_ms: u64, reduced_motion: bool) -> f32 {
+    let total = if reduced_motion { STARTUP_SPLASH_REDUCED_MS } else { STARTUP_SPLASH_DURATION_MS }
+    if total == 0 { return 1.0 }
+    let e = elapsed_ms.to_f32()
+    let t = total.to_f32()
+    let fade_in = ease_crisp(sub_progress(e, 0.0, if reduced_motion { 260.0 } else { 420.0 }))
+    let fade_out_len: f32 = if reduced_motion { 420.0 } else { 650.0 }
+    let fade_out = 1.0 - motion.ease_at(motion.Ease.exit(), sub_progress(e, t - fade_out_len, t))
+    clamp01_fx(fade_in * fade_out)
+}
+
+/// Soft volcanic crimson breathing aura behind the splash emblem (28 × 3 = 84 tris, strictly <= 128).
+priv fn draw_splash_aura(
+    mut c: ui.canvas.Ctx,
+    cx: f32,
+    cy: f32,
+    pulse: f32,
+    env: f32,
+    reduced_motion: bool,
+) {
+    let slices: u64 = 28
+    let n_src = noise.Noise { seed: 313u32 }
+    let t_s = if reduced_motion { 0.0 } else { pulse * 0.24 }
+    let inner_col = fx_rgb(0xC8101Eu32, (0.52 + pulse * 0.28) * env)
+    let mid_col = fx_rgb(0x64040Cu32, (0.42 + pulse * 0.16) * env)
+    let outer_col = fx_rgb(0x160103u32, 0.0)
+    let base_rx: f32 = 104.0
+    let base_ry: f32 = 96.0
+    let center_pt = fx_pt(cx, cy)
+    let prev_in = center_pt
+    let prev_out = center_pt
+    let first_in = center_pt
+    let first_out = center_pt
+
+    for i in 0..=slices {
+        let ang = (i.to_f32() / slices.to_f32()) * TWO_PI
+        let ca = std.f32.cos(ang)
+        let sa = std.f32.sin(ang)
+        let warp = n_src.perlin2(ca * 2.1 + t_s, sa * 2.1 - t_s).value
+        let r_scale = 0.84 + 0.18 * warp
+        let breathe = 1.0 + pulse * 0.10
+        let p_in = fx_pt(cx + ca * base_rx * 0.56 * r_scale * breathe, cy + sa * base_ry * 0.56 * r_scale * breathe)
+        let p_out = fx_pt(cx + ca * base_rx * r_scale * breathe, cy + sa * base_ry * r_scale * breathe)
+        if i == 0 {
+            first_in = p_in
+            first_out = p_out
+        } else {
+            let cur_in = if i == slices { first_in } else { p_in }
+            let cur_out = if i == slices { first_out } else { p_out }
+            c.tri(center_pt, prev_in, cur_in, inner_col, mid_col, mid_col, 0u32)
+            draw_gouraud_quad(mut c, prev_in, cur_in, cur_out, prev_out, mid_col, mid_col, outer_col, outer_col)
+            prev_in = cur_in
+            prev_out = cur_out
+            continue
+        }
+        prev_in = p_in
+        prev_out = p_out
+    }
+}
+
+/// Renders one glossy 4-pass blood droplet with dark rim occlusion, venous body, arterial core,
+/// and a bright wet specular glint on the upper-left curve.
+/// Each pass draws head + tail together so `CAP_ROUND` seams never show through.
+priv fn draw_blood_drop(
+    mut c: ui.canvas.Ctx,
+    x: f32,
+    y: f32,
+    radius: f32,
+    tail_len: f32,
+    alpha: f32,
+) {
+    if alpha <= 0.01 || radius <= 0.3 {
+        return
+    }
+    let rim_col = fx_rgb(0x200104u32, alpha * 0.90)
+    let body_col = fx_rgb(0x6C030Au32, alpha * 0.98)
+    let core_col = fx_rgb(0xCC101Eu32, alpha * 0.96)
+    let spec_col = fx_rgb(0xFFA0A8u32, alpha * 0.94)
+
+    let has_tail = tail_len > 1.0
+    let top_y = y - tail_len
+    let mid_y = y - tail_len * 0.42
+
+    // Pass 1: dark coagulated outer occlusion (tail + head together)
+    if has_tail {
+        c.line(fx_pt(x, top_y), fx_pt(x, mid_y), fx_stroke(rim_col, radius * 0.34))
+        c.line(fx_pt(x, mid_y), fx_pt(x, y), fx_stroke(rim_col, radius * 1.15))
+    }
+    c.line(fx_pt(x, y), fx_pt(x, y + 0.1), fx_stroke(rim_col, radius * 2.18))
+
+    // Pass 2: deep venous crimson body (tail + head together)
+    if has_tail {
+        c.line(fx_pt(x, top_y + 0.5), fx_pt(x, mid_y), fx_stroke(body_col, radius * 0.22))
+        c.line(fx_pt(x, mid_y), fx_pt(x, y), fx_stroke(body_col, radius * 0.88))
+    }
+    c.line(fx_pt(x, y), fx_pt(x, y + 0.1), fx_stroke(body_col, radius * 1.88))
+
+    // Pass 3: rich arterial crimson core (slightly offset toward upper-left)
+    if has_tail {
+        c.line(fx_pt(x - radius * 0.10, mid_y + 1.0), fx_pt(x - radius * 0.14, y), fx_stroke(core_col, radius * 0.46))
+    }
+    c.line(fx_pt(x - radius * 0.18, y - radius * 0.10), fx_pt(x - radius * 0.18, y - radius * 0.02), fx_stroke(core_col, radius * 1.24))
+
+    // Pass 4: wet glossy specular glint
+    c.line(fx_pt(x - radius * 0.34, y - radius * 0.30), fx_pt(x - radius * 0.34, y - radius * 0.24), fx_stroke(spec_col, radius * 0.42))
+}
+
+/// Draws 5 staggered realistic viscous blood streams dripping from the bottom cracks of the `104×104` logo.
+/// Zero triangles — 100% GPU-antialiased `CAP_ROUND` SDF strokes in 3 clean passes (no segment banding).
+priv fn draw_splash_drips(
+    mut c: ui.canvas.Ctx,
+    cx: f32,
+    elapsed_ms: u64,
+    env: f32,
+    reduced_motion: bool,
+) {
+    if env <= 0.01 { return }
+    let n_src = noise.Noise { seed: 409u32 }
+    let lip_y: f32 = 162.0
+    let lip_rim = fx_rgb(0x200104u32, env * 0.84)
+    let lip_body = fx_rgb(0x6C030Au32, env * 0.92)
+    let lip_spec = fx_rgb(0xDC1826u32, env * 0.56)
+
+    // Soft wet crimson meniscus lip hugging the bottom stone edge
+    c.line(fx_pt(cx - 38.0, lip_y), fx_pt(cx + 38.0, lip_y), fx_stroke(lip_rim, 4.6))
+    c.line(fx_pt(cx - 36.0, lip_y), fx_pt(cx + 36.0, lip_y), fx_stroke(lip_body, 2.8))
+    c.line(fx_pt(cx - 28.0, lip_y - 0.5), fx_pt(cx + 26.0, lip_y - 0.5), fx_stroke(lip_spec, 0.9))
+
+    let xs: [f32; 5] = [cx - 33.0, cx - 16.0, cx, cx + 15.0, cx + 32.0]
+    let y0s: [f32; 5] = [159.0, 161.0, 160.0, 161.0, 158.0]
+    let max_lens: [f32; 5] = [44.0, 62.0, 86.0, 54.0, 38.0]
+    let radii: [f32; 5] = [3.6, 4.2, 5.2, 3.9, 3.2]
+    let offsets_ms: [f32; 5] = [120.0, 620.0, 0.0, 880.0, 400.0]
+    let periods_ms: [f32; 5] = [2450.0, 2250.0, 1950.0, 2350.0, 2600.0]
+
+    let rim_col = fx_rgb(0x200104u32, env * 0.90)
+    let body_col = fx_rgb(0x6C030Au32, env * 0.98)
+    let core_col = fx_rgb(0xCC101Eu32, env * 0.92)
+
+    let segs: u64 = 10
+    let e_f = elapsed_ms.to_f32()
+    for s in 0..5 {
+        let sx = xs[s]
+        let sy = y0s[s]
+        let max_len = max_lens[s]
+        let base_r = radii[s]
+        let cycle_u = if reduced_motion {
+            0.35 + s.to_f32() * 0.07
+        } else {
+            let shifted = e_f + offsets_ms[s]
+            let p = periods_ms[s]
+            let k = (shifted / p).to_i64().to_f32()
+            clamp01_fx((shifted - k * p) / p)
+        }
+
+        // Clinging viscous tendril stretches over [0.0, 0.62], then recoils after pinch-off
+        let tendril_u = if cycle_u <= 0.62 {
+            ease_crisp(cycle_u / 0.62)
+        } else {
+            let recoil = (cycle_u - 0.62) / 0.38
+            let remain = 1.0 - ease_snap(clamp01_fx(recoil * 1.4))
+            0.18 + remain * 0.36
+        }
+        let cur_len = 8.0 + max_len * tendril_u
+        let seed_x = s.to_f32() * 3.7 + 1.2
+
+        let pts_x: Vec<f32> = [sx]
+        let pts_y: Vec<f32> = [sy]
+        let ws: Vec<f32> = [base_r * 1.6]
+        for i in 1..=segs {
+            let t = i.to_f32() / segs.to_f32()
+            let wob = n_src.perlin2(seed_x, t * 2.8 + cycle_u * 0.5).value * 1.8 * t
+            pts_x.push(sx + wob)
+            pts_y.push(sy + cur_len * t)
+            let profile = if t < 0.32 {
+                1.0 - (t / 0.32) * 0.62
+            } else if t < 0.78 {
+                0.38 - ((t - 0.32) / 0.46) * 0.14
+            } else {
+                0.24 + ((t - 0.78) / 0.22) * 0.46
+            }
+            ws.push(base_r * 1.6 * profile)
+        }
+        let tip_x = pts_x[segs]
+        let tip_y = pts_y[segs]
+
+        // Separate passes eliminate horizontal `CAP_ROUND` seam stripes
+        for i in 1..=segs {
+            c.line(fx_pt(pts_x[i - 1], pts_y[i - 1]), fx_pt(pts_x[i], pts_y[i]), fx_stroke(rim_col, ws[i] + 1.5))
+        }
+        for i in 1..=segs {
+            c.line(fx_pt(pts_x[i - 1], pts_y[i - 1]), fx_pt(pts_x[i], pts_y[i]), fx_stroke(body_col, ws[i]))
+        }
+        for i in 1..=segs {
+            c.line(fx_pt(pts_x[i - 1] - 0.55, pts_y[i - 1]), fx_pt(pts_x[i] - 0.55, pts_y[i]), fx_stroke(core_col, ws[i] * 0.46))
+        }
+
+        // Swelling bulbous tip clinging to the tendril
+        let bulb_scale = if cycle_u <= 0.62 { 0.72 + tendril_u * 0.34 } else { 0.60 }
+        draw_blood_drop(mut c, tip_x, tip_y, base_r * bulb_scale, base_r * 1.2, env)
+
+        // Gravity-accelerated detached teardrop falling down into transparency
+        if !reduced_motion && cycle_u >= 0.58 {
+            let fall_t = clamp01_fx((cycle_u - 0.58) / 0.42)
+            let detach_y = sy + 8.0 + max_len
+            let drop_y = detach_y + 155.0 * fall_t * fall_t
+            let fade_tail = 1.0 - sub_progress(drop_y, 265.0, 328.0)
+            if drop_y < 332.0 && fade_tail > 0.01 {
+                let stretch = base_r * (2.2 + fall_t * 2.6)
+                draw_blood_drop(mut c, tip_x, drop_y, base_r * (0.94 - fall_t * 0.16), stretch, env * fade_tail)
+            }
+        }
+    }
+}
+
+/// Renders the transparent startup splash graphic (`300×340` pt):
+///   - zero card/backdrop (100% transparent compositor layer)
+///   - floating tracked `"V E I N"` wordmark
+///   - volcanic crimson breathing halo behind the obsidian `vein.png` emblem
+///   - sweeping diagonal molten-crimson shimmer across the stone (real crack shines through)
+///   - 5 staggered glossy viscous blood streams & falling teardrops
+///   - 7 subtle drifting ember sparks
+pub fn render_startup_splash(s: StartupSplashState, p: Palette, mut v: ui.View<Msg>) {
+    let e_ms = s.elapsed_ms
+    let reduced = s.reduced_motion
+    let env = splash_envelope(e_ms, reduced)
+    let beat = if reduced { 0.42 } else { cardiac_pulse_intensity(e_ms) }
+    let e_f = e_ms.to_f32()
+    let total_f = STARTUP_SPLASH_DURATION_MS.to_f32()
+    let overall = clamp01_fx(e_f / total_f)
+
+    let cx = STARTUP_SPLASH_W * 0.5
+    let logo_size: f32 = 104.0
+    let logo_x = cx - logo_size * 0.5
+    let logo_y: f32 = 62.0
+    let logo_cy = logo_y + logo_size * 0.5
+
+    let clear_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let ov_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+
+    v.stack("startup_splash", ui.Box { w: .Fixed { pt: STARTUP_SPLASH_W }, h: .Fixed { pt: STARTUP_SPLASH_H }, style: clear_st }) { mut v =>
+        // Layer 1: breathing volcanic crimson aura behind the logo (<= 84 tris)
+        v.canvas_styled("splash_aura", ui.Size { w: STARTUP_SPLASH_W, h: STARTUP_SPLASH_H }, clear_st) { mut c, _t =>
+            draw_splash_aura(mut c, cx, logo_cy, beat, env, reduced)
+        }
+
+        // Layer 2: glossy viscous blood lip + 5 dripping streams & falling teardrops (0 tris)
+        v.canvas_styled("splash_drips", ui.Size { w: STARTUP_SPLASH_W, h: STARTUP_SPLASH_H }, ov_st) { mut c, _t =>
+            draw_splash_drips(mut c, cx, e_ms, env, reduced)
+        }
+
+        // Layer 3: centered obsidian `vein.png` emblem with subtle red V-fissure heartbeat pulse
+        let entry_scale = if reduced { 1.0 } else { 0.88 + 0.12 * ease_crisp(sub_progress(e_f, 0.0, 480.0)) }
+        let logo_scale = entry_scale * (1.0 + (if reduced { 0.0 } else { beat * 0.008 }))
+        let rim_col = fx_mix(fx_rgb(0x6E1018u32, env * 0.72), fx_rgb(0xE02632u32, env * 0.90), beat)
+        let logo_st = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0x0B0608u32, env))
+            border: .Some(rim_col)
+            border_w: 1.0
+            radius: 22.0
+            corners: .Squircle
+            clip_children: true
+            scale: logo_scale
+            opacity: env
+        })
+        let logo_slot_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+        v.col("splash_logo_pos", ui.Box { w: .Fixed { pt: STARTUP_SPLASH_W }, h: .Fixed { pt: STARTUP_SPLASH_H }, pad: ui.Insets { left: logo_x, top: logo_y, right: 0.0, bottom: 0.0 }, style: logo_slot_st }) { mut v =>
+            v.stack("sp_logo_box", ui.Box { w: .Fixed { pt: logo_size }, h: .Fixed { pt: logo_size }, style: logo_st }) { mut v =>
+                if s.logo is .Some(img_id) {
+                    v.image("sp_img", ui.Size { w: logo_size, h: logo_size }, img_id)
+                } else {
+                    draw_vein_logo(mut v, "sp_fallback", logo_size, p)
+                }
+                if s.logo_glow is .Some(glow_id) {
+                    let v_pulse_alpha = clamp01_fx(env * (if reduced { 0.14 } else { 0.04 + beat * 0.42 }))
+                    let glow_ov_st = v.style(ui.Style {
+                        overlay: true
+                        blocks_input: false
+                        bg: .Some(ui.Color.clear())
+                        opacity: v_pulse_alpha
+                    })
+                    v.row("sp_v_glow_wrap", ui.Box { w: .Fixed { pt: logo_size }, h: .Fixed { pt: logo_size }, style: glow_ov_st }) { mut v =>
+                        v.image("sp_v_glow", ui.Size { w: logo_size, h: logo_size }, glow_id)
+                    }
+                }
+            }
+        }
+
+        // Layer 4: drifting glowing embers (kept clear of the wordmark) + floating `"V E I N"`
+        v.canvas_styled("splash_embers", ui.Size { w: STARTUP_SPLASH_W, h: STARTUP_SPLASH_H }, ov_st) { mut c, _t =>
+            let exs: [f32; 7] = [74.0, 88.0, 114.0, 192.0, 212.0, 228.0, 184.0]
+            let eys: [f32; 7] = [132.0, 86.0, 152.0, 68.0, 142.0, 96.0, 154.0]
+            let phs: [f32; 7] = [0.1, 0.4, 0.7, 0.2, 0.55, 0.85, 0.3]
+            for i in 0..7 {
+                let u = if reduced {
+                    0.45
+                } else {
+                    let raw = overall * 1.4 + phs[i]
+                    raw - raw.to_i64().to_f32()
+                }
+                let rise = u * 28.0
+                let sway = std.f32.sin((u + phs[i]) * TWO_PI) * 5.0
+                let twinkle = std.f32.sin(u * 3.1415927)
+                let ea = env * clamp01_fx(twinkle) * (0.65 + beat * 0.35)
+                if ea > 0.04 {
+                    let px = exs[i] + sway
+                    let py = eys[i] - rise
+                    c.line(fx_pt(px, py), fx_pt(px, py + 0.1), fx_stroke(fx_rgb(0xFF2A36u32, ea * 0.65), 4.4))
+                    c.line(fx_pt(px, py), fx_pt(px, py + 0.1), fx_stroke(fx_rgb(0xFFC2B4u32, ea * 0.95), 1.6))
+                }
+            }
+        }
+
+        let title_col = ui.Color.from_rgb(0xF2D6DAu32, env * 0.88)
+        let title_st = v.style(ui.Style {
+            font: font_ui(11.5, ui.FACE_SEMIBOLD, .Center)
+            color: .Some(title_col)
+            bg: .Some(ui.Color.clear())
+        })
+        v.col("splash_wordmark", ui.Box { w: .Fixed { pt: STARTUP_SPLASH_W }, h: .Fixed { pt: STARTUP_SPLASH_H }, align: .Center, pad: ui.Insets { left: 0.0, top: 24.0, right: 0.0, bottom: 0.0 }, style: ov_st }) { mut v =>
+            v.text("sp_title", "V  E  I  N", title_st)
+        }
+    }
+}
+
+/// Parameters for hover-only bloody button effects (grouped to avoid multiple bool flags).
+pub struct ButtonBloodSpec {
+    pub span_w: f32 = 96.0
+    pub kind: ShimmerBtnKind = .Primary
+    pub hovered: bool = false
+    pub anim_ms: u64 = 0
+    pub reduced_motion: bool = false
+}
+
+/// Hover-only slow arterial crimson sheen clipped inside a `28pt` button (`4` tris + `0`-tri bottom rim).
+/// Completely calm at rest (`!spec.hovered`).
+pub fn draw_button_hover_sheen(mut c: ui.canvas.Ctx, spec: ButtonBloodSpec) {
+    if !spec.hovered {
+        return
+    }
+    let h: f32 = 28.0
+    let primary = spec.kind is .Primary
+    let span_w = spec.span_w
+    let est_w = if span_w > 54.0 { span_w - 42.0 } else { span_w }
+    let rim_w = est_w + (if primary { 8.0 } else { 4.0 })
+
+    if !spec.reduced_motion {
+        let period_ms: u64 = 5200
+        let active_ms: u64 = 1300
+        let phase_ms: u64 = spec.anim_ms % period_ms
+        if phase_ms < active_ms {
+            let u = phase_ms.to_f32() / active_ms.to_f32()
+            let sx = -32.0 + u * (span_w + 32.0)
+            let skew: f32 = 14.0
+            let hw: f32 = 20.0
+            let edge_a: f32 = if primary { 0.20 } else { 0.16 }
+            let crest_a: f32 = if primary { 0.28 } else { 0.24 }
+            let shadow_c = fx_rgb(0x48030Au32, 0.0)
+            let trail_c = fx_rgb(0x6E040Cu32, edge_a)
+            let crest_c = fx_rgb(0xC81222u32, crest_a)
+            let hot_c = fx_rgb(0xE83B48u32, crest_a * 0.85)
+            draw_gouraud_quad(mut c, fx_pt(sx - hw, 0.0), fx_pt(sx, 0.0), fx_pt(sx - skew, h), fx_pt(sx - hw - skew, h), shadow_c, trail_c, crest_c, shadow_c)
+            draw_gouraud_quad(mut c, fx_pt(sx, 0.0), fx_pt(sx + hw, 0.0), fx_pt(sx + hw - skew, h), fx_pt(sx - skew, h), trail_c, shadow_c, shadow_c, hot_c)
+        }
+    }
+
+    // Subtle crimson lower rim glow (`y = 27.0`)
+    let rim_a: f32 = 0.44
+    c.line(fx_pt(6.0, 27.0), fx_pt(rim_w - 2.0, 27.0), fx_stroke(fx_rgb(0xA80C18u32, rim_a), 1.8))
+    c.line(fx_pt(8.0, 26.8), fx_pt(rim_w - 4.0, 26.8), fx_stroke(fx_rgb(0xFF4854u32, rim_a * 0.55), 0.7))
+}
+
+/// Hover-only single glossy blood drop beneath the button's bottom edge (`y = 27.5 -> 37.5`).
+/// Strictly moves downward (swell -> detach & fall -> calm pause) and picks a different X slot each cycle.
+pub fn draw_button_outer_drip(mut c: ui.canvas.Ctx, spec: ButtonBloodSpec) {
+    if !spec.hovered {
+        return
+    }
+    let btn_w = if spec.span_w > 54.0 { spec.span_w - 42.0 } else { spec.span_w }
+    let fracs: [f32; 5] = [0.18, 0.74, 0.38, 0.86, 0.56]
+    let cycle_ms: u64 = 3800
+    let offset_ms: u64 = if spec.kind is .Primary { 0 } else { 1100 }
+    let slot_offset: u64 = if spec.kind is .Primary { 0 } else { 2 }
+    let eff_ms = spec.anim_ms + offset_ms
+    let cycle_idx = eff_ms / cycle_ms
+    let u = (eff_ms % cycle_ms).to_f32() / cycle_ms.to_f32()
+    let slot = ((cycle_idx + slot_offset) % 5)
+    let span_x = if btn_w > 24.0 { btn_w - 16.0 } else { 8.0 }
+    let dx = 8.0 + span_x * fracs[slot]
+
+    if spec.reduced_motion {
+        draw_blood_drop(mut c, dx, 29.8, 1.9, 2.0, 0.88)
+        return
+    }
+    if u < 0.44 {
+        // Phase 1: Swell & sag strictly downward (`27.5 -> 31.3`)
+        let g = ease_crisp(u / 0.44)
+        let y = 27.5 + g * 3.8
+        let r = 0.8 + g * 1.4
+        let tail = 0.5 + g * 3.2
+        let alpha = clamp01_fx(g * 2.4) * 0.94
+        draw_blood_drop(mut c, dx, y, r, tail, alpha)
+    } else if u < 0.72 {
+        // Phase 2: Detach & fall strictly downward with gravity (`31.3 -> 37.5`), fading cleanly
+        let ft = (u - 0.44) / 0.28
+        let y = 31.3 + 6.2 * ft * ft
+        let r = 2.2 - 0.5 * ft
+        let tail = 3.7 + 2.5 * ft
+        let fade = 1.0 - ease_crisp(clamp01_fx((ft - 0.25) / 0.75))
+        if fade > 0.02 {
+            draw_blood_drop(mut c, dx, y, r, tail, 0.94 * fade)
+        }
+    }
+    // Phase 3 (`u >= 0.72`): Calm pause before next drop emerges at a new X slot
 }

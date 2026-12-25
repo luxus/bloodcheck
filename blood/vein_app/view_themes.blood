@@ -3,17 +3,16 @@ namespace vein_app
 /// Renders the Vein Crimson Signature preview card (multi-theme selector paused).
 /// Used when the `.Themes` screen or modal overlay is opened.
 pub fn render_themes_content(model: Model, p: Palette, mut v: ui.View<Msg>) {
-    let _ = model
     v.col("theme_selector", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(18.0) }) { mut v =>
         v.row("sig_head", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-            draw_vein_logo(mut v, "sig_logo", 28.0, p)
+            draw_vein_brand_logo(mut v, "sig_logo", 28.0, model.icons, p)
             v.col("sig_titles", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                 v.text("sig_t", "Vein Crimson Signature", text_style(mut v, font_headline(), p.text_base))
                 v.text("sig_s", "Obsidian strata & arterial crimson identity", text_style(mut v, font_meta(), p.text_muted))
             }
             kbd_cap(mut v, "ts_esc", "Esc", p)
         }
-        render_signature_palette_card(p, mut v)
+        render_signature_palette_card(model.icons, p, mut v)
         v.spacer("sig_grow", .Fill, .Fill)
         v.row("sig_foot", ui.Box { w: .Fill, align: .Center }) { mut v =>
             v.text("sf_hint", "Multi-theme selection is paused · Esc Close", text_style(mut v, font_meta(), p.text_faint))
@@ -22,13 +21,13 @@ pub fn render_themes_content(model: Model, p: Palette, mut v: ui.View<Msg>) {
 }
 
 /// Sleek Vein Crimson Signature preview card shared by `Settings → Appearance` and `.Themes`.
-pub fn render_signature_palette_card(p: Palette, mut v: ui.View<Msg>) {
+pub fn render_signature_palette_card(icons: IconGpuStore, p: Palette, mut v: ui.View<Msg>) {
     let card_st = hero_card_style(mut v, p, 0.0, 0.0)
     v.col("vein_sig_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: card_st }) { mut v =>
         glint_bar(mut v, "sig_glint", p.crimson_glint())
         v.col("sig_body", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(14.0, 12.0) }) { mut v =>
             v.row("sig_top", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-                draw_vein_logo(mut v, "sc_logo", 24.0, p)
+                draw_vein_brand_logo(mut v, "sc_logo", 28.0, icons, p)
                 v.col("sc_copy", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                     v.text("sc_name", "Vein Crimson Signature", text_style(mut v, font_strong(), p.text_base))
                     v.text_box(

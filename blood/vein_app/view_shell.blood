@@ -54,16 +54,25 @@ pub fn render(move model: Model, mut v: ui.View<Msg>) -> Model {
             v.key(ui.KeyIn.Up, ui.Mods {}, .NavUp)
             v.key(ui.KeyIn.Down, ui.Mods {}, .NavDown)
         }
+        if !is_onboarding_visible(model) {
+            if !model.typing_field || (model.screen is .Search && model.item_search.query.is_empty()) {
+                v.key(ui.KeyIn.Left, ui.Mods {}, .NavLeft)
+                v.key(ui.KeyIn.Right, ui.Mods {}, .NavRight)
+            }
+            if model.screen is .Search {
+                v.key(ui.KeyIn.Left, ui.Mods { opt: true }, .NavLeft)
+                v.key(ui.KeyIn.Right, ui.Mods { opt: true }, .NavRight)
+            }
+            if !model.typing_field || model.screen is .Search {
+                v.key(ui.KeyIn.Enter, ui.Mods {}, .NavConfirm)
+            }
+        }
         if !model.typing_field {
             if is_onboarding_visible(model) {
                 v.key(ui.KeyIn.Enter, ui.Mods {}, .OnboardingNext)
                 v.key(ui.KeyIn.Space, ui.Mods {}, .OnboardingNext)
                 v.key(ui.KeyIn.Right, ui.Mods {}, .OnboardingNext)
                 v.key(ui.KeyIn.Left, ui.Mods {}, .OnboardingPrev)
-            } else {
-                v.key(ui.KeyIn.Left, ui.Mods {}, .NavLeft)
-                v.key(ui.KeyIn.Right, ui.Mods {}, .NavRight)
-                v.key(ui.KeyIn.Enter, ui.Mods {}, .NavConfirm)
             }
             v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { ctrl: true }, .PasteClipboard)
             v.key(ui.KeyIn.Char { ch: 86u32 }, ui.Mods { ctrl: true }, .PasteClipboard)
@@ -80,8 +89,14 @@ pub fn render(move model: Model, mut v: ui.View<Msg>) -> Model {
             if model.screen is .Popup {
                 v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods {}, .TriggerSearch)
                 v.key(ui.KeyIn.Char { ch: 83u32 }, ui.Mods {}, .TriggerSearch)
+                v.key(ui.KeyIn.Char { ch: 83u32 }, ui.Mods { shift: true }, .TriggerSearch)
                 v.key(ui.KeyIn.Char { ch: 98u32 }, ui.Mods {}, .OpenBrowser)
                 v.key(ui.KeyIn.Char { ch: 66u32 }, ui.Mods {}, .OpenBrowser)
+                v.key(ui.KeyIn.Char { ch: 66u32 }, ui.Mods { shift: true }, .OpenBrowser)
+            } else if model.screen is .Search {
+                v.key(ui.KeyIn.Char { ch: 98u32 }, ui.Mods {}, .OpenBrowser)
+                v.key(ui.KeyIn.Char { ch: 66u32 }, ui.Mods {}, .OpenBrowser)
+                v.key(ui.KeyIn.Char { ch: 66u32 }, ui.Mods { shift: true }, .OpenBrowser)
             }
         }
         v.key(ui.KeyIn.Escape, ui.Mods {}, .DismissPopup)
@@ -147,34 +162,34 @@ priv fn render_shell_card(
 
     v.stack("root_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: root_st }) { mut v =>
-            v.stack("shell_bg_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                if searching_now {
-                    render_searching_vein_bg(mut v, "shell_vein_bg", model.card_w, model.card_h, pulse, reduced, p)
-                }
-                v.col("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-                    match model.screen {
-                        .Popup => render_popup(mut model, p, mut v)
-                        .Search => render_item_search(mut model, p, mut v)
-                        .Settings => render_settings(model, p, mut v)
-                        .Guide => {
-                            v.col("guide_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(20.0) }) { mut v =>
-                                let dialog_st = sheet_dialog_style(mut v, p)
-                                v.col("guide_card", ui.Box { w: .Fixed { pt: ONBOARDING_CARD_W }, max_w: ONBOARDING_CARD_W, h: .Fixed { pt: ONBOARDING_CARD_H }, max_h: ONBOARDING_CARD_H, style: dialog_st }) { mut v =>
-                                    render_onboarding_content(model, p, mut v)
-                                }
+            v.col("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                match model.screen {
+                    .Popup => render_popup(mut model, p, mut v)
+                    .Search => render_item_search(mut model, p, mut v)
+                    .Settings => render_settings(model, p, mut v)
+                    .Guide => {
+                        v.col("guide_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(20.0) }) { mut v =>
+                            let dialog_st = sheet_dialog_style(mut v, p)
+                            v.col("guide_card", ui.Box { w: .Fixed { pt: ONBOARDING_CARD_W }, max_w: ONBOARDING_CARD_W, h: .Fixed { pt: ONBOARDING_CARD_H }, max_h: ONBOARDING_CARD_H, style: dialog_st }) { mut v =>
+                                render_onboarding_content(model, p, mut v)
                             }
                         }
-                        .Themes => {
-                            v.col("themes_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(20.0) }) { mut v =>
-                                let dialog_st = sheet_dialog_style(mut v, p)
-                                v.col("themes_card", ui.Box { w: .Fixed { pt: 460.0 }, max_w: 460.0, h: .Fixed { pt: 480.0 }, max_h: 480.0, style: dialog_st }) { mut v =>
-                                    render_themes_content(model, p, mut v)
-                                }
+                    }
+                    .Themes => {
+                        v.col("themes_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(20.0) }) { mut v =>
+                            let dialog_st = sheet_dialog_style(mut v, p)
+                            v.col("themes_card", ui.Box { w: .Fixed { pt: 460.0 }, max_w: 460.0, h: .Fixed { pt: 480.0 }, max_h: 480.0, style: dialog_st }) { mut v =>
+                                render_themes_content(model, p, mut v)
                             }
                         }
                     }
                 }
             }
+        }
+
+        // Top-edge pulsing arterial blood seam while a price check is in flight (zero floating veins).
+        if searching_now {
+            render_searching_vein_bg(mut v, "shell_vein_bg", model.card_w, 42.0, pulse, reduced, p)
         }
 
         // Spreading vein confirmation burst when Refresh is double-clicked in Economy Search.
@@ -206,6 +221,13 @@ priv fn render_shell_card(
                 transition: detent_spring()
             })
             v.stack("onboarding_modal_scrim", ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
+                v.key(ui.KeyIn.Escape, ui.Mods {}, .DismissPopup)
+                if !model.typing_field {
+                    v.key(ui.KeyIn.Enter, ui.Mods {}, .OnboardingNext)
+                    v.key(ui.KeyIn.Space, ui.Mods {}, .OnboardingNext)
+                    v.key(ui.KeyIn.Right, ui.Mods {}, .OnboardingNext)
+                    v.key(ui.KeyIn.Left, ui.Mods {}, .OnboardingPrev)
+                }
                 v.col("ob_center", ui.Box.fill()) { mut v =>
                     v.spacer("ob_top", .Fixed { pt: 0.0 }, .Fill)
                     v.row("ob_mid", ui.Box { w: .Fill, h: .Hug }) { mut v =>
@@ -271,6 +293,8 @@ priv fn render_delete_confirm_modal(
     })
     v.stack("delete_confirm_scrim", ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
         v.on_click(.CancelPendingDelete)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .CancelPendingDelete)
+        v.key(ui.KeyIn.Enter, ui.Mods {}, .ConfirmPendingDelete)
         v.col("dc_center", ui.Box.fill()) { mut v =>
             v.spacer("dc_top", .Fixed { pt: 0.0 }, .Fill)
             v.row("dc_mid", ui.Box { w: .Fill, h: .Hug }) { mut v =>
@@ -315,6 +339,7 @@ priv fn render_floating_toast(message: str, p: Palette, mut v: ui.View<Msg>) {
     let tc = p.tone(.Success)
     let pill_st = v.style(ui.Style {
         overlay: true
+        blocks_input: false
         bg: .Some(p.float_bg)
         border: .Some(p.float_edge)
         border_w: 1.0
@@ -335,13 +360,16 @@ priv fn render_floating_toast(message: str, p: Palette, mut v: ui.View<Msg>) {
 
 priv fn bind_hotkey_capture_keys(mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Escape, ui.Mods {}, .CancelRecordHotkey)
-    let mods_list: [(ui.Mods, str); 7] = [
+    let mods_list: [(ui.Mods, str); 10] = [
         (ui.Mods {}, ""),
         (ui.Mods { ctrl: true }, "ctrl+"),
+        (ui.Mods { cmd: true }, "ctrl+"),
         (ui.Mods { opt: true }, "alt+"),
         (ui.Mods { shift: true }, "shift+"),
         (ui.Mods { ctrl: true, opt: true }, "ctrl+alt+"),
+        (ui.Mods { cmd: true, opt: true }, "ctrl+alt+"),
         (ui.Mods { ctrl: true, shift: true }, "ctrl+shift+"),
+        (ui.Mods { cmd: true, shift: true }, "ctrl+shift+"),
         (ui.Mods { opt: true, shift: true }, "alt+shift+"),
     ]
     for mi in 0..mods_list.len() {

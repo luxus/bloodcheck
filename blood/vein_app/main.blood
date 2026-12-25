@@ -173,40 +173,25 @@ priv fn headless() -> u8 needs { std.sys.Clock, std.sys.Host, std.sys.Stdio, htt
     if err_text.is_empty() { 0u8 } else { 1u8 }
 }
 
-priv fn draw_startup_toast(s: AppState, mut v: ui.View<Msg>) {
-    let (theme, dark) = if s.model != 0u64 {
-        if std.hot.try_box_take<Model>(s.model) is .Some(m) {
-            let pair = (m.settings.theme.clone(), m.settings.dark_mode)
-            let _ = std.hot.try_box_put<Model>(s.model, m)
-            pair
-        } else {
-            ("vein", true)
-        }
-    } else {
-        ("vein", true)
-    }
-    let p = active_palette(theme, dark)
-    render_mini_toast("Vein opened in the background", p, mut v)
-}
-
-priv fn open_startup_toast_hud(
-    is_linux: bool,
-) -> Option<ui.Window> needs { ui.WindowHost, ui.WaylandHost } {
-    if !is_linux {
-        return .None
-    }
+priv fn open_startup_splash_hud() -> Option<ui.Window> needs { ui.WindowHost, ui.WaylandHost } {
     let hud_mode = ui.SurfaceMode.OverlayHud {
         start_hidden: false
         ignores_mouse: true
     }
-    let opts = ui.WaylandOptions {
-        layer: .Some(.Overlay)
-        top: .Some(42)
-        right: .Some(20)
-        exclusive_zone: -1
-        keyboard: .None
+    let hud = if std.os.target() is .Linux {
+        let opts = ui.WaylandOptions {
+            layer: .Some(.Overlay)
+            top: .None
+            right: .None
+            bottom: .None
+            left: .None
+            exclusive_zone: -1
+            keyboard: .None
+        }
+        ui.Window.open_layer(STARTUP_SPLASH_W, STARTUP_SPLASH_H, "vein-splash", ui.tokens.Theme.Dark, hud_mode, opts)
+    } else {
+        ui.Window.open(STARTUP_SPLASH_W, STARTUP_SPLASH_H, "vein-splash", ui.tokens.Theme.Dark, hud_mode)
     }
-    let hud = ui.Window.open_layer(336.0, 44.0, "vein-toast", ui.tokens.Theme.Dark, hud_mode, opts)
     if !hud.is_open() {
         return .None
     }
@@ -363,29 +348,49 @@ priv fn run_app() -> u8 needs {
     }
     let startup_hud: Option<ui.Window> = .None
     let startup_hud_scene: Option<ui.Scene<Msg>> = .None
+    let startup_hud_start_ms: u64 = 0
     let startup_hud_until_ms: u64 = 0
+    let startup_hud_logo: Option<ui.ImageId> = .None
+    let startup_hud_logo_glow: Option<ui.ImageId> = .None
     if start_hidden {
-        let notified = vein_platform.notify_desktop(
-            system_tray,
-            "Vein",
-            "Vein opened in the background",
-            2500,
-        )
-        if !notified {
-            if open_startup_toast_hud(std.os.target() is .Linux) is .Some(hud) {
-                fonts_install(mut hud)
-                let hud_scene = ui.Scene.open<Msg>(64u64, 336.0, 44.0)
-                let hud_state = AppState { model: 0u64 }
-                let hud_kind = hud_scene.step_host_with(hud_state, mut hud, draw_startup_toast)
-                let _ = hud.present(mut hud_scene, hud_kind, true)
-                startup_hud = .Some(move hud)
-                startup_hud_scene = .Some(move hud_scene)
-                startup_hud_until_ms = (std.sys.Clock.now() / 1_000_000) + 2500
+        if open_startup_splash_hud() is .Some(hud) {
+            fonts_install(mut hud)
+            let splash_icons = IconGpuStore.new()
+            seed_brand_logo(mut hud, mut splash_icons)
+            let logo_id = splash_icons.get("brand:vein")
+            let logo_glow_id = splash_icons.get("brand:vein_glow")
+            let hud_scene = ui.Scene.open<Msg>(128u64, STARTUP_SPLASH_W, STARTUP_SPLASH_H)
+            let now_splash_ms = std.sys.Clock.now() / 1_000_000
+            let splash_dur = if settings.reduced_motion { STARTUP_SPLASH_REDUCED_MS } else { STARTUP_SPLASH_DURATION_MS }
+            let hud_state = StartupSplashState {
+                logo: logo_id
+                logo_glow: logo_glow_id
+                elapsed_ms: 0u64
+                reduced_motion: settings.reduced_motion
+                theme: settings.theme.clone()
+                dark_mode: settings.dark_mode
             }
+            let hud_kind = hud_scene.step_host_with(hud_state, mut hud, draw_startup_splash)
+            let _ = hud.present(mut hud_scene, hud_kind, true)
+            startup_hud = .Some(move hud)
+            startup_hud_scene = .Some(move hud_scene)
+            startup_hud_start_ms = now_splash_ms
+            startup_hud_until_ms = now_splash_ms + splash_dur
+            startup_hud_logo = logo_id
+            startup_hud_logo_glow = logo_glow_id
+        } else {
+            let _ = vein_platform.notify_desktop(
+                system_tray,
+                "Vein",
+                "Vein opened in the background",
+                2500,
+            )
         }
     }
     defer {
         startup_hud_scene = .None
+        startup_hud_logo = .None
+        startup_hud_logo_glow = .None
         if std.mem.replace(mut startup_hud, .None) is .Some(hud) {
             hud.close()
         }
@@ -490,6 +495,7 @@ priv fn run_app() -> u8 needs {
         os_reduced_motion: os_reduced
         anim_now_ms: init_now_ms
         now_unix: now
+        focus_search_field: screen is .Search
     }
     cleanup_stale_update_binary()
     let startup_urls: Vec<str> = match cached_economy.clone() {
@@ -497,6 +503,9 @@ priv fn run_app() -> u8 needs {
         .None => []
     }
     seed_cached_icons(mut sh, mut model.icons, startup_urls.view_of())
+    if cached_economy.clone() is .Some(snap) {
+        alias_economy_currency_icons(mut model.icons, snap)
+    }
 
     let initial_text_opt: Option<str> = if has_arg("--demo") {
         .Some(vein_overlay.DEMO_RARE_TEXT.clone())
@@ -586,9 +595,7 @@ priv fn run_app() -> u8 needs {
             }
 
         let _ = cmd_tx.try_send(.RefreshEconomy { league: init_league, force: false })
-        if std.os.target() is .Windows {
-            let _ = cmd_tx.try_send(.AutoRegisterChromeHost)
-        }
+        let _ = cmd_tx.try_send(.AutoRegisterChromeHost)
         if !missing_startup_urls.is_empty() {
             let _ = cmd_tx.try_send(.FetchIcons { urls: missing_startup_urls })
         }
@@ -611,16 +618,10 @@ priv fn run_app() -> u8 needs {
             let state = AppState { model: handle }
             let kind = scene.step_host_with(state, mut sh, draw_live)
             if std.hot.try_box_take<Model>(handle) is .Some(m) {
-                let need_restep = false
-                if m.focus_league_field && m.screen is .Settings && m.settings_tab is .General && !scene.slab.v.fields.is_empty() {
-                    let fid = scene.slab.v.fields[0].id
-                    let _ = scene.eph.focus_to(fid)
-                    let _ = scene.eph.caret_to(fid, m.settings.league.len().to_u32())
-                    m.focus_league_field = false
-                    need_restep = true
-                }
+                let need_restep = apply_pending_field_focus(mut m, mut scene)
                 let _ = std.hot.try_box_put<Model>(handle, m)
                 if need_restep {
+                    scene.invalidate()
                     kind = scene.step_host_with(state, mut sh, draw_live)
                 }
             }
@@ -632,6 +633,9 @@ priv fn run_app() -> u8 needs {
                 let now_hud_ms = std.sys.Clock.now() / 1_000_000
                 if now_hud_ms >= startup_hud_until_ms {
                     startup_hud_until_ms = 0
+                    startup_hud_start_ms = 0
+                    startup_hud_logo = .None
+                    startup_hud_logo_glow = .None
                     startup_hud_scene = .None
                     if std.mem.replace(mut startup_hud, .None) is .Some(hud) {
                         hud.close()
@@ -645,12 +649,26 @@ priv fn run_app() -> u8 needs {
                                     let sc = hud_scene
                                     let hud_into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut hud_ev_buf, 0u64, 8u64)
                                     let _ = h.poll(0u64, mut hud_into)
-                                    let hud_state = AppState { model: handle }
-                                    let hud_kind = sc.step_host_with(hud_state, mut h, draw_startup_toast)
-                                    let hud_active = sc.wants_frame()
-                                    if !(hud_kind is ui.engine.FrameKind.Idle) || h.has_pending_submit() || h.needs_active_disarm(hud_active) {
-                                        let _ = h.present(mut sc, hud_kind, hud_active)
+                                    let (hud_theme, hud_dark, hud_reduced) = match std.hot.try_box_take<Model>(handle) {
+                                        .Some(m) => {
+                                            let triple = (m.settings.theme.clone(), m.settings.dark_mode, effective_reduced_motion(m))
+                                            let _ = std.hot.try_box_put<Model>(handle, m)
+                                            triple
+                                        }
+                                        .None => (settings.theme.clone(), settings.dark_mode, settings.reduced_motion)
                                     }
+                                    let elapsed_hud_ms = if now_hud_ms > startup_hud_start_ms { now_hud_ms - startup_hud_start_ms } else { 0u64 }
+                                    let hud_state = StartupSplashState {
+                                        logo: startup_hud_logo
+                                        logo_glow: startup_hud_logo_glow
+                                        elapsed_ms: elapsed_hud_ms
+                                        reduced_motion: hud_reduced
+                                        theme: hud_theme
+                                        dark_mode: hud_dark
+                                    }
+                                    sc.invalidate()
+                                    let hud_kind = sc.step_host_with(hud_state, mut h, draw_startup_splash)
+                                    let _ = h.present(mut sc, hud_kind, true)
                                     startup_hud = .Some(move h)
                                     startup_hud_scene = .Some(move sc)
                                 }
@@ -666,7 +684,8 @@ priv fn run_app() -> u8 needs {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 32u64)
             let wait_ms: u64 = if active || copy_in_flight || pending_deadline_ms is .Some(_) || mini_toast_deadline_ms is .Some(_) || startup_hud_until_ms > 0 { 16u64 } else { 100u64 }
             let cur_peek = std.hot.try_box_take<Model>(handle) ?? Model {}
-            let want_anim_tick = has_active_vein_animation(cur_peek, std.sys.Clock.now() / 1_000_000) || cur_peek.refresh_confirm_armed || cur_peek.pending_start_refresh_vein
+            let ambient_shimmer = has_ambient_ui_animation(cur_peek, is_visible)
+            let want_anim_tick = has_active_vein_animation(cur_peek, std.sys.Clock.now() / 1_000_000) || cur_peek.refresh_confirm_armed || cur_peek.pending_start_refresh_vein || ambient_shimmer
             let _ = std.hot.try_box_put<Model>(handle, cur_peek)
             let eff_wait_ms: u64 = if want_anim_tick { 16u64 } else { wait_ms }
             if !sh.poll_inputs_with(eff_wait_ms, mut into, mut scene, mut state, text_sys, draw_live, on_live) {
@@ -753,6 +772,7 @@ priv fn run_app() -> u8 needs {
                             fd_changed = true
                             mini_toast_deadline_ms = .None
                             cur.screen = .Search
+                            cur.focus_search_field = true
                             if !is_visible {
                                 sh.set_visible(true)
                                 is_visible = true
@@ -831,8 +851,14 @@ priv fn run_app() -> u8 needs {
             let focus_needed = is_visible && !(cur.phase is .NoItem { .. }) && (!was_visible || cur.screen != last_screen)
             let (want_w, want_h) = desired_window_size(cur)
             if !was_visible && is_visible {
+                if cur.screen is .Search {
+                    cur.focus_search_field = true
+                }
                 if startup_hud_until_ms > 0 {
                     startup_hud_until_ms = 0
+                    startup_hud_start_ms = 0
+                    startup_hud_logo = .None
+                    startup_hud_logo_glow = .None
                     startup_hud_scene = .None
                     if std.mem.replace(mut startup_hud, .None) is .Some(hud) {
                         hud.close()
@@ -926,7 +952,8 @@ priv fn run_app() -> u8 needs {
             if std.os.target() is .Windows && focus_needed {
                 let _ = vein_platform.win_focus_own_window()
             }
-            if worker_changed || fd_changed || focus_changed || toast_changed || size_changed || scrolls_changed || anim_changed || (!was_visible && is_visible) {
+            let ambient_tick = has_ambient_ui_animation(cur, is_visible)
+            if worker_changed || fd_changed || focus_changed || toast_changed || size_changed || scrolls_changed || anim_changed || ambient_tick || (!was_visible && is_visible) {
                 scene.invalidate()
             }
             let _ = std.hot.try_box_put<Model>(handle, cur)

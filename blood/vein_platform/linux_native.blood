@@ -28,6 +28,16 @@ pub shareable extern service LinuxNative {
     fn notify(summary: std.ffi.CStr, body: std.ffi.CStr, timeout_ms: i32) -> i32 = "vein_platform_linux_notify"
     fn clip_write(data: [u8], x11_display: std.ffi.CStr) -> i32 = "vein_platform_linux_clip_write"
     fn clip_read(mut out_buf: [u8], x11_display: std.ffi.CStr) -> i32 = "vein_platform_linux_clip_read"
+    fn open_url(url: std.ffi.CStr) -> i32 = "vein_platform_linux_open_url"
     fn prefers_reduced_motion() -> i32 = "vein_platform_linux_prefers_reduced_motion"
     fn apply_update_and_restart(staged_path: std.ffi.CStr, target_path: std.ffi.CStr) -> i32 = "vein_platform_linux_apply_update_and_restart"
+}
+
+/// Opens an already-allowlisted URL via detached `xdg-open` on Linux without blocking the caller.
+pub fn linux_open_url(url: str) -> bool needs { LinuxNative } {
+    let ok: bool = provide { std.mem.Arena } {
+        let curl = (try std.ffi.CStr.from_str(url)).ok() ?? return false
+        LinuxNative.open_url(curl) == 0
+    }
+    ok
 }

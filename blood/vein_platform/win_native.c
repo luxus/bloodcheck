@@ -1193,6 +1193,9 @@ int32_t vein_platform_win_apply_update_and_restart(const char *staged_path, cons
     return 0;
 }
 
+int32_t vein_platform_linux_open_url(const char *url) {
+    (void)url; return -1;
+}
 int32_t vein_platform_linux_prefers_reduced_motion(void) { return 0; }
 int32_t vein_platform_linux_apply_update_and_restart(const char *staged_path, const char *target_path) {
     (void)staged_path; (void)target_path; return -1;

@@ -14,7 +14,7 @@ Package {
             name: "fuzzy"
             source: .Git {
                 url: "https://github.com/anomalyco/blood.git"
-                rev: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
+                rev: "08618a7c632b406c9baa69cd545212b9c7b51a90"
                 path: "pkg/fuzzy"
             }
         }

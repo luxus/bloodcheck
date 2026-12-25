@@ -2,6 +2,26 @@
 
 All notable changes to `vein` will be documented in this file.
 
+## [0.5.1] - 2026-12-25
+
+### Added
+
+- **Transparent Startup Splash HUD:** Replaced the plain desktop startup notification with a click-through `300×340` transparent splash (`OverlayHud`) featuring `vein-logo.png`, a pixel-exact red V-fissure heartbeat glow mask (`brand:vein_glow`), a breathing volcanic crimson aura, 5 viscous dripping blood streams with falling teardrops, and drifting embers (with desktop notification fallback when no overlay HUD is available).
+- **Obsidian `vein-logo.png` Branding & Upgraded FX:** Wired `vein-logo.png` across the UI, upgraded Searching (glowing fissure seam, micro-drips, sparks), Refresh-burst (shockwave sparks + crimson droplets), Awakening onboarding (drips, embers, shimmering obsidian emblem), and onboarding progress animations, and added a hover-only crimson sheen plus a strictly downward varying-X blood drop beneath `Search [S]` and `Open in Browser [B]`.
+- **14 Core Currency Icons:** Expanded startup core currency icons from 3 to 14 (including Regal Orb, Alchemy, Vaal, Annul, Artificer, Mirror, Transmute, Aug, Chance, GCP, and Bauble) with real-icon replacement for fallback orbs.
+- **Magic Breach Tablet Safeguards & Data-Driven Tests:** Mapped `"toweraugment"` → `.Tablet`, added two-pass Magic base-type stripping (`ItemDatabase.find_magic_base`), skipped Tablet map-device helper lines, added HTTP 400 `item_type` retry when a category is set, and added real `items.ndjson` category audits plus Magic roundtrip property tests.
+
+### Changed
+
+- **Rebalanced Popup Header & Cleaner Chrome:** Restructured `header_plaque` so titles and subtitles stay single-line even at `560–620pt`, tucked smaller quiet `Wiki`/`db`/`CoE` links beneath `nav_switcher`, moved valuation/sparkline/volume into a dedicated full-width economy sub-strip, removed redundant footer shortcut hints, removed the redundant Item Search placeholder text, removed extra Settings sidebar spacers, and toned down `Search [S]` to a deeper blood-crimson.
+- **Blood `dev` Sync (`08618a7c`):** Synced workspace manifests, `blood/package.lock`, `flake.nix`, and vendored `pkg/ui` + `pkg/abi` to `anomalyco/blood` `dev` (`08618a7c`), keeping Linux `WGPUInstanceExtras` Vulkan|GL and `BLOODCHECK_WGPU_LOG` defaults, and reorganized `docs/blood-ui-gaps.md`.
+
+### Fixed
+
+- **Chrome Native Messaging Host (`io.vein.sync`):** Auto-registered host manifests with resolved absolute binary paths across Linux and Windows targets.
+- **Search Auto-Focus, Shortcuts & Detached URL Opener:** Auto-focused `item_search_input` on every path into `.Search` (setting `typing_field = true` before restep), fixed `Left`/`Right` category navigation, `B`/`S` popup/search shortcuts, and `cmd`/Ctrl hotkey capture, and switched Linux browser URL opening to a detached double-fork helper.
+- **Magic Rarity Eligibility with Pseudo Mods:** Excluded `.Pseudo` rows from explicit affix slot counting in `allowed_non_unique_rarities` so 1-prefix 1-suffix Magic items with aggregate pseudos remain selectable as `Magic`.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added

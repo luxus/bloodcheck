@@ -404,3 +404,242 @@ test "vein_bloody_palette satisfies WCAG contrast floors via pkg/color" {
     assert wcag_contrast_ratio(p.danger, p.bg_base) >= 4.5
     assert wcag_contrast_ratio_srgb(0xF4ECEEu32, 0x0A0709u32) >= 7.0
 }
+
+priv fn step_scene_key(mut w: ui.Scene<Msg>, move m: Model, key: ui.KeyIn, mods: ui.Mods) -> Model {
+    let handle = match std.hot.try_box_new<Model>(move m) {
+        .Ok(h) => h
+        .Err(_) => return Model {}
+    }
+    let state = AppState { model: handle }
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_live)
+    w.input_with(mut state, ui.Input.Key { key, mods }, draw_live, on_live)
+    std.hot.try_box_take<Model>(handle) ?? Model {}
+}
+
+priv fn step_scene_host_event(mut w: ui.Scene<Msg>, move m: Model, ev: ui.engine.HostEvent) -> Model {
+    let handle = match std.hot.try_box_new<Model>(move m) {
+        .Ok(h) => h
+        .Err(_) => return Model {}
+    }
+    let state = AppState { model: handle }
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_live)
+    let _ = ui.engine.dispatch_host_event_with(ev, mut w, mut state, draw_live, on_live)
+    std.hot.try_box_take<Model>(handle) ?? Model {}
+}
+
+test "scene routes Left and Right to switch Search categories and Enter to confirm" {
+    let snap = vein_overlay.sample_item_search_snapshot("Standard", 1_760_000_000u64)
+    let w = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+    let m = Model { screen: .Search, economy_snapshot: .Some(snap.clone()), search_row_cursor: 2 }
+
+    let m = step_scene_key(mut w, m, ui.KeyIn.Right, ui.Mods {})
+    assert m.item_search.category_index == 1
+    assert m.search_row_cursor == 0
+
+    let m = step_scene_key(mut w, m, ui.KeyIn.Right, ui.Mods {})
+    assert m.item_search.category_index == 2
+
+    let m = step_scene_key(mut w, m, ui.KeyIn.Left, ui.Mods {})
+    assert m.item_search.category_index == 1
+    let m = step_scene_key(mut w, m, ui.KeyIn.Left, ui.Mods {})
+    assert m.item_search.category_index == 0
+    let m = step_scene_key(mut w, m, ui.KeyIn.Left, ui.Mods {})
+    assert m.item_search.category_index == vein_overlay.ITEM_SEARCH_CATEGORIES.len() - 1
+
+    // Empty focused search input still allows Left/Right category switching and Enter confirm.
+    let m_empty = Model {
+        screen: .Search
+        economy_snapshot: .Some(snap.clone())
+        typing_field: true
+        item_search: vein_overlay.ItemSearchState { league: "Standard", category_index: 0, query: "" }
+    }
+    let m_empty = step_scene_key(mut w, m_empty, ui.KeyIn.Right, ui.Mods {})
+    assert m_empty.item_search.category_index == 1
+    let m_empty = step_scene_key(mut w, m_empty, ui.KeyIn.Enter, ui.Mods {})
+    assert m_empty.pending_effects.len() == 1
+    assert m_empty.pending_effects[0] is .OpenUrl { .. }
+
+    // Non-empty focused search input reserves plain Left/Right for caret movement, while Alt+Right switches category.
+    let m_typed = Model {
+        screen: .Search
+        economy_snapshot: .Some(snap)
+        typing_field: true
+        item_search: vein_overlay.ItemSearchState { league: "Standard", category_index: 0, query: "div" }
+    }
+    let m_plain = step_scene_key(mut w, m_typed.clone(), ui.KeyIn.Right, ui.Mods {})
+    assert m_plain.item_search.category_index == 0
+    let m_alt = step_scene_key(mut w, m_typed, ui.KeyIn.Right, ui.Mods { opt: true })
+    assert m_alt.item_search.category_index == 1
+}
+
+test "scene routes B and S on Popup and Search including Shift and active overlays" {
+    let chk = vein_overlay.ActiveCheck.new(
+        vein_core.ParsedItem { item_class: "Rings", rarity: .Some(.Rare), base_type: .Some("Gold Ring") },
+        "", "Standard", 0, 0.9, "securable", "exalted", .Smart, vein_core.PreselectOverrides {}, .None, .None,
+    )
+    chk.outcome = .Searching { browser_url: "https://www.pathofexile.com/trade2/search/poe2/Standard" }
+    let w = ui.Scene.open<Msg>(1024u64, 960.0, 620.0)
+
+    // Lowercase 'b' via EV_TEXT while searching seam + toast overlay are visible
+    let m_b = Model { screen: .Popup, phase: .Active { check: chk.clone() }, toast: "Searching", anim_now_ms: 1000, search_anim_start_ms: 800 }
+    let m_b = step_scene_host_event(mut w, m_b, ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0u32, a: 0, b: 98, t_ns: 1u64 })
+    assert m_b.pending_effects.len() == 1
+    assert m_b.pending_effects[0] is .OpenUrl { .. }
+
+    // Shift+B via EV_TEXT
+    let m_sb = Model { screen: .Popup, phase: .Active { check: chk.clone() } }
+    let m_sb = step_scene_host_event(mut w, m_sb, ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 2u32, a: 0, b: 66, t_ns: 2u64 })
+    assert m_sb.pending_effects.len() == 1
+    assert m_sb.pending_effects[0] is .OpenUrl { .. }
+
+    // Lowercase 's' and Shift+S trigger search
+    let m_s = Model { screen: .Popup, phase: .Active { check: chk.clone() } }
+    let m_s = step_scene_host_event(mut w, m_s, ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0u32, a: 0, b: 115, t_ns: 3u64 })
+    assert m_s.pending_effects.len() == 1
+    assert m_s.pending_effects[0] is .RunPriceSearch { .. }
+
+    let m_ss = Model { screen: .Popup, phase: .Active { check: chk } }
+    let m_ss = step_scene_host_event(mut w, m_ss, ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 2u32, a: 0, b: 83, t_ns: 4u64 })
+    assert m_ss.pending_effects.len() == 1
+    assert m_ss.pending_effects[0] is .RunPriceSearch { .. }
+
+    // Hidden popup 'b' opens the league trade2 URL instead of doing nothing.
+    let m_hid = Model { screen: .Popup, phase: .Hidden }
+    let m_hid = step_scene_host_event(mut w, m_hid, ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0u32, a: 0, b: 98, t_ns: 5u64 })
+    assert m_hid.pending_effects.len() == 1
+    assert m_hid.pending_effects[0] is .OpenUrl { .. }
+
+    // Search screen 'b' and Shift+B open highlighted item URL.
+    let snap = vein_overlay.sample_item_search_snapshot("Standard", 1_760_000_000u64)
+    let m_srch = Model { screen: .Search, economy_snapshot: .Some(snap.clone()) }
+    let m_srch = step_scene_host_event(mut w, m_srch, ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0u32, a: 0, b: 98, t_ns: 6u64 })
+    assert m_srch.pending_effects.len() == 1
+    assert m_srch.pending_effects[0] is .OpenUrl { .. }
+
+    let m_srch_sh = Model { screen: .Search, economy_snapshot: .Some(snap) }
+    let m_srch_sh = step_scene_host_event(mut w, m_srch_sh, ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 2u32, a: 0, b: 66, t_ns: 7u64 })
+    assert m_srch_sh.pending_effects.len() == 1
+    assert m_srch_sh.pending_effects[0] is .OpenUrl { .. }
+}
+
+test "scene keeps onboarding modal keys active and records Linux/Windows Ctrl hotkey chords" {
+    let w = ui.Scene.open<Msg>(1024u64, 880.0, 640.0)
+    let m_ob = Model {
+        screen: .Settings
+        onboarding_open: true
+        onboarding_stage: .StepSession
+    }
+    let m_ob = step_scene_key(mut w, m_ob, ui.KeyIn.Right, ui.Mods {})
+    assert m_ob.onboarding_stage is .StepLeague
+    let m_ob = step_scene_key(mut w, m_ob, ui.KeyIn.Left, ui.Mods {})
+    assert m_ob.onboarding_stage is .StepSession
+    let m_ob = step_scene_key(mut w, m_ob, ui.KeyIn.Escape, ui.Mods {})
+    assert !m_ob.onboarding_open
+
+    // Linux & Windows map Control to ui.Mods { cmd: true }.
+    let m_rec = Model {
+        screen: .Settings
+        settings_tab: .Shortcuts
+        recording_hotkey: .Some(.Locked)
+    }
+    let m_rec = step_scene_key(mut w, m_rec, ui.KeyIn.Char { ch: 100u32 }, ui.Mods { cmd: true })
+    assert m_rec.recording_hotkey.is_none()
+    assert m_rec.settings.hotkey_locked is .Some("ctrl+d")
+}
+
+test "opening Search auto-focuses item_search_input so typing b enters text immediately" {
+    let snap = vein_overlay.sample_item_search_snapshot("Standard", 1_760_000_000u64)
+    let w = ui.Scene.open<Msg>(1024u64, 900.0, 640.0)
+
+    let m = apply(Model { screen: .Popup, economy_snapshot: .Some(snap) }, .Go(.Search))
+    assert m.screen is .Search
+    assert m.focus_search_field
+
+    // First frame builds Search fields; apply_pending_field_focus focuses the search input and marks typing_field.
+    let handle = match std.hot.try_box_new<Model>(move m) {
+        .Ok(h) => h
+        .Err(_) => { assert false; return }
+    }
+    let state = AppState { model: handle }
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_live)
+    let m1 = std.hot.try_box_take<Model>(handle) ?? Model {}
+    assert apply_pending_field_focus(mut m1, mut w)
+    assert !m1.focus_search_field
+    assert m1.typing_field
+
+    // Restep so view_shell binds shortcuts with typing_field = true.
+    let h2 = match std.hot.try_box_new<Model>(move m1) {
+        .Ok(h) => h
+        .Err(_) => { assert false; return }
+    }
+    let s2 = AppState { model: h2 }
+    w.invalidate()
+    let _ = w.step_with(s2, mut sh, ui.OutlineText {}, draw_live)
+
+    // Empty search input still allows Right arrow to switch category.
+    let _ = ui.engine.dispatch_host_event_with(
+        ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: ui.engine.HOST_KEY_RIGHT, b: 0, t_ns: 1u64 },
+        mut w,
+        mut s2,
+        draw_live,
+        on_live,
+    )
+    let after_right = std.hot.try_box_take<Model>(h2) ?? Model {}
+    assert after_right.item_search.category_index == 1
+
+    // Typing 'b' enters text into item_search.query instead of firing OpenBrowser.
+    let h3 = match std.hot.try_box_new<Model>(move after_right) {
+        .Ok(h) => h
+        .Err(_) => { assert false; return }
+    }
+    let s3 = AppState { model: h3 }
+    let _ = ui.engine.dispatch_host_event_with(
+        ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0u32, a: 0, b: 98, t_ns: 2u64 },
+        mut w,
+        mut s3,
+        draw_live,
+        on_live,
+    )
+    let after_b = std.hot.try_box_take<Model>(h3) ?? Model {}
+    assert after_b.item_search.query == "b"
+    assert after_b.pending_effects.is_empty()
+}
+
+test "CORE_ICON_URLS covers Regal Orb and all 14 core trade currencies with valid URLs" {
+    assert CORE_ICON_URLS.len() == 14
+    assert currency_store_key_for_name("Regal Orb") is .Some("currency:regal")
+    let required: [str; 14] = [
+        "currency:exalted", "currency:chaos", "currency:divine", "currency:regal",
+        "currency:alchemy", "currency:vaal", "currency:annul", "currency:artificer",
+        "currency:mirror", "currency:transmute", "currency:aug", "currency:chance",
+        "currency:gcp", "currency:bauble",
+    ]
+    let store = IconGpuStore.new()
+    for i in 0..CORE_ICON_URLS.len() {
+        let (key, url) = CORE_ICON_URLS[i]
+        assert vein_trade.normalize_icon_url(url).is_some()
+        store.insert(key, ui.ImageId { raw: (i + 1).to_u32() })
+    }
+    for ri in 0..required.len() {
+        let found = false
+        for i in 0..CORE_ICON_URLS.len() {
+            if CORE_ICON_URLS[i].0 == required[ri] {
+                found = true
+                break
+            }
+        }
+        assert found
+    }
+    assert store.currency_image("regal").is_some()
+    assert store.currency_image("Regal Orb").is_some()
+    assert store.currency_image("ex").is_some()
+    assert store.currency_image("div").is_some()
+    assert store.currency_image("gcp").is_some()
+    assert store.currency_image("bauble").is_some()
+}

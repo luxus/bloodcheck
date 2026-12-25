@@ -22,7 +22,7 @@ pub fn render_onboarding_content(model: Model, p: Palette, mut v: ui.View<Msg>) 
     let pulse = if reduced { 0.35 } else { cardiac_pulse_intensity(model.anim_now_ms) }
 
     if model.onboarding_stage is .Awakening { .. } {
-        render_awakening_view(elapsed, reduced, p, mut v)
+        render_awakening_view(model.icons, elapsed, reduced, p, mut v)
         return
     }
 
@@ -42,7 +42,7 @@ pub fn render_onboarding_content(model: Model, p: Palette, mut v: ui.View<Msg>) 
 
             // Top header bar: emblem + step pill + close button
             v.row("ob_head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(22.0, 14.0) }) { mut v =>
-                draw_vein_logo(mut v, "ob_logo", 28.0, p)
+                draw_vein_brand_logo(mut v, "ob_logo", 28.0, model.icons, p)
                 v.text("ob_brand", "VEIN", text_style(mut v, font_ui(13.0, ui.FACE_BOLD, .Left), ui.Color.from_rgb(BONE_TEXT, 1.0)))
                 let pill_st = v.style(ui.Style {
                     bg: .Some(ui.Color.from_rgb(CRIMSON_ACCENT, 0.16))
@@ -105,7 +105,7 @@ pub fn render_onboarding_content(model: Model, p: Palette, mut v: ui.View<Msg>) 
     }
 }
 
-priv fn render_awakening_view(elapsed_ms: u64, reduced_motion: bool, p: Palette, mut v: ui.View<Msg>) {
+priv fn render_awakening_view(icons: IconGpuStore, elapsed_ms: u64, reduced_motion: bool, p: Palette, mut v: ui.View<Msg>) {
     let e = elapsed_ms.to_f32()
     let title_alpha = if reduced_motion { 1.0 } else { ob_fade(e, 260.0, 760.0) }
     let sub_alpha = if reduced_motion { 1.0 } else { ob_fade(e, 520.0, 1080.0) }
@@ -114,15 +114,56 @@ priv fn render_awakening_view(elapsed_ms: u64, reduced_motion: bool, p: Palette,
     let pulse = if reduced_motion { 0.45 } else { cardiac_pulse_intensity(elapsed_ms) }
     let status_line = awakening_status_line(elapsed_ms)
 
-    let bg_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x080507u32, 1.0)) })
+    let bg_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x070506u32, 1.0)) })
     v.stack("ob_awakening", ui.Box { w: .Fill, h: .Fixed { pt: ONBOARDING_CARD_H }, style: bg_st }) { mut v =>
         v.on_click(.SkipAwakening)
         render_awakening_canvas(mut v, "aw_canvas", ONBOARDING_CARD_W, ONBOARDING_CARD_H, elapsed_ms, reduced_motion, p)
 
-        // Subtle crimson top glint
+        // Centered real fractured-obsidian `vein.png` stone emblem over the volcanic fissure glow
+        let emblem_top = (ONBOARDING_CARD_H * 0.36) - 56.0
+        v.col("aw_emblem_wrap", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Center
+            justify: .Start
+            pad: ui.Insets { left: 0.0, top: emblem_top, right: 0.0, bottom: 0.0 }
+        }) { mut v =>
+            let glow_frame = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(0x0B0809u32, 1.0))
+                border: .Some(ui.Color.from_rgb(0xB81D26u32, 0.45 + pulse * 0.40))
+                border_w: 1.0
+                radius: 22.0
+                corners: .Squircle
+                clip_children: true
+                scale: 1.0 + (if reduced_motion { 0.0 } else { pulse * 0.022 })
+                shadow_blur: 28.0
+                shadow_dy: 8.0
+                shadow_alpha: 0.65
+            })
+            let sh_ov = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+            v.stack("aw_emblem", ui.Box { w: .Fixed { pt: 112.0 }, h: .Fixed { pt: 112.0 }, style: glow_frame }) { mut v =>
+                if icons.get("brand:vein") is .Some(img_id) {
+                    v.image("aw_logo_img", ui.Size { w: 112.0, h: 112.0 }, img_id)
+                } else {
+                    draw_vein_logo(mut v, "aw_logo_fb", 96.0, p)
+                }
+                v.canvas_styled("aw_shimmer", ui.Size { w: 112.0, h: 112.0 }, sh_ov) { mut c, _t =>
+                    let sweep_u = if reduced_motion {
+                        0.48
+                    } else {
+                        let raw = (elapsed_ms.to_f32() / 1600.0)
+                        raw - raw.to_i64().to_f32()
+                    }
+                    draw_logo_shimmer_sheen(mut c, 112.0, sweep_u, pulse, 1.0)
+                }
+            }
+        }
+
+        // Subtle smoldering crimson top glint
         let glint_st = v.style(ui.Style {
             overlay: true
-            bg: .Some(ui.Color.from_rgb(CRIMSON_ACCENT, 0.42 + pulse * 0.34))
+            blocks_input: false
+            bg: .Some(ui.Color.from_rgb(0xD6141Fu32, 0.38 + pulse * 0.30))
         })
         v.rect("aw_glint", ui.Box { w: .Fill, h: .Fixed { pt: 1.5 }, style: glint_st })
 

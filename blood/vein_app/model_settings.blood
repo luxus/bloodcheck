@@ -258,6 +258,9 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
                 .Search => .Popup
                 .Settings | .Guide | .Themes => .Search
             }
+            if model.screen is .Search {
+                model.focus_search_field = true
+            }
             model.toast = ""
         }
         .NavNextScreen => {
@@ -265,6 +268,9 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
                 .Popup => .Search
                 .Search => .Settings
                 .Settings | .Guide | .Themes => .Popup
+            }
+            if model.screen is .Search {
+                model.focus_search_field = true
             }
             model.toast = ""
         }
@@ -280,6 +286,14 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
                     model.popup_focus_pane = 1u8
                 } else {
                     model.popup_focus_pane = 0u8
+                }
+            } else if model.screen is .Search {
+                let count = vein_overlay.ITEM_SEARCH_CATEGORIES.len()
+                if count > 0 {
+                    let cur = model.item_search.category_index
+                    model.item_search.category_index = if cur == 0 || cur >= count { count - 1 } else { cur - 1 }
+                    model.search_row_cursor = 0
+                    model.pending_scroll_follow = .Some(.SearchRow(0))
                 }
             } else if model.screen is .Settings {
                 model.settings_tab = prev_settings_tab(model.settings_tab)
@@ -297,6 +311,14 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
                     model.popup_focus_pane = 0u8
                 } else {
                     model.popup_focus_pane = 1u8
+                }
+            } else if model.screen is .Search {
+                let count = vein_overlay.ITEM_SEARCH_CATEGORIES.len()
+                if count > 0 {
+                    let cur = model.item_search.category_index
+                    model.item_search.category_index = if cur + 1 >= count { 0 } else { cur + 1 }
+                    model.search_row_cursor = 0
+                    model.pending_scroll_follow = .Some(.SearchRow(0))
                 }
             } else if model.screen is .Settings {
                 model.settings_tab = next_settings_tab(model.settings_tab)
@@ -394,23 +416,9 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
                     }
                 }
                 .Search => {
-                    if model.economy_snapshot is .Some(snap) {
-                        let rows = vein_overlay.search_economy_entry_indices(
-                            snap,
-                            model.item_search.query,
-                            model.item_search.category_index,
-                        )
-                        if model.search_row_cursor < rows.len() {
-                            let entry = snap.entries[rows[model.search_row_cursor]]
-                            let is_unique = entry.source is .Poe2Scout
-                                || vein_core.ascii_lower_str(entry.category).starts_with("unique")
-                            let url = if is_unique {
-                                vein_overlay.unique_trade_url(entry, model.settings.league.clone())
-                            } else {
-                                vein_trade.poe2wiki_url(entry.name.clone())
-                            }
-                            model.pending_effects.push(.OpenUrl { url })
-                        }
+                    let url = selected_search_entry_url(model)
+                    if !url.is_empty() {
+                        model.pending_effects.push(.OpenUrl { url })
                     }
                 }
                 _ => {}
@@ -439,6 +447,37 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
     }
 }
 
+
+/// Resolves the Trade/Wiki URL of the highlighted Economy Search row, or `""` if none matches.
+pub fn selected_search_entry_url(model: Model) -> str {
+    let .Some(snap) = model.economy_snapshot else { return "" }
+    let rows = vein_overlay.search_economy_entry_indices(
+        snap,
+        model.item_search.query,
+        model.item_search.category_index,
+    )
+    if model.search_row_cursor >= rows.len() {
+        return ""
+    }
+    let entry = snap.entries[rows[model.search_row_cursor]]
+    let is_unique = entry.source is .Poe2Scout
+        || vein_core.ascii_lower_str(entry.category).starts_with("unique")
+    if is_unique {
+        vein_overlay.unique_trade_url(entry, model.settings.league.clone())
+    } else {
+        vein_trade.poe2wiki_url(entry.name.clone())
+    }
+}
+
+/// Resolves the browser URL for `B` on the Search screen, falling back to the league trade page.
+pub fn selected_search_browser_url(model: Model) -> str {
+    let url = selected_search_entry_url(model)
+    if !url.is_empty() {
+        url
+    } else {
+        vein_trade.trade2_browser_url(model.settings.league.clone(), .None)
+    }
+}
 
 priv fn prev_settings_tab(tab: vein_overlay.SettingsTab) -> vein_overlay.SettingsTab {
     match tab {

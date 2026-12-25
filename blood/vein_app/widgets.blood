@@ -235,6 +235,119 @@ pub fn btn_with_kbd(
     }
 }
 
+/// Visual variant for `btn_with_kbd_shimmer` (avoids multiple boolean flags).
+@derive(Copy, Eq)
+pub enum ShimmerBtnKind {
+    Primary
+    Secondary
+}
+
+/// Like `btn_with_kbd`, adding a living arterial crimson blood wave, top-rim meniscus, and
+/// clinging/oozing blood droplets clipped cleanly inside the button bounds without widening `.Hug`.
+pub fn btn_with_kbd_shimmer(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    kbd: str,
+    kind: ShimmerBtnKind,
+    anim_ms: u64,
+    reduced_motion: bool,
+    p: Palette,
+    move msg: Msg,
+) {
+    let primary = kind is .Primary
+    let id = v.scope_id().child(key)
+    let hovered = v.is_hovered(id)
+    let prim_bg = ui.Color.mix_srgb(p.bg_inverse, rgb(0x160407u32), 0.34)
+    let prim_hover = ui.Color.mix_srgb(p.bg_inverse, rgb(0x160407u32), 0.20)
+    let prim_press = ui.Color.mix_srgb(p.bg_inverse, rgb(0x160407u32), 0.48)
+    let btn_st = if primary {
+        v.style(ui.Style {
+            bg: .Some(prim_bg)
+            hover_bg: .Some(prim_hover)
+            pressed_bg: .Some(prim_press)
+            border: .Some(ui.Color.from_rgb(0xD83848u32, 0.58))
+            hover_border: .Some(ui.Color.from_rgb(0xEB4E5Eu32, 0.80))
+            border_w: 1.0
+            radius: R_KEY
+            clip_children: true
+            pad: ui.Insets.zero()
+            shadow_blur: 4.0
+            shadow_dy: 1.5
+            shadow_alpha: 0.36
+            transition: detent_spring()
+            focus_for: id
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(p.key)
+            hover_bg: .Some(p.key_hover)
+            pressed_bg: .Some(p.key_press)
+            border: .Some(p.key_edge)
+            hover_border: .Some(p.crimson_edge())
+            border_w: 1.0
+            radius: R_KEY
+            clip_children: true
+            pad: ui.Insets.zero()
+            shadow_blur: 1.5
+            shadow_dy: 1.0
+            shadow_alpha: if p.dark { 0.45 } else { 0.10 }
+            transition: detent_spring()
+            focus_for: id
+        })
+    }
+    let ink = if primary { rgb(0xF5E9EBu32) } else { p.text_base }
+    let cap_bg = if primary {
+        ui.Color.mix_srgb(prim_bg, rgb(0x0B0406u32), 0.32)
+    } else {
+        p.well_tray
+    }
+    let cap_border = if primary {
+        ui.Color.from_rgb(0xE85A68u32, 0.32)
+    } else {
+        p.border_base
+    }
+    let cap_ink = if primary { rgb(0xE8D2D6u32) } else { p.text_muted }
+    let cap_st = v.style(ui.Style {
+        bg: .Some(cap_bg)
+        border: .Some(cap_border)
+        border_w: 1.0
+        radius: 4.0
+        pad: ui.Insets.xy(4.0, 0.0)
+    })
+    let sh_ov = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+    let sweep_span = label.len().to_f32() * 7.2 + kbd.len().to_f32() * 8.0 + 48.0
+    let fx_spec = ButtonBloodSpec {
+        span_w: sweep_span
+        kind
+        hovered
+        anim_ms
+        reduced_motion
+    }
+
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 } }) { mut v =>
+        v.on_click(move msg)
+        v.stack("${key}_box", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, style: btn_st }) { mut v =>
+            v.row("${key}_in", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.text("lbl", label, text_style(mut v, font_ui(12.0, if primary { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center), ink))
+                v.row("cap", ui.Box { w: .Hug, min_w: 17.0, h: .Fixed { pt: 17.0 }, align: .Center, justify: .Center, style: cap_st }) { mut v =>
+                    v.text("k", kbd, text_style(mut v, font_ui(10.0, ui.FACE_SEMIBOLD, .Center), cap_ink))
+                }
+            }
+            if hovered {
+                v.canvas_styled("${key}_sh", ui.Size { w: 1.0, h: 28.0 }, sh_ov) { mut c, _t =>
+                    draw_button_hover_sheen(mut c, fx_spec)
+                }
+            }
+        }
+        if hovered {
+            v.canvas_styled("${key}_dr", ui.Size { w: 1.0, h: 28.0 }, sh_ov) { mut c, _t =>
+                draw_button_outer_drip(mut c, fx_spec)
+            }
+        }
+    }
+}
+
 /// Finds a scroll container's latest measured geometry by node id bits.
 pub fn find_scroll_metric(metrics: [ScrollMetric], key: u64) -> Option<ScrollMetric> {
     for i in 0..metrics.len() {

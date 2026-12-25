@@ -60,7 +60,7 @@ install PREFIX="$HOME/.local":
     install -Dm755 blood/target/vein "{{PREFIX}}/bin/vein"
     if [ -f blood/target/vein-chrome-sync ]; then install -Dm755 blood/target/vein-chrome-sync "{{PREFIX}}/bin/vein-chrome-sync"; fi
     install -d "{{PREFIX}}/share/vein/data"
-    install -m644 blood/vein_app/data/*.json blood/vein_app/data/*.ndjson "{{PREFIX}}/share/vein/data/"
+    install -m644 blood/vein_app/data/*.json blood/vein_app/data/*.ndjson blood/vein_app/data/*.png "{{PREFIX}}/share/vein/data/"
     install -d "{{PREFIX}}/share/vein/data/locales"
     install -m644 blood/vein_app/data/locales/*.json "{{PREFIX}}/share/vein/data/locales/"
     install -d "{{PREFIX}}/share/vein/fonts"

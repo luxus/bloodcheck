@@ -26,7 +26,8 @@ pub fn render_settings(model: Model, p: Palette, mut v: ui.View<Msg>) {
             v.stack("settings_pane_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 let hover_tip: Option<str> = .None
                 v.col("settings_pane", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: pane_st }) { mut v =>
-                    let _ = scroll_box(mut v, "settings_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fill }, p) { mut v =>
+                    let metrics = model.scroll_metrics.clone()
+                    let _ = scroll_box(mut v, "settings_scroll", metrics.view_of(), ui.Box { w: .Fill, h: .Fill }, p) { mut v =>
                         v.col("settings_content", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: ui.Insets.all(18.0) }) { mut v =>
                             let heading = match model.settings_tab {
                                 .General => "General"
@@ -89,7 +90,7 @@ priv fn render_sidebar(model: Model, p: Palette, mut v: ui.View<Msg>) {
         if open {
             // Expanded header
             v.row("sb_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 18.0, right: 8.0, bottom: 14.0 } }) { mut v =>
-                draw_vein_logo(mut v, "sb_logo", 28.0, p)
+                draw_vein_brand_logo(mut v, "sb_logo", 28.0, model.icons, p)
                 v.col("sb_brand", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
                     v.text("brand_name", "Vein", text_style(mut v, font_headline(), p.text_base))
                     v.text("brand_sub", "PoE 2 Price Checker", text_style(mut v, font_meta(), p.text_muted))
@@ -112,14 +113,13 @@ priv fn render_sidebar(model: Model, p: Palette, mut v: ui.View<Msg>) {
                 sidebar_nav_item(mut v, "nav_shortcuts", "Shortcuts", .Keyboard, model.settings_tab is .Shortcuts, p, .SetSettingsTab(.Shortcuts))
                 sidebar_nav_item(mut v, "nav_chat", "Chat Commands", .Message, model.settings_tab is .ChatCommands, p, .SetSettingsTab(.ChatCommands))
                 sidebar_nav_item(mut v, "nav_regex", "Regex Hotkeys", .Search, model.settings_tab is .RegexHotkeys, p, .SetSettingsTab(.RegexHotkeys))
-                v.spacer("nav_gap", .Fixed { pt: 1.0 }, .Fixed { pt: 10.0 })
                 sidebar_nav_item(mut v, "nav_account", "PoE 2 Account", .UserShield, model.settings_tab is .Account, p, .SetSettingsTab(.Account))
             }
 
             v.spacer("sb_grow", .Fixed { pt: 1.0 }, .Fill)
 
             v.col("sb_foot", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 16.0, top: 8.0, right: 10.0, bottom: 14.0 } }) { mut v =>
-                v.text("sb_ver", "v0.5.0", text_style(mut v, font_meta(), p.text_faint))
+                v.text("sb_ver", "v0.5.1", text_style(mut v, font_meta(), p.text_faint))
             }
         } else {
             // Collapsed icon rail
@@ -139,7 +139,6 @@ priv fn render_sidebar(model: Model, p: Palette, mut v: ui.View<Msg>) {
                 rail_nav_item(mut v, "rnav_shortcuts", .Keyboard, model.settings_tab is .Shortcuts, p, .SetSettingsTab(.Shortcuts))
                 rail_nav_item(mut v, "rnav_chat", .Message, model.settings_tab is .ChatCommands, p, .SetSettingsTab(.ChatCommands))
                 rail_nav_item(mut v, "rnav_regex", .Search, model.settings_tab is .RegexHotkeys, p, .SetSettingsTab(.RegexHotkeys))
-                v.spacer("rail_sep", .Fixed { pt: 24.0 }, .Fixed { pt: 8.0 })
                 rail_nav_item(mut v, "rnav_account", .UserShield, model.settings_tab is .Account, p, .SetSettingsTab(.Account))
                 v.spacer("rail_grow", .Fixed { pt: 1.0 }, .Fill)
             }
@@ -238,7 +237,7 @@ priv fn render_appearance_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
     let s = model.settings
 
     v.col("tab_appearance", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
-        render_signature_palette_card(p, mut v)
+        render_signature_palette_card(model.icons, p, mut v)
 
         v.col("app_opts_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: card_style(mut v, p, 0.0, 10.0) }) { mut v =>
             v.row("r_reduced_motion", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>

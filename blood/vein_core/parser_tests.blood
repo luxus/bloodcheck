@@ -201,3 +201,215 @@ test "singularize and suggest min value parity" {
     assert f64_abs(suggest_unique_min_value(58.0, 0.9, .Some(40.0), .Some(60.0)) - 56.0) < 1e-6
     assert f64_abs(suggest_unique_min_value(8.8, 0.9, .Some(7.0), .Some(12.0)) - 8.3) < 1e-6
 }
+
+test "magic Breach Tablet strips affix names, maps TowerAugment to Tablet, and skips help text" {
+    assert cat_from_ee2_category("TowerAugment") == .Tablet
+    assert cat_from_ee2_category("Rune") == .Rune
+
+    let tiny_json = """
+{"result":[{"id":"implicit","entries":[{"id":"implicit.stat_2219129443","text":"Adds an Otherworldy Breach to a Map\n# use remaining","type":"implicit"}]},{"id":"explicit","entries":[{"id":"explicit.stat_2065500219","text":"Monsters have #% increased Effectiveness","type":"explicit"},{"id":"explicit.stat_2895378479","text":"#% increased Effectiveness of Rare Breach Monsters in Map","type":"explicit"}]}]}
+"""
+    let .Some(db) = load_stat_database(tiny_json, "") else { assert false; return }
+    let adv_text = """
+Item Class: Tablet
+Rarity: Magic
+Challenger's Breach Tablet of the Hand
+--------
+Item Level: 79
+--------
+{ Implicit Modifier }
+Adds an Otherworldy Breach to a Map
+10 uses remaining
+--------
+{ Prefix Modifier "Challenger's" (Tier: 1) }
+Monsters have 14(10-15)% increased Effectiveness
+{ Suffix Modifier "of the Hand" (Tier: 1) }
+13(5-20)% increased Effectiveness of Rare Breach Monsters in Map
+--------
+Can be used in a personal Map Device to add modifiers to a Map.
+"""
+    let .Ok(adv) = parse_item(adv_text, db.clone()) else { assert false; return }
+    assert adv.rarity is .Some(.Magic)
+    assert adv.category is .Some(.Tablet)
+    assert adv.name is .Some("Challenger's Breach Tablet of the Hand")
+    assert adv.base_type is .Some("Breach Tablet")
+    for i in 0..adv.modifiers.len() {
+        assert !adv.modifiers[i].text.starts_with("Can be used in a personal Map Device")
+    }
+
+    // Plain Ctrl+C fallback without affix headers via ItemDatabase.
+    let items_ndjson = "{\"n\":\"Breach Tablet\",\"ns\":\"I\",\"c\":\"TowerAugment\"}\n{\"n\":\"Abyss Tablet\",\"ns\":\"I\",\"c\":\"TowerAugment\"}\n"
+    let .Some(idb) = load_item_database(items_ndjson) else { assert false; return }
+    let plain_text = """
+Item Class: Tablet
+Rarity: Magic
+Challenger's Breach Tablet of the Hand
+--------
+Item Level: 79
+--------
+Adds an Otherworldy Breach to a Map
+10 uses remaining
+--------
+Monsters have 14% increased Effectiveness
+13% increased Effectiveness of Rare Breach Monsters in Map
+--------
+Can be used in a personal Map Device to add modifiers to a Map.
+"""
+    let .Ok(plain) = parse_item_with_db(plain_text, db, .Some(idb)) else { assert false; return }
+    assert plain.category is .Some(.Tablet)
+    assert plain.name is .Some("Challenger's Breach Tablet of the Hand")
+    assert plain.base_type is .Some("Breach Tablet")
+}
+
+priv fn load_real_items_ndjson_bytes() -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let candidates: [str; 2] = ["vein_app/data/items.ndjson", "blood/vein_app/data/items.ndjson"]
+    for i in 0..candidates.len() {
+        if (try std.sys.Fs.read(candidates[i])) is .Ok(bytes) {
+            return .Some(bytes)
+        }
+    }
+    .None
+}
+
+priv fn is_allowed_misc_ndjson_category(cat: str) -> bool {
+    match cat {
+        "" | "QuestItem" | "Incubator" | "TrapTool" | "MiscMapItem" | "BrequelFruit" | "AssassinCoin" => true
+        _ => false
+    }
+}
+
+priv fn is_major_magic_cat(cat: ItemCat) -> bool {
+    match cat {
+        .Tablet | .Ring | .Amulet | .Belt | .BodyArmour | .Helmet | .Gloves | .Boots
+        | .Bow | .Crossbow | .Wand | .Staff | .Jewel | .Flask | .Charm | .Relic => true
+        _ => false
+    }
+}
+
+test "items.ndjson category audit ensures every tradeable category and Tablet maps cleanly" {
+    let bytes_opt: Option<Vec<u8>> = provide { std.sys.SystemFs } { load_real_items_ndjson_bytes() }
+    let .Some(bytes) = bytes_opt else {
+        assert false
+        return
+    }
+    let .Some(idb) = load_item_database(bytes.view_of()) else {
+        assert false
+        return
+    }
+    assert idb.entry_count() > 1000
+
+    let tablet_names: [str; 8] = [
+        "Abyss Tablet", "Breach Tablet", "Delirium Tablet", "Expedition Tablet",
+        "Irradiated Tablet", "Overseer Tablet", "Ritual Tablet", "Temple Tablet",
+    ]
+    for i in 0..tablet_names.len() {
+        let .Some(entry) = idb.lookup_base(tablet_names[i]) else {
+            assert false
+            return
+        }
+        assert entry.category == .Tablet
+    }
+
+    // Scan every JSON line's `c` field so future unknown tradeable categories fail CI immediately.
+    let raw = bytes.view_of()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= raw.len() {
+        let at_end = i == raw.len()
+        if at_end || raw[i] == '\n' {
+            let end = if i > start && raw[i - 1] == '\r' { i - 1 } else { i }
+            if end > start {
+                let c = std.json.Cursor.new(raw[start..end])
+                if (try c.field("c")) is .Ok(cf) {
+                    if (try cf.as_str()) is .Ok(cat_str) {
+                        if !is_allowed_misc_ndjson_category(cat_str) {
+                            assert cat_from_ee2_category(cat_str) != .Unknown
+                        }
+                    }
+                }
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+}
+
+test "real-base Magic item roundtrip strips affixes and recovers canonical base_type" {
+    let bytes_opt: Option<Vec<u8>> = provide { std.sys.SystemFs } { load_real_items_ndjson_bytes() }
+    let .Some(bytes) = bytes_opt else {
+        assert false
+        return
+    }
+    let .Some(idb) = load_item_database(bytes.view_of()) else {
+        assert false
+        return
+    }
+    let tiny_json = """
+{"result":[{"id":"explicit","entries":[{"id":"explicit.stat_1","text":"+# to maximum Life","type":"explicit"}]}]}
+"""
+    let .Some(stats) = load_stat_database(tiny_json, "") else {
+        assert false
+        return
+    }
+    let bases: Vec<(str, ItemCat)> = []
+    for i in 0..idb.entries.len() {
+        let e = idb.entries[i]
+        if e.kind == .Item && is_major_magic_cat(e.category) && !e.name.is_empty() && !e.name.contains("(") {
+            bases.push((e.name.clone(), e.category))
+        }
+    }
+    assert bases.len() > 100
+
+    let prefixes: [str; 5] = ["Challenger's", "Heavy", "Tectonic", "Archmage's", ""]
+    let suffixes: [str; 4] = ["of the Hand", "of the Tempest", "of Dissolution", ""]
+
+    verify.property(.{ name: "magic_base_roundtrip", seed: 4242, trials: 120 }) { mut t =>
+        let (base_name, cat) = bases[t.pick(bases.len())]
+        let pre = prefixes[t.pick(prefixes.len())]
+        let suf = suffixes[t.pick(suffixes.len())]
+        let superior = t.pick(4) == 0
+        let full = if superior { "Superior " } else { "" }
+        if !pre.is_empty() {
+            full.push("$pre ")
+        }
+        full.push(base_name.clone())
+        if !suf.is_empty() {
+            full.push(" $suf")
+        }
+        let class_label = cat_serde_name(cat)
+        let mod_block = ""
+        if !pre.is_empty() {
+            mod_block.push("{ Prefix Modifier \"$pre\" (Tier: 1) }\n+10 to maximum Life\n")
+        }
+        if !suf.is_empty() {
+            mod_block.push("{ Suffix Modifier \"$suf\" (Tier: 1) }\n+10 to maximum Life\n")
+        }
+        if mod_block.is_empty() {
+            mod_block.push("+10 to maximum Life\n")
+        }
+        let adv_text = "Item Class: $class_label\nRarity: Magic\n$full\n--------\nItem Level: 75\n--------\n$mod_block"
+        let plain_text = "Item Class: $class_label\nRarity: Magic\n$full\n--------\nItem Level: 75\n--------\n+10 to maximum Life\n"
+
+        let adv_ok = match parse_item_with_db(adv_text, stats.clone(), .Some(idb.clone())) {
+            .Ok(parsed) => match parsed.base_type {
+                .Some(bt) => bt == base_name
+                .None => false
+            }
+            .Err(_) => false
+        }
+        let plain_ok = match parse_item_with_db(plain_text, stats.clone(), .Some(idb.clone())) {
+            .Ok(parsed) => match parsed.base_type {
+                .Some(bt) => {
+                    if !pre.is_empty() || !suf.is_empty() {
+                        idb.lookup_base(bt).is_some()
+                    } else {
+                        bt == base_name
+                    }
+                }
+                .None => false
+            }
+            .Err(_) => false
+        }
+        adv_ok && plain_ok
+    }
+}

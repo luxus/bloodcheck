@@ -1086,7 +1086,8 @@ pub fn ItemFilterToggles.to_spec_for_mods(
     spec
 }
 
-/// Returns `(allow_normal, allow_magic)` based on included affix and aggregate pseudo modifiers.
+/// Returns `(allow_normal, allow_magic)` based on included explicit affix modifiers.
+/// Implicit, Enchant, Corrupted, Rune, and Pseudo rows do not occupy explicit affix slots.
 pub fn allowed_non_unique_rarities(mods: [ModFilterRow]) -> (bool, bool) {
     let total: u64 = 0
     let prefixes: u64 = 0
@@ -1097,11 +1098,8 @@ pub fn allowed_non_unique_rarities(mods: [ModFilterRow]) -> (bool, bool) {
             continue
         }
         match row.origin {
-            .Implicit | .Enchant | .Corrupted | .Rune => { continue }
+            .Implicit | .Enchant | .Corrupted | .Rune | .Pseudo => { continue }
             _ => {}
-        }
-        if row.origin is .Pseudo && row.affix_slot is .Some(_) {
-            continue
         }
         total += 1
         if row.affix_slot is .Some(.Prefix) || row.origin is .Prefix {
