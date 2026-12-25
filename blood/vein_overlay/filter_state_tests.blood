@@ -713,3 +713,62 @@ test "custom declarative CountGroupRuleDef works without engine code changes" {
     assert spec.alt_stat_ids[0] == "explicit.stat_3261801346"
     assert spec.alt_stat_ids[1] == "explicit.stat_328541901"
 }
+
+test "Caged Mammoth inverted reduced Detonation Time sets max -65 (exact) and -58 (10% tol), never -75" {
+    let tiny_json = """
+{"result":[{"id":"explicit","entries":[{"id":"explicit.stat_113503923","text":"Melee Skills have #% increased Detonation Time","type":"explicit"}]}]}
+"""
+    let .Some(db) = vein_core.load_stat_database(tiny_json, "") else { assert false; return }
+    let raw = """
+Item Class: Gloves
+Rarity: Unique
+Caged Mammoth
+Titan Mitts
+--------
+Armour: 248 (augmented)
+--------
+Item Level: 77
+--------
+{ Unique Modifier }
+Melee Skills have 65(75-25)% reduced Detonation Time
+"""
+    let .Ok(item) = vein_core.parse_item(raw, db) else { assert false; return }
+    let chk_exact = ActiveCheck.new(
+        item.clone(),
+        raw,
+        "Standard",
+        0,
+        1.0,
+        "securable",
+        "exalted",
+        .Smart,
+        vein_core.PreselectOverrides {},
+        .None,
+        .None,
+    )
+    assert chk_exact.mods.len() == 1
+    assert chk_exact.mods[0].max_text == "-65"
+    let req_exact = chk_exact.build_request()
+    let .Some(ev) = req_exact.query.stats[0].filters[0].value else { assert false; return }
+    let .Some(emax) = ev.max else { assert false; return }
+    assert std.f64.abs(emax - (-65.0)) < std.f64.EPSILON
+
+    let chk_tol = ActiveCheck.new(
+        item,
+        raw,
+        "Standard",
+        0,
+        0.9,
+        "securable",
+        "exalted",
+        .Smart,
+        vein_core.PreselectOverrides {},
+        .None,
+        .None,
+    )
+    assert chk_tol.mods[0].max_text == "-58"
+    let req_tol = chk_tol.build_request()
+    let .Some(tv) = req_tol.query.stats[0].filters[0].value else { assert false; return }
+    let .Some(tmax) = tv.max else { assert false; return }
+    assert std.f64.abs(tmax - (-58.0)) < std.f64.EPSILON
+}

@@ -128,10 +128,14 @@ pub fn suggest_max_bound(
     } else {
         std.f64.ceil(raw)
     }
-    if min_bound is .Some(lo) && suggested < lo {
+    let (norm_lo, norm_hi): (Option<f64>, Option<f64>) = match (min_bound, max_bound) {
+        (.Some(a), .Some(b)) => if a <= b { (.Some(a), .Some(b)) } else { (.Some(b), .Some(a)) }
+        _ => (min_bound, max_bound)
+    }
+    if norm_lo is .Some(lo) && suggested < lo {
         suggested = lo
     }
-    if max_bound is .Some(hi) && suggested > hi {
+    if norm_hi is .Some(hi) && suggested > hi {
         suggested = hi
     }
     suggested

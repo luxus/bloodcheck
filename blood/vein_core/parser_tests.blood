@@ -413,3 +413,42 @@ test "real-base Magic item roundtrip strips affixes and recovers canonical base_
         adv_ok && plain_ok
     }
 }
+
+test "normalizes inverted and negative roll ranges on reduced modifiers" {
+    let (_, cap_neg) = extract_numbers_and_template("-15(-20--10)% to Fire Resistance")
+    assert cap_neg.len() == 1
+    assert cap_neg[0].mod_value.min is .Some(lo1) && f64_abs(lo1 - (-20.0)) < 1e-6
+    assert cap_neg[0].mod_value.max is .Some(hi1) && f64_abs(hi1 - (-10.0)) < 1e-6
+
+    let (_, cap_mix) = extract_numbers_and_template("-4(-10-10)% to Cold Resistance")
+    assert cap_mix.len() == 1
+    assert cap_mix[0].mod_value.min is .Some(lo2) && f64_abs(lo2 - (-10.0)) < 1e-6
+    assert cap_mix[0].mod_value.max is .Some(hi2) && f64_abs(hi2 - 10.0) < 1e-6
+
+    let tiny_json = """
+{"result":[{"id":"explicit","entries":[{"id":"explicit.stat_113503923","text":"Melee Skills have #% increased Detonation Time","type":"explicit"}]}]}
+"""
+    let .Some(db) = load_stat_database(tiny_json, "") else { assert false; return }
+    let raw = """
+Item Class: Gloves
+Rarity: Unique
+Caged Mammoth
+Titan Mitts
+--------
+Armour: 248 (augmented)
+--------
+Item Level: 77
+--------
+{ Unique Modifier }
+Melee Skills have 65(75-25)% reduced Detonation Time
+"""
+    let .Ok(item) = parse_item(raw, db) else { assert false; return }
+    assert item.modifiers.len() == 1
+    let m = item.modifiers[0]
+    assert m.stat_id is .Some("explicit.stat_113503923")
+    assert m.lower_is_better
+    assert m.values.len() == 1
+    assert f64_abs(m.values[0].value - (-65.0)) < 1e-6
+    assert m.values[0].min is .Some(lo3) && f64_abs(lo3 - (-75.0)) < 1e-6
+    assert m.values[0].max is .Some(hi3) && f64_abs(hi3 - (-25.0)) < 1e-6
+}

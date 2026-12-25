@@ -429,6 +429,13 @@ pub struct CapturedNumber {
     pub mod_value: ModValue
 }
 
+priv fn normalize_opt_bounds(min_bound: Option<f64>, max_bound: Option<f64>) -> (Option<f64>, Option<f64>) {
+    match (min_bound, max_bound) {
+        (.Some(a), .Some(b)) => if a <= b { (.Some(a), .Some(b)) } else { (.Some(b), .Some(a)) }
+        _ => (min_bound, max_bound)
+    }
+}
+
 priv fn parse_optional_range(text: str, start: u64) -> (Option<f64>, Option<f64>, u64) {
     let raw: [u8] = text
     if start >= raw.len() || raw[start] != '(' {
@@ -440,9 +447,19 @@ priv fn parse_optional_range(text: str, start: u64) -> (Option<f64>, Option<f64>
     }
     let inner = str_slice_owned(after_open, 0, close_rel)
     let end = start + 1 + close_rel + 1
-    if str_split_once(inner, "-") is .Some((lo_s, hi_s)) {
-        if parse_f64_quiet(lo_s) is .Some(lo) && parse_f64_quiet(hi_s) is .Some(hi) {
-            return (.Some(lo), .Some(hi), end)
+    // Split on the first '-' after index 0 so signed ranges like (-20--10) and (-10-10) parse cleanly.
+    if inner.len() >= 3 {
+        let rest = str_slice_owned(inner, 1, inner.len())
+        if (try rest.find("-")) is .Ok(sep_rel) {
+            let sep = 1 + sep_rel
+            let lo_s = str_slice_owned(inner, 0, sep)
+            let hi_s = str_slice_owned(inner, sep + 1, inner.len())
+            if parse_f64_quiet(lo_s) is .Some(a) && parse_f64_quiet(hi_s) is .Some(b) {
+                if a <= b {
+                    return (.Some(a), .Some(b), end)
+                }
+                return (.Some(b), .Some(a), end)
+            }
         }
     }
     if parse_f64_quiet(inner) is .Some(single) {
@@ -824,14 +841,16 @@ pub fn suggest_min_value(value: f64, tolerance: f64) -> f64 {
 }
 
 pub fn suggest_min_value_bounded(value: f64, tolerance: f64, min_bound: Option<f64>, max_bound: Option<f64>) -> f64 {
+    let (norm_lo, norm_hi) = normalize_opt_bounds(min_bound, max_bound)
     let s = suggest_min_value(value, tolerance)
-    if min_bound is .Some(lo) && s < lo { s = lo }
-    if max_bound is .Some(hi) && s > hi { s = hi }
+    if norm_lo is .Some(lo) && s < lo { s = lo }
+    if norm_hi is .Some(hi) && s > hi { s = hi }
     s
 }
 
 pub fn suggest_unique_min_value(value: f64, tolerance: f64, min_bound: Option<f64>, max_bound: Option<f64>) -> f64 {
-    if min_bound is .Some(lo) && max_bound is .Some(hi) && f64_abs(hi - lo) > 1e-6 {
+    let (norm_lo, norm_hi) = normalize_opt_bounds(min_bound, max_bound)
+    if norm_lo is .Some(lo) && norm_hi is .Some(hi) && f64_abs(hi - lo) > 1e-6 {
         if value >= hi - 1e-6 {
             return value
         }
@@ -847,5 +866,5 @@ pub fn suggest_unique_min_value(value: f64, tolerance: f64, min_bound: Option<f6
         }
         return std.f64.floor(raw * 10.0) / 10.0
     }
-    suggest_min_value_bounded(value, tolerance, min_bound, max_bound)
+    suggest_min_value_bounded(value, tolerance, norm_lo, norm_hi)
 }

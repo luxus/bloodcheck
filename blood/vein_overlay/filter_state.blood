@@ -250,7 +250,9 @@ pub fn ModFilterRow.step_bound(mut row: ModFilterRow, is_min: bool, steps: i32) 
     } else {
         std.f64.round(next)
     }
-    if row.roll_min is .Some(lo) && row.roll_max is .Some(hi) {
+    if row.roll_min is .Some(a) && row.roll_max is .Some(b) {
+        let lo = if a <= b { a } else { b }
+        let hi = if a <= b { b } else { a }
         if next < lo { next = lo }
         if next > hi { next = hi }
     } else if row.base_value is .Some(bv) && bv >= 0.0 && next < 0.0 {
