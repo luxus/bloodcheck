@@ -4,9 +4,12 @@ namespace vein_app
 pub const REFRESH_VEIN_DURATION_MS: u64 = 650
 /// Timeout after which an armed Refresh confirmation automatically resets.
 pub const REFRESH_CONFIRM_TIMEOUT_MS: u64 = 3000
-/// Period of the subtle breathing vein pulse while a price check is in flight.
+/// Period of the subtle cardiac pulse while a price check is in flight.
 pub const PULSE_PERIOD_MS: u64 = 2200
+/// Period of the organic double-beat (`lub-dub`) cardiac rhythm for Awakening & ambient FX.
+pub const CARDIAC_PERIOD_MS: u64 = 1600
 
+priv const PI_F32: f32 = 3.1415927
 priv const TWO_PI: f32 = 6.2831853
 
 /// Returns `true` when animations should be suppressed by user preference or OS setting.
@@ -25,11 +28,43 @@ pub fn is_popup_searching(model: Model) -> bool {
     false
 }
 
-/// Smooth breathing intensity in `[0.0, 1.0]` for the searching vein background.
+/// Returns `true` while the onboarding ritual modal or Guide screen is actively displayed.
+pub fn is_onboarding_visible(model: Model) -> bool {
+    model.screen is .Guide || (model.screen is .Settings && model.onboarding_open)
+}
+
+priv fn clamp01_fx(x: f32) -> f32 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+priv fn raised_bell(phase: f32, center: f32, half_width: f32) -> f32 {
+    let dist = if phase >= center { phase - center } else { center - phase }
+    if dist >= half_width {
+        return 0.0
+    }
+    let u = dist / half_width
+    let c = 0.5 + 0.5 * std.f32.cos(PI_F32 * u)
+    c * c
+}
+
+/// Organic double-beat (`lub-dub`) cardiac pulse intensity in `[0.0, 1.0]` over `CARDIAC_PERIOD_MS`.
+/// Primary systolic peak (`lub`) crests at ~`0.20` (`1.0`); secondary diastolic beat (`dub`) crests at ~`0.39` (`0.56`).
+pub fn cardiac_pulse_intensity(elapsed_ms: u64) -> f32 {
+    let phase = (elapsed_ms % CARDIAC_PERIOD_MS).to_f32() / CARDIAC_PERIOD_MS.to_f32()
+    let lub = raised_bell(phase, 0.20, 0.11)
+    let dub = 0.56 * raised_bell(phase, 0.39, 0.09)
+    let beat = if lub > dub { lub } else { dub }
+    clamp01_fx(beat)
+}
+
+/// Organic cardiac double-beat intensity in `[0.0, 1.0]` for the searching vein background.
+/// Systolic peak (`lub`) crests at `PULSE_PERIOD_MS / 2` (`1.0`), followed by a softer diastolic beat (`dub`).
 pub fn search_pulse_intensity(elapsed_ms: u64) -> f32 {
     let phase = (elapsed_ms % PULSE_PERIOD_MS).to_f32() / PULSE_PERIOD_MS.to_f32()
-    let raw = 0.5 - 0.5 * std.f32.cos(TWO_PI * phase)
-    if raw < 0.0 { 0.0 } else if raw > 1.0 { 1.0 } else { raw }
+    let lub = raised_bell(phase, 0.50, 0.14)
+    let dub = 0.52 * raised_bell(phase, 0.70, 0.11)
+    let beat = if lub > dub { lub } else { dub }
+    clamp01_fx(beat)
 }
 
 /// Normalized `[0.0, 1.0)` progress of the refresh vein burst, or `.None` when inactive/finished.
@@ -55,15 +90,61 @@ pub fn has_active_vein_animation(model: Model, now_ms: u64) -> bool {
     if model.screen is .Search && refresh_vein_progress(model.refresh_vein_start_ms, now_ms).is_some() {
         return true
     }
+    if is_onboarding_visible(model) {
+        if model.onboarding_stage is .Awakening { .. } {
+            return true
+        }
+        if model.onboarding_progress_anim_start_ms > 0 {
+            if now_ms < model.onboarding_progress_anim_start_ms + ONBOARDING_PROGRESS_DURATION_MS {
+                return true
+            }
+        }
+    }
     false
 }
 
-/// Advances search-pulse, refresh-confirm timeout, and refresh-vein burst timers for the UI loop.
+/// Advances search-pulse, refresh-confirm timeout, refresh-vein burst, and onboarding ritual timers.
 /// Returns `true` when the scene should redraw on this tick.
 pub fn tick_vein_timers(mut model: Model, now_ms: u64) -> bool {
     let changed = false
     let reduced = effective_reduced_motion(model)
     model.anim_now_ms = now_ms
+
+    if is_onboarding_visible(model) {
+        match model.onboarding_stage {
+            .Awakening { started_ms } => {
+                if reduced {
+                    model.onboarding_stage = .StepSession
+                    model.onboarding_progress_from = onboarding_stage_progress(.StepSession)
+                    model.onboarding_progress_to = model.onboarding_progress_from
+                    model.onboarding_progress_anim_start_ms = 0
+                    changed = true
+                } else if started_ms == 0 {
+                    model.onboarding_stage = .Awakening { started_ms: now_ms }
+                    changed = true
+                } else if onboarding_should_auto_advance(model.onboarding_stage, now_ms, false) {
+                    model.onboarding_stage = .StepSession
+                    model.onboarding_progress_from = 0.0
+                    model.onboarding_progress_to = onboarding_stage_progress(.StepSession)
+                    model.onboarding_progress_anim_start_ms = now_ms
+                    changed = true
+                } else {
+                    changed = true
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if model.onboarding_progress_anim_start_ms > 0 {
+        if reduced || now_ms >= model.onboarding_progress_anim_start_ms + ONBOARDING_PROGRESS_DURATION_MS {
+            model.onboarding_progress_from = model.onboarding_progress_to
+            model.onboarding_progress_anim_start_ms = 0
+            changed = true
+        } else {
+            changed = true
+        }
+    }
 
     if is_popup_searching(model) {
         if model.search_anim_start_ms == 0 {
@@ -110,8 +191,7 @@ pub fn tick_vein_timers(mut model: Model, now_ms: u64) -> bool {
 }
 
 priv fn fx_color(base: ui.Color, alpha: f32) -> ui.Color {
-    let a = if alpha < 0.0 { 0.0 } else if alpha > 1.0 { 1.0 } else { alpha }
-    ui.Color { r: base.r, g: base.g, b: base.b, a: a }
+    ui.Color { r: base.r, g: base.g, b: base.b, a: clamp01_fx(alpha) }
 }
 
 priv fn fx_stroke(color: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
@@ -126,70 +206,92 @@ priv fn fx_pt(x: f32, y: f32) -> ui.canvas.Pt {
     ui.canvas.Pt.new(x, y)
 }
 
-priv fn draw_polyline_partial(
+/// Evaluates the exact point on quadratic Bézier `(p0, ctrl, p1)` at `t` in `[0.0, 1.0]`
+/// so secondary capillaries sprout seamlessly from parent vessels with zero misaligned crossings.
+priv fn q_at(p0: ui.canvas.Pt, ctrl: ui.canvas.Pt, p1: ui.canvas.Pt, t: f32) -> ui.canvas.Pt {
+    let u = 1.0 - t
+    let x = u * u * p0.x + 2.0 * u * t * ctrl.x + t * t * p1.x
+    let y = u * u * p0.y + 2.0 * u * t * ctrl.y + t * t * p1.y
+    fx_pt(x, y)
+}
+
+priv fn ease_out_cubic(t: f32) -> f32 {
+    let c = clamp01_fx(t)
+    let inv = 1.0 - c
+    1.0 - inv * inv * inv
+}
+
+priv fn sub_progress(elapsed: f32, start: f32, end: f32) -> f32 {
+    if end <= start { return 1.0 }
+    clamp01_fx((elapsed - start) / (end - start))
+}
+
+priv fn crimson_glow_ink(p: Palette) -> ui.Color {
+    if p.dark { ui.Color.from_rgb(0xD91E36u32, 1.0) } else { p.bg_accent }
+}
+
+priv fn crimson_core_ink(p: Palette) -> ui.Color {
+    if p.dark { ui.Color.from_rgb(0xFF4D63u32, 1.0) } else { p.text_accent }
+}
+
+priv fn crimson_plasma_tip(p: Palette) -> ui.Color {
+    if p.dark { ui.Color.from_rgb(0xFF9AA6u32, 1.0) } else { p.text_accent }
+}
+
+/// Draws a curved organic quadratic Bézier vessel trimmed smoothly to `grow` in `[0.0, 1.0]`,
+/// with an optional feathered leading plasma tip directly on the GPU curve.
+priv fn draw_quad_partial(
     mut c: ui.canvas.Ctx,
-    pts: [(f32, f32)],
+    p0: ui.canvas.Pt,
+    ctrl: ui.canvas.Pt,
+    p1: ui.canvas.Pt,
     grow: f32,
     width: f32,
     color: ui.Color,
     tip_color: Option<ui.Color>,
 ) {
-    let n = pts.len()
-    if n < 2 || grow <= 0.0 {
+    let g = clamp01_fx(grow)
+    if g <= 0.005 {
         return
     }
-    let seg_count = n - 1
-    let scaled = (if grow > 1.0 { 1.0 } else { grow }) * seg_count.to_f32()
-    let st = fx_stroke(color, width)
-    for i in 0..seg_count {
-        let fi = i.to_f32()
-        if scaled <= fi {
-            break
-        }
-        let (x0, y0) = pts[i]
-        let (x1, y1) = pts[i + 1]
-        if scaled >= fi + 1.0 {
-            c.line(fx_pt(x0, y0), fx_pt(x1, y1), st)
-        } else {
-            let frac = scaled - fi
-            let ex = x0 + (x1 - x0) * frac
-            let ey = y0 + (y1 - y0) * frac
-            c.line(fx_pt(x0, y0), fx_pt(ex, ey), st)
-            if tip_color is .Some(tc) {
-                let tip_st = fx_stroke(tc, width * 0.85)
-                let bx = ex - (x1 - x0) * frac * 0.25
-                let by = ey - (y1 - y0) * frac * 0.25
-                c.line(fx_pt(bx, by), fx_pt(ex, ey), tip_st)
-            }
-            break
-        }
+    let base_st = ui.canvas.StrokeStyle.sliced(fx_stroke(color, width), 0.0, g)
+    c.quad_bezier(p0, ctrl, p1, base_st)
+    if tip_color is .Some(tc) && g > 0.02 && g < 0.995 {
+        let s0 = if g > 0.14 { g - 0.14 } else { 0.0 }
+        let tip_st = fx_stroke(tc, width * 1.15)
+        c.pulse(p0, ctrl, p1, s0, g, 10.0, tip_st)
     }
 }
 
-priv fn draw_vein_branch(
+priv fn draw_quad_layered(
     mut c: ui.canvas.Ctx,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
+    p0: ui.canvas.Pt,
+    ctrl: ui.canvas.Pt,
+    p1: ui.canvas.Pt,
+    grow: f32,
     is_main: bool,
-    glow: ui.canvas.StrokeStyle,
-    mid: ui.canvas.StrokeStyle,
-    core: ui.canvas.StrokeStyle,
-    fine: ui.canvas.StrokeStyle,
+    glow: ui.Color,
+    mid: ui.Color,
+    core: ui.Color,
+    tip: Option<ui.Color>,
 ) {
+    let g = clamp01_fx(grow)
+    if g <= 0.005 {
+        return
+    }
     if is_main {
-        c.line(fx_pt(x0, y0), fx_pt(x1, y1), glow)
-        c.line(fx_pt(x0, y0), fx_pt(x1, y1), mid)
-        c.line(fx_pt(x0, y0), fx_pt(x1, y1), core)
+        draw_quad_partial(mut c, p0, ctrl, p1, g, 5.4, glow, .None)
+        draw_quad_partial(mut c, p0, ctrl, p1, g, 1.9, mid, .None)
+        draw_quad_partial(mut c, p0, ctrl, p1, g, 0.85, core, tip)
     } else {
-        c.line(fx_pt(x0, y0), fx_pt(x1, y1), mid)
-        c.line(fx_pt(x0, y0), fx_pt(x1, y1), fine)
+        draw_quad_partial(mut c, p0, ctrl, p1, g, 3.0, glow, .None)
+        draw_quad_partial(mut c, p0, ctrl, p1, g, 1.05, mid, .None)
+        draw_quad_partial(mut c, p0, ctrl, p1, g, 0.55, core, tip)
     }
 }
 
-/// Draws a quiet, subtle organic vein network in the background while a price check is in flight.
-/// When `reduced_motion` is true, renders a faint static network with no pulsation.
+/// Draws a restrained, architectural organic `quad_bezier` arterial network in the background
+/// while a price check is in flight. When `reduced_motion` is true, renders a faint static lattice.
 pub fn render_searching_vein_bg(
     mut v: ui.View<Msg>,
     key: str,
@@ -200,39 +302,69 @@ pub fn render_searching_vein_bg(
     p: Palette,
 ) {
     let alpha = if reduced_motion {
-        0.08
+        0.09
     } else {
-        let t = if intensity < 0.0 { 0.0 } else if intensity > 1.0 { 1.0 } else { intensity }
-        0.05 + t * 0.14
+        0.055 + clamp01_fx(intensity) * 0.16
     }
-    let glow = fx_stroke(fx_color(p.bg_accent, alpha * 0.36), 6.0)
-    let mid = fx_stroke(fx_color(p.bg_accent, alpha * 0.78), 2.1)
-    let core = fx_stroke(fx_color(p.text_accent, alpha * 0.92), 0.9)
-    let fine = fx_stroke(fx_color(p.text_accent, alpha * 0.55), 0.65)
+    let glow_base = crimson_glow_ink(p)
+    let core_base = crimson_core_ink(p)
+    let glow = fx_color(glow_base, alpha * 0.34)
+    let mid = fx_color(glow_base, alpha * 0.78)
+    let core = fx_color(core_base, alpha * 0.92)
+    let tip_opt: Option<ui.Color> = if reduced_motion {
+        .None
+    } else {
+        .Some(fx_color(crimson_plasma_tip(p), alpha * 0.95))
+    }
 
     let bg_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     v.canvas_styled(key, ui.Size { w, h }, bg_st) { mut c, _t =>
-        // Main diagonal arterial vessel
-        draw_vein_branch(mut c, w * 0.08, h * 0.86, w * 0.28, h * 0.64, true, glow, mid, core, fine)
-        draw_vein_branch(mut c, w * 0.28, h * 0.64, w * 0.50, h * 0.52, true, glow, mid, core, fine)
-        draw_vein_branch(mut c, w * 0.50, h * 0.52, w * 0.72, h * 0.33, true, glow, mid, core, fine)
-        draw_vein_branch(mut c, w * 0.72, h * 0.33, w * 0.92, h * 0.14, true, glow, mid, core, fine)
+        // Smooth organic S-curve diagonal arterial spine built from joined Bézier segments
+        let s1_0 = fx_pt(w * 0.04, h * 0.90)
+        let s1_c = fx_pt(w * 0.14, h * 0.68)
+        let s1_1 = fx_pt(w * 0.36, h * 0.57)
+        let s2_c = fx_pt(w * 0.58, h * 0.46)
+        let s2_1 = fx_pt(w * 0.69, h * 0.33)
+        let s3_c = fx_pt(w * 0.78, h * 0.22)
+        let s3_1 = fx_pt(w * 0.95, h * 0.08)
 
-        // Subtle secondary branching capillaries
-        draw_vein_branch(mut c, w * 0.28, h * 0.64, w * 0.22, h * 0.42, false, glow, mid, core, fine)
-        draw_vein_branch(mut c, w * 0.22, h * 0.42, w * 0.12, h * 0.26, false, glow, mid, core, fine)
-        draw_vein_branch(mut c, w * 0.28, h * 0.64, w * 0.44, h * 0.79, false, glow, mid, core, fine)
-        draw_vein_branch(mut c, w * 0.44, h * 0.79, w * 0.62, h * 0.88, false, glow, mid, core, fine)
-        draw_vein_branch(mut c, w * 0.50, h * 0.52, w * 0.46, h * 0.28, false, glow, mid, core, fine)
-        draw_vein_branch(mut c, w * 0.46, h * 0.28, w * 0.58, h * 0.12, false, glow, mid, core, fine)
-        draw_vein_branch(mut c, w * 0.72, h * 0.33, w * 0.85, h * 0.52, false, glow, mid, core, fine)
-        draw_vein_branch(mut c, w * 0.72, h * 0.33, w * 0.66, h * 0.15, false, glow, mid, core, fine)
-        draw_vein_branch(mut c, w * 0.85, h * 0.52, w * 0.94, h * 0.68, false, glow, mid, core, fine)
+        draw_quad_layered(mut c, s1_0, s1_c, s1_1, 1.0, true, glow, mid, core, .None)
+        draw_quad_layered(mut c, s1_1, s2_c, s2_1, 1.0, true, glow, mid, core, .None)
+        draw_quad_layered(mut c, s2_1, s3_c, s3_1, 1.0, true, glow, mid, core, .None)
+
+        // Seamless secondary capillary forks sprouting directly from exact points on the parent spine
+        let f1 = q_at(s1_0, s1_c, s1_1, 0.58)
+        let f1_c = fx_pt(w * 0.14, h * 0.48)
+        let f1_1 = fx_pt(w * 0.09, h * 0.24)
+        draw_quad_layered(mut c, f1, f1_c, f1_1, 1.0, false, glow, mid, core, .None)
+        draw_quad_layered(mut c, q_at(f1, f1_c, f1_1, 0.55), fx_pt(w * 0.23, h * 0.35), fx_pt(w * 0.27, h * 0.16), 1.0, false, glow, mid, core, .None)
+
+        let f2 = q_at(s1_1, s2_c, s2_1, 0.24)
+        let f2_c = fx_pt(w * 0.45, h * 0.68)
+        let f2_1 = fx_pt(w * 0.62, h * 0.89)
+        draw_quad_layered(mut c, f2, f2_c, f2_1, 1.0, false, glow, mid, core, .None)
+        draw_quad_layered(mut c, q_at(f2, f2_c, f2_1, 0.52), fx_pt(w * 0.63, h * 0.67), fx_pt(w * 0.78, h * 0.73), 1.0, false, glow, mid, core, .None)
+
+        let f3 = q_at(s1_1, s2_c, s2_1, 0.56)
+        draw_quad_layered(mut c, f3, fx_pt(w * 0.46, h * 0.29), fx_pt(w * 0.51, h * 0.07), 1.0, false, glow, mid, core, .None)
+
+        draw_quad_layered(mut c, s2_1, fx_pt(w * 0.83, h * 0.45), fx_pt(w * 0.94, h * 0.67), 1.0, false, glow, mid, core, .None)
+        draw_quad_layered(mut c, q_at(s2_1, s3_c, s3_1, 0.36), fx_pt(w * 0.71, h * 0.16), fx_pt(w * 0.76, h * 0.05), 1.0, false, glow, mid, core, .None)
+
+        // Subtle travelling plasma pulse moving smoothly along the exact middle segment
+        if tip_opt is .Some(tc) {
+            let s0 = clamp01_fx(intensity - 0.24)
+            let s1 = clamp01_fx(intensity + 0.04)
+            if s1 > s0 {
+                let p_st = fx_stroke(tc, 1.55)
+                c.pulse(s1_1, s2_c, s2_1, s0, s1, 14.0, p_st)
+            }
+        }
     }
 }
 
-/// Draws a short spreading vein burst radiating outward from `(origin_x, origin_y)`
-/// when the user confirms a Refresh double-click. Non-blocking (`overlay: true`, no `blocks_input`).
+/// Draws a curved organic arterial burst radiating outward from `(origin_x, origin_y)`
+/// when the user confirms a Refresh double-click. Non-blocking (`overlay: true`).
 pub fn render_refresh_vein_burst(
     mut v: ui.View<Msg>,
     w: f32,
@@ -242,70 +374,297 @@ pub fn render_refresh_vein_burst(
     progress: f32,
     p: Palette,
 ) {
-    let clamped = if progress < 0.0 { 0.0 } else if progress > 1.0 { 1.0 } else { progress }
-    let inv = 1.0 - clamped
-    let grow = 1.0 - inv * inv * inv
-    let fade = if clamped < 0.55 { 1.0 } else { (1.0 - clamped) / 0.45 }
-    let alpha = fade * 0.62
+    let clamped = clamp01_fx(progress)
+    let grow = ease_out_cubic(clamped)
+    let fade = if clamped < 0.52 { 1.0 } else { (1.0 - clamped) / 0.48 }
+    let alpha = fade * 0.68
 
-    let glow = fx_color(p.bg_accent, alpha * 0.35)
-    let mid = fx_color(p.bg_accent, alpha * 0.82)
-    let tip = fx_color(p.text_accent, alpha * 0.98)
+    let glow = fx_color(crimson_glow_ink(p), alpha * 0.34)
+    let mid = fx_color(crimson_glow_ink(p), alpha * 0.85)
+    let core = fx_color(crimson_core_ink(p), alpha * 0.94)
+    let tip = fx_color(crimson_plasma_tip(p), alpha)
 
     let ov_st = v.style(ui.Style {
         overlay: true
         bg: .Some(ui.Color.clear())
     })
     v.canvas_styled("refresh_vein_burst", ui.Size { w, h }, ov_st) { mut c, _t =>
-        let r1: [(f32, f32); 4] = [
-            (origin_x, origin_y),
-            (origin_x - 36.0, origin_y - 42.0),
-            (origin_x - 86.0, origin_y - 98.0),
-            (origin_x - 140.0, origin_y - 165.0),
-        ]
-        let r2: [(f32, f32); 4] = [
-            (origin_x, origin_y),
-            (origin_x + 18.0, origin_y - 58.0),
-            (origin_x - 6.0, origin_y - 132.0),
-            (origin_x + 28.0, origin_y - 210.0),
-        ]
-        let r3: [(f32, f32); 4] = [
-            (origin_x, origin_y),
-            (origin_x + 56.0, origin_y - 46.0),
-            (origin_x + 128.0, origin_y - 102.0),
-            (origin_x + 215.0, origin_y - 148.0),
-        ]
-        let r4: [(f32, f32); 4] = [
-            (origin_x, origin_y),
-            (origin_x + 84.0, origin_y - 18.0),
-            (origin_x + 178.0, origin_y - 36.0),
-            (origin_x + 270.0, origin_y - 26.0),
-        ]
-        let r5: [(f32, f32); 3] = [
-            (origin_x, origin_y),
-            (origin_x - 68.0, origin_y - 16.0),
-            (origin_x - 142.0, origin_y - 34.0),
-        ]
-        let r6: [(f32, f32); 3] = [
-            (origin_x + 56.0, origin_y - 46.0),
-            (origin_x + 76.0, origin_y - 98.0),
-            (origin_x + 108.0, origin_y - 150.0),
-        ]
+        // Expanding origin ring ripple
+        let ring_r = 6.0 + grow * 64.0
+        c.arc(fx_pt(origin_x, origin_y), ring_r, 0.0, TWO_PI, fx_stroke(fx_color(crimson_core_ink(p), alpha * 0.32), 1.0))
 
-        // Soft outer glow pass
-        draw_polyline_partial(mut c, r1, grow, 4.6, glow, .None)
-        draw_polyline_partial(mut c, r2, grow, 4.6, glow, .None)
-        draw_polyline_partial(mut c, r3, grow, 4.6, glow, .None)
-        draw_polyline_partial(mut c, r4, grow, 3.8, glow, .None)
-        draw_polyline_partial(mut c, r5, grow, 3.6, glow, .None)
-        draw_polyline_partial(mut c, r6, grow * 0.9, 3.2, glow, .None)
+        // Six curved arterial roots with exact parent-sprouted capillary forks
+        let r1_0 = fx_pt(origin_x, origin_y)
+        let r1_c = fx_pt(origin_x - 52.0, origin_y - 98.0)
+        let r1_1 = fx_pt(origin_x - 142.0, origin_y - 168.0)
+        let r2_c = fx_pt(origin_x - 18.0, origin_y - 118.0)
+        let r2_1 = fx_pt(origin_x + 28.0, origin_y - 216.0)
+        let r3_c = fx_pt(origin_x + 96.0, origin_y - 84.0)
+        let r3_1 = fx_pt(origin_x + 220.0, origin_y - 152.0)
 
-        // Crisp arterial inner pass + bright leading tip
-        draw_polyline_partial(mut c, r1, grow, 1.8, mid, .Some(tip))
-        draw_polyline_partial(mut c, r2, grow, 1.9, mid, .Some(tip))
-        draw_polyline_partial(mut c, r3, grow, 1.9, mid, .Some(tip))
-        draw_polyline_partial(mut c, r4, grow, 1.5, mid, .Some(tip))
-        draw_polyline_partial(mut c, r5, grow, 1.4, mid, .Some(tip))
-        draw_polyline_partial(mut c, r6, grow * 0.9, 1.2, mid, .Some(tip))
+        draw_quad_layered(mut c, r1_0, r1_c, r1_1, grow, true, glow, mid, core, .Some(tip))
+        draw_quad_layered(mut c, r1_0, r2_c, r2_1, grow, true, glow, mid, core, .Some(tip))
+        draw_quad_layered(mut c, r1_0, r3_c, r3_1, grow, true, glow, mid, core, .Some(tip))
+        draw_quad_layered(mut c, r1_0, fx_pt(origin_x + 132.0, origin_y - 12.0), fx_pt(origin_x + 278.0, origin_y - 32.0), grow, false, glow, mid, core, .Some(tip))
+        draw_quad_layered(mut c, r1_0, fx_pt(origin_x - 74.0, origin_y - 20.0), fx_pt(origin_x - 154.0, origin_y - 36.0), grow, false, glow, mid, core, .Some(tip))
+        draw_quad_layered(mut c, q_at(r1_0, r3_c, r3_1, 0.38), fx_pt(origin_x + 84.0, origin_y - 118.0), fx_pt(origin_x + 114.0, origin_y - 158.0), clamp01_fx((grow - 0.16) / 0.84), false, glow, mid, core, .Some(tip))
+
+        // Delicate capillary forks emerging mid-burst from exact points along parent roots
+        let cap_grow = clamp01_fx((grow - 0.25) / 0.75)
+        draw_quad_layered(mut c, q_at(r1_0, r1_c, r1_1, 0.54), fx_pt(origin_x - 108.0, origin_y - 84.0), fx_pt(origin_x - 150.0, origin_y - 112.0), cap_grow, false, glow, mid, core, .None)
+        draw_quad_layered(mut c, q_at(r1_0, r3_c, r3_1, 0.62), fx_pt(origin_x + 194.0, origin_y - 84.0), fx_pt(origin_x + 250.0, origin_y - 94.0), cap_grow, false, glow, mid, core, .None)
+        draw_quad_layered(mut c, q_at(r1_0, r2_c, r2_1, 0.60), fx_pt(origin_x - 42.0, origin_y - 158.0), fx_pt(origin_x - 62.0, origin_y - 196.0), cap_grow, false, glow, mid, core, .None)
+    }
+}
+
+/// Multi-layered GPU `ui.canvas` Awakening ritual centerpiece:
+/// expanding concentric crimson pulse rings, curved arterial vessels blooming outward with
+/// plasma tips, cardiac double-beat sigil core, and a crisp ring progress arc.
+pub fn render_awakening_canvas(
+    mut v: ui.View<Msg>,
+    key: str,
+    w: f32,
+    h: f32,
+    elapsed_ms: u64,
+    reduced_motion: bool,
+    p: Palette,
+) {
+    let e = elapsed_ms.to_f32()
+    let total = AWAKENING_DURATION_MS.to_f32()
+    let overall = clamp01_fx(e / total)
+    let pulse = if reduced_motion { 0.35 } else { cardiac_pulse_intensity(elapsed_ms) }
+    let bloom = if reduced_motion { 1.0 } else { ease_out_cubic(sub_progress(e, 60.0, 1550.0)) }
+    let cap_bloom = if reduced_motion { 1.0 } else { ease_out_cubic(sub_progress(e, 340.0, 1780.0)) }
+    let sigil_grow = if reduced_motion { 1.0 } else { ease_out_cubic(sub_progress(e, 200.0, 1080.0)) }
+
+    let cx = w * 0.5
+    let cy = h * 0.41
+    let g_col = crimson_glow_ink(p)
+    let c_col = crimson_core_ink(p)
+    let t_col = crimson_plasma_tip(p)
+    let clear_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: clear_st }) { mut v =>
+        // Layer 1: Architectural hairline frame ticks & expanding concentric crimson pulse rings
+        v.canvas_styled("${key}_rings", ui.Size { w, h }, clear_st) { mut c, _t =>
+            let tick_ink = fx_color(p.border_strong, 0.42)
+            let tick_st = fx_stroke(tick_ink, 0.85)
+            // Subtle cardinal crosshair guidelines framing the central sigil
+            c.line(fx_pt(cx - 190.0, cy), fx_pt(cx - 66.0, cy), tick_st)
+            c.line(fx_pt(cx + 66.0, cy), fx_pt(cx + 190.0, cy), tick_st)
+            c.line(fx_pt(cx, cy - 118.0), fx_pt(cx, cy - 62.0), tick_st)
+            c.line(fx_pt(cx, cy + 62.0), fx_pt(cx, cy + 92.0), tick_st)
+
+            // Static architectural inner & outer compass circles
+            c.arc(fx_pt(cx, cy), 52.0, 0.0, TWO_PI, fx_stroke(fx_color(g_col, 0.22 + pulse * 0.14), 0.9))
+            c.arc(fx_pt(cx, cy), 88.0, 0.0, TWO_PI, fx_stroke(fx_color(p.border_strong, 0.24), 0.7))
+
+            // Expanding concentric cardiac ripple rings
+            let wave1 = clamp01_fx(sub_progress(e, 140.0, 1420.0))
+            if wave1 > 0.0 && wave1 < 1.0 {
+                let r1 = 36.0 + ease_out_cubic(wave1) * 195.0
+                let a1 = (1.0 - wave1) * (0.28 + pulse * 0.22)
+                c.arc(fx_pt(cx, cy), r1, 0.0, TWO_PI, fx_stroke(fx_color(c_col, a1), 1.3))
+            }
+            let wave2 = clamp01_fx(sub_progress(e, 680.0, 2060.0))
+            if wave2 > 0.0 && wave2 < 1.0 {
+                let r2 = 34.0 + ease_out_cubic(wave2) * 235.0
+                let a2 = (1.0 - wave2) * (0.24 + pulse * 0.20)
+                c.arc(fx_pt(cx, cy), r2, 0.0, TWO_PI, fx_stroke(fx_color(g_col, a2), 1.1))
+            }
+        }
+
+        // Layer 2: Curved organic arterial vessels blooming outward around a clean typography corridor
+        let ov_st = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.clear()) })
+        v.canvas_styled("${key}_vessels", ui.Size { w, h }, ov_st) { mut c, _t =>
+            let glow_a = 0.13 + pulse * 0.16
+            let mid_a = 0.30 + pulse * 0.28
+            let core_a = 0.52 + pulse * 0.34
+            let glow = fx_color(g_col, glow_a)
+            let mid = fx_color(g_col, mid_a)
+            let core = fx_color(c_col, core_a)
+            let tip = fx_color(t_col, 0.90)
+
+            // 6 graceful swept primary vessels parting symmetrically away from center copy
+            let ul0 = fx_pt(cx - 32.0, cy - 18.0)
+            let ulc = fx_pt(cx - 175.0, cy - 122.0)
+            let ul1 = fx_pt(w * 0.05, h * 0.10)
+            draw_quad_layered(mut c, ul0, ulc, ul1, bloom, true, glow, mid, core, .Some(tip))
+
+            let ur0 = fx_pt(cx + 32.0, cy - 18.0)
+            let urc = fx_pt(cx + 178.0, cy - 120.0)
+            let ur1 = fx_pt(w * 0.95, h * 0.11)
+            draw_quad_layered(mut c, ur0, urc, ur1, bloom, true, glow, mid, core, .Some(tip))
+
+            let ml0 = fx_pt(cx - 42.0, cy + 2.0)
+            let mlc = fx_pt(cx - 196.0, cy - 22.0)
+            let ml1 = fx_pt(w * 0.03, h * 0.56)
+            draw_quad_layered(mut c, ml0, mlc, ml1, bloom * 0.96, true, glow, mid, core, .Some(tip))
+
+            let mr0 = fx_pt(cx + 42.0, cy + 2.0)
+            let mrc = fx_pt(cx + 196.0, cy - 20.0)
+            let mr1 = fx_pt(w * 0.97, h * 0.56)
+            draw_quad_layered(mut c, mr0, mrc, mr1, bloom * 0.96, true, glow, mid, core, .Some(tip))
+
+            let dl0 = fx_pt(cx - 28.0, cy + 24.0)
+            let dlc = fx_pt(cx - 198.0, cy + 68.0)
+            let dl1 = fx_pt(w * 0.09, h * 0.91)
+            draw_quad_layered(mut c, dl0, dlc, dl1, bloom * 0.92, true, glow, mid, core, .Some(tip))
+
+            let dr0 = fx_pt(cx + 28.0, cy + 24.0)
+            let drc = fx_pt(cx + 198.0, cy + 68.0)
+            let dr1 = fx_pt(w * 0.91, h * 0.91)
+            draw_quad_layered(mut c, dr0, drc, dr1, bloom * 0.92, true, glow, mid, core, .Some(tip))
+
+            // Seamless secondary capillary forks sprouting from exact parent curve points
+            draw_quad_layered(mut c, q_at(ul0, ulc, ul1, 0.42), fx_pt(cx - 165.0, cy - 152.0), fx_pt(w * 0.24, h * 0.03), cap_bloom, false, glow, mid, core, .Some(tip))
+            draw_quad_layered(mut c, q_at(ur0, urc, ur1, 0.42), fx_pt(cx + 165.0, cy - 152.0), fx_pt(w * 0.76, h * 0.03), cap_bloom, false, glow, mid, core, .Some(tip))
+            draw_quad_layered(mut c, q_at(ml0, mlc, ml1, 0.52), fx_pt(cx - 238.0, cy + 44.0), fx_pt(w * 0.04, h * 0.76), cap_bloom * 0.92, false, glow, mid, core, .None)
+            draw_quad_layered(mut c, q_at(mr0, mrc, mr1, 0.52), fx_pt(cx + 238.0, cy + 44.0), fx_pt(w * 0.96, h * 0.76), cap_bloom * 0.92, false, glow, mid, core, .None)
+            draw_quad_layered(mut c, q_at(dl0, dlc, dl1, 0.56), fx_pt(cx - 196.0, cy + 166.0), fx_pt(w * 0.24, h * 0.96), cap_bloom * 0.86, false, glow, mid, core, .None)
+            draw_quad_layered(mut c, q_at(dr0, drc, dr1, 0.56), fx_pt(cx + 196.0, cy + 166.0), fx_pt(w * 0.76, h * 0.96), cap_bloom * 0.86, false, glow, mid, core, .None)
+        }
+
+        // Layer 3: Crystallizing Vein V-fissure sigil + cardiac progress arc
+        v.canvas_styled("${key}_sigil", ui.Size { w, h }, ov_st) { mut c, _t =>
+            let r_med: f32 = 42.0
+            let diamond_a = 0.36 + sigil_grow * 0.54
+            let d_st = fx_stroke(fx_color(ui.Color.from_rgb(0x7A1826u32, 1.0), diamond_a), 1.2)
+            // Hairline diamond frame around the sigil
+            draw_quad_partial(mut c, fx_pt(cx, cy - r_med), fx_pt(cx + r_med * 0.55, cy - r_med * 0.45), fx_pt(cx + r_med, cy), sigil_grow, 1.1, fx_color(p.border_strong, diamond_a), .None)
+            draw_quad_partial(mut c, fx_pt(cx + r_med, cy), fx_pt(cx + r_med * 0.55, cy + r_med * 0.45), fx_pt(cx, cy + r_med), sigil_grow, 1.1, fx_color(ui.Color.from_rgb(0x7A1826u32, 1.0), diamond_a), .None)
+            draw_quad_partial(mut c, fx_pt(cx, cy + r_med), fx_pt(cx - r_med * 0.55, cy + r_med * 0.45), fx_pt(cx - r_med, cy), sigil_grow, 1.1, fx_color(ui.Color.from_rgb(0x7A1826u32, 1.0), diamond_a), .None)
+            draw_quad_partial(mut c, fx_pt(cx - r_med, cy), fx_pt(cx - r_med * 0.55, cy - r_med * 0.45), fx_pt(cx, cy - r_med), sigil_grow, 1.1, fx_color(p.border_strong, diamond_a), .None)
+            let _ = d_st
+
+            // Outer progress ring completing clockwise around the medallion
+            let ring_col = fx_color(c_col, 0.52 + pulse * 0.40)
+            c.ring(fx_pt(cx, cy), 52.0, -1.5707963, 4.7123890, overall, fx_stroke(ring_col, 1.65))
+
+            // Arterial V-fissure sigil crystallizing at center
+            let glow_w = 5.4 + pulse * 2.2
+            let sig_glow = fx_color(g_col, 0.36 + pulse * 0.32)
+            let sig_mid = fx_color(ui.Color.from_rgb(0xE52338u32, 1.0), 0.72 + pulse * 0.28)
+            let sig_core = fx_color(ui.Color.from_rgb(0xFF9AA6u32, 1.0), 0.68 + pulse * 0.32)
+            let tip = fx_color(t_col, 0.96)
+
+            let top_l = fx_pt(cx - 17.0, cy - 15.0)
+            let top_r = fx_pt(cx + 17.0, cy - 15.0)
+            let apex = fx_pt(cx, cy + 20.0)
+            let ctrl_l = fx_pt(cx - 9.0, cy + 4.0)
+            let ctrl_r = fx_pt(cx + 9.0, cy + 4.0)
+
+            draw_quad_partial(mut c, top_l, ctrl_l, apex, sigil_grow, glow_w, sig_glow, .None)
+            draw_quad_partial(mut c, top_r, ctrl_r, apex, sigil_grow, glow_w, sig_glow, .None)
+            draw_quad_partial(mut c, top_l, ctrl_l, apex, sigil_grow, 2.7, sig_mid, .None)
+            draw_quad_partial(mut c, top_r, ctrl_r, apex, sigil_grow, 2.7, sig_mid, .None)
+            draw_quad_partial(mut c, top_l, ctrl_l, apex, sigil_grow, 1.05, sig_core, .Some(tip))
+            draw_quad_partial(mut c, top_r, ctrl_r, apex, sigil_grow, 1.05, sig_core, .Some(tip))
+
+            // Fine sigil micro-fissures at the crest & apex
+            let f_grow = clamp01_fx((sigil_grow - 0.55) / 0.45)
+            draw_quad_partial(mut c, fx_pt(cx - 9.0, cy + 5.0), fx_pt(cx - 16.0, cy + 10.0), fx_pt(cx - 21.0, cy + 14.0), f_grow, 0.75, fx_color(g_col, 0.55), .None)
+            draw_quad_partial(mut c, fx_pt(cx + 9.0, cy + 5.0), fx_pt(cx + 16.0, cy + 10.0), fx_pt(cx + 21.0, cy + 14.0), f_grow, 0.75, fx_color(g_col, 0.55), .None)
+            draw_quad_partial(mut c, apex, fx_pt(cx, cy + 28.0), fx_pt(cx, cy + 36.0), f_grow, 0.85, fx_color(c_col, 0.65), .None)
+        }
+    }
+}
+
+/// Subtle full-card arterial vein backdrop behind the staged onboarding ritual content.
+pub fn render_onboarding_backdrop(
+    mut v: ui.View<Msg>,
+    key: str,
+    w: f32,
+    h: f32,
+    progress: f32,
+    pulse: f32,
+    reduced_motion: bool,
+    p: Palette,
+) {
+    let alpha = if reduced_motion {
+        0.075
+    } else {
+        0.055 + clamp01_fx(pulse) * 0.085
+    }
+    let glow = fx_color(crimson_glow_ink(p), alpha * 0.34)
+    let mid = fx_color(crimson_glow_ink(p), alpha * 0.74)
+    let core = fx_color(crimson_core_ink(p), alpha * 0.88)
+    let prog = clamp01_fx(0.45 + progress * 0.55)
+    let bg_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+
+    v.canvas_styled(key, ui.Size { w, h }, bg_st) { mut c, _t =>
+        // Corner framing vessels hugging the perimeter with exact parent-sprouted capillary forks
+        let bl0 = fx_pt(0.0, h * 0.78)
+        let blc = fx_pt(w * 0.14, h * 0.86)
+        let bl1 = fx_pt(w * 0.27, h)
+        draw_quad_layered(mut c, bl0, blc, bl1, prog, true, glow, mid, core, .None)
+        draw_quad_layered(mut c, q_at(bl0, blc, bl1, 0.45), fx_pt(w * 0.15, h * 0.74), fx_pt(w * 0.11, h * 0.62), prog * 0.88, false, glow, mid, core, .None)
+
+        let br0 = fx_pt(w, h * 0.76)
+        let brc = fx_pt(w * 0.86, h * 0.85)
+        let br1 = fx_pt(w * 0.71, h)
+        draw_quad_layered(mut c, br0, brc, br1, prog, true, glow, mid, core, .None)
+        draw_quad_layered(mut c, q_at(br0, brc, br1, 0.45), fx_pt(w * 0.85, h * 0.71), fx_pt(w * 0.90, h * 0.58), prog * 0.88, false, glow, mid, core, .None)
+
+        draw_quad_layered(mut c, fx_pt(0.0, h * 0.24), fx_pt(w * 0.08, h * 0.12), fx_pt(w * 0.17, 0.0), prog, false, glow, mid, core, .None)
+        draw_quad_layered(mut c, fx_pt(w, h * 0.22), fx_pt(w * 0.91, h * 0.11), fx_pt(w * 0.82, 0.0), prog, false, glow, mid, core, .None)
+    }
+}
+
+/// Canvas-drawn arterial blood vessel progress bar across the top of the onboarding ritual card.
+/// Smoothly fills from `0.0 -> 0.33 -> 0.66 -> 1.0` with a pulsing meniscus tip and stage nodes.
+pub fn render_onboarding_progress_vessel(
+    mut v: ui.View<Msg>,
+    key: str,
+    w: f32,
+    h: f32,
+    progress: f32,
+    pulse: f32,
+    reduced_motion: bool,
+    p: Palette,
+) {
+    let fill = clamp01_fx(progress)
+    let cy = h * 0.5
+    let pad_x: f32 = 2.0
+    let span = w - pad_x * 2.0
+    let g_col = crimson_glow_ink(p)
+    let c_col = crimson_core_ink(p)
+    let t_col = crimson_plasma_tip(p)
+    let glow_a = if reduced_motion { 0.24 } else { 0.22 + clamp01_fx(pulse) * 0.26 }
+    let bg_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+
+    v.canvas_styled(key, ui.Size { w, h }, bg_st) { mut c, _t =>
+        let p0 = fx_pt(pad_x, cy)
+        let ctrl = fx_pt(pad_x + span * 0.5, cy + 0.6)
+        let p1 = fx_pt(pad_x + span, cy)
+
+        // Recessed hairline track
+        c.line(p0, p1, fx_stroke(fx_color(p.well_edge, 0.95), 2.4))
+        c.line(p0, p1, fx_stroke(fx_color(p.bg_deep, 0.9), 1.2))
+
+        // Filled arterial vessel stream
+        if fill > 0.005 {
+            draw_quad_partial(mut c, p0, ctrl, p1, fill, 6.2, fx_color(g_col, glow_a), .None)
+            draw_quad_partial(mut c, p0, ctrl, p1, fill, 2.6, fx_color(g_col, 0.88), .None)
+            draw_quad_partial(mut c, p0, ctrl, p1, fill, 1.1, fx_color(c_col, 0.96), .None)
+
+            // Subtle bright meniscus tip at the leading edge
+            let tip_x = pad_x + span * fill
+            let tip_alpha = if reduced_motion { 0.85 } else { 0.65 + clamp01_fx(pulse) * 0.35 }
+            c.arc(fx_pt(tip_x, cy), 3.0, 0.0, TWO_PI, fx_stroke(fx_color(t_col, tip_alpha), 1.8))
+            c.arc(fx_pt(tip_x, cy), 5.2, 0.0, TWO_PI, fx_stroke(fx_color(g_col, tip_alpha * 0.45), 1.1))
+        }
+
+        // Milestone pips at 33%, 66%, and 100%
+        let marks: [f32; 3] = [0.33, 0.66, 1.0]
+        for i in 0..3 {
+            let m = marks[i]
+            let mx = pad_x + span * m
+            let lit = fill + 0.01 >= m
+            let ring_col = if lit { fx_color(c_col, 0.92) } else { fx_color(p.border_strong, 0.65) }
+            let dot_col = if lit { fx_color(t_col, 0.95) } else { fx_color(p.well_tray, 0.95) }
+            c.arc(fx_pt(mx, cy), 3.6, 0.0, TWO_PI, fx_stroke(ring_col, 1.2))
+            c.arc(fx_pt(mx, cy), 1.4, 0.0, TWO_PI, fx_stroke(dot_col, 2.0))
+        }
     }
 }

@@ -1,0 +1,272 @@
+namespace vein_app
+
+/// Duration of the Arc-browser-inspired Awakening intro ritual before auto-advancing to Step 1.
+pub const AWAKENING_DURATION_MS: u64 = 2200
+/// Duration of the smooth arterial progress vessel fill transition between onboarding stages.
+pub const ONBOARDING_PROGRESS_DURATION_MS: u64 = 320
+
+/// Staged onboarding ritual inspired by Arc's dramatic first-run awakening.
+@derive(Copy, Eq)
+pub enum OnboardingStage {
+    /// Full-bleed obsidian-and-crimson arterial intro sequence (~2200ms, skippable or bypassed by reduced motion).
+    Awakening { started_ms: u64 }
+    /// Step 1/3: Connect PoE 2 Session (Chrome Sync hero + collapsible manual cURL fallback).
+    StepSession
+    /// Step 2/3: Choose Active League & Ready State.
+    StepLeague
+    /// Step 3/3: Master Your Keys (tactile keycap showcase + "Enter Wraeclast").
+    StepShortcuts
+}
+
+/// Returns the starting stage for a fresh onboarding run, bypassing `Awakening` when reduced motion is active.
+pub fn initial_onboarding_stage(reduced_motion: bool, now_ms: u64) -> OnboardingStage {
+    if reduced_motion {
+        .StepSession
+    } else {
+        .Awakening { started_ms: now_ms }
+    }
+}
+
+/// Returns the numeric stage index (`0` = Awakening, `1`..`3` = setup steps).
+pub fn onboarding_stage_index(stage: OnboardingStage) -> u8 {
+    match stage {
+        .Awakening { .. } => 0u8
+        .StepSession => 1u8
+        .StepLeague => 2u8
+        .StepShortcuts => 3u8
+    }
+}
+
+/// Returns the arterial progress vessel target fill for each stage (`0.0`, `0.33`, `0.66`, `1.0`).
+pub fn onboarding_stage_progress(stage: OnboardingStage) -> f32 {
+    match stage {
+        .Awakening { .. } => 0.0
+        .StepSession => 0.33
+        .StepLeague => 0.66
+        .StepShortcuts => 1.0
+    }
+}
+
+/// Returns the short step pill label shown in the ritual chrome header.
+pub fn onboarding_step_label(stage: OnboardingStage) -> str {
+    match stage {
+        .Awakening { .. } => ""
+        .StepSession => "STEP 1 OF 3"
+        .StepLeague => "STEP 2 OF 3"
+        .StepShortcuts => "STEP 3 OF 3"
+    }
+}
+
+/// Returns the headline for the given onboarding stage.
+pub fn onboarding_stage_title(stage: OnboardingStage) -> str {
+    match stage {
+        .Awakening { .. } => "VEIN"
+        .StepSession => "Connect PoE 2 Session"
+        .StepLeague => "Choose Active League"
+        .StepShortcuts => "Master Your Keys"
+    }
+}
+
+/// Returns the supporting subtitle for the given onboarding stage.
+pub fn onboarding_stage_subtitle(stage: OnboardingStage) -> str {
+    match stage {
+        .Awakening { .. } => "Path of Exile 2 Price Checker"
+        .StepSession => "Sync your POESESSID so live trade2 queries and Hideout travel work immediately."
+        .StepLeague => "Align trade searches and economy prices with the Wraeclast league you are playing."
+        .StepShortcuts => "Fast obsidian keybinds designed to keep your hands on Path of Exile 2."
+    }
+}
+
+/// Advances one stage forward, clamping cleanly at `StepShortcuts`.
+pub fn onboarding_next_stage(stage: OnboardingStage) -> OnboardingStage {
+    match stage {
+        .Awakening { .. } => .StepSession
+        .StepSession => .StepLeague
+        .StepLeague => .StepShortcuts
+        .StepShortcuts => .StepShortcuts
+    }
+}
+
+/// Steps one stage backward, clamping at `StepSession` (never re-enters `Awakening`).
+pub fn onboarding_prev_stage(stage: OnboardingStage) -> OnboardingStage {
+    match stage {
+        .Awakening { .. } => .StepSession
+        .StepSession => .StepSession
+        .StepLeague => .StepSession
+        .StepShortcuts => .StepLeague
+    }
+}
+
+/// Immediately skips `Awakening` straight into `StepSession`.
+pub fn onboarding_skip_stage(stage: OnboardingStage) -> OnboardingStage {
+    match stage {
+        .Awakening { .. } => .StepSession
+        other => other
+    }
+}
+
+/// Returns `true` when `stage` is the first interactive setup step (`StepSession`).
+pub fn onboarding_is_first_step(stage: OnboardingStage) -> bool {
+    stage is .StepSession
+}
+
+/// Returns `true` when `stage` is the final setup step (`StepShortcuts`).
+pub fn onboarding_is_last_step(stage: OnboardingStage) -> bool {
+    stage is .StepShortcuts
+}
+
+/// Returns `true` when `Awakening` has completed its duration (or when `reduced_motion` demands instant bypass).
+pub fn onboarding_should_auto_advance(stage: OnboardingStage, now_ms: u64, reduced_motion: bool) -> bool {
+    match stage {
+        .Awakening { started_ms } => {
+            if reduced_motion {
+                return true
+            }
+            started_ms > 0 && now_ms >= started_ms + AWAKENING_DURATION_MS
+        }
+        _ => false
+    }
+}
+
+/// Elapsed milliseconds within `Awakening`, clamped to `[0, AWAKENING_DURATION_MS]`.
+pub fn awakening_elapsed_ms(stage: OnboardingStage, now_ms: u64) -> u64 {
+    match stage {
+        .Awakening { started_ms } => {
+            if started_ms == 0 || now_ms <= started_ms {
+                return 0
+            }
+            let raw = now_ms - started_ms
+            if raw > AWAKENING_DURATION_MS { AWAKENING_DURATION_MS } else { raw }
+        }
+        _ => AWAKENING_DURATION_MS
+    }
+}
+
+/// Normalized `[0.0, 1.0]` progress through the `Awakening` ritual sequence.
+pub fn awakening_progress(stage: OnboardingStage, now_ms: u64) -> f32 {
+    awakening_elapsed_ms(stage, now_ms).to_f32() / AWAKENING_DURATION_MS.to_f32()
+}
+
+/// Rotating atmospheric loading status line displayed beneath the sigil during `Awakening`.
+pub fn awakening_status_line(elapsed_ms: u64) -> str {
+    if elapsed_ms < 550 {
+        "Initializing arterial overlay…"
+    } else if elapsed_ms < 1100 {
+        "Hydrating Wraeclast economy…"
+    } else if elapsed_ms < 1650 {
+        "Calibrating trade2 channels…"
+    } else {
+        "Ready to enter Wraeclast."
+    }
+}
+
+/// Cubic ease-out interpolation from `from` to `to` for normalized progress `t` in `[0.0, 1.0]`.
+pub fn onboarding_progress_ease(from: f32, to: f32, t: f32) -> f32 {
+    let clamped = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+    let inv = 1.0 - clamped
+    let eased = 1.0 - inv * inv * inv
+    from + (to - from) * eased
+}
+
+/// Computes the currently displayed arterial progress vessel fill `[0.0, 1.0]` for `model`.
+pub fn displayed_onboarding_progress(model: Model) -> f32 {
+    if effective_reduced_motion(model) || model.onboarding_progress_anim_start_ms == 0 {
+        return onboarding_stage_progress(model.onboarding_stage)
+    }
+    if model.anim_now_ms <= model.onboarding_progress_anim_start_ms {
+        return model.onboarding_progress_from
+    }
+    let elapsed = model.anim_now_ms - model.onboarding_progress_anim_start_ms
+    if elapsed >= ONBOARDING_PROGRESS_DURATION_MS {
+        return model.onboarding_progress_to
+    }
+    let frac = elapsed.to_f32() / ONBOARDING_PROGRESS_DURATION_MS.to_f32()
+    onboarding_progress_ease(model.onboarding_progress_from, model.onboarding_progress_to, frac)
+}
+
+priv fn set_onboarding_progress_target(mut model: Model, stage: OnboardingStage) {
+    let from_p = displayed_onboarding_progress(model)
+    let to_p = onboarding_stage_progress(stage)
+    model.onboarding_stage = stage
+    model.onboarding_progress_to = to_p
+    if effective_reduced_motion(model) {
+        model.onboarding_progress_from = to_p
+        model.onboarding_progress_anim_start_ms = 0
+    } else {
+        model.onboarding_progress_from = from_p
+        model.onboarding_progress_anim_start_ms = model.anim_now_ms
+    }
+}
+
+/// Opens the staged onboarding ritual, initializing `Awakening` (or `StepSession` under reduced motion).
+pub fn open_onboarding_state(mut model: Model) {
+    model.onboarding_open = true
+    model.screen = .Settings
+    let init_stage = initial_onboarding_stage(effective_reduced_motion(model), model.anim_now_ms)
+    model.onboarding_stage = init_stage
+    let prog = onboarding_stage_progress(init_stage)
+    model.onboarding_progress_from = prog
+    model.onboarding_progress_to = prog
+    model.onboarding_progress_anim_start_ms = 0
+    model.onboarding_curl_expanded = false
+}
+
+/// Closes the onboarding ritual and records `setup_dismissed = true`.
+pub fn close_onboarding_state(mut model: Model) {
+    model.onboarding_open = false
+    model.onboarding_progress_anim_start_ms = 0
+    model.settings.setup_dismissed = true
+    if model.screen is .Guide {
+        model.screen = .Settings
+    }
+    model.pending_effects.push(.SaveSettings)
+}
+
+/// Skips `Awakening` directly to `StepSession` with a smooth arterial progress tween.
+pub fn skip_awakening_state(mut model: Model) {
+    if model.onboarding_stage is .Awakening { .. } {
+        set_onboarding_progress_target(mut model, .StepSession)
+    }
+}
+
+/// Advances onboarding forward (skipping `Awakening`, or finishing on `StepShortcuts`).
+pub fn advance_onboarding_state(mut model: Model) {
+    if model.onboarding_stage is .Awakening { .. } {
+        set_onboarding_progress_target(mut model, .StepSession)
+    } else if onboarding_is_last_step(model.onboarding_stage) {
+        close_onboarding_state(mut model)
+    } else {
+        let next = onboarding_next_stage(model.onboarding_stage)
+        set_onboarding_progress_target(mut model, next)
+    }
+}
+
+/// Moves onboarding backward one step, clamping cleanly at `StepSession`.
+pub fn retreat_onboarding_state(mut model: Model) {
+    let prev = onboarding_prev_stage(model.onboarding_stage)
+    set_onboarding_progress_target(mut model, prev)
+}
+
+/// Jumps directly to `stage` (still bypassing `Awakening` when reduced motion is enabled).
+pub fn goto_onboarding_stage(mut model: Model, stage: OnboardingStage) {
+    let resolved: OnboardingStage = match stage {
+        .Awakening { .. } => initial_onboarding_stage(effective_reduced_motion(model), model.anim_now_ms)
+        other => other
+    }
+    set_onboarding_progress_target(mut model, resolved)
+}
+
+/// Handles `Escape` / dismiss while onboarding is active: skips `Awakening`, otherwise closes onboarding.
+pub fn dismiss_onboarding_state(mut model: Model) {
+    if model.onboarding_stage is .Awakening { .. } {
+        set_onboarding_progress_target(mut model, .StepSession)
+    } else {
+        close_onboarding_state(mut model)
+    }
+}
+
+/// Builds the active `OnboardingStage` and initial progress fill for a freshly opened ritual.
+pub fn active_onboarding_init(reduced_motion: bool, now_ms: u64) -> (OnboardingStage, f32) {
+    let stage = initial_onboarding_stage(reduced_motion, now_ms)
+    (stage, onboarding_stage_progress(stage))
+}

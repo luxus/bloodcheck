@@ -25,7 +25,7 @@ impl ui.App<Msg> for OverlayApp {
 pub fn default_preview_size(view: str) -> (f32, f32) {
     match view {
         "settings" | "settings-appearance" | "settings-appearance-open" | "settings-listing-open" | "settings-themes" | "themes"
-        | "settings-collapsed" | "settings-onboarding"
+        | "settings-collapsed" | "settings-onboarding" | "onboarding-awakening" | "onboarding-step1" | "onboarding-step2" | "onboarding-step3" | "guide"
         | "settings-shortcuts" | "settings-chat" | "settings-regex"
         | "settings-account" | "settings-account-manual" => (880.0, 640.0)
         "popup-item-search" | "search" => (vein_overlay.ITEM_SEARCH_WIDTH, vein_overlay.ITEM_SEARCH_HEIGHT)
@@ -33,7 +33,7 @@ pub fn default_preview_size(view: str) -> (f32, f32) {
         "popup-unique" => (940.0, 580.0)
         "popup-empty" => (540.0, 330.0)
         "popup-collapsed" | "popup-waystone" | "popup-base" | "popup-filter" => (560.0, 560.0)
-        "popup-left" => (920.0, 560.0)
+        "popup-left" | "popup-searching" => (920.0, 560.0)
         "popup-bottom" => (620.0, 780.0)
         "toast" => (216.0, 38.0)
         other => {
@@ -163,10 +163,61 @@ priv fn build_preview_model(view: str, hide_topbar: bool) -> Model needs { std.s
             model.settings_tab = .General
             model.sidebar_open = false
         }
-        "settings-onboarding" | "guide" => {
+        "popup-searching" => {
+            model.screen = .Popup
+            let c = vein_overlay.sample_demo_rare("Conquerors of Wraeclast", "securable", db, now)
+            c.outcome = .Searching { browser_url: c.browser_url() }
+            c.search_ms = .None
+            model.phase = .Active { check: c }
+            model.search_anim_start_ms = 1000
+            model.anim_now_ms = 1000 + PULSE_PERIOD_MS / 2
+            model.card_w = 920.0
+            model.card_h = 560.0
+        }
+        "settings-onboarding" | "guide" | "onboarding-step1" => {
             model.screen = if view == "guide" { .Guide } else { .Settings }
             model.onboarding_open = view != "guide"
+            model.onboarding_stage = .StepSession
+            model.onboarding_progress_from = 0.33
+            model.onboarding_progress_to = 0.33
+            model.onboarding_curl_expanded = false
             model.has_poesessid = false
+            model.settings.setup_dismissed = false
+        }
+        "onboarding-awakening" => {
+            model.screen = .Guide
+            model.onboarding_open = false
+            model.onboarding_stage = .Awakening { started_ms: 1000 }
+            model.onboarding_progress_from = 0.0
+            model.onboarding_progress_to = 0.0
+            model.anim_now_ms = 2150
+            model.has_poesessid = false
+            model.settings.setup_dismissed = false
+        }
+        "onboarding-step2" => {
+            model.screen = .Guide
+            model.onboarding_open = false
+            model.onboarding_stage = .StepLeague
+            model.onboarding_progress_from = 0.66
+            model.onboarding_progress_to = 0.66
+            model.anim_now_ms = 1320
+            model.leagues = [
+                "Conquerors of Wraeclast",
+                "HC Conquerors",
+                "SSF Conquerors",
+                "Standard",
+                "Hardcore",
+                "Dawn of the Hunt",
+            ]
+            model.settings.setup_dismissed = false
+        }
+        "onboarding-step3" => {
+            model.screen = .Guide
+            model.onboarding_open = false
+            model.onboarding_stage = .StepShortcuts
+            model.onboarding_progress_from = 1.0
+            model.onboarding_progress_to = 1.0
+            model.anim_now_ms = 1320
             model.settings.setup_dismissed = false
         }
         "settings-shortcuts" => {

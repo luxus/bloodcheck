@@ -963,6 +963,14 @@ priv fn run_app() -> u8 needs {
             .Unknown => "Manual"
         }
     }
+    let os_reduced = vein_platform.os_prefers_reduced_motion()
+    let init_now_ms = std.sys.Clock.now() / 1_000_000
+    let init_ob_open = !settings.setup_dismissed && screen is .Settings
+    let (init_ob_stage, init_ob_prog) = if init_ob_open || screen is .Guide {
+        active_onboarding_init(settings.reduced_motion || os_reduced, init_now_ms)
+    } else {
+        (OnboardingStage.StepSession, 0.33f32)
+    }
     let model = Model {
         screen
         settings: settings.clone()
@@ -988,8 +996,12 @@ priv fn run_app() -> u8 needs {
             let filters = vein_platform.discover_poe2_loot_filters()
             if filters.is_empty() { .None } else { .Some(filters[0].clone()) }
         }
-        onboarding_open: !settings.setup_dismissed && screen is .Settings
-        os_reduced_motion: vein_platform.os_prefers_reduced_motion()
+        onboarding_open: init_ob_open
+        onboarding_stage: init_ob_stage
+        onboarding_progress_from: init_ob_prog
+        onboarding_progress_to: init_ob_prog
+        os_reduced_motion: os_reduced
+        anim_now_ms: init_now_ms
         now_unix: now
     }
     cleanup_stale_update_binary()
