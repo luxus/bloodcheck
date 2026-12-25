@@ -1,0 +1,76 @@
+namespace vein_web
+
+test "cardiac pulse peaks at lub and dub" {
+    let p_rest = vein_web_cardiac_pulse(0)
+    let p_lub = vein_web_cardiac_pulse(320) // 0.20 * 1600
+    let p_dub = vein_web_cardiac_pulse(624) // 0.39 * 1600
+    assert(p_rest < 0.05)
+    assert(p_lub > 0.95)
+    assert(p_dub > 0.50 && p_dub < 0.65)
+}
+
+test "button drip strictly falls downward and never retracts upward" {
+    let out: [f32; 6] = [0.0; 6]
+    let prev_y: f32 = -1.0
+    let prev_slot: f32 = -1.0
+    let active_seen: i64 = 0
+    for step in 0..76 {
+        let ms: u64 = step * 50
+        let n = vein_web_button_drip(ms, 120.0, 1u32, 0u32, mut out[0..6])
+        assert(n == 6u32)
+        if out[0] > 0.5 {
+            active_seen += 1
+            if prev_y >= 0.0 && out[1] == prev_slot {
+                assert(out[2] >= prev_y - 0.001)
+            }
+            prev_y = out[2]
+            prev_slot = out[1]
+        } else {
+            prev_y = -1.0
+        }
+    }
+    assert(active_seen > 20)
+}
+
+test "drips and fissure buffers fill exact expected lengths" {
+    let drips: [f32; 215] = [0.0; 215]
+    let dn = vein_web_drips_step(450, 150.0, 0u32, mut drips[0..215])
+    assert(dn == 215u32)
+
+    let fiss: [f32; 69] = [0.0; 69]
+    let fn_len = vein_web_fissure_step(400.0, 12.0, 0.5, 0.8, 1.0, 2.2, 77u32, 0u32, mut fiss[0..69])
+    assert(fn_len == 69u32)
+
+    let emb: [f32; 21] = [0.0; 21]
+    let en = vein_web_embers_step(1000, 0.6, 0u32, mut emb[0..21])
+    assert(en == 21u32)
+}
+
+test "parses Ghostwrithe unique with rune and fixed mods" {
+    let clip = "Item Class: Body Armours\nRarity: Unique\nGhostwrithe\nTattered Robe\n--------\nQuality: +20% (augmented)\nEnergy Shield: 154 (augmented)\n--------\nRequirements:\nLevel: 30\n--------\nSockets: S S\n--------\nItem Level: 81\n--------\n+12 to Dexterity (rune)\n18% increased Mana Regeneration Rate (rune)\n--------\n+100 to maximum Energy Shield\n+33(29-37)% to Chaos Resistance\n35% of Maximum Life Converted to Energy Shield"
+    let json = parse_item_json_str(clip)
+    assert(json.contains("\"rarity\":\"Unique\""))
+    assert(json.contains("\"name\":\"Ghostwrithe\""))
+    assert(json.contains("\"energy_shield\":154"))
+    assert(json.contains("\"sockets\":2"))
+    assert(json.contains("\"kind\":\"RUNE\""))
+    assert(json.contains("\"range\":\"29-37\""))
+}
+
+test "parses magic ruby ring with pseudo mod and keeps magic toggleable" {
+    let clip = "Item Class: Rings\nRarity: Magic\nElectrocuting Ruby Ring of the Hearth\nRuby Ring\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\n+23(20-30)% to Fire Resistance\n--------\n{ Prefix Modifier \"Electrocuting\" (Tier: 1) }\nAdds 4(1-4) to 70(60-71) Lightning damage to Attacks\n{ Suffix Modifier \"of the Hearth\" (Tier: 4) }\n+28(26-30)% to Fire Resistance"
+    let json = parse_item_json_str(clip)
+    assert(json.contains("\"rarity\":\"Magic\""))
+    assert(json.contains("\"kind\":\"PSDO\""))
+    assert(json.contains("+51% total Elemental Resistance"))
+    assert(json.contains("\"can_toggle_magic\":true"))
+}
+
+test "parses German PoE 2 rare item" {
+    let clip = "Gegenstandsklasse: Ringe\nSeltenheit: Selten\nSturmband\nRubinring\n--------\nGegenstandsstufe: 78\n--------\n+75 zu maximales Leben\n+32% Feuerwiderstand\n+28% Kältewiderstand"
+    let json = parse_item_json_str(clip)
+    assert(json.contains("\"rarity\":\"Rare\""))
+    assert(json.contains("\"ilvl\":78"))
+    assert(json.contains("+60% total Elemental Resistance"))
+    assert(json.contains("+75 to total maximum Life"))
+}

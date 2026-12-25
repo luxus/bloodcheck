@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vein — Native Path of Exile 2 Price Checker in Blood</title>
+    <meta
+      name="description"
+      content="Fast native Path of Exile 2 price checker for Linux (Hyprland/Wayland) and Windows, written purely in Blood with GPU rendering and live Blood-WASM demo."
+    />
+    <link rel="icon" type="image/png" href="/vein-logo.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&family=Space+Grotesk:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#top">
+        <img src="/vein-logo.png" alt="Vein logo" width="24" height="24" />
+        <span>VEIN</span>
+      </a>
+      <nav class="topnav">
+        <a href="#demo">Demo</a>
+        <a href="#features">Features</a>
+        <a href="#install">Install</a>
+        <a href="https://github.com/luxus/vein" target="_blank" rel="noopener">GitHub</a>
+        <span class="ver-badge" data-release-tag>v0.5.1</span>
+      </nav>
+    </header>
+
+    <main id="top">
+      <section class="hero">
+        <div class="hero-canvas-wrap">
+          <canvas
+            id="hero-splash-canvas"
+            width="300"
+            height="340"
+            aria-label="Vein animated obsidian emblem with pulsing red fissure and dripping blood"
+          ></canvas>
+        </div>
+
+        <h1>Price-check Path of Exile 2 in pure Blood.</h1>
+        <p class="hero-sub">
+          A native GPU overlay for Linux (Hyprland/Wayland) and Windows. Zero Electron, zero WebView —
+          compiled straight from Blood with Smart Preselect v2, 10-language parsing, and live economy data.
+        </p>
+
+        <div class="hero-ctas">
+          <a class="btn-vein btn-primary" href="#install" data-drip-btn="primary">
+            <span>Download <span data-release-tag>v0.5.1</span></span>
+          </a>
+          <a class="btn-vein btn-secondary" href="#demo" data-drip-btn="secondary">
+            <span>Try Blood-WASM Demo</span>
+          </a>
+        </div>
+
+        <div class="nix-pill">
+          <code>nix run github:luxus/vein</code>
+          <button type="button" data-copy-nix>
+            <span data-copy-label>Copy</span>
+          </button>
+        </div>
+
+        <div class="status-strip">
+          <span class="status-pill">
+            <span class="dot-live"></span>
+            <span data-wasm-pill>Loading vein-web.wasm…</span>
+          </span>
+          <span class="status-pill" data-econ-ticker>Fetching live PoE 2 rates…</span>
+        </div>
+      </section>
+
+      <section class="section" id="demo">
+        <div class="section-head">
+          <h2>Interactive Blood-WASM Price Checker</h2>
+          <p>
+            Powered directly by Vein’s Blood parser and FX math compiled to WebAssembly.
+            Switch presets, paste any PoE 2 <code>Ctrl+C</code> item, toggle modifiers, or press <kbd>S</kbd> to trigger the fissure search animation.
+          </p>
+        </div>
+        <div id="playground-root"></div>
+      </section>
+
+      <section class="section" id="features">
+        <div class="section-head">
+          <h2>Built like a game overlay should be.</h2>
+          <p>No Chromium bloat sitting behind Path of Exile 2. Just native frames, crisp typography, and verified parser logic.</p>
+        </div>
+        <div class="bento">
+          <article class="card">
+            <div class="card-kicker">Pure Blood + pkg/ui</div>
+            <h3>Native Wayland &amp; D3D12 Speed</h3>
+            <p>
+              Renders directly on Vulkan/Wayland layer-shell (Hyprland) and Win32 D3D12 with a transparent click-through startup splash, pulsing V-fissure aura, and 60fps canvas FX.
+            </p>
+          </article>
+          <article class="card">
+            <div class="card-kicker">Smart Preselect v2</div>
+            <h3>10-Language PoE 2 Parsing</h3>
+            <p>
+              Parses items in English, German, French, Spanish, Russian, and more. Aggregates Pseudo resistances/life/attributes while preserving Magic rarity eligibility and clear green/red value coding.
+            </p>
+          </article>
+          <article class="card">
+            <div class="card-kicker">Verified Engine</div>
+            <h3>Property-Tested &amp; Guardrailed</h3>
+            <p>
+              Core parser, rate limiter, and overlay invariants are proven with <code>pkg/verify</code> BFS checks and automated Blood tests before every release — zero Rust, zero Cargo.
+            </p>
+          </article>
+          <article class="card">
+            <div class="card-kicker">Live Ecosystem</div>
+            <h3>Chrome Session Sync &amp; Economy</h3>
+            <p>
+              Pairs with the standalone native messaging host (<code>io.vein.sync</code>) for authenticated trade2 queries plus instant <code>poe2scout</code> pricing trends across currencies, uniques, and bases.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section class="section" id="install">
+        <div class="section-head">
+          <h2>Install Vein</h2>
+          <p>Download the latest build for your desktop or run it straight through Nix flakes.</p>
+        </div>
+        <div class="dl-grid">
+          <a class="dl-card" href="https://github.com/luxus/vein/releases" target="_blank" rel="noopener" data-dl="linux-appimage">
+            <div>
+              <div class="dl-title">Linux AppImage</div>
+              <div class="dl-meta" data-dl-meta>x86_64 · Wayland / Hyprland</div>
+            </div>
+            <span class="dl-arrow">↓</span>
+          </a>
+          <a class="dl-card" href="https://github.com/luxus/vein/releases" target="_blank" rel="noopener" data-dl="linux-tarball">
+            <div>
+              <div class="dl-title">Linux Portable Tarball</div>
+              <div class="dl-meta" data-dl-meta>x86_64 · tar.gz</div>
+            </div>
+            <span class="dl-arrow">↓</span>
+          </a>
+          <a class="dl-card" href="https://github.com/luxus/vein/releases" target="_blank" rel="noopener" data-dl="windows-zip">
+            <div>
+              <div class="dl-title">Windows x64</div>
+              <div class="dl-meta" data-dl-meta>Native D3D12 · ZIP</div>
+            </div>
+            <span class="dl-arrow">↓</span>
+          </a>
+          <a class="dl-card" href="https://github.com/luxus/vein/releases" target="_blank" rel="noopener" data-dl="chrome-extension">
+            <div>
+              <div class="dl-title">Chrome Sync Extension</div>
+              <div class="dl-meta" data-dl-meta>io.vein.sync native messaging</div>
+            </div>
+            <span class="dl-arrow">↓</span>
+          </a>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <span>Vein · Native Path of Exile 2 Price Checker written in Blood</span>
+      <span>
+        <a href="https://github.com/luxus/vein" target="_blank" rel="noopener">GitHub</a>
+        &nbsp;·&nbsp;
+        <a href="https://github.com/anomalyco/blood" target="_blank" rel="noopener">Blood Language</a>
+        &nbsp;·&nbsp;
+        Served from Cloudflare Workers
+      </span>
+    </footer>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

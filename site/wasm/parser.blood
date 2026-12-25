@@ -1,0 +1,754 @@
+namespace vein_web
+
+struct ParsedMod {
+    kind: str
+    tier: str
+    text: str
+    value: str
+    range: str
+    positive: bool
+    preselected: bool
+    fixed: bool
+}
+
+struct ParsedDefences {
+    armour: i64
+    evasion: i64
+    energy_shield: i64
+}
+
+struct ParsedWeapon {
+    pdps: f32
+    edps: f32
+    dps: f32
+    aps: f32
+    crit: f32
+}
+
+struct ParsedItemWeb {
+    ok: bool
+    item_class: str
+    rarity: str
+    name: str
+    base_type: str
+    ilvl: i64
+    quality: i64
+    sockets: i64
+    req_lvl: i64
+    waystone_tier: i64
+    uses_remaining: i64
+    stack_size: str
+    corrupted: bool
+    mirrored: bool
+    unidentified: bool
+    defences: ParsedDefences
+    weapon: ParsedWeapon
+    mods: Vec<ParsedMod>
+    ele_res_total: i64
+    life_total: i64
+    chaos_res_total: i64
+    attr_total: i64
+    can_toggle_magic: bool
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let raw: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        let ch = raw[i]
+        if ch >= 'A' && ch <= 'Z' {
+            out.push_byte(ch + 32)
+        } else {
+            out.push_byte(ch)
+        }
+    }
+    (try out.to_str()).ok() ?? s.clone()
+}
+
+priv fn trim_str(s: str) -> str {
+    let v: view str = s.trim()
+    v.to_owned()
+}
+
+priv fn starts_any(s: str, prefixes: [str]) -> Option<str> {
+    for i in 0..prefixes.len() {
+        let p = prefixes[i]
+        if s.starts_with(p) {
+            let tail: view str = s[p.len()..s.len()]
+            return .Some(tail.trim().clone())
+        }
+    }
+    .None
+}
+
+priv fn parse_first_int(s: str) -> i64 {
+    let raw: [u8] = s
+    let i: u64 = 0
+    while i < raw.len() {
+        let ch = raw[i]
+        if (ch >= '0' && ch <= '9') || (ch == '-' && i + 1 < raw.len() && raw[i + 1] >= '0' && raw[i + 1] <= '9') {
+            break
+        }
+        i += 1
+    }
+    if i >= raw.len() {
+        return 0
+    }
+    let neg = false
+    if raw[i] == '-' {
+        neg = true
+        i += 1
+    }
+    let acc: i64 = 0
+    while i < raw.len() {
+        let ch = raw[i]
+        if ch < '0' || ch > '9' {
+            break
+        }
+        acc = acc * 10 + (ch - '0').to_i64()
+        i += 1
+    }
+    if neg { -acc } else { acc }
+}
+
+priv fn parse_first_float(s: str) -> f32 {
+    let raw: [u8] = s
+    let i: u64 = 0
+    while i < raw.len() {
+        let ch = raw[i]
+        if ch >= '0' && ch <= '9' { break }
+        i += 1
+    }
+    if i >= raw.len() { return 0.0 }
+    let int_part: f32 = 0.0
+    while i < raw.len() && raw[i] >= '0' && raw[i] <= '9' {
+        int_part = int_part * 10.0 + (raw[i] - '0').to_f32()
+        i += 1
+    }
+    let frac: f32 = 0.0
+    let scale: f32 = 0.1
+    if i < raw.len() && raw[i] == '.' {
+        i += 1
+        while i < raw.len() && raw[i] >= '0' && raw[i] <= '9' {
+            frac += (raw[i] - '0').to_f32() * scale
+            scale *= 0.1
+            i += 1
+        }
+    }
+    int_part + frac
+}
+
+priv fn parse_range_avg(s: str) -> f32 {
+    if (try s.find("-")) is .Ok(pos) {
+        let lhs: view str = s[0..pos]
+        let rhs: view str = s[(pos + 1)..s.len()]
+        let a = parse_first_float(lhs.to_owned())
+        let b = parse_first_float(rhs.to_owned())
+        if b > 0.0 {
+            return (a + b) * 0.5
+        }
+        return a
+    }
+    parse_first_float(s)
+}
+
+priv fn normalize_rarity(raw: str) -> str {
+    let low = ascii_lower(raw)
+    if low == "normal" || low == "normale" || low == "обычный" || low == "普通" || low == "일반" {
+        return "Normal"
+    }
+    if low == "magic" || low == "magisch" || low == "magique" || low == "mágico" || low == "magico" || low == "волшебный" || low == "魔法" || low == "마법" {
+        return "Magic"
+    }
+    if low == "rare" || low == "selten" || low == "raro" || low == "редкий" || low == "稀有" || low == "희귀" {
+        return "Rare"
+    }
+    if low == "unique" || low == "einzigartig" || low == "único" || low == "unico" || low == "уникальный" || low == "传奇" || low == "고유" {
+        return "Unique"
+    }
+    if low == "currency" || low == "währung" || low == "objet monétaire" || low == "moneda" || low == "валюта" || low == "通货" || low == "화폐" {
+        return "Currency"
+    }
+    if low == "gem" || low == "gemme" || low == "gema" || low == "камень" || low == "宝石" || low == "젬" {
+        return "Gem"
+    }
+    raw.clone()
+}
+
+priv fn extract_tier_tag(header_line: str) -> str {
+    let marker = "(Tier: "
+    if (try header_line.find(marker)) is .Ok(pos) {
+        let tail: view str = header_line[(pos + marker.len())..header_line.len()]
+        let n = parse_first_int(tail.to_owned())
+        if n > 0 {
+            return "T$n"
+        }
+    }
+    ""
+}
+
+priv fn extract_value_and_range(line: str) -> (str, str) {
+    let raw: [u8] = line
+    let i: u64 = 0
+    while i < raw.len() {
+        let ch = raw[i]
+        let is_digit = ch >= '0' && ch <= '9'
+        let is_signed = (ch == '+' || ch == '-') && i + 1 < raw.len() && raw[i + 1] >= '0' && raw[i + 1] <= '9'
+        if is_digit || is_signed {
+            let start = i
+            if ch == '+' || ch == '-' {
+                i += 1
+            }
+            while i < raw.len() && ((raw[i] >= '0' && raw[i] <= '9') || raw[i] == '.') {
+                i += 1
+            }
+            let num_slice: view str = line[start..i]
+            let range_str = ""
+            if i < raw.len() && raw[i] == '(' {
+                let rstart = i + 1
+                let rend = rstart
+                while rend < raw.len() && raw[rend] != ')' {
+                    rend += 1
+                }
+                if rend < raw.len() {
+                    let rs: view str = line[rstart..rend]
+                    range_str = rs.to_owned()
+                }
+            }
+            let clean = num_slice.to_owned()
+            if clean.starts_with("+") {
+                let nv: view str = clean[1..clean.len()]
+                return (nv.to_owned(), range_str)
+            }
+            return (clean, range_str)
+        }
+        i += 1
+    }
+    ("", "")
+}
+
+priv fn is_negative_mod(text: str, value: str) -> bool {
+    let low = ascii_lower(text)
+    if value.starts_with("-") {
+        return true
+    }
+    if low.contains("reduced ") || low.contains(" less ") || low.starts_with("less ") || low.contains("cannot ") || low.contains("verringert") || low.contains("weniger") || low.contains("réduit") || low.contains("reducido") {
+        // Note: "reduced Attribute Requirements" and "reduced Mana Cost" are actually helpful for players.
+        if low.contains("attribute requirements") || low.contains("mana cost") || low.contains("reservation") || low.contains("skill cost") {
+            return false
+        }
+        return true
+    }
+    false
+}
+
+priv fn is_valuable_stat(text: str) -> bool {
+    let low = ascii_lower(text)
+    let needles: [str; 17] = [
+        "resistance", "maximum life", "maximum energy shield", "movement speed",
+        "spirit", "attack speed", "cast speed", "critical", "level of all",
+        "damage to attacks", "spell damage", "physical damage", "elemental damage",
+        "rarity of items", "quantity", "effectiveness", "strength",
+    ]
+    for i in 0..needles.len() {
+        if low.contains(needles[i]) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn split_sections(text: str) -> Vec<Vec<str>> {
+    let sections: Vec<Vec<str>> = []
+    let cur: Vec<str> = []
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let line = trim_str(lines[i])
+        if line.len() == 0 {
+            continue
+        }
+        if line.starts_with("--------") {
+            if cur.len() > 0 {
+                sections.push(cur)
+                cur = []
+            }
+            continue
+        }
+        cur.push(line)
+    }
+    if cur.len() > 0 {
+        sections.push(cur)
+    }
+    sections
+}
+
+priv fn count_sockets(line: str) -> i64 {
+    let raw: [u8] = line
+    let count: i64 = 0
+    for i in 0..raw.len() {
+        let ch = raw[i]
+        if ch == 'S' || ch == 'R' || ch == 'G' || ch == 'B' || ch == 'W' || ch == 'A' {
+            count += 1
+        }
+    }
+    count
+}
+
+priv fn is_descriptor_section(sec: Vec<str>) -> bool {
+    if sec.len() == 0 { return true }
+    let first = sec[0]
+    let low = ascii_lower(first)
+    if low.starts_with("can be used in") || low.starts_with("place into") || low.starts_with("right click") || low.starts_with("shift click") || low.starts_with("travel to this map") || low.starts_with("kann in ") || low.starts_with("rechtsklick") {
+        return true
+    }
+    false
+}
+
+priv fn parse_item_internal(raw_input: str) -> ParsedItemWeb {
+    let clean = raw_input.replace("\r\n", "\n").replace("\r", "\n")
+    let sections = split_sections(clean)
+    let item = ParsedItemWeb {
+        ok: false
+        item_class: ""
+        rarity: "Normal"
+        name: ""
+        base_type: ""
+        ilvl: 0
+        quality: 0
+        sockets: 0
+        req_lvl: 0
+        waystone_tier: 0
+        uses_remaining: 0
+        stack_size: ""
+        corrupted: false
+        mirrored: false
+        unidentified: false
+        defences: ParsedDefences { armour: 0, evasion: 0, energy_shield: 0 }
+        weapon: ParsedWeapon { pdps: 0.0, edps: 0.0, dps: 0.0, aps: 0.0, crit: 0.0 }
+        mods: []
+        ele_res_total: 0
+        life_total: 0
+        chaos_res_total: 0
+        attr_total: 0
+        can_toggle_magic: true
+    }
+
+    if sections.len() == 0 {
+        return item
+    }
+
+    let class_keys: [str; 5] = ["Item Class:", "Gegenstandsklasse:", "Classe d'objet:", "Clase de objeto:", "Класс предмета:"]
+    let rarity_keys: [str; 5] = ["Rarity:", "Seltenheit:", "Rareté:", "Rareza:", "Редкость:"]
+    let ilvl_keys: [str; 5] = ["Item Level:", "Gegenstandsstufe:", "Niveau de l'objet:", "Nivel del objeto:", "Уровень предмета:"]
+    let qual_keys: [str; 5] = ["Quality:", "Qualität:", "Qualité:", "Calidad:", "Качество:"]
+    let sock_keys: [str; 4] = ["Sockets:", "Sockel:", "Châsses:", "Engarces:"]
+    let stack_keys: [str; 4] = ["Stack Size:", "Stapelgröße:", "Taille de la pile:", "Tamaño de pila:"]
+    let req_lvl_keys: [str; 4] = ["Level:", "Stufe:", "Niveau:", "Nivel:"]
+    let wt_keys: [str; 2] = ["Waystone Tier:", "Wegsteinstufe:"]
+
+    // Header section
+    let header = sections[0]
+    let title_lines: Vec<str> = []
+    for i in 0..header.len() {
+        let line = header[i]
+        if starts_any(line, class_keys) is .Some(v) {
+            item.item_class = v
+        } else if starts_any(line, rarity_keys) is .Some(v) {
+            item.rarity = normalize_rarity(v)
+        } else {
+            title_lines.push(line.clone())
+        }
+    }
+    if title_lines.len() >= 2 {
+        item.name = title_lines[0].clone()
+        item.base_type = title_lines[1].clone()
+    } else if title_lines.len() == 1 {
+        item.name = title_lines[0].clone()
+        item.base_type = title_lines[0].clone()
+    }
+
+    let has_explicit_mod_headers = clean.contains("{ Prefix Modifier")
+        || clean.contains("{ Suffix Modifier")
+        || clean.contains("{ Implicit Modifier")
+        || clean.contains("{ Unique Modifier")
+        || clean.contains("{ Präfix-Modifikator")
+        || clean.contains("{ Suffix-Modifikator")
+
+    let phys_avg: f32 = 0.0
+    let ele_avg: f32 = 0.0
+    let seen_ilvl = false
+    let non_pseudo_mod_count: i64 = 0
+
+    for s_idx in 1..sections.len() {
+        let sec = sections[s_idx]
+        if sec.len() == 0 { continue }
+        let first = sec[0]
+        let first_low = ascii_lower(first)
+
+        if first_low == "corrupted" || first_low == "verderbt" || first_low == "corrompu" || first_low == "corrupto" {
+            item.corrupted = true
+            continue
+        }
+        if first_low == "mirrored" || first_low == "gespiegelt" {
+            item.mirrored = true
+            continue
+        }
+        if first_low == "unidentified" || first_low == "unidentifiziert" {
+            item.unidentified = true
+            continue
+        }
+        if first_low == "requirements:" || first_low == "anforderungen:" || first_low == "prérequis :" || first_low == "requisitos:" {
+            for j in 1..sec.len() {
+                if starts_any(sec[j], req_lvl_keys) is .Some(v) {
+                    item.req_lvl = parse_first_int(v)
+                }
+            }
+            continue
+        }
+        if is_descriptor_section(sec) {
+            continue
+        }
+
+        // Metadata / defence / weapon sections
+        let is_meta_sec = false
+        for j in 0..sec.len() {
+            let ln = sec[j]
+            if starts_any(ln, ilvl_keys) is .Some(v) {
+                item.ilvl = parse_first_int(v)
+                seen_ilvl = true
+                is_meta_sec = true
+            } else if starts_any(ln, qual_keys) is .Some(v) {
+                item.quality = parse_first_int(v)
+                is_meta_sec = true
+            } else if starts_any(ln, sock_keys) is .Some(v) {
+                item.sockets = count_sockets(v)
+                is_meta_sec = true
+            } else if starts_any(ln, stack_keys) is .Some(v) {
+                item.stack_size = v
+                is_meta_sec = true
+            } else if starts_any(ln, wt_keys) is .Some(v) {
+                item.waystone_tier = parse_first_int(v)
+                is_meta_sec = true
+            } else if ln.starts_with("Armour:") || ln.starts_with("Rüstung:") {
+                item.defences.armour = parse_first_int(ln)
+                is_meta_sec = true
+            } else if ln.starts_with("Evasion Rating:") || ln.starts_with("Ausweichwert:") {
+                item.defences.evasion = parse_first_int(ln)
+                is_meta_sec = true
+            } else if ln.starts_with("Energy Shield:") || ln.starts_with("Energieschild:") {
+                item.defences.energy_shield = parse_first_int(ln)
+                is_meta_sec = true
+            } else if ln.starts_with("Physical Damage:") {
+                let tail: view str = ln[16..ln.len()]
+                phys_avg = parse_range_avg(tail.trim().clone())
+                is_meta_sec = true
+            } else if ln.starts_with("Elemental Damage:") {
+                let tail = ln[17..ln.len()].clone()
+                let parts = tail.split(",")
+                for p_idx in 0..parts.len() {
+                    ele_avg += parse_range_avg(parts[p_idx].trim().clone())
+                }
+                is_meta_sec = true
+            } else if ln.starts_with("Attacks per Second:") {
+                let tail: view str = ln[19..ln.len()]
+                item.weapon.aps = parse_first_float(tail.trim().clone())
+                is_meta_sec = true
+            } else if ln.starts_with("Critical Hit Chance:") {
+                let tail: view str = ln[20..ln.len()]
+                item.weapon.crit = parse_first_float(tail.trim().clone())
+                is_meta_sec = true
+            } else if ln.starts_with("Charm Slots:") || ln.starts_with("Spirit:") || ln.starts_with("Block chance:") || ln.starts_with("Weapon Range:") || ln.starts_with("Note:") || ln.starts_with("Limited to:") || ln.starts_with("Map Tier:") {
+                is_meta_sec = true
+            }
+        }
+        if is_meta_sec {
+            continue
+        }
+
+        // Skip currency/gem non-mod descriptions
+        if item.rarity == "Currency" && !has_explicit_mod_headers {
+            continue
+        }
+
+        // Modifier section (either explicit `{ Prefix Modifier ... }` blocks or plain lines after ilvl)
+        if seen_ilvl || has_explicit_mod_headers || item.item_class == "Tablet" {
+            let cur_kind = "EXP"
+            let cur_tier = ""
+            let is_rune_sec = false
+            for j in 0..sec.len() {
+                let ln = sec[j]
+                if ln.starts_with("{") && ln.ends_with("}") {
+                    let hlow = ascii_lower(ln)
+                    cur_tier = extract_tier_tag(ln)
+                    if hlow.contains("implicit") || hlow.contains("implizit") {
+                        cur_kind = "IMP"
+                    } else if hlow.contains("prefix") || hlow.contains("präfix") {
+                        cur_kind = "PRE"
+                    } else if hlow.contains("suffix") {
+                        cur_kind = "SUF"
+                    } else if hlow.contains("rune") || hlow.contains("soul core") {
+                        cur_kind = "RUNE"
+                        is_rune_sec = true
+                    } else if hlow.contains("fractured") {
+                        cur_kind = "FRAC"
+                    } else if hlow.contains("enchant") {
+                        cur_kind = "ENCH"
+                    } else {
+                        cur_kind = "EXP"
+                    }
+                    continue
+                }
+                let mod_low = ascii_lower(ln)
+                if mod_low.ends_with("uses remaining") {
+                    item.uses_remaining = parse_first_int(ln)
+                    continue
+                }
+                if mod_low.starts_with("unrevealed") {
+                    continue
+                }
+                let kind = cur_kind.clone()
+                if ln.ends_with("(rune)") || is_rune_sec {
+                    kind = "RUNE"
+                } else if ln.ends_with("(implicit)") {
+                    kind = "IMP"
+                } else if ln.ends_with("(enchant)") {
+                    kind = "ENCH"
+                } else if ln.ends_with("(fractured)") {
+                    kind = "FRAC"
+                } else if ln.ends_with("(desecrated)") {
+                    kind = "DESC"
+                }
+
+                let (val_s, range_s) = extract_value_and_range(ln)
+                let neg = is_negative_mod(ln, val_s)
+                let fixed = item.rarity == "Unique" && range_s.len() == 0
+                let preselected = false
+                if kind != "RUNE" && kind != "ENCH" && !fixed && !neg {
+                    if cur_tier == "T1" || cur_tier == "T2" || (item.rarity == "Magic" && (kind == "PRE" || kind == "SUF")) {
+                        preselected = true
+                    } else if is_valuable_stat(ln) && val_s.len() > 0 && item.rarity != "Unique" {
+                        preselected = true
+                    } else if item.rarity == "Unique" && range_s.len() > 0 && is_valuable_stat(ln) {
+                        preselected = true
+                    }
+                }
+                // Count non-pseudo explicit/prefix/suffix mods for Magic rarity eligibility
+                if kind == "PRE" || kind == "SUF" || kind == "EXP" {
+                    non_pseudo_mod_count += 1
+                }
+
+                // Pseudo-stat accumulation
+                let num_i = parse_first_int(val_s)
+                if kind != "RUNE" {
+                    if mod_low.contains("to fire resistance") || mod_low.contains("to cold resistance") || mod_low.contains("to lightning resistance") || mod_low.contains("feuerwiderstand") || mod_low.contains("kältewiderstand") || mod_low.contains("blitzwiderstand") {
+                        item.ele_res_total += num_i
+                    } else if mod_low.contains("to all elemental resistances") {
+                        item.ele_res_total += num_i * 3
+                    } else if mod_low.contains("to chaos resistance") || mod_low.contains("chaoswiderstand") {
+                        item.chaos_res_total += num_i
+                    } else if mod_low.contains("to maximum life") || mod_low.contains("maximales leben") {
+                        item.life_total += num_i
+                    } else if mod_low.contains("to strength") || mod_low.contains("to dexterity") || mod_low.contains("to intelligence") {
+                        item.attr_total += num_i
+                    } else if mod_low.contains("to all attributes") {
+                        item.attr_total += num_i * 3
+                    }
+                }
+
+                item.mods.push(ParsedMod {
+                    kind
+                    tier: cur_tier.clone()
+                    text: ln.clone()
+                    value: val_s
+                    range: range_s
+                    positive: !neg
+                    preselected
+                    fixed
+                })
+            }
+        }
+    }
+
+    if item.weapon.aps > 0.0 {
+        item.weapon.pdps = phys_avg * item.weapon.aps
+        item.weapon.edps = ele_avg * item.weapon.aps
+        item.weapon.dps = item.weapon.pdps + item.weapon.edps
+    }
+
+    // Prepend synthesized Pseudo-stat rows (matching Vein's `pseudo.blood` + Smart Preselect v2)
+    let pseudo_mods: Vec<ParsedMod> = []
+    if item.ele_res_total >= 15 {
+        pseudo_mods.push(ParsedMod {
+            kind: "PSDO"
+            tier: ""
+            text: "+${item.ele_res_total}% total Elemental Resistance"
+            value: "${item.ele_res_total}"
+            range: ""
+            positive: true
+            preselected: true
+            fixed: false
+        })
+    }
+    if item.life_total >= 30 {
+        pseudo_mods.push(ParsedMod {
+            kind: "PSDO"
+            tier: ""
+            text: "+${item.life_total} to total maximum Life"
+            value: "${item.life_total}"
+            range: ""
+            positive: true
+            preselected: true
+            fixed: false
+        })
+    }
+    if item.chaos_res_total >= 10 {
+        pseudo_mods.push(ParsedMod {
+            kind: "PSDO"
+            tier: ""
+            text: "+${item.chaos_res_total}% total Chaos Resistance"
+            value: "${item.chaos_res_total}"
+            range: ""
+            positive: true
+            preselected: true
+            fixed: false
+        })
+    }
+    if item.attr_total >= 20 {
+        pseudo_mods.push(ParsedMod {
+            kind: "PSDO"
+            tier: ""
+            text: "+${item.attr_total} to total Attributes"
+            value: "${item.attr_total}"
+            range: ""
+            positive: true
+            preselected: false
+            fixed: false
+        })
+    }
+    if pseudo_mods.len() > 0 {
+        Vec.append_move(mut pseudo_mods, move item.mods)
+        item.mods = move pseudo_mods
+    }
+
+    // Fixed Magic+Pseudo parity rule: pseudo mods never disqualify Magic rarity (max 2 non-pseudo affixes)
+    item.can_toggle_magic = item.rarity != "Unique" && item.rarity != "Currency" && non_pseudo_mod_count <= 2
+    item.ok = item.base_type.len() > 0 || item.name.len() > 0
+    item
+}
+
+priv fn push_json_str(mut b: std.bytes.Bytes, s: str) {
+    b.push_byte('"')
+    let raw: [u8] = s
+    for i in 0..raw.len() {
+        let ch = raw[i]
+        if ch == '"' {
+            b.push_str("\\\"")
+        } else if ch == '\\' {
+            b.push_str("\\\\")
+        } else if ch == '\n' {
+            b.push_str("\\n")
+        } else if ch == '\r' {
+            b.push_str("\\r")
+        } else if ch == '\t' {
+            b.push_str("\\t")
+        } else if ch < 0x20u8 {
+            b.push_byte(' ')
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    b.push_byte('"')
+}
+
+priv fn push_f32_1(mut b: std.bytes.Bytes, v: f32) {
+    let tenths = (v * 10.0 + 0.5).to_i64()
+    let whole = tenths / 10
+    let frac = tenths % 10
+    b.push_str("$whole.$frac")
+}
+
+priv fn encode_item_json(item: ParsedItemWeb) -> str {
+    let b = std.bytes.Bytes.with_capacity(2048)
+    b.push_str("{\"ok\":")
+    b.push_str(if item.ok { "true" } else { "false" })
+    b.push_str(",\"item_class\":")
+    push_json_str(mut b, item.item_class)
+    b.push_str(",\"rarity\":")
+    push_json_str(mut b, item.rarity)
+    b.push_str(",\"name\":")
+    push_json_str(mut b, item.name)
+    b.push_str(",\"base_type\":")
+    push_json_str(mut b, item.base_type)
+    b.push_str(",\"ilvl\":${item.ilvl},\"quality\":${item.quality},\"sockets\":${item.sockets},\"req_lvl\":${item.req_lvl}")
+    b.push_str(",\"waystone_tier\":${item.waystone_tier},\"uses_remaining\":${item.uses_remaining},\"stack_size\":")
+    push_json_str(mut b, item.stack_size)
+    b.push_str(",\"corrupted\":")
+    b.push_str(if item.corrupted { "true" } else { "false" })
+    b.push_str(",\"mirrored\":")
+    b.push_str(if item.mirrored { "true" } else { "false" })
+    b.push_str(",\"unidentified\":")
+    b.push_str(if item.unidentified { "true" } else { "false" })
+    b.push_str(",\"can_toggle_magic\":")
+    b.push_str(if item.can_toggle_magic { "true" } else { "false" })
+    b.push_str(",\"defences\":{\"armour\":${item.defences.armour},\"evasion\":${item.defences.evasion},\"energy_shield\":${item.defences.energy_shield}}")
+    b.push_str(",\"weapon\":{\"pdps\":")
+    push_f32_1(mut b, item.weapon.pdps)
+    b.push_str(",\"edps\":")
+    push_f32_1(mut b, item.weapon.edps)
+    b.push_str(",\"dps\":")
+    push_f32_1(mut b, item.weapon.dps)
+    b.push_str(",\"aps\":")
+    push_f32_1(mut b, item.weapon.aps)
+    b.push_str(",\"crit\":")
+    push_f32_1(mut b, item.weapon.crit)
+    b.push_str("},\"mods\":[")
+    for i in 0..item.mods.len() {
+        if i > 0 { b.push_byte(',') }
+        let m = item.mods[i]
+        b.push_str("{\"kind\":")
+        push_json_str(mut b, m.kind)
+        b.push_str(",\"tier\":")
+        push_json_str(mut b, m.tier)
+        b.push_str(",\"text\":")
+        push_json_str(mut b, m.text)
+        b.push_str(",\"value\":")
+        push_json_str(mut b, m.value)
+        b.push_str(",\"range\":")
+        push_json_str(mut b, m.range)
+        b.push_str(",\"positive\":")
+        b.push_str(if m.positive { "true" } else { "false" })
+        b.push_str(",\"preselected\":")
+        b.push_str(if m.preselected { "true" } else { "false" })
+        b.push_str(",\"fixed\":")
+        b.push_str(if m.fixed { "true" } else { "false" })
+        b.push_byte('}')
+    }
+    b.push_str("],\"trade_query\":{\"query\":{\"status\":{\"option\":\"online\"},\"type\":")
+    push_json_str(mut b, item.base_type)
+    if item.rarity == "Unique" && item.name.len() > 0 {
+        b.push_str(",\"name\":")
+        push_json_str(mut b, item.name)
+    }
+    b.push_str(",\"filters\":{\"type_filters\":{\"filters\":{\"rarity\":{\"option\":")
+    push_json_str(mut b, ascii_lower(item.rarity))
+    b.push_str("}}}}},\"sort\":{\"price\":\"asc\"}}}")
+    (try b.to_str()).ok() ?? "{\"ok\":false}"
+}
+
+pub fn parse_item_json_str(input: str) -> str {
+    encode_item_json(parse_item_internal(input))
+}
+
+@export("vein_web_parse_item")
+pub fn vein_web_parse_item(mut out: [u8], input: [u8]) -> u32 {
+    let text = std.text.from_utf8_lossy(input)
+    let json = parse_item_json_str(text)
+    let data: [u8] = json
+    if data.len() > out.len() {
+        return 0u32
+    }
+    for i in 0..data.len() {
+        out[i] = data[i]
+    }
+    data.len().to_u32()
+}

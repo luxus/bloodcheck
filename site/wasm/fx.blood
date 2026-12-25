@@ -1,0 +1,407 @@
+namespace vein_web
+
+pub const REFRESH_VEIN_DURATION_MS: u64 = 650
+pub const PULSE_PERIOD_MS: u64 = 2200
+pub const CARDIAC_PERIOD_MS: u64 = 1600
+pub const STARTUP_SPLASH_DURATION_MS: u64 = 3200
+pub const STARTUP_SPLASH_REDUCED_MS: u64 = 1800
+
+priv const PI_F32: f32 = 3.1415927
+priv const TWO_PI: f32 = 6.2831853
+priv const HALF_PI: f32 = 1.5707964
+priv const SEAM_SEGS: u64 = 22
+priv const DRIP_SEGS: u64 = 10
+
+priv fn clamp01(x: f32) -> f32 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+priv fn abs_f32(x: f32) -> f32 {
+    if x < 0.0 { -x } else { x }
+}
+
+priv fn floor_i32(x: f32) -> i32 {
+    let i = x.to_i32()
+    if x < i.to_f32() { i - 1 } else { i }
+}
+
+// Pure wasm-safe sine/cosine after range reduction to [-pi, pi] (no libm imports).
+priv fn sin_f32(x: f32) -> f32 {
+    let k = ((x + PI_F32) / TWO_PI)
+    let ki = floor_i32(k).to_f32()
+    let r = x - ki * TWO_PI
+    let u = if r > HALF_PI {
+        PI_F32 - r
+    } else if r < -HALF_PI {
+        -PI_F32 - r
+    } else {
+        r
+    }
+    let u2 = u * u
+    u * (1.0 - u2 * (0.16666667 - u2 * (0.008333333 - u2 * 0.0001984127)))
+}
+
+priv fn cos_f32(x: f32) -> f32 {
+    sin_f32(x + HALF_PI)
+}
+
+// Deterministic cubic ease-out approximating motion.Ease.crisp()
+priv fn ease_crisp(t: f32) -> f32 {
+    let u = 1.0 - clamp01(t)
+    1.0 - u * u * u
+}
+
+// Deterministic snappy ease-out approximating motion.Ease.snap()
+priv fn ease_snap(t: f32) -> f32 {
+    let u = 1.0 - clamp01(t)
+    1.0 - u * u * u * u
+}
+
+priv fn sub_progress(elapsed: f32, start: f32, end: f32) -> f32 {
+    if end <= start { return 1.0 }
+    clamp01((elapsed - start) / (end - start))
+}
+
+priv fn raised_bell(phase: f32, center: f32, half_width: f32) -> f32 {
+    let dist = abs_f32(phase - center)
+    if dist >= half_width {
+        return 0.0
+    }
+    let u = dist / half_width
+    let c = 0.5 + 0.5 * cos_f32(PI_F32 * u)
+    c * c
+}
+
+@overflow(wrap)
+priv fn hash_u32(val: u32) -> u32 {
+    let x = val
+    x = (x ^ (x >> 16u32)) * 0x7feb352du32
+    x = (x ^ (x >> 15u32)) * 0x846ca68bu32
+    x ^ (x >> 16u32)
+}
+
+@overflow(wrap)
+priv fn grad_dot(seed: u32, ix: i32, iy: i32, fx: f32, fy: f32) -> f32 {
+    let h = hash_u32(seed ^ (ix.to_u32() * 0x9e3779b1u32) ^ (iy.to_u32() * 0x85ebca77u32))
+    let g = h & 7u32
+    if g == 0u32 { fx + fy }
+    else if g == 1u32 { -fx + fy }
+    else if g == 2u32 { fx - fy }
+    else if g == 3u32 { -fx - fy }
+    else if g == 4u32 { fx * 1.4142135 }
+    else if g == 5u32 { -fx * 1.4142135 }
+    else if g == 6u32 { fy * 1.4142135 }
+    else { -fy * 1.4142135 }
+}
+
+priv fn fade(t: f32) -> f32 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+priv fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+pub fn perlin2(seed: u32, x: f32, y: f32) -> f32 {
+    let ix = floor_i32(x)
+    let iy = floor_i32(y)
+    let fx = x - ix.to_f32()
+    let fy = y - iy.to_f32()
+    let u = fade(fx)
+    let v = fade(fy)
+    let n00 = grad_dot(seed, ix, iy, fx, fy)
+    let n10 = grad_dot(seed, ix + 1, iy, fx - 1.0, fy)
+    let n01 = grad_dot(seed, ix, iy + 1, fx, fy - 1.0)
+    let n11 = grad_dot(seed, ix + 1, iy + 1, fx - 1.0, fy - 1.0)
+    let nx0 = lerp(n00, n10, u)
+    let nx1 = lerp(n01, n11, u)
+    lerp(nx0, nx1, v) * 0.70710678
+}
+
+priv fn bolus_at(u: f32, center: f32, half_width: f32) -> f32 {
+    let dist = abs_f32(u - center)
+    if dist >= half_width {
+        return 0.0
+    }
+    let t = dist / half_width
+    let k = 0.5 + 0.5 * cos_f32(PI_F32 * t)
+    k * k
+}
+
+priv fn fissure_jag(seed: u32, global_u: f32, amp: f32) -> f32 {
+    let coarse = perlin2(seed, global_u * 9.3, 1.4)
+    let fine = perlin2(seed, global_u * 27.7 + 4.1, 3.8)
+    (coarse * 0.62 + fine * 0.38) * amp
+}
+
+/// Organic double-beat (`lub-dub`) cardiac pulse intensity in `[0.0, 1.0]` over `CARDIAC_PERIOD_MS`.
+@export("vein_web_cardiac_pulse")
+pub fn vein_web_cardiac_pulse(elapsed_ms: u64) -> f32 {
+    let phase = (elapsed_ms % CARDIAC_PERIOD_MS).to_f32() / CARDIAC_PERIOD_MS.to_f32()
+    let lub = raised_bell(phase, 0.20, 0.11)
+    let dub = 0.56 * raised_bell(phase, 0.39, 0.09)
+    clamp01(if lub > dub { lub } else { dub })
+}
+
+/// Organic cardiac double-beat intensity in `[0.0, 1.0]` for the searching fissure line.
+@export("vein_web_search_pulse")
+pub fn vein_web_search_pulse(elapsed_ms: u64) -> f32 {
+    let phase = (elapsed_ms % PULSE_PERIOD_MS).to_f32() / PULSE_PERIOD_MS.to_f32()
+    let lub = raised_bell(phase, 0.50, 0.14)
+    let dub = 0.52 * raised_bell(phase, 0.70, 0.11)
+    clamp01(if lub > dub { lub } else { dub })
+}
+
+/// Computes all 5 staggered viscous blood streams dripping from the bottom edge of the `104x104` logo.
+/// Layout per stream (43 f32s):
+///   - 11 spine points `(x, y, width)` = 33 f32s
+///   - bulbous tip `(tip_x, tip_y, bulb_r, bulb_tail)` = 4 f32s
+///   - falling drop `(active, drop_x, drop_y, drop_r, drop_tail, drop_alpha)` = 6 f32s
+/// Total written = `5 * 43 = 215` f32s.
+@export("vein_web_drips_step")
+pub fn vein_web_drips_step(elapsed_ms: u64, cx: f32, reduced: u32, mut out: [f32]) -> u32 {
+    let needed: u64 = 5 * 43
+    if out.len() < needed {
+        return 0u32
+    }
+    let xs: [f32; 5] = [cx - 33.0, cx - 16.0, cx, cx + 15.0, cx + 32.0]
+    let y0s: [f32; 5] = [159.0, 161.0, 160.0, 161.0, 158.0]
+    let max_lens: [f32; 5] = [44.0, 62.0, 86.0, 54.0, 38.0]
+    let radii: [f32; 5] = [3.6, 4.2, 5.2, 3.9, 3.2]
+    let offsets_ms: [f32; 5] = [120.0, 620.0, 0.0, 880.0, 400.0]
+    let periods_ms: [f32; 5] = [2450.0, 2250.0, 1950.0, 2350.0, 2600.0]
+
+    let is_reduced = reduced != 0u32
+    let e_f = elapsed_ms.to_f32()
+    let k_out: u64 = 0
+
+    for s in 0..5 {
+        let sx = xs[s]
+        let sy = y0s[s]
+        let max_len = max_lens[s]
+        let base_r = radii[s]
+        let cycle_u = if is_reduced {
+            0.35 + s.to_f32() * 0.07
+        } else {
+            let shifted = e_f + offsets_ms[s]
+            let p = periods_ms[s]
+            let k = (shifted / p).to_i64().to_f32()
+            clamp01((shifted - k * p) / p)
+        }
+
+        let tendril_u = if cycle_u <= 0.62 {
+            ease_crisp(cycle_u / 0.62)
+        } else {
+            let recoil = (cycle_u - 0.62) / 0.38
+            let remain = 1.0 - ease_snap(clamp01(recoil * 1.4))
+            0.18 + remain * 0.36
+        }
+        let cur_len = 8.0 + max_len * tendril_u
+        let seed_x = s.to_f32() * 3.7 + 1.2
+
+        let tip_x = sx
+        let tip_y = sy
+        out[k_out] = sx
+        out[k_out + 1] = sy
+        out[k_out + 2] = base_r * 1.6
+        k_out += 3
+
+        for i in 1..=DRIP_SEGS {
+            let t = i.to_f32() / DRIP_SEGS.to_f32()
+            let wob = perlin2(409u32, seed_x, t * 2.8 + cycle_u * 0.5) * 1.8 * t
+            let px = sx + wob
+            let py = sy + cur_len * t
+            let profile = if t < 0.32 {
+                1.0 - (t / 0.32) * 0.62
+            } else if t < 0.78 {
+                0.38 - ((t - 0.32) / 0.46) * 0.14
+            } else {
+                0.24 + ((t - 0.78) / 0.22) * 0.46
+            }
+            out[k_out] = px
+            out[k_out + 1] = py
+            out[k_out + 2] = base_r * 1.6 * profile
+            k_out += 3
+            if i == DRIP_SEGS {
+                tip_x = px
+                tip_y = py
+            }
+        }
+
+        let bulb_scale = if cycle_u <= 0.62 { 0.72 + tendril_u * 0.34 } else { 0.60 }
+        out[k_out] = tip_x
+        out[k_out + 1] = tip_y
+        out[k_out + 2] = base_r * bulb_scale
+        out[k_out + 3] = base_r * 1.2
+        k_out += 4
+
+        let drop_active: f32 = 0.0
+        let drop_x = tip_x
+        let drop_y: f32 = 0.0
+        let drop_r: f32 = 0.0
+        let drop_tail: f32 = 0.0
+        let drop_alpha: f32 = 0.0
+        if !is_reduced && cycle_u >= 0.58 {
+            let fall_t = clamp01((cycle_u - 0.58) / 0.42)
+            let detach_y = sy + 8.0 + max_len
+            let dy = detach_y + 155.0 * fall_t * fall_t
+            let fade_tail = 1.0 - sub_progress(dy, 265.0, 328.0)
+            if dy < 332.0 && fade_tail > 0.01 {
+                drop_active = 1.0
+                drop_y = dy
+                drop_r = base_r * (0.94 - fall_t * 0.16)
+                drop_tail = base_r * (2.2 + fall_t * 2.6)
+                drop_alpha = fade_tail
+            }
+        }
+        out[k_out] = drop_active
+        out[k_out + 1] = drop_x
+        out[k_out + 2] = drop_y
+        out[k_out + 3] = drop_r
+        out[k_out + 4] = drop_tail
+        out[k_out + 5] = drop_alpha
+        k_out += 6
+    }
+    k_out.to_u32()
+}
+
+/// Computes 23 jagged basalt fissure points `(x, y, heat)` matching `draw_fissure_line`.
+/// Total written = `23 * 3 = 69` f32s.
+@export("vein_web_fissure_step")
+pub fn vein_web_fissure_step(
+    span_w: f32,
+    base_y: f32,
+    surge_u: f32,
+    pulse: f32,
+    fill_frac: f32,
+    jag_amp: f32,
+    seed: u32,
+    symmetric: u32,
+    mut out: [f32],
+) -> u32 {
+    let needed: u64 = (SEAM_SEGS + 1) * 3
+    if out.len() < needed {
+        return 0u32
+    }
+    let fill = clamp01(fill_frac)
+    let drawn_w = span_w * fill
+    let is_sym = symmetric != 0u32
+    let k: u64 = 0
+    for i in 0..=SEAM_SEGS {
+        let u = i.to_f32() / SEAM_SEGS.to_f32()
+        let x = drawn_w * u
+        let global_u = u * fill
+        let wave = if is_sym {
+            let d = abs_f32(global_u - 0.5)
+            bolus_at(d, surge_u * 0.44, 0.14)
+        } else {
+            bolus_at(global_u, surge_u, 0.17)
+        }
+        let end_taper: f32 = if i == 0 || i == SEAM_SEGS {
+            0.10
+        } else if i == 1 || i + 1 == SEAM_SEGS {
+            0.60
+        } else {
+            1.0
+        }
+        let y = base_y + fissure_jag(seed, global_u, jag_amp) * end_taper
+        let heat = clamp01(wave * 0.95 + pulse * 0.24)
+        out[k] = x
+        out[k + 1] = y
+        out[k + 2] = heat
+        k += 3
+    }
+    k.to_u32()
+}
+
+/// Computes the 7 subtle drifting ember `(x, y, alpha)` triples matching `render_startup_splash`.
+/// Total written = `7 * 3 = 21` f32s.
+@export("vein_web_embers_step")
+pub fn vein_web_embers_step(elapsed_ms: u64, beat: f32, reduced: u32, mut out: [f32]) -> u32 {
+    if out.len() < 21 {
+        return 0u32
+    }
+    let exs: [f32; 7] = [74.0, 88.0, 114.0, 192.0, 212.0, 228.0, 184.0]
+    let eys: [f32; 7] = [132.0, 86.0, 152.0, 68.0, 142.0, 96.0, 154.0]
+    let phs: [f32; 7] = [0.1, 0.4, 0.7, 0.2, 0.55, 0.85, 0.3]
+    let overall = (elapsed_ms.to_f32() / STARTUP_SPLASH_DURATION_MS.to_f32())
+    let is_reduced = reduced != 0u32
+    let k: u64 = 0
+    for i in 0..7 {
+        let u = if is_reduced {
+            0.45
+        } else {
+            let raw = overall * 1.4 + phs[i]
+            raw - raw.to_i64().to_f32()
+        }
+        let rise = u * 28.0
+        let sway = sin_f32((u + phs[i]) * TWO_PI) * 5.0
+        let twinkle = sin_f32(u * PI_F32)
+        let alpha = clamp01(twinkle) * (0.65 + clamp01(beat) * 0.35)
+        out[k] = exs[i] + sway
+        out[k + 1] = eys[i] - rise
+        out[k + 2] = alpha
+        k += 3
+    }
+    k.to_u32()
+}
+
+/// Computes the strictly downward hover blood droplet beneath a button's bottom edge.
+/// Output (6 f32s): `(active, x, y, r, tail, alpha)`.
+@export("vein_web_button_drip")
+pub fn vein_web_button_drip(anim_ms: u64, span_w: f32, primary: u32, reduced: u32, mut out: [f32]) -> u32 {
+    if out.len() < 6 {
+        return 0u32
+    }
+    let fracs: [f32; 5] = [0.18, 0.74, 0.38, 0.86, 0.56]
+    let cycle_ms: u64 = 3800
+    let is_primary = primary != 0u32
+    let offset_ms: u64 = if is_primary { 0 } else { 1100 }
+    let slot_offset: u64 = if is_primary { 0 } else { 2 }
+    let eff_ms = anim_ms + offset_ms
+    let cycle_idx = eff_ms / cycle_ms
+    let u = (eff_ms % cycle_ms).to_f32() / cycle_ms.to_f32()
+    let slot = (cycle_idx + slot_offset) % 5
+    let span_x = if span_w > 24.0 { span_w - 16.0 } else { 8.0 }
+    let dx = 8.0 + span_x * fracs[slot]
+
+    if reduced != 0u32 {
+        out[0] = 1.0
+        out[1] = dx
+        out[2] = 2.3
+        out[3] = 1.9
+        out[4] = 2.0
+        out[5] = 0.88
+        return 6u32
+    }
+
+    if u < 0.44 {
+        let g = ease_crisp(u / 0.44)
+        out[0] = 1.0
+        out[1] = dx
+        out[2] = 0.0 + g * 3.8
+        out[3] = 0.8 + g * 1.4
+        out[4] = 0.5 + g * 3.2
+        out[5] = clamp01(g * 2.4) * 0.94
+        return 6u32
+    } else if u < 0.72 {
+        let ft = (u - 0.44) / 0.28
+        let fade = 1.0 - ease_crisp(clamp01((ft - 0.25) / 0.75))
+        if fade > 0.02 {
+            out[0] = 1.0
+            out[1] = dx
+            out[2] = 3.8 + 6.2 * ft * ft
+            out[3] = 2.2 - 0.5 * ft
+            out[4] = 3.7 + 2.5 * ft
+            out[5] = 0.94 * fade
+            return 6u32
+        }
+    }
+    out[0] = 0.0
+    out[1] = dx
+    out[2] = 0.0
+    out[3] = 0.0
+    out[4] = 0.0
+    out[5] = 0.0
+    6u32
+}

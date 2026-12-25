@@ -1,0 +1,4 @@
+Package {
+    name: "vein_web"
+    ffi: Ffi { symbols: ["vein_web_*"] }
+}
