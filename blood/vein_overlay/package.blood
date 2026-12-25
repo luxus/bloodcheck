@@ -10,5 +10,13 @@ Package {
             name: "vein_trade"
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
         }
+        Dep {
+            name: "fuzzy"
+            source: .Git {
+                url: "https://github.com/anomalyco/blood.git"
+                rev: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
+                path: "pkg/fuzzy"
+            }
+        }
     ]
 }

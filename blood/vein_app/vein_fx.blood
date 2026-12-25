@@ -215,10 +215,22 @@ priv fn q_at(p0: ui.canvas.Pt, ctrl: ui.canvas.Pt, p1: ui.canvas.Pt, t: f32) -> 
     fx_pt(x, y)
 }
 
-priv fn ease_out_cubic(t: f32) -> f32 {
-    let c = clamp01_fx(t)
-    let inv = 1.0 - c
-    1.0 - inv * inv * inv
+priv fn ease_snap(t: f32) -> f32 {
+    motion.ease_at(motion.Ease.snap(), clamp01_fx(t))
+}
+
+priv fn ease_crisp(t: f32) -> f32 {
+    motion.ease_at(motion.Ease.crisp(), clamp01_fx(t))
+}
+
+priv fn wobble_pt(pt: ui.canvas.Pt, amp: f32, time_s: f32, seed: u32, reduced_motion: bool) -> ui.canvas.Pt {
+    if reduced_motion || amp <= 0.0 {
+        return pt
+    }
+    let n = noise.Noise { seed }
+    let dx = n.perlin2(pt.x * 0.013 + time_s * 0.55, pt.y * 0.013 - time_s * 0.35).value * amp
+    let dy = n.perlin2(pt.y * 0.013 + time_s * 0.42 + 11.3, pt.x * 0.013 + time_s * 0.28).value * amp
+    fx_pt(pt.x + dx, pt.y + dy)
 }
 
 priv fn sub_progress(elapsed: f32, start: f32, end: f32) -> f32 {
@@ -318,14 +330,15 @@ pub fn render_searching_vein_bg(
     }
 
     let bg_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let t_s = clamp01_fx(intensity) * 1.4
     v.canvas_styled(key, ui.Size { w, h }, bg_st) { mut c, _t =>
         // Smooth organic S-curve diagonal arterial spine built from joined Bézier segments
         let s1_0 = fx_pt(w * 0.04, h * 0.90)
-        let s1_c = fx_pt(w * 0.14, h * 0.68)
+        let s1_c = wobble_pt(fx_pt(w * 0.14, h * 0.68), 6.0, t_s, 11u32, reduced_motion)
         let s1_1 = fx_pt(w * 0.36, h * 0.57)
-        let s2_c = fx_pt(w * 0.58, h * 0.46)
+        let s2_c = wobble_pt(fx_pt(w * 0.58, h * 0.46), 7.0, t_s, 23u32, reduced_motion)
         let s2_1 = fx_pt(w * 0.69, h * 0.33)
-        let s3_c = fx_pt(w * 0.78, h * 0.22)
+        let s3_c = wobble_pt(fx_pt(w * 0.78, h * 0.22), 5.0, t_s, 37u32, reduced_motion)
         let s3_1 = fx_pt(w * 0.95, h * 0.08)
 
         draw_quad_layered(mut c, s1_0, s1_c, s1_1, 1.0, true, glow, mid, core, .None)
@@ -375,9 +388,10 @@ pub fn render_refresh_vein_burst(
     p: Palette,
 ) {
     let clamped = clamp01_fx(progress)
-    let grow = ease_out_cubic(clamped)
-    let fade = if clamped < 0.52 { 1.0 } else { (1.0 - clamped) / 0.48 }
+    let grow = ease_snap(clamped)
+    let fade = 1.0 - motion.ease_at(motion.Ease.exit(), sub_progress(clamped, 0.50, 1.0))
     let alpha = fade * 0.68
+    let t_s = clamped * 2.2
 
     let glow = fx_color(crimson_glow_ink(p), alpha * 0.34)
     let mid = fx_color(crimson_glow_ink(p), alpha * 0.85)
@@ -395,11 +409,11 @@ pub fn render_refresh_vein_burst(
 
         // Six curved arterial roots with exact parent-sprouted capillary forks
         let r1_0 = fx_pt(origin_x, origin_y)
-        let r1_c = fx_pt(origin_x - 52.0, origin_y - 98.0)
+        let r1_c = wobble_pt(fx_pt(origin_x - 52.0, origin_y - 98.0), 8.0, t_s, 41u32, false)
         let r1_1 = fx_pt(origin_x - 142.0, origin_y - 168.0)
-        let r2_c = fx_pt(origin_x - 18.0, origin_y - 118.0)
+        let r2_c = wobble_pt(fx_pt(origin_x - 18.0, origin_y - 118.0), 8.0, t_s, 53u32, false)
         let r2_1 = fx_pt(origin_x + 28.0, origin_y - 216.0)
-        let r3_c = fx_pt(origin_x + 96.0, origin_y - 84.0)
+        let r3_c = wobble_pt(fx_pt(origin_x + 96.0, origin_y - 84.0), 8.0, t_s, 67u32, false)
         let r3_1 = fx_pt(origin_x + 220.0, origin_y - 152.0)
 
         draw_quad_layered(mut c, r1_0, r1_c, r1_1, grow, true, glow, mid, core, .Some(tip))
@@ -433,9 +447,10 @@ pub fn render_awakening_canvas(
     let total = AWAKENING_DURATION_MS.to_f32()
     let overall = clamp01_fx(e / total)
     let pulse = if reduced_motion { 0.35 } else { cardiac_pulse_intensity(elapsed_ms) }
-    let bloom = if reduced_motion { 1.0 } else { ease_out_cubic(sub_progress(e, 60.0, 1550.0)) }
-    let cap_bloom = if reduced_motion { 1.0 } else { ease_out_cubic(sub_progress(e, 340.0, 1780.0)) }
-    let sigil_grow = if reduced_motion { 1.0 } else { ease_out_cubic(sub_progress(e, 200.0, 1080.0)) }
+    let bloom = if reduced_motion { 1.0 } else { ease_snap(sub_progress(e, 60.0, 1550.0)) }
+    let cap_bloom = if reduced_motion { 1.0 } else { ease_crisp(sub_progress(e, 340.0, 1780.0)) }
+    let sigil_grow = if reduced_motion { 1.0 } else { ease_snap(sub_progress(e, 200.0, 1080.0)) }
+    let t_s = e * 0.001
 
     let cx = w * 0.5
     let cy = h * 0.41
@@ -462,13 +477,13 @@ pub fn render_awakening_canvas(
             // Expanding concentric cardiac ripple rings
             let wave1 = clamp01_fx(sub_progress(e, 140.0, 1420.0))
             if wave1 > 0.0 && wave1 < 1.0 {
-                let r1 = 36.0 + ease_out_cubic(wave1) * 195.0
+                let r1 = 36.0 + ease_crisp(wave1) * 195.0
                 let a1 = (1.0 - wave1) * (0.28 + pulse * 0.22)
                 c.arc(fx_pt(cx, cy), r1, 0.0, TWO_PI, fx_stroke(fx_color(c_col, a1), 1.3))
             }
             let wave2 = clamp01_fx(sub_progress(e, 680.0, 2060.0))
             if wave2 > 0.0 && wave2 < 1.0 {
-                let r2 = 34.0 + ease_out_cubic(wave2) * 235.0
+                let r2 = 34.0 + ease_crisp(wave2) * 235.0
                 let a2 = (1.0 - wave2) * (0.24 + pulse * 0.20)
                 c.arc(fx_pt(cx, cy), r2, 0.0, TWO_PI, fx_stroke(fx_color(g_col, a2), 1.1))
             }
@@ -485,34 +500,34 @@ pub fn render_awakening_canvas(
             let core = fx_color(c_col, core_a)
             let tip = fx_color(t_col, 0.90)
 
-            // 6 graceful swept primary vessels parting symmetrically away from center copy
+            // 6 graceful swept primary vessels parting symmetrically away from center copy (subtle Perlin wobble)
             let ul0 = fx_pt(cx - 32.0, cy - 18.0)
-            let ulc = fx_pt(cx - 175.0, cy - 122.0)
+            let ulc = wobble_pt(fx_pt(cx - 175.0, cy - 122.0), 7.5, t_s, 101u32, reduced_motion)
             let ul1 = fx_pt(w * 0.05, h * 0.10)
             draw_quad_layered(mut c, ul0, ulc, ul1, bloom, true, glow, mid, core, .Some(tip))
 
             let ur0 = fx_pt(cx + 32.0, cy - 18.0)
-            let urc = fx_pt(cx + 178.0, cy - 120.0)
+            let urc = wobble_pt(fx_pt(cx + 178.0, cy - 120.0), 7.5, t_s, 103u32, reduced_motion)
             let ur1 = fx_pt(w * 0.95, h * 0.11)
             draw_quad_layered(mut c, ur0, urc, ur1, bloom, true, glow, mid, core, .Some(tip))
 
             let ml0 = fx_pt(cx - 42.0, cy + 2.0)
-            let mlc = fx_pt(cx - 196.0, cy - 22.0)
+            let mlc = wobble_pt(fx_pt(cx - 196.0, cy - 22.0), 7.0, t_s, 107u32, reduced_motion)
             let ml1 = fx_pt(w * 0.03, h * 0.56)
             draw_quad_layered(mut c, ml0, mlc, ml1, bloom * 0.96, true, glow, mid, core, .Some(tip))
 
             let mr0 = fx_pt(cx + 42.0, cy + 2.0)
-            let mrc = fx_pt(cx + 196.0, cy - 20.0)
+            let mrc = wobble_pt(fx_pt(cx + 196.0, cy - 20.0), 7.0, t_s, 109u32, reduced_motion)
             let mr1 = fx_pt(w * 0.97, h * 0.56)
             draw_quad_layered(mut c, mr0, mrc, mr1, bloom * 0.96, true, glow, mid, core, .Some(tip))
 
             let dl0 = fx_pt(cx - 28.0, cy + 24.0)
-            let dlc = fx_pt(cx - 198.0, cy + 68.0)
+            let dlc = wobble_pt(fx_pt(cx - 198.0, cy + 68.0), 7.5, t_s, 113u32, reduced_motion)
             let dl1 = fx_pt(w * 0.09, h * 0.91)
             draw_quad_layered(mut c, dl0, dlc, dl1, bloom * 0.92, true, glow, mid, core, .Some(tip))
 
             let dr0 = fx_pt(cx + 28.0, cy + 24.0)
-            let drc = fx_pt(cx + 198.0, cy + 68.0)
+            let drc = wobble_pt(fx_pt(cx + 198.0, cy + 68.0), 7.5, t_s, 127u32, reduced_motion)
             let dr1 = fx_pt(w * 0.91, h * 0.91)
             draw_quad_layered(mut c, dr0, drc, dr1, bloom * 0.92, true, glow, mid, core, .Some(tip))
 

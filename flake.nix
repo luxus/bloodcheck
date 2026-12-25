@@ -19,7 +19,7 @@
   outputs =
     { self, nixpkgs }:
     let
-      version = "0.4.1";
+      version = "0.5.0";
       bloodVersion = "0.0.22";
       bloodRev = "0d07ddcf89721ce27cff19f8a346029fc0f28937";
       wgpuVersion = "v29.0.1.1";
@@ -120,7 +120,7 @@
 
           vendorBloodPkgsCmd = ''
             mkdir -p blood/pkg
-            for d in audio color http image motion regex schedule svg timeline tls toml verify xml; do
+            for d in audio color fuzzy http image motion noise regex schedule svg timeline tls toml verify xml; do
               cp -r "${bloodSrc}/pkg/$d" "blood/pkg/$d"
             done
             chmod -R u+w blood/pkg
@@ -128,6 +128,7 @@
             import pathlib, re
             for rel in [
                 "blood/vein_app/package.blood",
+                "blood/vein_overlay/package.blood",
                 "blood/vein_core/package.blood",
                 "blood/vein_tool/package.blood",
                 "blood/promo_video/package.blood",
@@ -139,8 +140,8 @@
             ws = pathlib.Path("blood/workspace.blood")
             wt = ws.read_text()
             extra = [
-                '"pkg/audio"', '"pkg/audio/sfx"', '"pkg/color"', '"pkg/http"',
-                '"pkg/image"', '"pkg/motion"', '"pkg/regex"', '"pkg/schedule"',
+                '"pkg/audio"', '"pkg/audio/sfx"', '"pkg/color"', '"pkg/fuzzy"', '"pkg/http"',
+                '"pkg/image"', '"pkg/motion"', '"pkg/noise"', '"pkg/regex"', '"pkg/schedule"',
                 '"pkg/svg"', '"pkg/timeline"', '"pkg/tls"', '"pkg/tls/io"',
                 '"pkg/toml"', '"pkg/verify"', '"pkg/xml"',
             ]
@@ -196,6 +197,7 @@
             runHook preInstall
             mkdir -p "$out/bin" "$out/lib" \
               "$out/share/vein/data" \
+              "$out/share/vein/data/locales" \
               "$out/share/vein/fonts" \
               "$out/share/vein/extensions/chrome-sync" \
               "$out/share/applications" \
@@ -209,6 +211,7 @@
             install -Dm755 blood/target/vein-chrome-sync "$out/bin/vein-chrome-sync"
             install -Dm755 "${wgpuNative}/lib/libwgpu_native.so" "$out/lib/libwgpu_native.so"
             install -m644 blood/vein_app/data/*.json blood/vein_app/data/*.ndjson "$out/share/vein/data/"
+            install -m644 blood/vein_app/data/locales/*.json "$out/share/vein/data/locales/"
             install -m644 blood/vein_app/assets/fonts/*.ttf blood/vein_app/assets/fonts/LICENSE.txt "$out/share/vein/fonts/"
             cp -r extensions/chrome-sync/. "$out/share/vein/extensions/chrome-sync/"
             install -Dm644 packaging/vein.desktop "$out/share/applications/vein.desktop"

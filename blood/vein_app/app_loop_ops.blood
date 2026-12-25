@@ -1,0 +1,518 @@
+namespace vein_app
+
+priv fn dispatch_trigger_command(
+    command: vein_platform.TriggerCommand,
+    held_override: Vec<vein_platform.ModifierKey>,
+    mut model: Model,
+    cmd_tx: std.sync.Sink<WorkerCmd>,
+    mut sh: ui.Window,
+    is_resident: bool,
+    mut is_visible: bool,
+    mut pending_deadline_ms: Option<u64>,
+    mut mini_toast_deadline_ms: Option<u64>,
+    mut copy_in_flight: bool,
+) -> bool needs { ui.WindowHost, vein_platform.WindowsNative } {
+    let should_quit = false
+    match command {
+        .PriceCheck | .PriceCheckLocked | .PriceCheckHold => {
+            mini_toast_deadline_ms = .None
+            if is_visible && model.screen is .Popup {
+                pending_deadline_ms = .None
+                if is_resident {
+                    sh.set_visible(false)
+                    is_visible = false
+                } else {
+                    should_quit = true
+                }
+            } else {
+                let is_hotkey = !held_override.is_empty() || command is .PriceCheckHold || command is .PriceCheckLocked
+                if std.os.target() is .Windows && is_hotkey && is_visible && !vein_platform.win_is_poe2_foreground() {
+                    return false
+                }
+                // Keep PoE 2 focused while the worker injects Ctrl+Alt+C and reads the clipboard.
+                let held = if !held_override.is_empty() {
+                    held_override
+                } else {
+                    let spec = if command is .PriceCheckHold {
+                        model.settings.hotkey_hold.clone()
+                    } else {
+                        model.settings.hotkey_locked.clone()
+                    }
+                    held_modifiers_for_spec(spec)
+                }
+                model.active_request_seq += 1
+                copy_in_flight = true
+                let _ = cmd_tx.try_send(.CopyAndCheckItem {
+                    settings: model.settings.clone()
+                    held_modifiers: held
+                    seq: model.active_request_seq
+                })
+            }
+        }
+        .PriceCheckHoldRelease => {}
+        .ToggleOverlay => {
+            mini_toast_deadline_ms = .None
+            pending_deadline_ms = .None
+            is_visible = !is_visible
+            sh.set_visible(is_visible)
+        }
+        .ItemSearch => {
+            mini_toast_deadline_ms = .None
+            if is_visible && model.screen is .Search {
+                pending_deadline_ms = .None
+                if is_resident {
+                    sh.set_visible(false)
+                    is_visible = false
+                } else {
+                    should_quit = true
+                }
+            } else {
+                model.screen = .Search
+                if !is_visible {
+                    sh.set_visible(true)
+                    is_visible = true
+                }
+            }
+        }
+        .Settings => {
+            mini_toast_deadline_ms = .None
+            if is_visible && model.screen is .Settings {
+                pending_deadline_ms = .None
+                if is_resident {
+                    sh.set_visible(false)
+                    is_visible = false
+                } else {
+                    should_quit = true
+                }
+            } else {
+                model.screen = .Settings
+                if !is_visible {
+                    sh.set_visible(true)
+                    is_visible = true
+                }
+            }
+        }
+        .ReloadCredentials => {
+            let _ = cmd_tx.try_send(.ReloadCredentials)
+        }
+        .Quit => should_quit = true
+        .ChatCommand(id) => {
+            for i in 0..model.settings.chat_commands.len() {
+                let entry = model.settings.chat_commands[i]
+                if entry.id == id {
+                    let resolved = if model.recent_whisper is .Some(w) {
+                        entry.command.replace("@last", w.from.clone())
+                    } else {
+                        entry.command.clone()
+                    }
+                    let _ = cmd_tx.try_send(.InjectChat { text: resolved.clone(), label: resolved, submit: entry.submit })
+                    break
+                }
+            }
+        }
+        .RegexHotkey(id) => {
+            for i in 0..model.settings.regex_hotkeys.len() {
+                let entry = model.settings.regex_hotkeys[i]
+                if entry.id == id {
+                    if entry.paste {
+                        let _ = cmd_tx.try_send(.InjectPaste { text: entry.pattern.clone(), label: entry.label.clone() })
+                    } else {
+                        let _ = sh.clipboard_write(entry.pattern.clone())
+                        model.toast = "Copied regex: ${entry.label}"
+                    }
+                    break
+                }
+            }
+        }
+        .Ping => {}
+    }
+    should_quit
+}
+
+
+priv fn drain_effects(
+    mut model: Model,
+    cmd_tx: std.sync.Sink<WorkerCmd>,
+    mut sh: ui.Window,
+    mut scene: ui.Scene<Msg>,
+    is_resident: bool,
+    mut is_visible: bool,
+    mut pending_deadline_ms: Option<u64>,
+    mut mini_toast_deadline_ms: Option<u64>,
+    mut copy_in_flight: bool,
+    hypr_client: Option<vein_platform.HyprlandClient>,
+    my_pid: Option<i64>,
+    mut win_x: f32,
+    mut win_y: f32,
+) -> (bool, bool) needs { ui.WindowHost, vein_platform.LinuxNative, vein_platform.WindowsNative } {
+    let effects = std.mem.replace(mut model.pending_effects, [])
+    let should_quit = false
+    let scroll_changed = false
+    for eff in move effects {
+        match move eff {
+            .CloseApp => {
+                mini_toast_deadline_ms = .None
+                if is_resident {
+                    pending_deadline_ms = .None
+                    sh.set_visible(false)
+                    is_visible = false
+                } else {
+                    should_quit = true
+                }
+            }
+            .DispatchHotkey(id) => {
+                if hotkey_id_to_trigger(id, model.settings.clone()) is .Some(cmd) {
+                    if dispatch_trigger_command(cmd, [], mut model, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
+                        should_quit = true
+                    }
+                }
+            }
+            .RefreshClipboard => {
+                let clip = sh.clipboard_read() ?? ""
+                if vein_platform.looks_like_poe2_item(clip) {
+                    model.active_request_seq += 1
+                    let _ = cmd_tx.try_send(.CheckText {
+                        text: clip
+                        settings: model.settings.clone()
+                        seq: model.active_request_seq
+                    })
+                } else {
+                    model.toast = "Clipboard does not contain a PoE 2 item"
+                }
+            }
+            .PasteClipboardItem => {
+                let clip = sh.clipboard_read() ?? ""
+                if vein_platform.looks_like_poe2_item(clip) {
+                    model.screen = .Popup
+                    model.active_request_seq += 1
+                    let _ = cmd_tx.try_send(.CheckText {
+                        text: clip
+                        settings: model.settings.clone()
+                        seq: model.active_request_seq
+                    })
+                } else {
+                    model.toast = "Clipboard does not contain a PoE 2 item"
+                }
+            }
+            .MoveWindowDelta { dx, dy } => {
+                let idx = std.f32.round(dx).to_i32()
+                let idy = std.f32.round(dy).to_i32()
+                if idx != 0 || idy != 0 {
+                    if hypr_client is .Some(client) && my_pid is .Some(pid) {
+                        client.move_window_relative(pid, idx, idy)
+                        win_x += idx.to_f32()
+                        win_y += idy.to_f32()
+                    } else {
+                        win_x += idx.to_f32()
+                        win_y += idy.to_f32()
+                        let _ = sh.set_panel_origin(win_x, win_y)
+                    }
+                }
+            }
+            .RunPriceSearch { request, league, max_fetch, currency, seq } => {
+                let _ = cmd_tx.try_send(.PriceSearch { request, league, max_fetch, currency, seq })
+            }
+            .TravelHideout { listing_id, token, referer } => {
+                let _ = cmd_tx.try_send(.TravelHideout { listing_id, token, referer })
+            }
+            .OpenUrl { url } => {
+                let _ = cmd_tx.try_send(.OpenUrl { url })
+            }
+            .CopyText { text, toast } => {
+                let _ = sh.clipboard_write(text)
+                model.toast = toast
+            }
+            .SaveSettings => {
+                let _ = cmd_tx.try_send(.SaveSettings { settings: model.settings.clone() })
+            }
+            .FetchLeagues => {
+                let _ = cmd_tx.try_send(.FetchLeagues)
+            }
+            .RefreshEconomy { league, force } => {
+                let _ = cmd_tx.try_send(.RefreshEconomy { league, force })
+            }
+            .FetchIcons { urls } => {
+                let _ = cmd_tx.try_send(.FetchIcons { urls })
+            }
+            .SaveCredentials { poesessid, cf_clearance, user_agent } => {
+                let creds = vein_trade.TradeCredentials {
+                    poesessid: if poesessid.trim().is_empty() { .None } else { .Some(poesessid.trim().clone()) }
+                    cf_clearance: if cf_clearance.trim().is_empty() { .None } else { .Some(cf_clearance.trim().clone()) }
+                    user_agent: if user_agent.trim().is_empty() { vein_trade.DEFAULT_USER_AGENT } else { user_agent.trim().clone() }
+                    source: .Some("manual")
+                }
+                let _ = cmd_tx.try_send(.SaveCredentials { creds })
+            }
+            .PasteCurl => {
+                let raw = sh.clipboard_read() ?? ""
+                if raw.trim().is_empty() {
+                    model.toast = "Clipboard is empty"
+                } else {
+                    let _ = cmd_tx.try_send(.PasteCurl { raw })
+                }
+            }
+            .CheckUpdates { auto_download } => {
+                let _ = cmd_tx.try_send(.CheckUpdates { auto_download })
+            }
+            .DownloadUpdate { version, asset, notes_url } => {
+                let _ = cmd_tx.try_send(.DownloadUpdate { version, asset, notes_url })
+            }
+            .InstallUpdate { staged_path, asset_name } => {
+                let _ = cmd_tx.try_send(.InstallUpdate { staged_path, asset_name })
+            }
+            .RegisterChromeHost => {
+                let _ = cmd_tx.try_send(.RegisterChromeHost)
+            }
+            .ReloadLootFilter { path } => {
+                let _ = cmd_tx.try_send(.ReloadLootFilter { path })
+            }
+            .SetScrollOffset { key, target_y, most } => {
+                let cur_y = scene.scroll_of(ui.Id { bits: key })
+                if scene.eph.scroll_by(ui.Id { bits: key }, target_y - cur_y, most, scene.now_ns) {
+                    scroll_changed = true
+                }
+            }
+        }
+    }
+    (should_quit, scroll_changed)
+}
+
+/// Computes the target logical `(width, height)` for the current screen, collapse state, and results position.
+pub fn desired_window_size(model: Model) -> (f32, f32) {
+    match model.screen {
+        .Settings | .Guide | .Themes => (880.0, 640.0)
+        .Search => (vein_overlay.ITEM_SEARCH_WIDTH, vein_overlay.ITEM_SEARCH_HEIGHT)
+        .Popup => match model.phase {
+            .Hidden => (540.0, 330.0)
+            .NoItem { detail } => (if detail.len() > 24 { 336.0 } else { 260.0 }, 44.0)
+            .Active { check } => {
+                if is_pure_currency(check) {
+                    if is_results_expanded(check) { (560.0, 540.0) } else { (520.0, 275.0) }
+                } else if !is_results_expanded(check) {
+                    if check.economy is .Some(_) { (620.0, 580.0) } else { (560.0, 560.0) }
+                } else {
+                    let pos = vein_platform.normalize_results_position(model.settings.results_position.clone())
+                    if pos == "bottom" {
+                        (620.0, 780.0)
+                    } else if check.economy is .Some(_) {
+                        (940.0, 580.0)
+                    } else {
+                        (920.0, 560.0)
+                    }
+                }
+            }
+            _ => (520.0, 240.0)
+        }
+    }
+}
+
+priv fn apply_worker_events(
+    mut model: Model,
+    ev_rx: std.sync.Channel<WorkerEvent>,
+    mut sh: ui.Window,
+    cmd_tx: std.sync.Sink<WorkerCmd>,
+    mut pending_deadline_ms: Option<u64>,
+    mut mini_toast_deadline_ms: Option<u64>,
+    mut copy_in_flight: bool,
+    mut settings_reloaded: bool,
+    is_resident: bool,
+    mut is_visible: bool,
+) -> (bool, bool) needs { ui.WindowHost, std.sys.Clock, vein_platform.WindowsNative } {
+    let changed = false
+    let should_quit = false
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    loop {
+        match ev_rx.try_recv() {
+            .Err(_) => break
+            .Ok(ev) => {
+                changed = true
+                match move ev {
+                    .ItemChecked { check, seq } | .CopiedItemReady { check, seq } => {
+                        copy_in_flight = false
+                        if seq >= model.active_request_seq {
+                            mini_toast_deadline_ms = .None
+                            let fetch_urls: Vec<str> = []
+                            if check.economy is .Some(econ) {
+                                if econ.icon_url is .Some(u) {
+                                    if u.starts_with("https://") && model.icons.get(u.clone()) is .None {
+                                        fetch_urls.push(u.clone())
+                                    }
+                                }
+                            }
+                            if check.db_icon_url is .Some(du) {
+                                if du.starts_with("https://") && model.icons.get(du.clone()) is .None && !fetch_urls.contains(du) {
+                                    fetch_urls.push(du.clone())
+                                }
+                            }
+                            if !fetch_urls.is_empty() {
+                                let _ = cmd_tx.try_send(.FetchIcons { urls: fetch_urls })
+                            }
+                            let browser_url = check.browser_url()
+                            let next_seq = model.active_request_seq + 1
+                            model.active_request_seq = next_seq
+                            if check.is_pure_currency() || model.settings.auto_search_mode == "manual" {
+                                check.outcome = .ManualReady { browser_url }
+                                pending_deadline_ms = .None
+                            } else if model.settings.auto_search_mode == "instant" {
+                                let req = check.build_request()
+                                check.outcome = .Searching { browser_url }
+                                pending_deadline_ms = .None
+                                let _ = cmd_tx.try_send(.PriceSearch {
+                                    request: req
+                                    league: check.league.clone()
+                                    max_fetch: model.settings.max_fetch_listings
+                                    currency: check.primary_currency.clone()
+                                    seq: next_seq
+                                })
+                            } else {
+                                let delay = model.settings.auto_search_delay_ms
+                                check.outcome = .Waiting { delay_ms: delay, browser_url }
+                                pending_deadline_ms = .Some(now_ms + delay)
+                            }
+                            model.screen = .Popup
+                            model.phase = .Active { check }
+                            if !is_visible {
+                                sh.set_visible(true)
+                                is_visible = true
+                            }
+                        }
+                    }
+                    .CopyFailed { detail } => {
+                        copy_in_flight = false
+                        pending_deadline_ms = .None
+                        model.screen = .Popup
+                        model.phase = .NoItem { detail }
+                        mini_toast_deadline_ms = .Some(now_ms + 1800)
+                        if !is_visible {
+                            sh.set_visible(true)
+                            is_visible = true
+                        }
+                    }
+                    .SearchCompleted { seq, outcome, search_ms } => {
+                        if seq == model.active_request_seq {
+                            if model.phase is .Active { check } {
+                                let next = check.clone()
+                                next.outcome = outcome
+                                next.search_ms = .Some(search_ms)
+                                model.phase = .Active { check: next }
+                            }
+                        }
+                    }
+                    .TravelUpdated { status, toast } => {
+                        if model.phase is .Active { check } {
+                            let next = check.clone()
+                            next.travel_status = status
+                            model.phase = .Active { check: next }
+                        }
+                        model.toast = toast
+                    }
+                    .LeaguesLoaded { leagues, error } => {
+                        model.loading_leagues = false
+                        if error.is_empty() {
+                            model.leagues = leagues
+                            model.toast = "Loaded ${model.leagues.len()} leagues"
+                        } else {
+                            model.toast = "Failed to load leagues: $error"
+                        }
+                    }
+                    .EconomyLoaded { snapshot, status } => {
+                        let urls = collect_economy_icon_urls(snapshot.clone())
+                        let missing: Vec<str> = []
+                        for i in 0..urls.len() {
+                            if model.icons.get(urls[i].clone()) is .None {
+                                missing.push(urls[i].clone())
+                            }
+                        }
+                        if !missing.is_empty() {
+                            let _ = cmd_tx.try_send(.FetchIcons { urls: missing })
+                        }
+                        model.economy_snapshot = .Some(snapshot)
+                        model.economy_status = status
+                    }
+                    .EconomyStatus { status } => {
+                        model.economy_status = status
+                    }
+                    .IconDecoded { url, rgba, w, h } => {
+                        upload_decoded_icon(mut model, mut sh, url, rgba.view_of(), w, h)
+                    }
+                    .CredentialsUpdated { has_poesessid, from_chrome_sync, poesessid, cf, ua, status, toast } => {
+                        model.has_poesessid = has_poesessid
+                        model.creds_from_chrome_sync = from_chrome_sync
+                        model.creds_poesessid = poesessid
+                        model.creds_cf = cf
+                        model.creds_ua = ua
+                        model.creds_status = status
+                        model.toast = toast
+                    }
+                    .SettingsSaved { ok, toast } => {
+                        model.toast = toast
+                        if ok {
+                            settings_reloaded = true
+                        }
+                    }
+                    .UpdateChecked { status } => {
+                        model.update_status = status
+                    }
+                    .UpdateRestarting => {
+                        should_quit = true
+                    }
+                    .ChromeHostUpdated { registered, status, toast } => {
+                        model.chrome_host_registered = registered
+                        model.chrome_host_status = status
+                        if !toast.is_empty() {
+                            model.toast = toast
+                        }
+                    }
+                    .LogEvent { event } => {
+                        match move event {
+                            .AreaEntered { area } => model.current_zone = .Some(area)
+                            .IncomingWhisper { from, message } => {
+                                let notice = vein_overlay.WhisperNotice { from, message }
+                                model.recent_whisper = .Some(notice.clone())
+                                model.recent_whispers.push(notice)
+                            }
+                            _ => {}
+                        }
+                    }
+                    .TriggerReceived { command } => {
+                        if dispatch_trigger_command(command, [], mut model, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
+                            should_quit = true
+                        }
+                    }
+                    .LootFilterLoaded { summary, ok, toast } => {
+                        let _ = ok
+                        model.loot_filter_status = summary
+                        model.toast = toast
+                    }
+                    .Toast { text } => model.toast = text
+                }
+            }
+        }
+    }
+    if pending_deadline_ms is .Some(deadline) {
+        if now_ms >= deadline {
+            pending_deadline_ms = .None
+            if model.phase is .Active { check } {
+                if check.outcome is .Waiting { browser_url, .. } {
+                    let next = check.clone()
+                    let req = next.build_request()
+                    next.outcome = .Searching { browser_url: browser_url.clone() }
+                    model.active_request_seq += 1
+                    let league = next.league.clone()
+                    let currency = next.primary_currency.clone()
+                    model.phase = .Active { check: next }
+                    let _ = cmd_tx.try_send(.PriceSearch {
+                        request: req
+                        league
+                        max_fetch: model.settings.max_fetch_listings
+                        currency
+                        seq: model.active_request_seq
+                    })
+                    changed = true
+                }
+            }
+        }
+    }
+    (changed, should_quit)
+}
+

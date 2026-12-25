@@ -39,6 +39,30 @@ Package {
             }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
         }
+        Dep {
+            name: "motion"
+            source: .Git {
+                url: "https://github.com/anomalyco/blood.git"
+                rev: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
+                path: "pkg/motion"
+            }
+        }
+        Dep {
+            name: "color"
+            source: .Git {
+                url: "https://github.com/anomalyco/blood.git"
+                rev: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
+                path: "pkg/color"
+            }
+        }
+        Dep {
+            name: "noise"
+            source: .Git {
+                url: "https://github.com/anomalyco/blood.git"
+                rev: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
+                path: "pkg/noise"
+            }
+        }
     ]
     ffi: Ffi { symbols: ["blood_ui_*", "blood_linux_*", "vein_platform_*", "vein_trade_fs_*"] }
 }

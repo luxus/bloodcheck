@@ -390,3 +390,17 @@ test "chrome_allowed_origins_json includes both store and dev extension IDs" {
     let dedup = chrome_allowed_origins_json(.Some("lcnekehdhkmfnioohbhekggfigppkkej"))
     assert dedup == "[\"chrome-extension://lcnekehdhkmfnioohbhekggfigppkkej/\", \"chrome-extension://njojiklbnfmncafiljlmjdgdamanbmhf/\"]"
 }
+
+test "vein_bloody_palette satisfies WCAG contrast floors via pkg/color" {
+    let p = vein_bloody_palette()
+    assert wcag_contrast_ratio(p.text_base, p.bg_deep) >= 7.0
+    assert wcag_contrast_ratio(p.text_base, p.bg_base) >= 7.0
+    assert wcag_contrast_ratio(p.text_base, p.sheet_bg) >= 7.0
+    assert wcag_contrast_ratio(p.text_muted, p.bg_deep) >= 4.5
+    assert wcag_contrast_ratio(p.text_muted, p.bg_base) >= 4.5
+    assert wcag_contrast_ratio(p.text_accent, p.bg_base) >= 4.5
+    assert wcag_contrast_ratio(p.success, p.bg_base) >= 4.5
+    assert wcag_contrast_ratio(p.warning, p.bg_base) >= 4.5
+    assert wcag_contrast_ratio(p.danger, p.bg_base) >= 4.5
+    assert wcag_contrast_ratio_srgb(0xF4ECEEu32, 0x0A0709u32) >= 7.0
+}

@@ -160,11 +160,10 @@ pub fn awakening_status_line(elapsed_ms: u64) -> str {
     }
 }
 
-/// Cubic ease-out interpolation from `from` to `to` for normalized progress `t` in `[0.0, 1.0]`.
+/// Smooth `pkg/motion` snap interpolation from `from` to `to` for normalized progress `t` in `[0.0, 1.0]`.
 pub fn onboarding_progress_ease(from: f32, to: f32, t: f32) -> f32 {
     let clamped = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
-    let inv = 1.0 - clamped
-    let eased = 1.0 - inv * inv * inv
+    let eased = motion.ease_at(motion.Ease.snap(), clamped)
     from + (to - from) * eased
 }
 

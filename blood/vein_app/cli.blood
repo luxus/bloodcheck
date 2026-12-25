@@ -114,9 +114,12 @@ priv fn read_item_arg(args: [str]) -> str needs { std.sys.Host, std.sys.Stdio, s
 priv fn cli_parse(args: [str]) -> u8 needs { std.sys.Host, std.sys.Stdio, std.sys.Fs } {
     let raw = read_item_arg(args)
     let db = load_stat_database() ?? (empty_stat_database() ?? return 1u8)
+    let item_db = load_item_database()
     let anoint = load_anointment_database()
     let settings = load_settings_or_default()
-    let check = match build_active_check(raw, settings, db, anoint, .None, 0) {
+    let loc_cache: Map<str, vein_core.LocaleDb> = Map.new()
+    let loc_db = resolve_locale_db(raw, settings.game_language.clone(), mut loc_cache)
+    let check = match build_active_check_with_locale(raw, settings, db, item_db, loc_db, anoint, vein_core.SmartRuleSet.default_rules(), .None, .None, 0) {
         .Ok(c) => c
         .Err(err) => {
             write_line("parse error: $err")
@@ -153,8 +156,11 @@ priv fn cli_search(args: [str]) -> u8 needs { std.sys.Host, std.sys.Clock, std.s
     let settings = load_settings_or_default()
     settings.league = league.clone()
     let db = load_stat_database() ?? (empty_stat_database() ?? return 1u8)
+    let item_db = load_item_database()
     let anoint = load_anointment_database()
-    let check = match build_active_check(raw, settings.clone(), db, anoint, .None, 0) {
+    let loc_cache: Map<str, vein_core.LocaleDb> = Map.new()
+    let loc_db = resolve_locale_db(raw, settings.game_language.clone(), mut loc_cache)
+    let check = match build_active_check_with_locale(raw, settings.clone(), db, item_db, loc_db, anoint, vein_core.SmartRuleSet.default_rules(), .None, .None, 0) {
         .Ok(c) => c
         .Err(err) => {
             write_line("parse error: $err")

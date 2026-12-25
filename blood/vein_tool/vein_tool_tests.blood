@@ -1,6 +1,6 @@
 namespace vein_tool
 
-priv const REV_A: str = "381a56ccf2617dfb7d5e99d33e6a6fd2d577473e"
+priv const REV_A: str = "0d07ddcf89721ce27cff19f8a346029fc0f28937"
 priv const REV_B: str = "d927ed030fba6840c427fa7cb0f1941cdb8ef5b5"
 
 priv fn write_mem(rel: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -22,6 +22,7 @@ priv fn make_clean_repo() needs { std.sys.Fs } fails { std.sys.IoError } {
     }
     write_mem("blood/vendor/ui/package.blood", "Package { name: \"ui\" }\n")?
 }
+
 test "clean repo passes all guards on MemFs" {
     provide { std.sys.MemFs } {
         make_clean_repo()?
@@ -30,90 +31,112 @@ test "clean repo passes all guards on MemFs" {
     }
 }
 
-test "no ui tests rejects dir and attribute" {
-    provide { std.sys.MemFs } {
-        make_clean_repo()?
-        write_mem("crates/vein-overlay/tests/smoke.rs", "")?
-        write_mem("crates/vein-overlay/src/extra.rs", "#[test]\nfn nope() {}\n")?
-        let errors = check_no_ui_tests(".")
-        assert errors.len() == 2
-    }
-}
-
-test "event loop guard blocks outside worker and allows worker doc" {
+test "blood package boundary guard rejects forbidden deps" {
     provide { std.sys.MemFs } {
         make_clean_repo()?
         write_mem(
-            "crates/vein-overlay/src/io.rs",
-            "/// Worker body: background read.\nfn bg() {\n    let _ = std::fs::File::open(\"a\");\n}\nfn ui() {\n    let _ = std::thread::sleep(std::time::Duration::from_millis(1));\n}\n",
+            "blood/vein_core/package.blood",
+            "Package {\n  name: \"vein_core\"\n  deps: [Dep { name: \"vein_trade\" }, Dep { name: \"ui\" }]\n}\n",
         )?
-        let errors = check_event_loop_guards(".")
-        assert errors.len() == 1 && errors[0].contains("thread::sleep(")
-    }
-}
-
-test "private strings detect personal path tailnet and cgnat" {
-    provide { std.sys.MemFs } {
-        make_clean_repo()?
         write_mem(
-            "crates/vein-parser/src/lib.rs",
-            "const P: &str = \"/home/alice/secret\";\nconst H: &str = \"box.internal.ts.net\";\nconst I: &str = \"100.64.1.2\";\nconst OK: &str = \"/home/player/demo\";\n",
+            "blood/vein_overlay/package.blood",
+            "Package {\n  name: \"vein_overlay\"\n  deps: [Dep { name: \"vein_app\" }, Dep { name: \"vein_core\" }]\n}\n",
         )?
-        let errors = check_private_strings(".")
+        let errors = check_blood_boundaries(".")
         assert errors.len() == 3
     }
 }
 
-test "private strings scan blood sources and skip tests and target" {
+test "blood rev pin guard detects mismatch and untrusted url" {
     provide { std.sys.MemFs } {
         make_clean_repo()?
-        write_mem("blood/vein_core/foo.blood", "let p = \"/home/alice/key\"\n")?
-        write_mem("blood/vein_chrome_sync/foo.c", "const char *h = \"box.internal.ts.net\";\n")?
-        write_mem("blood/vein_core/foo_tests.blood", "let p = \"/home/alice/test\"\n")?
-        write_mem("blood/target/gen.blood", "let p = \"/home/alice/gen\"\n")?
-        let errors = check_private_strings(".")
+        write_mem(
+            "blood/vein_app/package.blood",
+            "Package { name: \"vein_app\", deps: [Dep { name: \"motion\", source: .Git { url: \"https://github.com/anomalyco/blood.git\", rev: \"$REV_A\", path: \"pkg/motion\" } }] }\n",
+        )?
+        write_mem(
+            "blood/vein_core/package.blood",
+            "Package { name: \"vein_core\", deps: [Dep { name: \"verify\", source: .Git { url: \"https://evil.example/repo.git\", rev: \"$REV_B\", path: \"pkg/verify\" } }] }\n",
+        )?
+        let errors = check_blood_rev_pin(".")
         assert errors.len() == 2
     }
 }
 
-test "file size and folder shape limits" {
+test "view event loop guard blocks fs and http in view modules" {
+    provide { std.sys.MemFs } {
+        make_clean_repo()?
+        write_mem(
+            "blood/vein_app/view_sample.blood",
+            "// std.sys.Fs.read_text(\"ignored\")\nfn draw() {\n  let _ = std.sys.Fs.read_text(\"bad\")\n  let _ = http.get(\"bad\")\n}\n",
+        )?
+        write_mem(
+            "blood/vein_app/vein_fx.blood",
+            "fn fx() { std.sys.Clock.sleep(10) }\n",
+        )?
+        write_mem(
+            "blood/vein_app/worker.blood",
+            "fn bg() { let _ = std.sys.Fs.read_text(\"ok\") }\n",
+        )?
+        let errors = check_view_event_loop_guards(".")
+        assert errors.len() == 3
+    }
+}
+
+test "private strings detect personal path tailnet and cgnat and skip tests" {
+    provide { std.sys.MemFs } {
+        make_clean_repo()?
+        write_mem("blood/vein_core/foo.blood", "let p = \"/home/alice/key\"\nlet h = \"box.internal.ts.net\"\nlet ip = \"100.64.1.2\"\nlet ok = \"/home/player/demo\"\n")?
+        write_mem("blood/vein_chrome_sync/foo.c", "const char *h = \"box.internal.ts.net\";\n")?
+        write_mem("blood/vein_core/foo_tests.blood", "let p = \"/home/alice/test\"\n")?
+        write_mem("blood/target/gen.blood", "let p = \"/home/alice/gen\"\n")?
+        let errors = check_private_strings(".")
+        assert errors.len() == 4
+    }
+}
+
+test "blood file size and folder shape limits" {
     provide { std.sys.MemFs } {
         make_clean_repo()?
         let big = std.bytes.Bytes.with_capacity(FILE_SIZE_LIMIT + 1)
         for _ in 0..(FILE_SIZE_LIMIT + 1) { big.push_byte('\n') }
-        write_mem("crates/vein-parser/src/big.rs", big.to_str()?)?
-        for idx in 0..(MAX_DIR_RS_FILES + 1) {
-            write_mem("crates/vein-trade/src/m$idx.rs", "")?
+        write_mem("blood/vein_core/big.blood", big.to_str()?)?
+        for idx in 0..(MAX_DIR_BLOOD_FILES + 1) {
+            write_mem("blood/vein_trade/m$idx.blood", "")?
         }
-        assert check_file_sizes(".").len() == 1
-        assert check_folder_shapes(".").len() == 1
+        assert check_blood_file_sizes(".").len() == 1
+        assert check_blood_folder_shapes(".").len() == 1
     }
 }
 
-test "windows gui subsystem guard" {
-    provide { std.sys.MemFs } {
-        make_clean_repo()?
-        write_mem("crates/vein-overlay/src/main.rs", "fn main() {}\n")?
-        let errors = check_windows_gui_subsystem(".")
-        assert errors.len() == 1 && errors[0].contains("windows_subsystem")
+test "dep budget validates blood package.lock cleanly" {
+    let clean = check_blood_lock_text("""
+Lock {
+  deps: [
+    LockedDep {
+      name: "motion"
+      url: "https://github.com/anomalyco/blood.git"
+      path: "pkg/motion"
     }
+  ]
 }
-
-test "dep budget clean empty and forbidden" {
-    let clean = check_tree_lines([
-        "vein-overlay v0.1.0 (/home/player/vein/crates/vein-overlay)",
-        "rune v0.0.1 (https://github.com/anomalyco/rune?rev=381a56cc#381a56cc) dbus,full-runtime",
-    ])
+""")
     assert clean is .Ok(probs) && probs.len() == 0
 
-    let empty = check_tree_lines([])
+    let empty = check_blood_lock_text("Lock { deps: [] }\n")
     assert empty is .Err(_)
 
-    let bad = check_tree_lines([
-        "vein-overlay v0.1.0",
-        "webkit2gtk-sys v2.0.1",
-        "openssl-sys v0.9.100 (*)",
-    ])
+    let bad = check_blood_lock_text("""
+Lock {
+  deps: [
+    LockedDep {
+      name: "webkit-bridge"
+      url: "https://evil.example/webkit.git"
+      path: "pkg/webkit"
+    }
+  ]
+}
+""")
     assert bad is .Ok(bp) && bp.len() == 2
 }
 

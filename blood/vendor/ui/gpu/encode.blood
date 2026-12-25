@@ -1258,6 +1258,9 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
                 if wide_field { run_tr = ui.Rect { w: ghost_ft.min_w, ..tr } }
             }
             let was_field = !live && (ghost_ft.flags & FADE_TEXT_FIELD) != 0u8
+            if (has_field || was_field) && !is_ml_field {
+                run_tr = single_line_field_text_band(run_tr, size_pt, 1.0, 1.0)
+            }
             // A field's text is clipped to its own rounded box, then to its text rect.
             let (run_clip, run_r) = if has_field || is_ml_field || was_field {
                 let (own, own_r) = ui.engine.clip_rounded_to(clip, clip_r, at, resolve_corner_radii(shown.style[i], at))

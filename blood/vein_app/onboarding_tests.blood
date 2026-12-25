@@ -166,3 +166,16 @@ test "onboarding apply transitions, curl toggle, and Escape behavior" {
     assert m2.onboarding_open
     assert m2.onboarding_stage is .StepSession
 }
+
+@budget(max_heap_allocs: 0)
+priv fn sample_pulse_zero_alloc(t_card: u64, t_srch: u64) -> (f32, f32) {
+    (cardiac_pulse_intensity(t_card), search_pulse_intensity(t_srch))
+}
+
+test "pulse curves and noise wobble allocate zero heap bytes" {
+    let (c, s) = sample_pulse_zero_alloc(320u64, 1100u64)
+    assert c >= 0.0 && c <= 1.0
+    assert s >= 0.0 && s <= 1.0
+    let p_ease = onboarding_progress_ease(0.0, 1.0, 0.5)
+    assert p_ease > 0.5 && p_ease <= 1.0
+}

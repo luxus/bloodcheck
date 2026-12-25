@@ -96,13 +96,14 @@ jobs:
           ver="${{ steps.meta.outputs.version }}"
           stage="$RUNNER_TEMP/vein-${ver}-x86_64-unknown-linux-gnu"
           rm -rf "$stage" dist
-          mkdir -p "$stage/lib" "$stage/data" "$stage/fonts" "$stage/extensions/chrome-sync" dist
+          mkdir -p "$stage/lib" "$stage/data" "$stage/data/locales" "$stage/fonts" "$stage/extensions/chrome-sync" dist
 
           install -Dm755 blood/target/vein "$stage/vein"
           install -Dm755 blood/target/vein-chrome-sync "$stage/vein-chrome-sync"
           install -Dm755 "$HOME/.local/wgpu-native/lib/libwgpu_native.so" "$stage/lib/libwgpu_native.so"
           patchelf --set-rpath '$ORIGIN/lib' "$stage/vein"
           install -m644 blood/vein_app/data/*.json blood/vein_app/data/*.ndjson "$stage/data/"
+          install -m644 blood/vein_app/data/locales/*.json "$stage/data/locales/"
           install -m644 blood/vein_app/assets/fonts/*.ttf blood/vein_app/assets/fonts/LICENSE.txt "$stage/fonts/"
           cp -r extensions/chrome-sync/. "$stage/extensions/chrome-sync/"
           install -m644 packaging/vein.desktop packaging/vein.png README.md CHANGELOG.md "$stage/"
@@ -226,11 +227,12 @@ jobs:
           $ver = "${{ steps.meta.outputs.version }}"
           $stage = Join-Path $env:RUNNER_TEMP "vein-${ver}-windows-x86_64"
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-          New-Item -ItemType Directory -Force -Path $stage, "$stage\data", "$stage\fonts", "$stage\extensions\chrome-sync", "dist" | Out-Null
+          New-Item -ItemType Directory -Force -Path $stage, "$stage\data", "$stage\data\locales", "$stage\fonts", "$stage\extensions\chrome-sync", "dist" | Out-Null
 
           Copy-Item "blood\target\vein.exe" "$stage\"
           Copy-Item "blood\target\vein-chrome-sync.exe" "$stage\"
           Copy-Item "blood\vein_app\data\*.json", "blood\vein_app\data\*.ndjson" "$stage\data\"
+          Copy-Item "blood\vein_app\data\locales\*.json" "$stage\data\locales\"
           Copy-Item "blood\vein_app\assets\fonts\*.ttf", "blood\vein_app\assets\fonts\LICENSE.txt" "$stage\fonts\"
           Copy-Item "extensions\chrome-sync\*" "$stage\extensions\chrome-sync\" -Recurse
           Copy-Item "README.md", "CHANGELOG.md" "$stage\"

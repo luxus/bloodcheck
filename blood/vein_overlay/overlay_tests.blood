@@ -42,10 +42,18 @@ test "item_search ranks matches in 5 tiers, filters categories, and builds trade
     assert by_base.len() == 1
     assert snap.entries[by_base[0]].name == "Byrnabas"
 
-    // Substring match ("orb" -> matches all Orb items, sorted by divine_value desc).
+    // Substring match ("orb" -> matches all Orb items, sorted by fuzzy score / divine_value desc).
     let orbs = search_economy_entry_indices(snap, "orb", 0)
     assert orbs.len() == 5
     assert snap.entries[orbs[0]].name == "Fracturing Orb"
+
+    // Smith-Waterman fuzzy matches via pkg/fuzzy.
+    let fz_div = search_economy_entry_indices(snap, "dvn", 0)
+    assert fz_div.len() >= 1
+    assert snap.entries[fz_div[0]].name == "Divine Orb"
+    let fz_ast = search_economy_entry_indices(snap, "astrm", 0)
+    assert fz_ast.len() >= 1
+    assert snap.entries[fz_ast[0]].name == "Astramentis"
 
     // unique_trade_url produces trade2 URL containing league, securable status, name, and base type.
     let url = unique_trade_url(snap.entries[1], "Conquerors of Wraeclast")

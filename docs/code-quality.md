@@ -1,46 +1,46 @@
 # Code Quality & Bug-to-Enforcer Registry
 
 This document maps standing `vein` engineering rules to their automated
-enforcers.
+enforcers in the pure-Blood workspace (`blood/`).
 
 | Rule | Enforcer |
 |---|---|
-| No panics in production code (`unwrap`/`expect` denied) | `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]` in every crate root (tests allowed via `#![cfg_attr(test, allow(...))]` outside `vein-overlay`) |
-| Workspace safety lints (`unsafe_op_in_unsafe_fn`, `unused_must_use`, `dbg_macro`, `undocumented_unsafe_blocks`) | Root `Cargo.toml` `[workspace.lints]` + `cargo clippy --locked --workspace --all-targets -- -D warnings` |
-| Strict dependency direction (`parser`, `trade`, `platform` have no `vein-*` or `rune*` deps) | `check_crate_boundaries` in `blood/vein_tool/guards.blood` |
-| Single `anomalyco/rune` revision pin across all manifests | `check_rune_rev_pin` in `blood/vein_tool/guards.blood` |
-| No blocking I/O, network, process spawn, or `sleep` on the UI event loop | `check_event_loop_guards` in `blood/vein_tool/guards.blood` (move into `/// Worker body` or `std::thread::spawn`) |
-| Zero automated UI tests (`#[test]`, `#[cfg(test)]`, `tests/`) in `vein-overlay` | `check_no_ui_tests` in `blood/vein_tool/guards.blood` (UI is verified live on Hyprland) |
-| Windows release binaries use GUI subsystem (`windows_subsystem = "windows"`) | `check_windows_gui_subsystem` in `blood/vein_tool/guards.blood` (opt into console with `--console`; CLI subcommands attach parent console) |
-| File size (`<= 1500` lines) and folder shape (`<= 40` `.rs` files/dir) | `check_file_sizes` and `check_folder_shapes` in `blood/vein_tool/guards.blood` |
-| No private hostnames, CGNAT IPs, or personal `/home/<user>` paths (in `crates/`, `blood/`, and any `scripts/`) | `check_private_strings` in `blood/vein_tool/guards.blood` |
-| No WebView/Electron/unwanted TLS or codec crates in `vein-overlay` | `blood/vein_tool/dep_budget.blood` (`cargo tree --locked -p vein-overlay --edges normal`, fail-closed) |
+| Type safety, ownership, and zero lint warnings/advices | `blood check && blood lint vein_tool vein_core vein_trade vein_platform vein_overlay vein_app vein_chrome_sync promo_video` (`just blood-check`) |
+| Pure Blood repository (no `Cargo.toml`, no `crates/`) | `run_all_checks` in `blood/vein_tool/guards.blood` (`just blood-guards`) |
+| Strict package boundaries (`vein_core`, `vein_trade`, `vein_platform`, `vein_overlay` never depend on `vein_app`, `ui`, `vein_tool`, `vein_chrome_sync`, or `promo_video`; `vein_core` never depends on `vein_trade`, `vein_platform`, or `vein_overlay`) | `check_blood_boundaries` in `blood/vein_tool/guards.blood` |
+| Single 40-char `anomalyco/blood.git` revision pin across all manifests | `check_blood_rev_pin` in `blood/vein_tool/guards.blood` |
+| No blocking filesystem, process, HTTP, or `sleep` calls in UI view/FX modules (`view_*.blood`, `vein_fx.blood`) | `check_view_event_loop_guards` in `blood/vein_tool/guards.blood` |
+| No WebView/Electron/CEF/OpenSSL packages or untrusted git URLs in `blood/package.lock` | `check_blood_lock_text` in `blood/vein_tool/dep_budget.blood` (`vein-tool dep-budget` and `just blood-guards`) |
+| File size (`<= 1500` lines on `.blood` & `.c`) and folder shape (`<= 40` `.blood` files/dir) | `check_blood_file_sizes` and `check_blood_folder_shapes` in `blood/vein_tool/guards.blood` |
+| No private hostnames, CGNAT IPs, or personal `/home/<user>` paths in `blood/` and `scripts/` | `check_private_strings` in `blood/vein_tool/guards.blood` |
+| Zero heap allocation on hot animation curves | `@budget(max_heap_allocs: 0)` test wrappers in `blood/vein_app/onboarding_tests.blood` |
+| WCAG contrast floors across Vein's obsidian-crimson palette | `pkg/color` contrast test in `blood/vein_app/model_tests.blood` |
 | Overlay lifecycle, rate-limiter, and Smart Preselect v2 invariants | `blood/vein_core/*_verify_tests.blood` (`pkg/verify` BFS models, mutation gates, and shrinking property tests) |
-| Reproducible builds | Committed `Cargo.lock`, `--locked` in `justfile`, `.cargo/config.toml`, and CI |
+| Reproducible dependency resolution | Committed `blood/package.lock` (`blood pkg lock` / `blood pkg fetch`) |
 
 ## Honest Error Variants
 
 Error types must name the real cause rather than collapsing distinct failures:
 
-- `vein-trade::TradeError`: keep `CloudflareChallenge` (`403`),
+- `vein_trade.TradeError`: keep `CloudflareChallenge` (`403`),
   `RateLimited` (`429` with `Retry-After`), `SessionExpired` (`401`), and
   `Network` strictly separate.
-- `vein-platform::PlatformError`: distinguish `UinputPermissionDenied`,
+- `vein_platform.PlatformError`: distinguish `UinputPermissionDenied`,
   `HyprlandUnavailable`, `ClipboardUnavailable`, and `Timeout`.
 
-## Trust Boundaries (Phase 2/3+)
+## Trust Boundaries
 
-- External URLs & redirects: disable automatic redirects (`max_redirects(0)`),
-  validate `https` scheme and allowed origins on every hop, reject userinfo
-  tricks.
-- Response bodies & config files: enforce hard byte caps (`take(MAX + 1)`)
-  before decoding; write config/cookie files atomically with `0600` file /
-  `0700` directory modes.
-- Serde hygiene: never combine `#[serde(default)]` with `skip_serializing_if`
-  on a `bool`.
-- State machines: model the price-check lifecycle as explicit enums rather than
-  parallel `bool`/`Option` flags.
-- Threading: never read UI-thread state from worker threads; send results back
-  through the app dispatcher.
-- Testing: prefer invariant and property tests over hand-computed examples, and
-  use `tempfile::tempdir()` for hermetic filesystem tests.
+- External URLs & redirects: validate `https` scheme and allowed hosts on every
+  external action; reject unexpected origins.
+- Response bodies & config files: enforce hard byte caps
+  (`std.sys.Fs.read_regular_bounded`) before decoding; write config/cookie files
+  atomically with `0600` file / `0700` directory modes on Linux (`fs_private.c`).
+- State machines: model the price-check lifecycle, onboarding stages
+  (`OnboardingStage`), and pending delete/record states as explicit enums rather
+  than parallel `bool`/`Option` flags.
+- Threading: keep filesystem, HTTP/TLS, clipboard injection, and locale loading
+  inside `worker.blood` (background channel); never block `view_*.blood` or
+  `vein_fx.blood`.
+- Testing: combine `pkg/verify` BFS/property tests, hermetic `std.sys.MemFs`
+  guardrail tests, `@budget(max_heap_allocs: 0)` test wrappers, and headless GPU
+  `--preview` screenshot inspection.

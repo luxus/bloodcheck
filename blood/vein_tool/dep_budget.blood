@@ -1,19 +1,15 @@
 namespace vein_tool
 
-priv const FORBIDDEN_CRATES: [str; 13] = [
-    "webkit2gtk",
-    "webkit2gtk-sys",
-    "wry",
-    "tao",
-    "tauri",
+priv const ALLOWED_GIT_URL: str = "https://github.com/anomalyco/blood.git"
+
+priv const FORBIDDEN_PACKAGES: [str; 7] = [
+    "webview",
+    "webkit",
+    "electron",
     "cef",
-    "cef-sys",
-    "openssl-sys",
-    "native-tls",
-    "symphonia",
-    "symphonia-core",
-    "rquickjs",
-    "zstd-sys",
+    "tauri",
+    "wry",
+    "openssl",
 ]
 
 pub fn strip_ansi(raw: str) -> str {
@@ -38,86 +34,72 @@ pub fn strip_ansi(raw: str) -> str {
     (try out.to_str()).ok() ?? ""
 }
 
-priv fn is_forbidden_crate(name: str) -> bool {
-    for i in 0..FORBIDDEN_CRATES.len() {
-        if name == FORBIDDEN_CRATES[i] { return true }
+priv fn extract_quoted_after(line: str, key: str) -> Option<str> {
+    let pos = match (try line.find(key)) {
+        .Ok(p) => p
+        .Err(_) => return .None
+    }
+    let after: view str = line[(pos + key.len())..line.len()]
+    let trimmed = after.trim()
+    if !trimmed.starts_with("\"") {
+        return .None
+    }
+    let rest: view str = trimmed[1..trimmed.len()]
+    let end = match (try rest.find("\"")) {
+        .Ok(e) => e
+        .Err(_) => return .None
+    }
+    let val: view str = rest[0..end]
+    .Some(val.to_owned())
+}
+
+priv fn is_forbidden_package(name: str) -> bool {
+    let low = ascii_lower(name)
+    for i in 0..FORBIDDEN_PACKAGES.len() {
+        if low.contains(FORBIDDEN_PACKAGES[i]) {
+            return true
+        }
     }
     false
 }
 
-priv fn parse_package_name(line: str) -> Option<str> {
-    let bytes: [u8] = line
-    let i: u64 = 0
-    while i < bytes.len() && bytes[i] != ' ' && bytes[i] != '\t' {
-        i += 1
-    }
-    if i == 0 { return .None }
-    let name: view str = line[0..i]
-    while i < bytes.len() && (bytes[i] == ' ' || bytes[i] == '\t') {
-        i += 1
-    }
-    if i + 1 >= bytes.len() || bytes[i] != 'v' || bytes[i + 1] == ' ' || bytes[i + 1] == '\t' {
-        return .None
-    }
-    .Some(name.to_owned())
-}
-
-pub fn check_tree_lines(lines: [str]) -> Result<Vec<str>, str> {
-    let seen_packages: u64 = 0
+/// Validates a Blood `package.lock` file: non-empty dependency list, no forbidden
+/// WebView/Electron/OpenSSL packages, and only trusted `anomalyco/blood.git` sources.
+pub fn check_blood_lock_text(text: str) -> Result<Vec<str>, str> {
+    let lines = text.lines()
+    let seen_deps: u64 = 0
     let problems: Vec<str> = []
     for i in 0..lines.len() {
         let line = strip_ansi(lines[i]).trim()
-        if line.ends_with(" (*)") {
-            let trimmed: view str = line[0..(line.len() - 4)]
-            line = trimmed.trim()
-        }
-        if line == "" { continue }
-        let .Some(name) = parse_package_name(line) else { continue }
-        seen_packages += 1
-        if is_forbidden_crate(name) {
-            problems.push("forbidden crate in vein-overlay dependency graph: $name")
+        if line == "" || line.starts_with("//") { continue }
+        if line.starts_with("name:") {
+            if extract_quoted_after(line, "name:") is .Some(name) {
+                seen_deps += 1
+                if is_forbidden_package(name) {
+                    problems.push("forbidden package in blood/package.lock: $name")
+                }
+            }
+        } else if line.starts_with("url:") {
+            if extract_quoted_after(line, "url:") is .Some(url) {
+                if url != ALLOWED_GIT_URL {
+                    problems.push("untrusted git dependency URL in blood/package.lock: $url")
+                }
+            }
         }
     }
-    if seen_packages == 0 {
-        return .Err("dep-budget check: cargo tree produced no packages")
+    if seen_deps == 0 {
+        return .Err("dep-budget check: blood/package.lock contains no locked dependencies")
     }
     .Ok(move problems)
 }
 
 pub fn run_dep_budget_file(path: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
     let text_opt: Option<str> = try std.sys.Fs.read_text(path)
-    let .Some(text) = text_opt else { return .Err("dep-budget check: failed to read tree file: $path") }
-    let lines = text.lines()
-    check_tree_lines(lines.view_of())
+    let .Some(text) = text_opt else { return .Err("dep-budget check: failed to read lockfile: $path") }
+    check_blood_lock_text(text)
 }
 
-pub fn run_dep_budget_repo(repo_root: str) -> Result<Vec<str>, str> needs { std.sys.Process } {
-    let cmd = std.sys.command("cargo")
-    std.sys.arg(mut cmd, "tree")
-    std.sys.arg(mut cmd, "--locked")
-    std.sys.arg(mut cmd, "--color")
-    std.sys.arg(mut cmd, "never")
-    std.sys.arg(mut cmd, "-p")
-    std.sys.arg(mut cmd, "vein-overlay")
-    std.sys.arg(mut cmd, "--edges")
-    std.sys.arg(mut cmd, "normal")
-    std.sys.arg(mut cmd, "--prefix")
-    std.sys.arg(mut cmd, "none")
-    std.sys.arg(mut cmd, "--format")
-    std.sys.arg(mut cmd, "{p} {f}")
-    std.sys.in_dir(mut cmd, repo_root)
-    let out = match (try std.sys.run_bytes(cmd, 8_388_608)) {
-        .Ok(o) => o
-        .Err(_) => return .Err("dep-budget check: failed to execute cargo tree")
-    }
-    if !(out.status is .Code(0)) {
-        let err_text = (try std.text.from_utf8_slice(out.stderr.view_of())).ok() ?? "cargo tree failed"
-        return .Err(err_text.trim())
-    }
-    let text = match (try std.text.from_utf8_slice(out.stdout.view_of())) {
-        .Ok(t) => t
-        .Err(_) => return .Err("dep-budget check: cargo tree emitted invalid UTF-8")
-    }
-    let lines = text.lines()
-    check_tree_lines(lines.view_of())
+pub fn run_dep_budget_repo(repo_root: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
+    let lock_path = std.path.join(repo_root, "blood/package.lock")
+    run_dep_budget_file(lock_path)
 }

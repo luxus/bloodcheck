@@ -2,6 +2,23 @@
 
 All notable changes to `vein` will be documented in this file.
 
+## [0.5.0] - 2026-12-25
+
+### Added
+
+- **Signature Vein Bloody Obsidian-and-Crimson UI:** Focused Vein on a cohesive obsidian (`#0A0709`/`#110B0E`/`#171014`) and arterial crimson (`#D91E36`/`#FF3B52`) visual identity with forged-gold `T1`/Divine accents, emerald positive deltas, bone/rose-ash typography, rarity-tinted item header plaques with top hairline glints, Sidekick-style valuation pills with sparkline + `%` delta badges, crimson-trimmed `Typical` hero price wells with `floor · med · max` spread bars, amber freshness dots on recent listings, and waystone danger row tinting (47-theme selector paused while keeping `vein_overlay`'s theme catalog intact).
+- **Arc-Style Awakening Onboarding & Organic Arterial FX:** Added an explicit `OnboardingStage` flow (`Awakening` -> `StepSession` -> `StepLeague` -> `StepShortcuts`) with a ~2.2s animated arterial splash (click/`Enter`/`Space`/`Esc` skip, bypassed under `reduced_motion`), a canvas-drawn blood-vessel progress bar, collapsible manual cURL fallback, league & language pickers, tactile keycap showcase, organic `lub-dub` cardiac pulse curves, and curved `quad_bezier` vessels with `pkg/motion` easing and subtle zero-alloc `pkg/noise` Perlin wobble.
+- **10-Language PoE 2 Item Parsing & Price Checking:** Added `vein_core/locale.blood` and `locale_strings.blood` supporting `en`, `de`, `fr`, `es`, `pt`, `ru`, `ja`, `ko`, `th`, and `cmn-Hant` with automatic clipboard header detection (`detect_item_language`), explicit `game_language` override in Settings & Onboarding, lazy per-language compact locale DBs (`blood/vein_app/data/locales/`, 5.3 MB total), canonical English / GGG `trade2` stat ID normalization, and localized browser URL helpers.
+- **`pkg/motion`, `pkg/color`, `pkg/fuzzy`, and `pkg/noise` Adoption:** Upgraded Economy Search ranking to Smith-Waterman fuzzy matching (`pkg/fuzzy`), added `pkg/color` WCAG contrast auditing (`>= 7:1` body, `>= 4.5:1` muted/accents), replaced hand-rolled cubic easing with `pkg/motion`, added deterministic `pkg/noise` arterial wobble, and added `@budget(max_heap_allocs: 0)` pulse-curve tests.
+- **Blood-Native Guardrails & Dependency Budget:** Replaced legacy Rust/Cargo checks in `blood/vein_tool/guards.blood` and `dep_budget.blood` with pure-Blood checks for package dependency boundaries, single `anomalyco/blood.git` revision pinning, UI view/FX event-loop blocking-call bans, `.blood` file/folder limits, private strings, and `blood/package.lock` package/URL validation.
+- **Packaging & Release Hygiene:** Bundled `data/locales/*.json` across `just install`, `flake.nix`, `packaging/build-appimage.sh`, and Linux/Windows GitHub Actions release staging.
+
+### Changed
+
+- **Module Splits & Docs Modernization:** Split `blood/vein_app/main.blood` (1,473 -> 957 lines, extracted `app_loop_ops.blood`) and `blood/vein_app/model.blood` (1,446 -> 956 lines, extracted `model_settings.blood`) well below the 1,500-line ceiling; rewrote `docs/code-quality.md` and updated `docs/blood-ui-gaps.md` for pure Blood `v0.5.0`.
+- **Local `vendor/ui` Sync:** Ported upstream native fixes `033f14b0` (tall single-line field vertical centering) and `100ed29d` (Windows Alt chords, scancodes, `EV_TEXT` base key, and key-up events) into `blood/vendor/ui/`.
+- **Cleared All Lint Advices:** Fixed `Palette` `large_copy_struct` and `ModFilterRow.from_parsed` / `NumericFilterField.new_numeric` `bool_param_flag` advices (zero lint findings across the entire workspace).
+
 ## [0.4.1] - 2026-12-24
 
 ### Fixed

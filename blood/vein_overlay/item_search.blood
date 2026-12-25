@@ -41,55 +41,57 @@ priv fn matches_category(entry: vein_trade.EconomyEntry, category_index: u64) ->
     entry.category.eq_ignore_ascii_case(target)
 }
 
-priv fn match_score(entry: vein_trade.EconomyEntry, needle: str) -> Option<u8> {
+/// Returns `(tier, fuzzy_score)` for an economy entry:
+/// `0` = exact name match, `1` = prefix name match, `2` = fuzzy/substring name match,
+/// `3` = fuzzy/substring base_type match.
+priv fn match_score(mut matcher: fuzzy.Matcher, entry: vein_trade.EconomyEntry, needle_raw: str, needle_lower: str) -> Option<(u8, i64)> {
     let name_lower = vein_core.ascii_lower_str(entry.name)
-    if name_lower == needle {
-        return .Some(0u8)
+    if name_lower == needle_lower {
+        return .Some((0u8, 1_000_000i64))
     }
-    if name_lower.starts_with(needle) {
-        return .Some(1u8)
+    if name_lower.starts_with(needle_lower) {
+        return .Some((1u8, 500_000i64))
     }
-    if name_lower.contains(needle) {
-        return .Some(2u8)
+    if matcher.score_only(needle_raw, entry.name) is .Some(fs) {
+        return .Some((2u8, fs))
     }
     if entry.base_type is .Some(base) {
-        let base_lower = vein_core.ascii_lower_str(base)
-        if base_lower.starts_with(needle) {
-            return .Some(3u8)
-        }
-        if base_lower.contains(needle) {
-            return .Some(4u8)
+        if matcher.score_only(needle_raw, base) is .Some(bs) {
+            return .Some((3u8, bs))
         }
     }
     .None
 }
 
-/// Returns all matching entry indices into `snapshot.entries`, ranked by match quality (0..4),
-/// descending value (`divine_value` else `exalted_value * 0.001`), then alphabetical `name`.
+/// Returns all matching entry indices into `snapshot.entries`, ranked by match tier (0..3),
+/// Smith-Waterman fuzzy score descending (`pkg/fuzzy`), descending value (`divine_value` else
+/// `exalted_value * 0.001`), then alphabetical `name`.
 pub fn search_economy_entry_indices(
     snapshot: vein_trade.EconomySnapshot,
     query: str,
     category_index: u64,
 ) -> Vec<u64> {
-    let needle = vein_core.ascii_lower_str(query.trim())
-    let ranked: Vec<(u8, f64, u64, str)> = []
+    let needle_raw = query.trim()
+    let needle_lower = vein_core.ascii_lower_str(needle_raw)
+    let matcher = fuzzy.Matcher.new(.Smart)
+    let ranked: Vec<(u8, i64, f64, u64, str)> = []
     for i in 0..snapshot.entries.len() {
         let entry = snapshot.entries[i]
         if !matches_category(entry, category_index) {
             continue
         }
-        let score: u8 = if needle.is_empty() {
-            0u8
+        let (tier, fscore): (u8, i64) = if needle_raw.is_empty() {
+            (0u8, 0i64)
         } else {
-            let .Some(s) = match_score(entry, needle) else { continue }
-            s
+            let .Some(pair) = match_score(mut matcher, entry, needle_raw, needle_lower) else { continue }
+            pair
         }
         let sort_val = if entry.divine_value > 0.0 {
             entry.divine_value
         } else {
             entry.exalted_value * 0.001
         }
-        ranked.push((score, sort_val, i, entry.name.clone()))
+        ranked.push((tier, fscore, sort_val, i, entry.name.clone()))
     }
 
     ranked.sort_by { a, b =>
@@ -99,12 +101,15 @@ pub fn search_economy_entry_indices(
         if a.1 != b.1 {
             return b.1.cmp(a.1)
         }
-        a.3.cmp(b.3)
+        if a.2 != b.2 {
+            return b.2.cmp(a.2)
+        }
+        a.4.cmp(b.4)
     }
 
     let indices: Vec<u64> = []
     for i in 0..ranked.len() {
-        indices.push(ranked[i].2)
+        indices.push(ranked[i].3)
     }
     indices
 }
