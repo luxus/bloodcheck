@@ -95,19 +95,6 @@ priv fn is_local_weapon_mod(lower: str) -> bool {
     local_phys || local_flat || local_as || local_crit
 }
 
-priv fn is_junk_mod(lower: str) -> bool {
-    lower.contains("light radius")
-        || lower.contains("thorns")
-        || lower.contains("stun and block recovery")
-        || lower.contains("stun recovery")
-        || lower.contains("stun threshold")
-        || lower.contains("reduced attribute requirements")
-        || lower.contains("per enemy killed")
-        || lower.contains("reflects ")
-        || lower.contains("charm charges")
-        || lower.contains("flask charges")
-}
-
 priv fn is_local_defence_mod(lower: str) -> bool {
     let mentions_defence = lower.contains("armour")
         || lower.contains("evasion rating")
@@ -122,81 +109,6 @@ priv fn is_local_defence_mod(lower: str) -> bool {
         || lower.contains("to armour")
         || lower.contains("to evasion rating")
         || lower.contains("to maximum energy shield")
-}
-
-priv fn is_top_priority_mod(lower: str, category: ItemCat) -> bool {
-    if lower.contains("to level of all") && lower.contains("skill") {
-        return true
-    }
-    if category == .Boots && lower.contains("movement speed") {
-        return true
-    }
-    let spirit_slot = category == .BodyArmour || category == .Amulet || category == .Sceptre
-    if spirit_slot && lower.contains("to spirit") {
-        return true
-    }
-    let caster_slot = category == .Wand || category == .Staff || category == .Sceptre || category == .Focus
-    if caster_slot
-        && ((lower.contains("gain") && lower.contains("of damage as extra"))
-            || lower.contains("more spell damage")
-            || lower.contains("increased cast speed")
-            || lower.contains("critical hit chance for spells"))
-    {
-        return true
-    }
-    if category == .Quiver
-        && (lower.contains("increased bow damage")
-            || lower.contains("increased attack speed")
-            || lower.contains("critical hit chance")
-            || lower.starts_with("adds "))
-    {
-        return true
-    }
-    if category == .Jewel
-        && (lower.contains("increased maximum energy shield")
-            || lower.contains("critical")
-            || lower.contains("increased attack speed")
-            || lower.contains("increased cast speed")
-            || lower.contains("penetrates"))
-    {
-        return true
-    }
-    false
-}
-
-priv fn is_core_mod(lower: str) -> bool {
-    lower.contains("to maximum life")
-        || lower.contains("to maximum energy shield")
-        || lower.contains("to maximum mana")
-        || lower.contains("to chaos resistance")
-        || lower.contains("to fire resistance")
-        || lower.contains("to cold resistance")
-        || lower.contains("to lightning resistance")
-        || lower.contains("to all elemental resistances")
-        || lower.contains("increased attack speed")
-        || lower.contains("increased cast speed")
-        || lower.contains("critical hit chance")
-        || lower.contains("critical damage bonus")
-        || lower.contains("rarity of items found")
-        || lower.starts_with("adds ")
-        || lower.contains("increased physical damage")
-        || lower.contains("increased spell damage")
-        || lower.contains("more spell damage")
-        || lower.contains("of damage as extra")
-        || lower.contains("increased elemental damage")
-        || lower.contains("to all attributes")
-        || lower.contains("additional projectile")
-        || lower.contains("charm slot")
-        || lower.contains("movement speed")
-}
-
-priv fn is_secondary_mod(lower: str) -> bool {
-    lower.contains("to strength")
-        || lower.contains("to dexterity")
-        || lower.contains("to intelligence")
-        || lower.contains("regeneration per second")
-        || lower.contains("leech")
-        || lower.contains("block chance")
 }
 
 pub fn score_modifier(m: view ModInput, category: ItemCat, has_weapon_dps: bool) -> i32 {

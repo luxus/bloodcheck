@@ -5,21 +5,6 @@ pub fn is_results_expanded(check: vein_overlay.ActiveCheck) -> bool {
     !(check.outcome is .ManualReady { .. })
 }
 
-/// Desired scrollable height for the modifier list based on parsed modifier count.
-pub fn desired_mods_height(mod_count: u64) -> f32 {
-    if mod_count == 0 {
-        return 42.0
-    }
-    let raw = mod_count.to_f32() * 30.0 + 8.0
-    if raw < 64.0 {
-        64.0
-    } else if raw > 268.0 {
-        268.0
-    } else {
-        raw
-    }
-}
-
 /// Renders the price-check popup screen dispatched from `model.phase`.
 pub fn render_popup(mut model: Model, p: Palette, mut v: ui.View<Msg>) {
     match model.phase {
@@ -196,16 +181,16 @@ priv fn render_active_popup(
         } else if pos == "left" {
             v.row("popup_split", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0 }) { mut v =>
                 render_outcome_tray(mut model, check, false, false, p, mut v)
-                render_left_tray(mut model, check, p, mut v)
+                render_left_tray_with_preview(mut model, check, .Left, p, mut v)
             }
         } else if pos == "bottom" {
             v.col("popup_split", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0 }) { mut v =>
-                render_left_tray(mut model, check, p, mut v)
+                render_left_tray_with_preview(mut model, check, .Bottom, p, mut v)
                 render_outcome_tray(mut model, check, false, true, p, mut v)
             }
         } else {
             v.row("popup_split", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0 }) { mut v =>
-                render_left_tray(mut model, check, p, mut v)
+                render_left_tray_with_preview(mut model, check, .Right, p, mut v)
                 render_outcome_tray(mut model, check, false, false, p, mut v)
             }
         }
@@ -213,6 +198,26 @@ priv fn render_active_popup(
             render_whisper_strip(whisper, p, mut v)
         }
         render_footer_bar(model, check, false, p, mut v)
+    }
+}
+
+priv fn render_left_tray_with_preview(
+    mut model: Model,
+    check: vein_overlay.ActiveCheck,
+    anchor: PreviewAnchor,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    v.stack("pane_left_stack", ui.Box { w: .Fill, min_w: 0.0, h: .Fill, min_h: 0.0 }) { mut v =>
+        render_left_tray(mut model, check, p, mut v)
+        if check.outcome is .Results { result } {
+            if active_listing_preview_index(model, result.listings.len()) is .Some(idx) {
+                let listing = result.listings[idx]
+                if listing.item is .Some(item) {
+                    render_listing_item_preview(model, listing, item, anchor, p, mut v)
+                }
+            }
+        }
     }
 }
 
@@ -778,15 +783,24 @@ priv fn render_results_panel(
 
     render_travel_status_banner(check.travel_status, result, model.has_poesessid, p, mut v)
 
-    model.scroll_key_results = scroll_box(mut v, "results_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 2.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 2.0, bottom: 8.0 } }, p) { mut v =>
-        if result.listings.is_empty() {
-            callout_box(mut v, "no_listings", .Muted, .Search, "No matching listings", "Try disabling a modifier filter or lowering min rolls.", p)
-        } else {
-            let right_focused = model.popup_focus_pane == 1u8
-            for i in 0..result.listings.len() {
-                let row_focused = right_focused && i == model.popup_listing_cursor
-                render_listing_row(model, i, result.listings[i], check.travel_status, has_any_hideout, row_focused, p, mut v)
+    v.col("results_scroll_wrap", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }) { mut v =>
+        model.scroll_key_results = scroll_box(mut v, "results_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 2.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 2.0, bottom: 8.0 } }, p) { mut v =>
+            if result.listings.is_empty() {
+                callout_box(mut v, "no_listings", .Muted, .Search, "No matching listings", "Try disabling a modifier filter or lowering min rolls.", p)
+            } else {
+                let right_focused = model.popup_focus_pane == 1u8
+                for i in 0..result.listings.len() {
+                    let row_focused = right_focused && i == model.popup_listing_cursor
+                    render_listing_row(model, i, result.listings[i], check.travel_status, has_any_hideout, row_focused, p, mut v)
+                }
             }
+        }
+    }
+    let has_hover = model.popup_hovered_listing is .Some(_)
+    v.on_input { move ev =>
+        match ev.kind {
+            .Leave => if has_hover { .Send(.HoverPopupListing(.None)) } else { .Pass }
+            _ => .Pass
         }
     }
 }
@@ -834,13 +848,15 @@ priv fn render_listing_row(
     p: Palette,
     mut v: ui.View<Msg>,
 ) {
-    let row_st = interactive_row_style(mut v, p, focused)
+    let hovered = model.popup_hovered_listing == .Some(idx)
+    let row_st = interactive_row_style(mut v, p, focused || hovered)
     let age_str = vein_trade.format_relative_age(listing.indexed, model.now_unix)
     let is_fresh = age_str == "just now" || age_str.contains("s ago") || age_str.contains("m ago")
     let show_hideout = listing.hideout_token is .Some(_) || listing.has_buyout
 
     // Keep min_h: 28.0 (+ 2pt gap) to match scroll_follow.blood PopupListing stride (30pt).
     v.row("listing_$idx", ui.Box { w: .Fill, min_h: 28.0, gap: 6.0, align: .Center, style: row_st }) { mut v =>
+        v.on_click(.SelectPopupListing(idx))
         if is_fresh {
             let fresh_st = v.style(ui.Style { bg: .Some(p.warning), corners: .Circle })
             v.rect("fresh", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: fresh_st })
@@ -895,6 +911,13 @@ priv fn render_listing_row(
             }
         } else if has_any_hideout {
             v.spacer("act_pad", .Fixed { pt: 62.0 }, .Fixed { pt: 1.0 })
+        }
+    }
+    v.on_input { move ev =>
+        match ev.kind {
+            .Move => if !hovered { .Send(.HoverPopupListing(.Some(idx))) } else { .Pass }
+            .Leave => if hovered { .Send(.HoverPopupListing(.None)) } else { .Pass }
+            _ => .Pass
         }
     }
 }

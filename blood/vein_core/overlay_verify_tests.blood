@@ -14,11 +14,9 @@ priv const PH_HIDDEN: u8 = 0
 priv const PH_ACTIVE: u8 = 1
 priv const PH_NO_ITEM: u8 = 2
 priv const PH_ITEM_SEARCH: u8 = 3
-priv const PH_NOT_FOCUSED: u8 = 4
 
 priv const OUT_NONE: u8 = 0
 priv const OUT_WAITING: u8 = 1
-priv const OUT_MANUAL: u8 = 2
 priv const OUT_SEARCHING: u8 = 3
 priv const OUT_RESULTS: u8 = 4
 

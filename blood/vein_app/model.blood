@@ -109,6 +109,7 @@ pub struct Model {
     pub popup_focus_pane: u8 = 0
     pub popup_mod_cursor: u64 = 0
     pub popup_listing_cursor: u64 = 0
+    pub popup_hovered_listing: Option<u64> = .None
     pub search_row_cursor: u64 = 0
     pub typing_field: bool = false
     pub recording_hotkey: Option<HotkeyTarget> = .None
@@ -205,6 +206,8 @@ pub enum Msg {
     ToggleCollapseSellers
     CycleIndexedAge
     TravelHideout(u64)
+    HoverPopupListing(Option<u64>)
+    SelectPopupListing(u64)
     DismissWhisper
     CopyWhisperReply(str)
 
@@ -374,13 +377,23 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
                 model.league_confirm_armed = false
                 model.refresh_confirm_armed = false
                 model.refresh_confirm_until_ms = 0
+                model.popup_hovered_listing = .None
                 model.pending_effects.push(.CloseApp)
             }
         }
-        .CloseApp => model.pending_effects.push(.CloseApp)
+        .CloseApp => {
+            model.popup_hovered_listing = .None
+            model.pending_effects.push(.CloseApp)
+        }
         .GlobalHotkey(id) => model.pending_effects.push(.DispatchHotkey(id))
-        .Refresh => model.pending_effects.push(.RefreshClipboard)
-        .PasteClipboard => model.pending_effects.push(.PasteClipboardItem)
+        .Refresh => {
+            model.popup_hovered_listing = .None
+            model.pending_effects.push(.RefreshClipboard)
+        }
+        .PasteClipboard => {
+            model.popup_hovered_listing = .None
+            model.pending_effects.push(.PasteClipboardItem)
+        }
         .DragWindowStart => {
             model.drag_start_card_x = model.card_x
             model.drag_start_card_y = model.card_y
@@ -547,6 +560,8 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
                 let browser_url = next.browser_url()
                 next.outcome = .Searching { browser_url }
                 model.active_request_seq += 1
+                model.popup_hovered_listing = .None
+                model.popup_listing_cursor = 0
                 let seq = model.active_request_seq
                 let league = next.league.clone()
                 let currency = next.primary_currency.clone()

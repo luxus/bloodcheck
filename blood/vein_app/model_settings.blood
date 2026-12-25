@@ -324,6 +324,14 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
                 model.settings_tab = next_settings_tab(model.settings_tab)
             }
         }
+        .HoverPopupListing(opt) => {
+            model.popup_hovered_listing = opt
+        }
+        .SelectPopupListing(idx) => {
+            model.popup_focus_pane = 1u8
+            model.popup_listing_cursor = idx
+            model.pending_scroll_follow = .Some(.PopupListing(idx))
+        }
         .NavUp => {
             match model.screen {
                 .Popup => {

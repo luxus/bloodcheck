@@ -55,19 +55,6 @@ pub fn glint_bar(mut v: ui.View<Msg>, key: str, color: ui.Color) {
     v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.5 }, style: st })
 }
 
-/// Recessed well container inside a card or sheet (for grouped static readouts or secondary surfaces).
-pub fn panel_style(mut v: ui.View<Msg>, p: Palette, pad_v: f32, pad_h: f32) -> ui.StyleId {
-    v.style(ui.Style {
-        bg: .Some(p.well_tray)
-        border: .Some(p.well_edge)
-        border_w: 1.0
-        radius: R_WELL
-        corners: .Squircle
-        pad: ui.Insets.xy(pad_h, pad_v)
-        color: .Some(p.text_base)
-    })
-}
-
 /// Tier-2 floating overlay shell container.
 pub fn overlay_style(mut v: ui.View<Msg>, p: Palette, pad_v: f32, pad_h: f32) -> ui.StyleId {
     v.style(ui.Style {
@@ -93,16 +80,8 @@ pub fn text_style(mut v: ui.View<Msg>, font: ui.Font, color: ui.Color) -> ui.Sty
     })
 }
 
-pub fn label_primary(mut v: ui.View<Msg>, key: str, text: str, p: Palette) {
-    v.text(key, text, text_style(mut v, font_row_title(), p.text_base))
-}
-
 pub fn label_muted(mut v: ui.View<Msg>, key: str, text: str, p: Palette) {
     v.text(key, text, text_style(mut v, font_desc(), p.text_muted))
-}
-
-pub fn label_meta(mut v: ui.View<Msg>, key: str, text: str, p: Palette) {
-    v.text(key, text, text_style(mut v, font_meta(), p.text_faint))
 }
 
 /// 1pt horizontal hairline divider.
@@ -129,15 +108,6 @@ pub fn interactive_row_style(mut v: ui.View<Msg>, p: Palette, focused: bool) -> 
         pad: ui.Insets.xy(6.0, 3.0)
         transition: detent_spring()
     })
-}
-
-/// No-op focus marker kept only for call-site compatibility (`crypt` uses clean `lift` fills instead of edge bars).
-pub fn focus_bar(mut v: ui.View<Msg>, key: str, focused: bool, height: f32, p: Palette) {
-    let _ = v
-    let _ = key
-    let _ = focused
-    let _ = height
-    let _ = p
 }
 
 /// Primary arterial crimson CTA button (`Search`, `Save`, `Add command`). Raised with crimson rim glint.
@@ -1175,29 +1145,6 @@ pub fn shortcut_recorder(
                 }
             }
         }
-    }
-}
-
-/// Three overlapping 10pt swatch circles for the theme selector.
-pub fn theme_swatch(mut v: ui.View<Msg>, key: str, pal: vein_overlay.ThemePalette) {
-    let bg_st = v.style(ui.Style {
-        bg: .Some(rgb(pal.bg_base))
-        border: .Some(rgb(pal.text_faint))
-        border_w: 1.0
-        corners: .Circle
-    })
-    let acc_st = v.style(ui.Style {
-        bg: .Some(rgb(pal.text_accent))
-        corners: .Circle
-    })
-    let bg_acc_st = v.style(ui.Style {
-        bg: .Some(rgb(pal.bg_accent))
-        corners: .Circle
-    })
-    v.row(key, ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
-        v.rect("s0", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 }, style: bg_st })
-        v.rect("s1", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 }, style: acc_st })
-        v.rect("s2", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 }, style: bg_acc_st })
     }
 }
 

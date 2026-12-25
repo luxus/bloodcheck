@@ -166,6 +166,65 @@ pub struct TradeFetchResponse {
 pub struct TradeFetchEntry {
     pub id: str
     pub listing: TradeListingDetails
+    @std.Json(omit_empty: true) pub item: Option<TradeFetchedItem> = .None
+}
+
+/// Numeric combat/defence stats under `item.extended` in `trade2/fetch`.
+@derive(std.Json, std.Default)
+pub struct TradeItemExtended {
+    @std.Json(omit_empty: true) pub ar: Option<f64> = .None
+    @std.Json(omit_empty: true) pub ev: Option<f64> = .None
+    @std.Json(omit_empty: true) pub es: Option<f64> = .None
+    @std.Json(omit_empty: true) pub dps: Option<f64> = .None
+    @std.Json(omit_empty: true) pub pdps: Option<f64> = .None
+    @std.Json(omit_empty: true) pub edps: Option<f64> = .None
+}
+
+/// Raw `item` payload returned inside a GGG `trade2/fetch` entry.
+@derive(std.Json, std.Default)
+pub struct TradeFetchedItem {
+    @std.Json(omit_empty: true) pub name: Option<str> = .None
+    @std.Json(rename: "typeLine", omit_empty: true) pub type_line: Option<str> = .None
+    @std.Json(rename: "baseType", omit_empty: true) pub base_type: Option<str> = .None
+    @std.Json(omit_empty: true) pub rarity: Option<str> = .None
+    @std.Json(rename: "frameType", omit_empty: true) pub frame_type: Option<u64> = .None
+    @std.Json(omit_empty: true) pub ilvl: Option<u64> = .None
+    @std.Json(omit_empty: true) pub corrupted: Option<bool> = .None
+    @std.Json(omit_empty: true) pub mirrored: Option<bool> = .None
+    @std.Json(omit_empty: true) pub identified: Option<bool> = .None
+    @std.Json(rename: "enchantMods", omit_empty: true) pub enchant_mods: Option<Vec<str>> = .None
+    @std.Json(rename: "runeMods", omit_empty: true) pub rune_mods: Option<Vec<str>> = .None
+    @std.Json(rename: "implicitMods", omit_empty: true) pub implicit_mods: Option<Vec<str>> = .None
+    @std.Json(rename: "fracturedMods", omit_empty: true) pub fractured_mods: Option<Vec<str>> = .None
+    @std.Json(rename: "desecratedMods", omit_empty: true) pub desecrated_mods: Option<Vec<str>> = .None
+    @std.Json(rename: "explicitMods", omit_empty: true) pub explicit_mods: Option<Vec<str>> = .None
+    @std.Json(rename: "craftedMods", omit_empty: true) pub crafted_mods: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub extended: Option<TradeItemExtended> = .None
+}
+
+/// Flattened item preview ready for hover / keyboard-selection tooltip display.
+@derive(std.Json, std.Default)
+pub struct ListingItemPreview {
+    pub name: str = ""
+    pub base_type: str = ""
+    pub rarity: str = "Normal"
+    pub ilvl: u64 = 0
+    pub corrupted: bool = false
+    pub mirrored: bool = false
+    pub unidentified: bool = false
+    pub ar: u64 = 0
+    pub ev: u64 = 0
+    pub es: u64 = 0
+    pub dps: f64 = 0.0
+    pub pdps: f64 = 0.0
+    pub edps: f64 = 0.0
+    pub enchant_mods: Vec<str> = []
+    pub rune_mods: Vec<str> = []
+    pub implicit_mods: Vec<str> = []
+    pub fractured_mods: Vec<str> = []
+    pub desecrated_mods: Vec<str> = []
+    pub explicit_mods: Vec<str> = []
+    pub crafted_mods: Vec<str> = []
 }
 
 /// Listing metadata returned inside a fetch entry.
@@ -205,6 +264,7 @@ pub struct TradeListing {
     pub listed_times: u64
     @std.Json(omit_empty: true) pub hideout_token: Option<str> = .None
     pub has_buyout: bool = false
+    @std.Json(omit_empty: true) pub item: Option<ListingItemPreview> = .None
 }
 
 /// Response from `GET /api/trade2/data/leagues`.
@@ -395,6 +455,102 @@ pub fn encode_path_segment(raw: str) -> str {
     out
 }
 
+priv fn opt_f64_to_u64(v: Option<f64>) -> u64 {
+    match v {
+        .Some(n) => if n > 0.0 { (n + 0.5).to_u64() } else { 0 }
+        .None => 0
+    }
+}
+
+priv fn rarity_from_fetched_item(rarity_opt: Option<str>, frame_type: Option<u64>) -> str {
+    if rarity_opt is .Some(r) {
+        let trimmed = r.trim()
+        if !trimmed.is_empty() {
+            return trimmed.clone()
+        }
+    }
+    match frame_type {
+        .Some(1) => "Magic"
+        .Some(2) => "Rare"
+        .Some(3) => "Unique"
+        .Some(4) => "Gem"
+        .Some(5) => "Currency"
+        _ => "Normal"
+    }
+}
+
+/// Converts a raw GGG `trade2/fetch` `item` payload into a display-ready `ListingItemPreview`.
+pub fn preview_from_fetched_item(raw_opt: Option<TradeFetchedItem>) -> Option<ListingItemPreview> {
+    let .Some(raw) = raw_opt else { return .None }
+    let name = match raw.name {
+        .Some(s) => s.trim().clone()
+        .None => ""
+    }
+    let base_raw = match raw.base_type {
+        .Some(s) => s.trim().clone()
+        .None => ""
+    }
+    let type_line = match raw.type_line {
+        .Some(s) => s.trim().clone()
+        .None => ""
+    }
+    let base_type = if !base_raw.is_empty() { base_raw } else { type_line }
+    let enchant_mods = (raw.enchant_mods ?? []).clone()
+    let rune_mods = (raw.rune_mods ?? []).clone()
+    let implicit_mods = (raw.implicit_mods ?? []).clone()
+    let fractured_mods = (raw.fractured_mods ?? []).clone()
+    let desecrated_mods = (raw.desecrated_mods ?? []).clone()
+    let explicit_mods = (raw.explicit_mods ?? []).clone()
+    let crafted_mods = (raw.crafted_mods ?? []).clone()
+    let mod_total = enchant_mods.len()
+        + rune_mods.len()
+        + implicit_mods.len()
+        + fractured_mods.len()
+        + desecrated_mods.len()
+        + explicit_mods.len()
+        + crafted_mods.len()
+    if name.is_empty() && base_type.is_empty() && mod_total == 0 {
+        return .None
+    }
+    let (ar, ev, es, dps, pdps, edps) = match raw.extended {
+        .Some(ext) => (
+            opt_f64_to_u64(ext.ar),
+            opt_f64_to_u64(ext.ev),
+            opt_f64_to_u64(ext.es),
+            ext.dps ?? 0.0,
+            ext.pdps ?? 0.0,
+            ext.edps ?? 0.0,
+        )
+        .None => (0u64, 0u64, 0u64, 0.0f64, 0.0f64, 0.0f64)
+    }
+    let unidentified = match raw.identified {
+        .Some(false) => true
+        _ => false
+    }
+    .Some(ListingItemPreview {
+        name
+        base_type
+        rarity: rarity_from_fetched_item(raw.rarity, raw.frame_type)
+        ilvl: raw.ilvl ?? 0
+        corrupted: raw.corrupted ?? false
+        mirrored: raw.mirrored ?? false
+        unidentified
+        ar
+        ev
+        es
+        dps
+        pdps
+        edps
+        enchant_mods
+        rune_mods
+        implicit_mods
+        fractured_mods
+        desecrated_mods
+        explicit_mods
+        crafted_mods
+    })
+}
+
 /// Deduplicates repeated identical listings by the same account.
 pub fn group_listings(entries: [TradeFetchEntry]) -> Vec<TradeListing> {
     let out: Vec<TradeListing> = []
@@ -427,6 +583,7 @@ pub fn group_listings(entries: [TradeFetchEntry]) -> Vec<TradeListing> {
             listed_times: 1
             hideout_token: entry.listing.hideout_token.clone()
             has_buyout
+            item: preview_from_fetched_item(entry.item.clone())
         })
     }
     out

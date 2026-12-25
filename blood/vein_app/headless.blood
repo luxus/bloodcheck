@@ -101,6 +101,12 @@ priv fn build_preview_model(view: str, hide_topbar: bool) -> Model needs { std.s
             model.settings.results_position = "bottom"
             model.phase = .Active { check: vein_overlay.sample_demo_rare("Conquerors of Wraeclast", "securable", db, now) }
         }
+        "popup-listing-preview" => {
+            model.screen = .Popup
+            model.popup_focus_pane = 1u8
+            model.popup_listing_cursor = 0
+            model.phase = .Active { check: vein_overlay.sample_demo_rare("Conquerors of Wraeclast", "securable", db, now) }
+        }
         "popup-filter" => {
             model.screen = .Popup
             let c = vein_overlay.sample_demo_rare("Conquerors of Wraeclast", "securable", db, now)

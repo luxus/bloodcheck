@@ -171,11 +171,6 @@ pub fn load_smart_rules_for_preset(preset: str) -> (vein_core.SmartRuleSet, str)
     (fallback, if is_ee2 { "Built-in EE2 parity" } else { "Built-in smart rules" })
 }
 
-/// Loads Layer 2 default ruleset (`ee2_parity.json`).
-pub fn load_smart_rules() -> (vein_core.SmartRuleSet, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
-    load_smart_rules_for_preset("ee2")
-}
-
 /// Loads and parses a NeverSink / FilterBlade `.filter` file safely off the UI thread.
 pub fn load_loot_filter(path_opt: Option<str>) -> (Option<vein_core.LootFilterProfile>, str) needs { std.sys.Fs } {
     let .Some(raw_path) = path_opt else { return (.None, "Not configured") }
@@ -250,28 +245,6 @@ pub fn preselect_mode_from_settings(settings: vein_platform.AppSettings) -> vein
     }
 }
 
-/// Builds an `ActiveCheck` from raw clipboard item text and current app state.
-pub fn build_active_check(
-    text: str,
-    settings: vein_platform.AppSettings,
-    db: vein_core.StatDatabase,
-    anoint_db: Option<vein_core.AnointmentDb>,
-    economy_opt: Option<vein_trade.EconomySnapshot>,
-    copy_ms: u64,
-) -> Result<vein_overlay.ActiveCheck, str> {
-    build_active_check_full(
-        text,
-        settings,
-        db,
-        .None,
-        anoint_db,
-        vein_core.SmartRuleSet.default_rules(),
-        .None,
-        economy_opt,
-        copy_ms,
-    )
-}
-
 /// Lazily loads a compact locale database from `<root>/locales/<code>.json`.
 pub fn load_locale_database(lang: vein_core.GameLang) -> Option<vein_core.LocaleDb> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     if lang == .Auto || lang == .En {
@@ -305,32 +278,6 @@ pub fn resolve_locale_db(
     let loaded = load_locale_database(eff)?
     cache.insert(code, loaded.clone())
     .Some(loaded)
-}
-
-/// Builds an `ActiveCheck` using Layer 1 `ItemDatabase`, Layer 2 `SmartRuleSet`, and Layer 3 `LootFilterProfile`.
-pub fn build_active_check_full(
-    text: str,
-    settings: vein_platform.AppSettings,
-    db: vein_core.StatDatabase,
-    item_db: Option<vein_core.ItemDatabase>,
-    anoint_db: Option<vein_core.AnointmentDb>,
-    rules: vein_core.SmartRuleSet,
-    filter_profile: Option<vein_core.LootFilterProfile>,
-    economy_opt: Option<vein_trade.EconomySnapshot>,
-    copy_ms: u64,
-) -> Result<vein_overlay.ActiveCheck, str> {
-    build_active_check_with_locale(
-        text,
-        settings,
-        db,
-        item_db,
-        .None,
-        anoint_db,
-        rules,
-        filter_profile,
-        economy_opt,
-        copy_ms,
-    )
 }
 
 /// Builds an `ActiveCheck` with full multilingual PoE 2 parsing via `LocaleDb`.

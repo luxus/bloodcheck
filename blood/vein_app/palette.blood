@@ -76,7 +76,6 @@ priv fn rgb(hex: u32) -> ui.Color {
 /// Concentric radius tokens (`inner = outer - inset`).
 pub const R_SHEET: f32 = 16.0
 pub const R_FLOAT: f32 = 14.0
-pub const R_TRAY: f32 = 12.0
 pub const R_CARD: f32 = 11.0
 pub const R_WELL: f32 = 9.0
 pub const R_KEY: f32 = 7.0
@@ -127,83 +126,6 @@ pub fn vein_bloody_palette() -> Palette {
         success: rgb(0x3DD68Cu32)
         warning: rgb(0xE8A642u32)
         danger: rgb(0xFF3B52u32)
-    }
-}
-
-/// Builds a `Palette` from an `overlay` 17-token `ThemePalette` with opaque `Detent × Strata` tiers.
-/// Retained so the `vein_overlay` theme catalog remains compatible while multi-theme selection is paused.
-pub fn palette_from_theme(pal: vein_overlay.ThemePalette, dark: bool) -> Palette {
-    let deep = rgb(pal.bg_deep)
-    let base = rgb(pal.bg_base)
-    let black = rgb(0x000000u32)
-    let white = rgb(0xFFFFFFu32)
-    let wash_target = if dark { white } else { black }
-
-    let tray_edge = ui.Color.mix_srgb(base, wash_target, if dark { 0.085 } else { 0.08 })
-    let float_bg = if dark { ui.Color.mix_srgb(base, white, 0.055) } else { white }
-    let float_edge = ui.Color.mix_srgb(float_bg, wash_target, if dark { 0.135 } else { 0.10 })
-    let sheet_bg = if dark { ui.Color.mix_srgb(base, white, 0.085) } else { white }
-    let sheet_edge = ui.Color.mix_srgb(sheet_bg, wash_target, if dark { 0.145 } else { 0.11 })
-
-    let well_canvas = if dark { ui.Color.mix_srgb(deep, black, 0.36) } else { ui.Color.mix_srgb(deep, black, 0.055) }
-    let well_tray = if dark { ui.Color.mix_srgb(base, black, 0.38) } else { ui.Color.mix_srgb(base, black, 0.05) }
-    let well_sheet = if dark { ui.Color.mix_srgb(sheet_bg, black, 0.36) } else { ui.Color.mix_srgb(sheet_bg, black, 0.05) }
-    let well_edge = ui.Color.mix_srgb(base, wash_target, if dark { 0.075 } else { 0.085 })
-
-    let key = if dark { ui.Color.mix_srgb(base, white, 0.115) } else { white }
-    let key_edge = ui.Color.mix_srgb(key, wash_target, if dark { 0.125 } else { 0.13 })
-    let key_hover = if dark { ui.Color.mix_srgb(key, white, 0.07) } else { ui.Color.mix_srgb(key, black, 0.035) }
-    let key_press = if dark { ui.Color.mix_srgb(key, black, 0.18) } else { ui.Color.mix_srgb(key, black, 0.085) }
-
-    let lift = ui.Color.mix_srgb(base, wash_target, if dark { 0.11 } else { 0.095 })
-    let hair = ui.Color.mix_srgb(base, wash_target, if dark { 0.075 } else { 0.08 })
-
-    let text_base = rgb(pal.text_base)
-    let raw_muted = rgb(pal.text_muted)
-    let raw_faint = rgb(pal.text_faint)
-    let text_muted = if dark { ui.Color.mix_srgb(raw_muted, text_base, 0.25) } else { raw_muted }
-    let text_faint = if dark { ui.Color.mix_srgb(raw_faint, text_base, 0.28) } else { raw_faint }
-
-    Palette {
-        dark
-        bg_deep: deep
-        bg_base: base
-        tray_edge
-        float_bg
-        float_edge
-        sheet_bg
-        sheet_edge
-        scrim: if dark { ui.Color.srgb(0u8, 0u8, 0u8, 0.54) } else { ui.Color.srgb(22u8, 22u8, 22u8, 0.18) }
-        well_canvas
-        well_tray
-        well_sheet
-        well_edge
-        key
-        key_edge
-        key_hover
-        key_press
-        layer_01: rgb(pal.layer_01)
-        layer_02: rgb(pal.layer_02)
-        layer_03: rgb(pal.layer_03)
-        layer_04: rgb(pal.layer_04)
-        border_muted: hair
-        border_base: tray_edge
-        border_strong: sheet_edge
-        hover: ui.Color.mix_srgb(base, wash_target, if dark { 0.075 } else { 0.06 })
-        pressed: ui.Color.mix_srgb(base, wash_target, if dark { 0.135 } else { 0.11 })
-        lift
-        hair
-        text_base
-        text_muted
-        text_faint
-        text_accent: rgb(pal.text_accent)
-        bg_accent: rgb(pal.bg_accent)
-        bg_inverse: rgb(pal.bg_inverse)
-        text_inverse: rgb(pal.text_inverse)
-        info: rgb(pal.info)
-        success: rgb(pal.success)
-        warning: rgb(pal.warning)
-        danger: rgb(pal.danger)
     }
 }
 
@@ -274,18 +196,6 @@ pub fn Palette.tone(p: Palette, tone: Tone) -> ToneColors {
     }
 }
 
-/// Resolves a tone name string (`"accent"`, `"success"`, `"warning"`, `"danger"`, `"neutral"`, `"muted"`).
-pub fn tone_from_name(name: str) -> Tone {
-    match name {
-        "accent" => .Accent
-        "success" => .Success
-        "warning" => .Warning
-        "danger" => .Danger
-        "neutral" => .Neutral
-        _ => .Muted
-    }
-}
-
 /// PoE 2 rarity accent color tuned for obsidian contrast.
 pub fn Palette.rarity_color(p: Palette, rarity: Option<vein_core.Rarity>) -> ui.Color {
     match rarity {
@@ -314,7 +224,6 @@ pub fn font_title() -> ui.Font { ui.Font.sized(16.0, ui_face(ui.FACE_SEMIBOLD)) 
 pub fn font_section() -> ui.Font { ui.Font.sized(13.0, ui_face(ui.FACE_SEMIBOLD)) }
 pub fn font_strong() -> ui.Font { ui.Font.sized(13.0, ui_face(ui.FACE_SEMIBOLD)) }
 pub fn font_row_title() -> ui.Font { ui.Font.sized(13.0, ui_face(ui.FACE_MEDIUM)) }
-pub fn font_body() -> ui.Font { ui.Font.sized(13.0, ui_face(ui.FACE_REGULAR)) }
 pub fn font_desc() -> ui.Font { ui.Font.sized(12.5, ui_face(ui.FACE_REGULAR)) }
 pub fn font_meta() -> ui.Font { ui.Font.sized(11.5, ui_face(ui.FACE_REGULAR)) }
 pub fn font_tag() -> ui.Font { ui.Font.sized(10.5, ui_face(ui.FACE_SEMIBOLD)) }

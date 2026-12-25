@@ -82,25 +82,6 @@ pub fn validate_url_blood(
     .Ok(http.url_text(parsed))
 }
 
-priv fn parse_allowed_hosts_lines(raw: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let start: u64 = 0
-    for i in 0..raw.len {
-        if raw.byte(i) == '\n' {
-            if i > start {
-                let s = raw[start..i].trim()
-                if s.len > 0 { out.push(s.clone()) }
-            }
-            start = i + 1
-        }
-    }
-    if raw.len > start {
-        let s = raw[start..raw.len].trim()
-        if s.len > 0 { out.push(s.clone()) }
-    }
-    out
-}
-
 pub fn encode_http_reply_error_json(kind: str, message: str) -> str {
     let out = std.bytes.Bytes.with_capacity(64 + kind.len + message.len)
     out.push_str("{\"ok\":false,\"kind\":")

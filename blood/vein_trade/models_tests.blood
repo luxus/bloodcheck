@@ -148,6 +148,34 @@ test "encodes craft of exile poe2 url and caps oversized input" {
     assert craft_of_exile_poe2_url(huge) == "https://beta.craftofexile.com/?game=poe2"
 }
 
+test "decodes GGG trade2 fetch item metadata into ListingItemPreview" {
+    let json = "{\"result\":[{\"id\":\"l1\",\"listing\":{\"indexed\":\"2026-12-25T12:00:00Z\",\"account\":{\"name\":\"Kaelen\"},\"price\":{\"type\":\"~price\",\"amount\":25,\"currency\":\"exalted\"}},\"item\":{\"name\":\"Brood Coat\",\"typeLine\":\"Slipstrike Vest\",\"baseType\":\"Slipstrike Vest\",\"frameType\":2,\"ilvl\":82,\"corrupted\":true,\"identified\":true,\"extended\":{\"ar\":142.4,\"ev\":512.8,\"es\":0},\"implicitMods\":[\"+12% to Fire Resistance\"],\"runeMods\":[\"+20 to maximum Life\"],\"fracturedMods\":[\"+38% to Cold Resistance\"],\"explicitMods\":[\"+112 to maximum Life\",\"+41% to Lightning Resistance\"]}}]}"
+    let decoded = match (try std.json.decode<TradeFetchResponse>(json)) {
+        .Ok(r) => r
+        .Err(_) => { assert false; return }
+    }
+    let entries: Vec<TradeFetchEntry> = []
+    for i in 0..decoded.result.len() {
+        if decoded.result[i] is .Some(e) { entries.push(e.clone()) }
+    }
+    let listings = group_listings(entries.view_of())
+    assert listings.len() == 1
+    let .Some(item) = listings[0].item else { assert false; return }
+    assert item.name == "Brood Coat"
+    assert item.base_type == "Slipstrike Vest"
+    assert item.rarity == "Rare"
+    assert item.ilvl == 82
+    assert item.corrupted
+    assert !item.unidentified
+    assert item.ar == 142
+    assert item.ev == 513
+    assert item.es == 0
+    assert item.implicit_mods.len() == 1
+    assert item.rune_mods.len() == 1
+    assert item.fractured_mods.len() == 1
+    assert item.explicit_mods.len() == 2
+}
+
 priv fn listing(id: str, account: str, amount: f64, currency: str) -> TradeListing {
     TradeListing {
         id: id.clone()

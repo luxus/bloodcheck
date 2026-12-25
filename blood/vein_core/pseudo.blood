@@ -51,37 +51,6 @@ priv fn mark_covered(mut covered: Vec<bool>, indices: Vec<u64>) {
     }
 }
 
-priv fn classify_by_stat_suffix(suffix: str) -> Option<PseudoKind> {
-    match suffix {
-        "stat_2901986750" => .Some(.AllEleRes)
-        "stat_2915988346" => .Some(.FireColdRes)
-        "stat_3441501978" => .Some(.FireLightRes)
-        "stat_4277795662" => .Some(.ColdLightRes)
-        "stat_3372524247" => .Some(.FireRes)
-        "stat_4220027924" => .Some(.ColdRes)
-        "stat_1671376347" => .Some(.LightRes)
-        "stat_378817135" => .Some(.FireChaosRes)
-        "stat_3393628375" => .Some(.ColdChaosRes)
-        "stat_3465022881" => .Some(.LightChaosRes)
-        "stat_2923486259" => .Some(.ChaosRes)
-        "stat_3299347043" => .Some(.FlatLife)
-        "stat_1050105434" => .Some(.FlatMana)
-        "stat_4080418644" => .Some(.Str)
-        "stat_3261801346" => .Some(.Dex)
-        "stat_328541901" => .Some(.Int)
-        "stat_538848803" => .Some(.StrDex)
-        "stat_1535626285" => .Some(.StrInt)
-        "stat_2300185227" => .Some(.DexInt)
-        "stat_1379411836" | "stat_2897413282" => .Some(.AllAttrs)
-        "stat_3489782002" => .Some(.GlobalFlatEs)
-        "stat_2482852589" => .Some(.IncMaxEs)
-        "stat_2250533757" => .Some(.MovementSpeed)
-        "stat_4041853756" | "stat_2219129443" | "stat_3879011313" | "stat_3376302538"
-        | "stat_1714888636" | "stat_3166002380" | "stat_2369421690" | "stat_3035440454" => .Some(.TabletUsesRemaining)
-        _ => .None
-    }
-}
-
 priv fn classify_by_text(lower: str, is_armour: bool) -> Option<PseudoKind> {
     if lower.contains("bonded:")
         || lower.contains("allies")
@@ -128,22 +97,6 @@ priv fn is_numeric_stat_suffix(suffix: str) -> bool {
     } else {
         true
     }
-}
-
-priv fn classify_pseudo_stat(m: ParsedModifier, is_armour: bool) -> Option<PseudoKind> {
-    let .Some(stat_id) = m.stat_id else { return .None }
-    if stat_id.starts_with("sanctum.") { return .None }
-    let suffix = match str_split_once(stat_id, ".") {
-        .Some((_, rest)) => rest
-        .None => stat_id.clone()
-    }
-    if classify_by_stat_suffix(suffix) is .Some(k) {
-        return .Some(k)
-    }
-    if is_numeric_stat_suffix(suffix) {
-        return .None
-    }
-    classify_by_text(ascii_lower_str(m.text), is_armour)
 }
 
 pub fn build_aggregate_pseudos(item: ParsedItem, preselect: bool) -> (Vec<PseudoModCandidate>, Vec<bool>) {

@@ -22,6 +22,7 @@ Package {
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
         }
         Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.tokens" }
         Dep {
             name: "image"
             source: .Git {

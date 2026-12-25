@@ -82,6 +82,22 @@ pub fn sample_demo_rare(
                     listed_times: 1
                     hideout_token: .Some("demo-1")
                     has_buyout: true
+                    item: .Some(vein_trade.ListingItemPreview {
+                        name: "Brood Coat"
+                        base_type: "Slipstrike Vest"
+                        rarity: "Rare"
+                        ilvl: 81
+                        ev: 486
+                        es: 164
+                        implicit_mods: ["+18% to Fire Resistance"]
+                        rune_mods: ["+20 to maximum Life"]
+                        explicit_mods: [
+                            "+112 to maximum Life"
+                            "+39% to Cold Resistance"
+                            "+34% to Lightning Resistance"
+                            "12% reduced Movement Speed"
+                        ]
+                    })
                 }
                 vein_trade.TradeListing {
                     id: "l2"
@@ -92,6 +108,21 @@ pub fn sample_demo_rare(
                     listed_times: 2
                     hideout_token: .Some("demo-2")
                     has_buyout: true
+                    item: .Some(vein_trade.ListingItemPreview {
+                        name: "Storm Shroud"
+                        base_type: "Slipstrike Vest"
+                        rarity: "Rare"
+                        ilvl: 82
+                        corrupted: true
+                        ev: 524
+                        es: 188
+                        fractured_mods: ["+41% to Cold Resistance"]
+                        explicit_mods: [
+                            "+118 to maximum Life"
+                            "+36% to Fire Resistance"
+                            "+29% to Chaos Resistance"
+                        ]
+                    })
                 }
                 vein_trade.TradeListing {
                     id: "l3"
@@ -258,6 +289,18 @@ pub fn sample_demo_unique(
                     listed_times: 1
                     hideout_token: .Some("demo-u1")
                     has_buyout: true
+                    item: .Some(vein_trade.ListingItemPreview {
+                        name: "Byrnabas"
+                        base_type: "Wide Belt"
+                        rarity: "Unique"
+                        ilvl: 80
+                        implicit_mods: ["20% increased Flask Charges gained"]
+                        explicit_mods: [
+                            "+15 to Strength"
+                            "Adds 1 to 50 Lightning damage to Attacks"
+                            "+38% to Lightning Resistance"
+                        ]
+                    })
                 }
                 vein_trade.TradeListing {
                     id: "u2"

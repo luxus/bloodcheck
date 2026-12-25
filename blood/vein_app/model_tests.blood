@@ -643,3 +643,29 @@ test "CORE_ICON_URLS covers Regal Orb and all 14 core trade currencies with vali
     assert store.currency_image("gcp").is_some()
     assert store.currency_image("bauble").is_some()
 }
+
+test "active_listing_preview_index prioritizes hover and falls back to keyboard cursor" {
+    let m = Model { screen: .Popup, popup_focus_pane: 0u8, popup_listing_cursor: 0 }
+    assert active_listing_preview_index(m, 0) is .None
+    assert active_listing_preview_index(m, 4) is .None
+
+    // Hovering a listing shows preview even when keyboard focus is still on the left modifier pane.
+    let mh = apply(m.clone(), .HoverPopupListing(.Some(2)))
+    assert active_listing_preview_index(mh.clone(), 4) is .Some(2)
+    assert active_listing_preview_index(mh.clone(), 2) is .None
+
+    // Selecting listing via keyboard/click switches to right pane and shows preview.
+    let ms = apply(m.clone(), .SelectPopupListing(1))
+    assert ms.popup_focus_pane == 1u8
+    assert active_listing_preview_index(ms.clone(), 4) is .Some(1)
+
+    // Hover overrides keyboard cursor; leaving hover falls back to keyboard cursor.
+    let msh = apply(ms.clone(), .HoverPopupListing(.Some(3)))
+    assert active_listing_preview_index(msh.clone(), 4) is .Some(3)
+    let msl = apply(msh, .HoverPopupListing(.None))
+    assert active_listing_preview_index(msl, 4) is .Some(1)
+
+    // Dismissing clears hover state cleanly.
+    let md = apply(mh, .DismissPopup)
+    assert md.popup_hovered_listing is .None
+}
