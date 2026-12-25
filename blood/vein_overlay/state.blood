@@ -117,7 +117,13 @@ pub fn ActiveCheck.new_with_layers(
         item_filters.ilvl.mode = .Off
     }
     let filter_badge = plan.filter_badge.clone()
-    let mods = build_sorted_mod_rows(item.clone(), plan, item_filters.min_roll_tolerance, anoint_db)
+    let mods = build_sorted_mod_rows_with_groups(
+        item.clone(),
+        plan,
+        item_filters.min_roll_tolerance,
+        anoint_db,
+        rules.count_groups.view_of(),
+    )
 
     let waystone_dangers: Vec<(str, vein_core.WaystoneDanger)> = []
     if item.category is .Some(.Waystone) {

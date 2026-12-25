@@ -78,12 +78,30 @@ pub struct ModFilterBuildOptions {
     pub tolerance: f64 = 0.9
 }
 
-/// Builds a filter row from a parsed modifier, keeping fixed unique rolls unchecked and exact.
+/// Builds a filter row from a parsed modifier using the default `count_groups` rules.
 pub fn ModFilterRow.from_parsed(
     modifier: vein_core.ParsedModifier,
     opts: ModFilterBuildOptions,
     danger_tag: Option<(str, vein_core.WaystoneDanger)>,
     anoint_summary: Option<str>,
+) -> ModFilterRow {
+    let defaults = vein_core.default_count_groups()
+    ModFilterRow.from_parsed_with_groups(
+        modifier,
+        opts,
+        danger_tag,
+        anoint_summary,
+        defaults.view_of(),
+    )
+}
+
+/// Builds a filter row from a parsed modifier using caller-supplied declarative `count_groups`.
+pub fn ModFilterRow.from_parsed_with_groups(
+    modifier: vein_core.ParsedModifier,
+    opts: ModFilterBuildOptions,
+    danger_tag: Option<(str, vein_core.WaystoneDanger)>,
+    anoint_summary: Option<str>,
+    count_groups: [vein_core.CountGroupRuleDef],
 ) -> ModFilterRow {
     let is_unique = opts.is_unique
     let has_advanced_mods = opts.has_advanced_mods
@@ -139,7 +157,7 @@ pub fn ModFilterRow.from_parsed(
         }
     }
     let (pseudo_group_label, pseudo_group_ids): (Option<str>, Vec<str>) = match modifier.stat_id {
-        .Some(sid) => match elemental_pseudo_group_for_stat(sid, modifier.text) {
+        .Some(sid) => match match_count_group_for_stat(sid, modifier.text, count_groups) {
             .Some((lbl, ids)) => (.Some(lbl), ids)
             .None => (.None, [])
         }
@@ -942,19 +960,20 @@ pub fn ItemFilterToggles.from_item_with_rules(
     let cat = item.category ?? .Unknown
     let is_ee2 = rules.preset_mode == "ee2_pseudo" || rules.preset_mode == "ee2_exact"
 
-    // Crafting bases (Magic/Normal) filter by native affixes rather than Q20 final defence chips.
-    if item.rarity is .Some(.Magic) || item.rarity is .Some(.Normal) {
+    // Crafting bases (Magic/Normal) filter by native affixes rather than Q20 final defence chips when enabled by rules.
+    if fcfg.disable_defence_on_magic_normal && (item.rarity is .Some(.Magic) || item.rarity is .Some(.Normal)) {
         base.armour.mode = .Off
         base.evasion.mode = .Off
         base.energy_shield.mode = .Off
     }
 
-    // High-ilvl Magic crafting bases and Magic jewels default to Magic rarity on both presets.
+    // High-ilvl Magic crafting bases and Magic jewels default to Magic rarity when enabled by rules.
     if fcfg.magic_jewel_exact_rarity && item.rarity is .Some(.Magic) && cat == .Jewel {
         base.rarity_filter = .Magic
-    } else if item.rarity is .Some(.Magic)
+    } else if fcfg.magic_exact_rarity_ilvl_min > 0
+        && item.rarity is .Some(.Magic)
         && cat != .Waystone && cat != .Tablet && cat != .Flask && cat != .Charm && cat != .Relic
-        && (item.item_level ?? 0) >= rules.scoring.magic_ilvl_min
+        && (item.item_level ?? 0) >= fcfg.magic_exact_rarity_ilvl_min
     {
         base.rarity_filter = .Magic
     }
@@ -1235,6 +1254,18 @@ pub fn build_sorted_mod_rows(
     tolerance: f64,
     anointment_db: Option<vein_core.AnointmentDb>,
 ) -> Vec<ModFilterRow> {
+    let defaults = vein_core.default_count_groups()
+    build_sorted_mod_rows_with_groups(item, plan, tolerance, anointment_db, defaults.view_of())
+}
+
+/// Builds and stably sorts modifier filter rows using caller-supplied declarative `count_groups`.
+pub fn build_sorted_mod_rows_with_groups(
+    item: vein_core.ParsedItem,
+    plan: vein_core.PreselectPlan,
+    tolerance: f64,
+    anointment_db: Option<vein_core.AnointmentDb>,
+    count_groups: [vein_core.CountGroupRuleDef],
+) -> Vec<ModFilterRow> {
     let is_unique = item.rarity is .Some(.Unique)
     let has_advanced_mods = item.has_advanced_mods
     let is_waystone = item.category is .Some(.Waystone)
@@ -1257,7 +1288,7 @@ pub fn build_sorted_mod_rows(
             .None
         }
         let anoint_summary = format_anoint_summary(m.text, anointment_db)
-        let row = ModFilterRow.from_parsed(
+        let row = ModFilterRow.from_parsed_with_groups(
             m,
             ModFilterBuildOptions {
                 is_unique
@@ -1267,6 +1298,7 @@ pub fn build_sorted_mod_rows(
             },
             danger_tag,
             anoint_summary,
+            count_groups,
         )
         row.filter_chase = i < plan.chase_mod_indices.len() && plan.chase_mod_indices[i]
         row.hidden = i < plan.hidden_indices.len() && plan.hidden_indices[i]

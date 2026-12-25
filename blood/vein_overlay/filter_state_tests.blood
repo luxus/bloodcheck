@@ -639,3 +639,36 @@ Item Level: 77
     let .Some(ilvl_min) = ilvl.min else { assert false; return }
     assert std.f64.abs(ilvl_min - 80.0) < std.f64.EPSILON
 }
+
+test "custom declarative CountGroupRuleDef works without engine code changes" {
+    let custom_group = vein_core.CountGroupRuleDef {
+        id: "any_attr"
+        replacement: "Any Attr"
+        replace_tokens: ["Strength", "Dexterity", "Intelligence"]
+        allowed_prefixes: ["explicit", "fractured"]
+        target_prefix: "explicit"
+        stat_suffixes: ["stat_4080418644", "stat_3261801346", "stat_328541901"]
+    }
+    let modifier = vein_core.ParsedModifier {
+        origin: .Fractured
+        affix_slot: .Some(.Suffix)
+        stat_id: .Some("fractured.stat_3261801346")
+        text: "+25 to Dexterity"
+        values: [vein_core.ModValue { value: 25.0 }]
+    }
+    let row = ModFilterRow.from_parsed_with_groups(
+        modifier,
+        ModFilterBuildOptions {},
+        .None,
+        .None,
+        [custom_group],
+    )
+    assert row.has_pseudo_group()
+    assert row.toggle_pseudo_group()
+    assert row.display_text() == "+25 to Any Attr"
+    let .Some(spec) = row.to_mod_filter_spec() else { assert false; return }
+    assert spec.stat_id == "explicit.stat_4080418644"
+    assert spec.alt_stat_ids.len() == 2
+    assert spec.alt_stat_ids[0] == "explicit.stat_3261801346"
+    assert spec.alt_stat_ids[1] == "explicit.stat_328541901"
+}

@@ -16,6 +16,7 @@ enforcers in the pure-Blood workspace (`blood/`).
 | Zero heap allocation on hot animation curves | `@budget(max_heap_allocs: 0)` test wrappers in `blood/vein_app/onboarding_tests.blood` |
 | WCAG contrast floors across Vein's obsidian-crimson palette | `pkg/color` contrast test in `blood/vein_app/model_tests.blood` |
 | Overlay lifecycle, rate-limiter, and Smart Preselect v2 invariants | `blood/vein_core/*_verify_tests.blood` (`pkg/verify` BFS models, mutation gates, and shrinking property tests) |
+| Declarative rules over hardcoded pricing/filter hotfixes | `SmartRuleSet` (`smart_rules.json` / `ee2_parity.json`) + `blood/vein_core/smart_rules*.blood` + rule tests in `ee2_parity_tests.blood` & `filter_state_tests.blood` |
 | Reproducible dependency resolution | Committed `blood/package.lock` (`blood pkg lock` / `blood pkg fetch`) |
 
 ## Honest Error Variants
@@ -44,3 +45,17 @@ Error types must name the real cause rather than collapsing distinct failures:
 - Testing: combine `pkg/verify` BFS/property tests, hermetic `std.sys.MemFs`
   guardrail tests, `@budget(max_heap_allocs: 0)` test wrappers, and headless GPU
   `--preview` screenshot inspection.
+
+## Declarative Rules vs. Engine Boundary
+
+- **Policy lives in JSON rules:** preselection thresholds, rune exclusion
+  (`exclude_runes_from_pseudos`), Magic/Normal defence defaults
+  (`disable_defence_on_magic_normal`), high-ilvl Magic rarity defaults
+  (`magic_exact_rarity_ilvl_min`), aggregate pseudos (`pseudos`), and
+  `count: 1` stat families (`count_groups`) belong in
+  `blood/vein_app/data/smart_rules.json` and `ee2_parity.json` (mirrored by
+  `SmartRuleSet.default_rules()` / `ee2_parity_rules()`).
+- **Engine stays generic:** when a new case does not fit existing rule fields,
+  extend `SmartRuleSet` (`smart_rules*.blood`), its JSON parser, and its
+  generic evaluator with regression tests rather than hardcoding item-specific
+  exceptions in `vein_overlay` or `vein_app`.

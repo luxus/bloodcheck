@@ -34,6 +34,8 @@ pub struct Ee2ItemFilterRules {
     pub waystone_hide_explicit_mods: bool = false
     pub waystone_min_mods_pseudo: u64 = 8
     pub rare_ilvl_auto_min: u32 = 0
+    pub disable_defence_on_magic_normal: bool = false
+    pub magic_exact_rarity_ilvl_min: u32 = 0
 }
 
 pub struct Ee2ModSelectionRules {
@@ -41,6 +43,7 @@ pub struct Ee2ModSelectionRules {
     pub exact_fractured_only_on_fractured: bool = true
     pub exact_origin_for_fractured: bool = false
     pub magic_normal_auto_select: bool = false
+    pub exclude_runes_from_pseudos: bool = true
     pub unique_hide_const_rolls: bool = false
     pub unique_auto_enable_max_visible: u64 = 0
     pub hide_runes_on_uniques: bool = false
@@ -53,6 +56,91 @@ pub struct Ee2ModSelectionRules {
     pub tablet_relic_exact_tolerance: bool = true
     pub high_value_anoint_oils: Vec<str> = []
     pub hide_runes_except_names: Vec<str> = []
+}
+
+/// Declarative `count: 1` stat-group family (e.g. Fire/Cold/Lightning alternatives).
+pub struct CountGroupRuleDef {
+    pub id: str = ""
+    pub replacement: str = "Any Ele"
+    pub replace_tokens: Vec<str> = []
+    pub allowed_prefixes: Vec<str> = []
+    pub target_prefix: str = "explicit"
+    pub stat_suffixes: Vec<str> = []
+}
+
+priv fn make_ele_count_group(id: str, suffixes: [str; 3]) -> CountGroupRuleDef {
+    CountGroupRuleDef {
+        id: id.clone()
+        replacement: "Any Ele"
+        replace_tokens: ["Lightning", "Cold", "Fire"]
+        allowed_prefixes: ["explicit", "crafted", "desecrated", "fractured"]
+        target_prefix: "explicit"
+        stat_suffixes: [suffixes[0].clone(), suffixes[1].clone(), suffixes[2].clone()]
+    }
+}
+
+/// Built-in Fire/Cold/Lightning `count: 1` families matching `smart_rules.json`.
+pub fn default_count_groups() -> Vec<CountGroupRuleDef> {
+    [
+        make_ele_count_group("gain_extra_ele", ["stat_3015669065", "stat_2505884597", "stat_3278136794"]),
+        make_ele_count_group("gain_ele_as_extra_ele", ["stat_701564564", "stat_1158842087", "stat_3550887155"]),
+        make_ele_count_group("gain_extra_ele_spells", ["stat_1321054058", "stat_825116955", "stat_323800555"]),
+        make_ele_count_group("inc_ele_damage", ["stat_3962278098", "stat_3291658075", "stat_2231156303"]),
+        make_ele_count_group("ele_spell_skill_levels", ["stat_591105508", "stat_2254480358", "stat_1545858329"]),
+        make_ele_count_group("ele_skill_levels", ["stat_599749213", "stat_1078455967", "stat_1147690586"]),
+        make_ele_count_group("flat_ele_damage", ["stat_709508406", "stat_1037193709", "stat_3336890334"]),
+        make_ele_count_group("flat_ele_attack_damage", ["stat_1573130764", "stat_4067062424", "stat_1754445556"]),
+        make_ele_count_group("ele_penetration", ["stat_2653955271", "stat_3417711605", "stat_818778753"]),
+    ]
+}
+
+priv fn cursor_read_strs(cur: std.json.Cursor) -> Vec<str> {
+    let out: Vec<str> = []
+    let it = cur
+    while (try it.next_elem()) is .Ok(.Some(el)) {
+        if (try el.as_str()) is .Ok(s) {
+            if !s.is_empty() {
+                out.push(s)
+            }
+        }
+    }
+    out
+}
+
+priv fn parse_count_group_rule(cur: std.json.Cursor) -> Option<CountGroupRuleDef> {
+    let id = ""
+    let replacement = "Any Ele"
+    let replace_tokens: Vec<str> = []
+    let allowed_prefixes: Vec<str> = []
+    let target_prefix = "explicit"
+    let stat_suffixes: Vec<str> = []
+    let it = cur
+    while (try it.next_field()) is .Ok(.Some(f)) {
+        if f.key_eq("id") {
+            if (try f.value.as_str()) is .Ok(s) { id = s }
+        } else if f.key_eq("replacement") {
+            if (try f.value.as_str()) is .Ok(s) { replacement = s }
+        } else if f.key_eq("replace_tokens") {
+            replace_tokens = cursor_read_strs(f.value)
+        } else if f.key_eq("allowed_prefixes") {
+            allowed_prefixes = cursor_read_strs(f.value)
+        } else if f.key_eq("target_prefix") {
+            if (try f.value.as_str()) is .Ok(s) { target_prefix = s }
+        } else if f.key_eq("stat_suffixes") {
+            stat_suffixes = cursor_read_strs(f.value)
+        }
+    }
+    if id.is_empty() || stat_suffixes.len() < 2 {
+        return .None
+    }
+    .Some(CountGroupRuleDef {
+        id
+        replacement
+        replace_tokens
+        allowed_prefixes
+        target_prefix
+        stat_suffixes
+    })
 }
 
 /// Returns the EE2 normal (non-exceptional, uncorrupted) augment socket count for an item.
@@ -209,6 +297,7 @@ pub fn SmartRuleSet.ee2_parity_rules() -> SmartRuleSet {
         preset_mode: "ee2_pseudo"
         scoring: base.scoring
         pseudos
+        count_groups: default_count_groups()
         item_filters: Ee2ItemFilterRules {
             omit_category_when_exact_base: true
             magic_jewel_exact_rarity: true
@@ -240,12 +329,15 @@ pub fn SmartRuleSet.ee2_parity_rules() -> SmartRuleSet {
             waystone_hide_explicit_mods: true
             waystone_min_mods_pseudo: 8
             rare_ilvl_auto_min: 0
+            disable_defence_on_magic_normal: false
+            magic_exact_rarity_ilvl_min: 0
         }
         mod_selection: Ee2ModSelectionRules {
             exact_explicit_max_tier: 2
             exact_fractured_only_on_fractured: true
             exact_origin_for_fractured: true
             magic_normal_auto_select: false
+            exclude_runes_from_pseudos: true
             unique_hide_const_rolls: true
             unique_auto_enable_max_visible: 3
             hide_runes_on_uniques: true
@@ -332,6 +424,10 @@ priv fn parse_ee2_item_filters(cur: std.json.Cursor, mut out: Ee2ItemFilterRules
             if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.waystone_min_mods_pseudo = std.f64.round(v).to_u64() }
         } else if f.key_eq("rare_ilvl_auto_min") {
             if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.rare_ilvl_auto_min = std.f64.round(v).to_u32() }
+        } else if f.key_eq("disable_defence_on_magic_normal") {
+            if (try f.value.as_bool()) is .Ok(b) { out.disable_defence_on_magic_normal = b }
+        } else if f.key_eq("magic_exact_rarity_ilvl_min") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.magic_exact_rarity_ilvl_min = std.f64.round(v).to_u32() }
         }
     }
 }
@@ -347,6 +443,8 @@ priv fn parse_ee2_mod_selection(cur: std.json.Cursor, mut out: Ee2ModSelectionRu
             if (try f.value.as_bool()) is .Ok(b) { out.exact_origin_for_fractured = b }
         } else if f.key_eq("magic_normal_auto_select") {
             if (try f.value.as_bool()) is .Ok(b) { out.magic_normal_auto_select = b }
+        } else if f.key_eq("exclude_runes_from_pseudos") {
+            if (try f.value.as_bool()) is .Ok(b) { out.exclude_runes_from_pseudos = b }
         } else if f.key_eq("unique_hide_const_rolls") {
             if (try f.value.as_bool()) is .Ok(b) { out.unique_hide_const_rolls = b }
         } else if f.key_eq("unique_auto_enable_max_visible") {

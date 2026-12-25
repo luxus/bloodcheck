@@ -30,3 +30,13 @@ hot path emerges.
 6. **Document architectural measurements.** Record rationale and rejected
    alternatives for non-obvious architecture, dependency, or timing choices.
    Every PR answers: *What did you prove?*
+7. **Rules first, engine second — no hardcoded workarounds.** Price-check,
+   preselect, pseudo-stat, item-filter default, and `count: 1` stat-group
+   policies belong in declarative `SmartRuleSet` rules
+   (`blood/vein_app/data/smart_rules.json` and `ee2_parity.json`), not in
+   ad-hoc `if`/`match` hotfixes inside overlay, preselect, or view code. When a
+   needed behavior cannot be expressed with existing rule fields, extend the
+   rule schema, JSON parser, and generic engine evaluator (with tests) so the
+   behavior is configurable and reusable. Keep engine code strictly for general
+   invariants (e.g. never overwriting `always_ignore` or pseudo-covered mods)
+   and rule interpretation.

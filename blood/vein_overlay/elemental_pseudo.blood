@@ -1,66 +1,57 @@
 namespace vein_overlay
 
-priv fn elemental_triplet_for_suffix(suffix: str) -> Option<(str, str, str)> {
-    match suffix {
-        // Gain #% of Damage as Extra Fire/Cold/Lightning Damage
-        "stat_3015669065" | "stat_2505884597" | "stat_3278136794" =>
-            .Some(("explicit.stat_3015669065", "explicit.stat_2505884597", "explicit.stat_3278136794"))
-        // Gain #% of Elemental Damage as Extra Fire/Cold/Lightning Damage
-        "stat_701564564" | "stat_1158842087" | "stat_3550887155" =>
-            .Some(("explicit.stat_701564564", "explicit.stat_1158842087", "explicit.stat_3550887155"))
-        // Gain #% of Damage as Extra Fire/Cold/Lightning Damage with Spells
-        "stat_1321054058" | "stat_825116955" | "stat_323800555" =>
-            .Some(("explicit.stat_1321054058", "explicit.stat_825116955", "explicit.stat_323800555"))
-        // #% increased Fire/Cold/Lightning Damage
-        "stat_3962278098" | "stat_3291658075" | "stat_2231156303" =>
-            .Some(("explicit.stat_3962278098", "explicit.stat_3291658075", "explicit.stat_2231156303"))
-        // +# to Level of all Fire/Cold/Lightning Spell Skills
-        "stat_591105508" | "stat_2254480358" | "stat_1545858329" =>
-            .Some(("explicit.stat_591105508", "explicit.stat_2254480358", "explicit.stat_1545858329"))
-        // +# to Level of all Fire/Cold/Lightning Skills
-        "stat_599749213" | "stat_1078455967" | "stat_1147690586" =>
-            .Some(("explicit.stat_599749213", "explicit.stat_1078455967", "explicit.stat_1147690586"))
-        // Adds # to # Fire/Cold/Lightning Damage
-        "stat_709508406" | "stat_1037193709" | "stat_3336890334" =>
-            .Some(("explicit.stat_709508406", "explicit.stat_1037193709", "explicit.stat_3336890334"))
-        // Adds # to # Fire/Cold/Lightning damage to Attacks
-        "stat_1573130764" | "stat_4067062424" | "stat_1754445556" =>
-            .Some(("explicit.stat_1573130764", "explicit.stat_4067062424", "explicit.stat_1754445556"))
-        // Damage Penetrates #% Fire/Cold/Lightning Resistance
-        "stat_2653955271" | "stat_3417711605" | "stat_818778753" =>
-            .Some(("explicit.stat_2653955271", "explicit.stat_3417711605", "explicit.stat_818778753"))
-        _ => .None
+priv fn list_contains_str(xs: [str], needle: str) -> bool {
+    for i in 0..xs.len() {
+        if xs[i] == needle {
+            return true
+        }
     }
+    false
 }
 
-priv fn make_any_ele_label(mod_text: str) -> str {
-    if mod_text.contains("Lightning") {
-        return mod_text.replace("Lightning", "Any Ele")
+priv fn make_group_label(mod_text: str, tokens: [str], replacement: str) -> str {
+    for i in 0..tokens.len() {
+        let tok = tokens[i]
+        if !tok.is_empty() && mod_text.contains(tok) {
+            return mod_text.replace(tok, replacement)
+        }
     }
-    if mod_text.contains("Cold") {
-        return mod_text.replace("Cold", "Any Ele")
-    }
-    if mod_text.contains("Fire") {
-        return mod_text.replace("Fire", "Any Ele")
-    }
-    "$mod_text (Any Ele)"
+    "$mod_text ($replacement)"
 }
 
-/// Maps a Fire/Cold/Lightning modifier stat ID to a normalized `count: 1` pseudo group across all 3 elements.
+/// Evaluates declarative `CountGroupRuleDef` entries against `stat_id` and returns
+/// `(display_label, normalized_stat_ids)` for the first matching `count: 1` group.
+pub fn match_count_group_for_stat(
+    stat_id: str,
+    mod_text: str,
+    groups: [vein_core.CountGroupRuleDef],
+) -> Option<(str, Vec<str>)> {
+    let .Some((prefix, suffix)) = vein_core.str_split_once(stat_id, ".") else {
+        return .None
+    }
+    for i in 0..groups.len() {
+        let g = groups[i]
+        if g.stat_suffixes.len() < 2 {
+            continue
+        }
+        if !g.allowed_prefixes.is_empty() && !list_contains_str(g.allowed_prefixes.view_of(), prefix) {
+            continue
+        }
+        if !list_contains_str(g.stat_suffixes.view_of(), suffix) {
+            continue
+        }
+        let ids: Vec<str> = []
+        for k in 0..g.stat_suffixes.len() {
+            ids.push("${g.target_prefix}.${g.stat_suffixes[k]}")
+        }
+        let label = make_group_label(mod_text, g.replace_tokens.view_of(), g.replacement)
+        return .Some((label, ids))
+    }
+    .None
+}
+
+/// Matches `stat_id` against the built-in Fire/Cold/Lightning `count: 1` rule definitions.
 pub fn elemental_pseudo_group_for_stat(stat_id: str, mod_text: str) -> Option<(str, Vec<str>)> {
-    let suffix = if stat_id.starts_with("explicit.") {
-        stat_id[9..]
-    } else if stat_id.starts_with("crafted.") {
-        stat_id[8..]
-    } else if stat_id.starts_with("desecrated.") {
-        stat_id[11..]
-    } else if stat_id.starts_with("fractured.") {
-        stat_id[10..]
-    } else {
-        return .None
-    }
-    let .Some((fire_id, cold_id, light_id)) = elemental_triplet_for_suffix(suffix) else {
-        return .None
-    }
-    .Some((make_any_ele_label(mod_text), [fire_id, cold_id, light_id]))
+    let defaults = vein_core.default_count_groups()
+    match_count_group_for_stat(stat_id, mod_text, defaults.view_of())
 }

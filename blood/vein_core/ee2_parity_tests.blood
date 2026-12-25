@@ -13,6 +13,10 @@ test "ee2_parity.json parses as version 2 with expected preset metadata" {
         assert rs.item_filters.ilvl_staff_cap == 81
         assert rs.item_filters.ilvl_default_cap == 82
         assert rs.mod_selection.unique_auto_enable_max_visible == 3
+        assert !rs.item_filters.disable_defence_on_magic_normal
+        assert rs.item_filters.magic_exact_rarity_ilvl_min == 0
+        assert rs.mod_selection.exclude_runes_from_pseudos
+        assert rs.count_groups.len() == 9
     }
 }
 
@@ -26,6 +30,10 @@ test "smart_rules.json parses as version 2 scored_smart preset" {
         assert rs.preset_mode == "scored_smart"
         assert rs.mod_selection.magic_normal_auto_select
         assert rs.item_filters.rare_ilvl_auto_min == 82
+        assert rs.item_filters.disable_defence_on_magic_normal
+        assert rs.item_filters.magic_exact_rarity_ilvl_min == 78
+        assert rs.mod_selection.exclude_runes_from_pseudos
+        assert rs.count_groups.len() == 9
     }
 }
 
@@ -156,6 +164,18 @@ test "ee2 excludes rune from chaos res pseudo when sole source is rune" {
     for i in 0..pseudos.len() {
         assert pseudos[i].stat_id != PSEUDO_TOTAL_CHAOS_RES_ID
     }
+
+    // Rule-driven toggle: disabling exclude_runes_from_pseudos lets the engine include rune values again.
+    let allow_runes = rules
+    allow_runes.mod_selection.exclude_runes_from_pseudos = false
+    let (pseudos_with_rune, _) = build_aggregate_pseudos_with_rules(item, true, allow_runes)
+    let saw_chaos = false
+    for i in 0..pseudos_with_rune.len() {
+        if pseudos_with_rune[i].stat_id == PSEUDO_TOTAL_CHAOS_RES_ID {
+            saw_chaos = true
+        }
+    }
+    assert saw_chaos
 }
 
 test "ee2 8-mod waystone emits exact # Modifiers pseudo and hides explicit mods" {

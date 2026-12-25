@@ -39,6 +39,7 @@ Library packages never depend on the app.
 | Strict package boundaries; one pinned Blood release (`v0.0.23`) for fetched packages | `blood pkg lock` + `vein_tool guards` |
 | No blocking I/O or `sleep` inside UI view/FX modules | `vein_tool guards` (`check_view_event_loop_guards`) |
 | No Rust, no Cargo | repository layout (only `.blood`, C shims, and vendored UI C) |
+| Rules first, engine second — no hardcoded price-check/preselect workarounds | `docs/engineering-core.md` (rule 7), `docs/code-quality.md`, `blood/vein_core/smart_rules*.blood` |
 | File size, folder shape, no private paths/hosts | `vein_tool guards` |
 | Parser/spec/concurrency invariants | `blood test` (`pkg/verify`, property tests) |
 
