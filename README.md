@@ -38,6 +38,17 @@ Remaining upstream `pkg/ui` platform gaps (Wayland right-click / horizontal scro
 per-rect click-through, `UI_CAP_ICONS`, AT-SPI2, and `pkg/ui/desktop` on Linux)
 are tracked in `docs/blood-ui-gaps.md`.
 
+## Windows Install
+
+Download **`vein-<version>-windows-x86_64-setup.exe`** from [GitHub Releases](https://github.com/luxus/vein/releases) or [vein.luxus.ai](https://vein.luxus.ai):
+
+- Installs cleanly per user without UAC to `%LOCALAPPDATA%\Programs\Vein` (or `C:\Program Files\Vein` for all users via the dialog),
+- Creates Start Menu and optional Desktop shortcuts with the multi-size `vein.ico` icon, plus an optional Windows autostart entry,
+- Keeps user data cleanly separated from program files (`%APPDATA%\vein\` for settings/credentials/Chrome Sync manifest, `%LOCALAPPDATA%\vein\cache\` for economy/stats/icons),
+- Supports silent in-app self-updates and clean uninstallation (asks before deleting settings/cache, defaulting to Keep).
+
+A portable `vein-<version>-windows-x86_64.zip` archive is also published on every release.
+
 ## NixOS / Flake Install
 
 ```nix

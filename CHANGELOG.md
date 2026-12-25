@@ -4,6 +4,10 @@ All notable changes to `vein` will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **Windows Installer (`Inno Setup 6`):** Added `packaging/vein.iss` and multi-resolution `packaging/vein.ico` (16–256 px) to produce `vein-<version>-windows-x86_64-setup.exe` with Start Menu & optional Desktop shortcuts, per-user UAC-free install to `%LOCALAPPDATA%\Programs\Vein`, clean separation of settings (`%APPDATA%\vein\`) and cache (`%LOCALAPPDATA%\vein\cache\`), optional autostart, clean uninstaller (preserving user data by default), silent in-app self-update compatibility, CI silent install/uninstall smoke testing, and updated website/README download entries.
+
 ## [0.6.0] - 2026-12-25
 
 ### Added

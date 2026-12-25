@@ -231,6 +231,7 @@ jobs:
 
           Copy-Item "blood\target\vein.exe" "$stage\"
           Copy-Item "blood\target\vein-chrome-sync.exe" "$stage\"
+          Copy-Item "packaging\vein.ico" "$stage\"
           Copy-Item "blood\vein_app\data\*.json", "blood\vein_app\data\*.ndjson", "blood\vein_app\data\*.png" "$stage\data\"
           Copy-Item "blood\vein_app\data\locales\*.json" "$stage\data\locales\"
           Copy-Item "blood\vein_app\assets\fonts\*.ttf", "blood\vein_app\assets\fonts\LICENSE.txt" "$stage\fonts\"
@@ -253,6 +254,67 @@ jobs:
           Copy-Item -LiteralPath "blood\target\vein.exe" -Destination $exePath -Force
           $exeHash = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
           "$exeHash  $exeName" | Out-File -FilePath "dist\$exeName.sha256" -Encoding ascii -NoNewline
+
+      - name: Build and smoke-test Windows installer (Inno Setup)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = "${{ steps.meta.outputs.version }}"
+          $stage = Join-Path $env:RUNNER_TEMP "vein-${ver}-windows-x86_64"
+          $distDir = Join-Path $PWD "dist"
+          $iconPath = Join-Path $PWD "packaging\vein.ico"
+          $issPath = Join-Path $PWD "packaging\vein.iss"
+
+          $isccCandidates = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install Inno Setup via Chocolatey" }
+            $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $iscc) {
+              $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+              if ($cmd) { $iscc = $cmd.Source }
+            }
+          }
+          if (-not $iscc) { throw "ISCC.exe not found after installation" }
+
+          & $iscc "/DAppVersion=$ver" "/DStageDir=$stage" "/DOutputDir=$distDir" "/DIconFile=$iconPath" $issPath
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+          $setupName = "vein-${ver}-windows-x86_64-setup.exe"
+          $setupPath = Join-Path $distDir $setupName
+          if (-not (Test-Path $setupPath)) { throw "Expected installer not found: $setupPath" }
+          $setupHash = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$setupHash  $setupName" | Out-File -FilePath "$setupPath.sha256" -Encoding ascii
+
+          $testDir = Join-Path $env:RUNNER_TEMP "vein-install-test"
+          if (Test-Path $testDir) { Remove-Item -Recurse -Force $testDir }
+          $installProc = Start-Process -FilePath $setupPath -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /NORUN=1 `"/DIR=$testDir`"" -Wait -PassThru -NoNewWindow
+          if ($installProc.ExitCode -ne 0) { throw "Silent install failed with exit code $($installProc.ExitCode)" }
+          if (-not (Test-Path "$testDir\vein.exe")) { throw "Installed vein.exe missing" }
+          if (-not (Test-Path "$testDir\vein-chrome-sync.exe")) { throw "Installed vein-chrome-sync.exe missing" }
+          if (-not (Test-Path "$testDir\vein.ico")) { throw "Installed vein.ico missing" }
+          if (-not (Test-Path "$testDir\data\trade2_stats.json")) { throw "Installed data missing" }
+          if (-not (Test-Path "$testDir\fonts\Inter-Regular.ttf")) { throw "Installed fonts missing" }
+
+          Push-Location $env:RUNNER_TEMP
+          & "$testDir\vein.exe" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Installed vein.exe --help failed" }
+          "Item Class: Body Armours`nRarity: Rare`nBrood Coat`nSlipstrike Vest`n--------`nQuality: +20% (augmented)`nItem Level: 79`n--------`n+112(100-119) to maximum Life`n" | & "$testDir\vein.exe" parse | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Installed vein.exe parse failed" }
+          Pop-Location
+
+          $unins = Join-Path $testDir "unins000.exe"
+          if (Test-Path $unins) {
+            $uninsProc = Start-Process -FilePath $unins -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait -PassThru -NoNewWindow
+            if ($uninsProc.ExitCode -ne 0) { throw "Silent uninstall failed with exit code $($uninsProc.ExitCode)" }
+          }
 
       - name: Upload Windows release artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

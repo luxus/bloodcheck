@@ -20,7 +20,7 @@ interface NormalizedAsset {
   name: string;
   size: number;
   url: string;
-  platform: "linux-appimage" | "linux-tarball" | "windows-zip" | "chrome-extension" | "other";
+  platform: "linux-appimage" | "linux-tarball" | "windows-installer" | "windows-zip" | "chrome-extension" | "other";
 }
 
 interface ReleaseResponse {
@@ -80,7 +80,13 @@ const FALLBACK_RELEASE: ReleaseResponse = {
       platform: "linux-tarball",
     },
     {
-      name: "vein-v0.6.0-windows-x64.zip",
+      name: "vein-0.6.0-windows-x86_64-setup.exe",
+      size: 0,
+      url: "https://github.com/luxus/vein/releases/tag/v0.6.0",
+      platform: "windows-installer",
+    },
+    {
+      name: "vein-0.6.0-windows-x86_64.zip",
       size: 0,
       url: "https://github.com/luxus/vein/releases/tag/v0.6.0",
       platform: "windows-zip",
@@ -113,6 +119,7 @@ function classifyPlatform(name: string): NormalizedAsset["platform"] {
   if (low.includes("chrome") || low.includes("extension")) return "chrome-extension";
   if (low.endsWith(".appimage")) return "linux-appimage";
   if (low.includes("linux") && (low.endsWith(".tar.gz") || low.endsWith(".tgz"))) return "linux-tarball";
+  if (low.includes("win") && low.endsWith("-setup.exe")) return "windows-installer";
   if (low.includes("win") && low.endsWith(".zip")) return "windows-zip";
   return "other";
 }

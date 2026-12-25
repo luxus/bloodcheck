@@ -46,12 +46,14 @@ async function hydrateRelease(): Promise<void> {
     const bindings: Array<[string, string]> = [
       ["linux-appimage", "[data-dl='linux-appimage']"],
       ["linux-tarball", "[data-dl='linux-tarball']"],
-      ["windows-zip", "[data-dl='windows-zip']"],
+      ["windows-installer", "[data-dl='windows-installer']"],
       ["chrome-extension", "[data-dl='chrome-extension']"],
     ];
     for (const [platform, selector] of bindings) {
       const link = document.querySelector<HTMLAnchorElement>(selector);
-      const asset = byPlatform.get(platform);
+      const asset =
+        byPlatform.get(platform) ??
+        (platform === "windows-installer" ? byPlatform.get("windows-zip") : undefined);
       if (link && asset) {
         link.href = asset.url;
         const meta = link.querySelector<HTMLElement>("[data-dl-meta]");
