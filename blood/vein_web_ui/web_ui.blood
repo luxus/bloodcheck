@@ -66,6 +66,8 @@ struct WebState {
     db: vein_core.StatDatabase
     now_unix: u64
     pending_open_url: str = ""
+    dynamic_icon_slots: Vec<str> = []
+    last_icon_sig: str = ""
 }
 
 priv fn load_web_stat_db() -> Option<vein_core.StatDatabase> {
@@ -300,6 +302,56 @@ priv fn on_web(mut model: vein_app.Model, move msg: vein_app.Msg, move cmds: ui.
     move cmds
 }
 
+priv fn is_allowed_web_icon_url(url: str) -> bool {
+    url.starts_with("https://web.poecdn.com/") || url.starts_with("https://assets.poe.ninja/")
+}
+
+priv fn sync_dynamic_economy_icons(mut s: WebState) {
+    if !(s.model.screen is .Search) {
+        return
+    }
+    let .Some(snap) = s.model.economy_snapshot else { return }
+    let sig = "${s.model.item_search.category_index}:${s.model.item_search.query}:${snap.entries.len()}:${snap.updated_at_unix}"
+    if sig == s.last_icon_sig {
+        return
+    }
+    s.last_icon_sig = sig
+
+    // Rebuild store cleanly from static slots 1..=15, then bind up to 48 dynamic slots (16..=63).
+    let fresh = vein_app.IconGpuStore.new()
+    seed_web_icons(mut fresh)
+    let dynamic_urls: Vec<str> = []
+    let matched = vein_overlay.search_economy_entry_indices(
+        snap,
+        s.model.item_search.query,
+        s.model.item_search.category_index,
+    )
+    let max_dynamic = 48u64
+    for i in 0..matched.len() {
+        if dynamic_urls.len() >= max_dynamic {
+            break
+        }
+        let idx = matched[i]
+        if idx >= snap.entries.len() {
+            continue
+        }
+        let .Some(url) = snap.entries[idx].icon_url else { continue }
+        if url.is_empty() || !is_allowed_web_icon_url(url) {
+            continue
+        }
+        if fresh.get(url).is_some() {
+            continue
+        }
+        let slot_num = 16u32 + dynamic_urls.len().to_u32()
+        if ui.ExternalSlot.new(slot_num) is .Some(slot) {
+            fresh.insert(url, ui.ImageId.external(slot))
+            dynamic_urls.push(url.clone())
+        }
+    }
+    s.model.icons = fresh
+    s.dynamic_icon_slots = dynamic_urls
+}
+
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     let .Some(db) = load_web_stat_db() else { return 0u64 }
@@ -311,6 +363,8 @@ pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
         db
         now_unix: DEMO_NOW_UNIX
         pending_open_url: ""
+        dynamic_icon_slots: []
+        last_icon_sig: ""
     })
 }
 
@@ -333,6 +387,7 @@ pub fn step_surface(
         s.surface.invalidate()
     }
     let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, draw_web, on_web)
+    sync_dynamic_economy_icons(mut s)
     let effects = std.mem.replace(mut s.model.pending_effects, [])
     for eff in move effects {
         if eff is .OpenUrl { url } && !url.is_empty() {
@@ -393,6 +448,7 @@ pub fn vein_ui_set_screen(handle: u64, screen_id: u32) -> bool {
         1u32 => {
             s.model.screen = .Search
             s.model.onboarding_open = false
+            sync_dynamic_economy_icons(mut s)
         }
         2u32 => {
             s.model.screen = .Settings
@@ -414,6 +470,54 @@ pub fn vein_ui_set_screen(handle: u64, screen_id: u32) -> bool {
     }
     s.surface.invalidate()
     true
+}
+
+@export("vein_ui_load_economy_json")
+pub fn vein_ui_load_economy_json(handle: u64, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if data.is_empty() || data.len() > 4 * 1024 * 1024 {
+        return false
+    }
+    let text = std.text.from_utf8_lossy(data)
+    let snap = try {
+        std.json.decode<vein_trade.EconomySnapshot>(text)?
+    } catch {
+        std.json.Bad { .. } => return false
+    }
+    if snap.entries.is_empty() {
+        return false
+    }
+    let league = if snap.league.trim().is_empty() { DEMO_LEAGUE } else { snap.league.clone() }
+    s.model.item_search.league = league.clone()
+    s.model.economy_status = "${snap.entries.len()} items · ${league} · updated every 3d"
+    s.model.economy_snapshot = .Some(snap)
+    s.last_icon_sig = ""
+    sync_dynamic_economy_icons(mut s)
+    s.surface.invalidate()
+    true
+}
+
+@export("vein_ui_read_icon_slots")
+pub fn vein_ui_read_icon_slots(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.dynamic_icon_slots.is_empty() {
+        return 0u32
+    }
+    let buf = ""
+    for i in 0..s.dynamic_icon_slots.len() {
+        let slot_num = 16u32 + i.to_u32()
+        buf.push("${slot_num}\t${s.dynamic_icon_slots[i]}\n")
+    }
+    let src = std.bytes.of_str(buf)
+    if src.len() > out.len() {
+        return 0u32
+    }
+    for i in 0..src.len() {
+        out[i] = src[i]
+    }
+    src.len().to_u32()
 }
 
 @export("vein_ui_parse_text")

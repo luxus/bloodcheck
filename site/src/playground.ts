@@ -263,6 +263,7 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
   let iconPaintRaf = 0;
   let lastFrame: UiWebFrame | null = null;
   const loadedIcons = new Map<number, { img: HTMLImageElement; rounded: boolean }>();
+  const dynamicIconUrls = new Map<number, string>();
   const scheduleIconRepaint = () => {
     if (disposed || iconPaintRaf || !lastFrame || !drawFn) return;
     iconPaintRaf = requestAnimationFrame(() => {
@@ -273,6 +274,35 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
       const overlayInk = (surface.querySelector("#vein-ui-overlay-labels") as HTMLCanvasElement | null)?.getContext("2d") ?? null;
       paintWebImages(lastFrame, scale, baseInk, overlayInk, loadedIcons);
     });
+  };
+  const isAllowedIconUrl = (url: string) =>
+    url.startsWith("https://web.poecdn.com/") || url.startsWith("https://assets.poe.ninja/");
+  const syncDynamicIcons = () => {
+    if (disposed || !win || win.dead) return;
+    const slots = win.readIconSlots();
+    const keep = new Set<number>();
+    let changed = false;
+    for (const { slot, url } of slots) {
+      if (!isAllowedIconUrl(url)) continue;
+      keep.add(slot);
+      if (dynamicIconUrls.get(slot) === url) continue;
+      dynamicIconUrls.set(slot, url);
+      const img = new Image();
+      img.decoding = "async";
+      img.referrerPolicy = "no-referrer";
+      img.onload = scheduleIconRepaint;
+      img.src = url;
+      loadedIcons.set(slot, { img, rounded: false });
+      changed = true;
+    }
+    for (const slot of Array.from(dynamicIconUrls.keys())) {
+      if (!keep.has(slot)) {
+        dynamicIconUrls.delete(slot);
+        loadedIcons.delete(slot);
+        changed = true;
+      }
+    }
+    if (changed) scheduleIconRepaint();
   };
   for (const [slotStr, spec] of Object.entries(WEB_ICON_SLOTS)) {
     const slot = Number(slotStr);
@@ -344,6 +374,7 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
         showShapes: true,
         showLabels: true,
       });
+      if (activeScreen === 1) syncDynamicIcons();
       paintWebImages(frame, scale, baseInk, overlayInk, loadedIcons);
       clearSched();
       if (frame.wakeup.kind === "now") {
@@ -394,6 +425,18 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
     }
     backendBadge.textContent = `vein-ui.wasm · ${(bytes.byteLength / (1024 * 1024)).toFixed(1)} MB · ${backendName}`;
     step(0, 0, 0, 0);
+    void fetch(`/economy-snapshot.json?v=${__VEIN_ECON_HASH__}`)
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((jsonText) => {
+        if (disposed || !win || win.dead) return;
+        if (win.loadEconomyJson(jsonText)) {
+          syncDynamicIcons();
+          if (activeScreen === 1) step(0, 0, 0, 0);
+        }
+      })
+      .catch((err) => {
+        console.warn("Economy snapshot fetch skipped:", err);
+      });
   } catch (err) {
     fail(err);
     return () => {};
@@ -468,17 +511,40 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
       win.setScreen(activeScreen);
       updateActiveChips();
       step();
+      if (activeScreen === 1) {
+        syncDynamicIcons();
+        const searchCtrl = lastFrame?.controls.find((c) => c.role === 8);
+        if (searchCtrl && searchCtrl.rect.length >= 4 && searchCtrl.rect[2] > 0 && searchCtrl.rect[3] > 0) {
+          const cx = Math.round((searchCtrl.rect[0] + searchCtrl.rect[2] * 0.5) * 16);
+          const cy = Math.round((searchCtrl.rect[1] + searchCtrl.rect[3] * 0.5) * 16);
+          surface.focus({ preventScroll: true });
+          step(EV.down, 0, cx, cy);
+          step(EV.up, 0, cx, cy);
+        }
+      }
     });
   });
 
   const togglePasteBtn = root.querySelector<HTMLButtonElement>("[data-toggle-paste]");
+  const parseSubmitBtn = root.querySelector<HTMLButtonElement>("[data-parse-submit]");
   togglePasteBtn?.addEventListener("click", () => {
     pasteOpen = !pasteOpen;
     pastePanel.hidden = !pasteOpen;
     togglePasteBtn.classList.toggle("is-active", pasteOpen);
+    if (pasteOpen) {
+      pasteInput.focus();
+      pasteInput.select();
+    }
   });
 
-  root.querySelector<HTMLButtonElement>("[data-parse-submit]")?.addEventListener("click", () => {
+  pasteInput.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      parseSubmitBtn?.click();
+    }
+  });
+
+  parseSubmitBtn?.addEventListener("click", () => {
     if (!win) return;
     const raw = pasteInput.value.trim();
     if (!raw) {

@@ -208,6 +208,36 @@ export async function openWindow(bytes, width, height, reduced) {
         return !!e.vein_ui_parse_text?.(handle, planes.input.ptr, payload.length)
       })
     },
+    loadEconomyJson(jsonText) {
+      const payload = encoder.encode(jsonText)
+      if (!payload.length || payload.length > 4 * 1024 * 1024) return false
+      return guard(() => {
+        ensurePlane(planes.input, payload.length)
+        new Uint8Array(e.memory.buffer, planes.input.ptr, payload.length).set(payload)
+        return !!e.vein_ui_load_economy_json?.(handle, planes.input.ptr, payload.length)
+      })
+    },
+    readIconSlots() {
+      return guard(() => {
+        const cap = 32768
+        ensurePlane(planes.input, cap)
+        const n = (e.vein_ui_read_icon_slots?.(handle, planes.input.ptr, planes.input.cap) ?? 0) >>> 0
+        if (n === 0 || n > planes.input.cap) return []
+        const raw = decoder.decode(new Uint8Array(e.memory.buffer, planes.input.ptr, n))
+        const out = []
+        for (const line of raw.split('\n')) {
+          if (!line) continue
+          const tab = line.indexOf('\t')
+          if (tab <= 0) continue
+          const slot = Number(line.slice(0, tab))
+          const url = line.slice(tab + 1)
+          if (Number.isInteger(slot) && slot >= 16 && slot <= 64 && url) {
+            out.push({ slot, url })
+          }
+        }
+        return out
+      })
+    },
     takeOpenUrl() {
       return guard(() => {
         ensurePlane(planes.input, 8192)

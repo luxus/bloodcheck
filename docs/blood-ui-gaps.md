@@ -61,6 +61,10 @@ git -C ../blood fetch origin dev && git -C ../blood log --oneline f3fc22cb0beab5
 - **`blood/vendor/ui/linux/wgpu_linux.c`**: explicitly pass `WGPUInstanceExtras`
   (`Vulkan | GL` backends) and wire `wgpuSetLogCallback` / `BLOODCHECK_WGPU_LOG`
   (default `Off`) for NixOS/wgpu-native v29 compatibility.
+- **`blood/vendor/ui/linux/text_linux.c` & `wgpu_linux.c`**: replace the single
+  static fallback face (`DejaVu Sans` / `Noto Sans`) with a 16-slot dynamic
+  Fontconfig fallback chain (`FC_CHARSET` + `FC_COLOR = FcFalse`) so CJK, Thai,
+  and rare symbols render and measure accurately without `NOGLYPH` boxes.
 - All prior `033f14b0` / `100ed29d` patches are included directly via the `v0.0.23` (`f3fc22cb`) sync.
 
 ## Progress (`v0.7.0`)

@@ -18,5 +18,6 @@ export default defineConfig({
   define: {
     __VEIN_WEB_HASH__: JSON.stringify(fileHash("public/vein-web.wasm")),
     __VEIN_UI_HASH__: JSON.stringify(fileHash("public/vein-ui.wasm")),
+    __VEIN_ECON_HASH__: JSON.stringify(fileHash("public/economy-snapshot.json")),
   },
 });
