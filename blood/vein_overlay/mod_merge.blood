@@ -1,0 +1,167 @@
+namespace vein_overlay
+
+priv fn is_explicit_merge_origin(origin: vein_core.ModOrigin) -> bool {
+    match origin {
+        .Explicit | .Prefix | .Suffix | .Fractured | .Desecrated | .Crafted => true
+        _ => false
+    }
+}
+
+priv fn can_merge_row(row: ModFilterRow) -> bool {
+    if !is_explicit_merge_origin(row.origin) {
+        return false
+    }
+    if !row.has_value || row.fixed_roll || row.stat_id.is_none() {
+        return false
+    }
+    if row.text.starts_with("Allocates ") || row.text.starts_with("Legacy of ") {
+        return false
+    }
+    true
+}
+
+priv fn normalized_merge_key(row: ModFilterRow) -> str {
+    let .Some(id) = row.stat_id else { return "" }
+    strip_origin_prefix(id)
+}
+
+priv fn same_str_list(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn combine_mode(a: ModFilterMode, b: ModFilterMode) -> ModFilterMode {
+    if a is .Include || b is .Include {
+        return .Include
+    }
+    if a is .Exclude || b is .Exclude {
+        return .Exclude
+    }
+    .Off
+}
+
+priv fn sum_opt_f64(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (.Some(x), .Some(y)) => .Some(x + y)
+        _ => .None
+    }
+}
+
+priv fn replace_first_number_in_text(raw: str, new_val_text: str) -> str {
+    let n = raw.len()
+    let i: u64 = 0
+    while i < n {
+        let b = raw.byte(i)
+        let is_signed = (b == 43 || b == 45) && i + 1 < n && raw.byte(i + 1) >= 48 && raw.byte(i + 1) <= 57
+        let is_digit = b >= 48 && b <= 57
+        if is_signed || is_digit {
+            let start = i
+            if is_signed {
+                i += 1
+            }
+            while i < n && raw.byte(i) >= 48 && raw.byte(i) <= 57 {
+                i += 1
+            }
+            if i + 1 < n && raw.byte(i) == 46 && raw.byte(i + 1) >= 48 && raw.byte(i + 1) <= 57 {
+                i += 1
+                while i < n && raw.byte(i) >= 48 && raw.byte(i) <= 57 {
+                    i += 1
+                }
+            }
+            // Also skip an optional parenthesized roll range right after the first number.
+            if i < n && raw.byte(i) == 40 {
+                let j: u64 = i + 1
+                while j < n && raw.byte(j) != 41 {
+                    j += 1
+                }
+                if j < n && raw.byte(j) == 41 {
+                    i = j + 1
+                }
+            }
+            let out = ""
+            if start > 0 {
+                out.push(raw[0..start])
+            }
+            if raw.byte(start) == 43 && !new_val_text.starts_with("-") && !new_val_text.starts_with("+") {
+                out.push("+")
+            }
+            out.push(new_val_text)
+            if i < n {
+                out.push(raw[i..n])
+            }
+            return out
+        }
+        i += 1
+    }
+    raw.clone()
+}
+
+/// Sums duplicate/hybrid explicit-family modifier rows sharing the same normalized `trade2` stat ID
+/// (mirroring GGG server-side stat summation and EE2's `sumStatsByModType`).
+pub fn merge_duplicate_explicit_rows(rows: Vec<ModFilterRow>, tolerance: f64) -> Vec<ModFilterRow> {
+    let out: Vec<ModFilterRow> = []
+    let merge_counts: Vec<u64> = []
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if !can_merge_row(row) {
+            out.push(row.clone())
+            merge_counts.push(1u64)
+            continue
+        }
+        let key = normalized_merge_key(row)
+        let target: Option<u64> = .None
+        for j in 0..out.len() {
+            if can_merge_row(out[j])
+                && normalized_merge_key(out[j]) == key
+                && same_str_list(out[j].alt_stat_ids.view_of(), row.alt_stat_ids.view_of())
+                && out[j].lower_is_better == row.lower_is_better
+            {
+                target = .Some(j)
+                break
+            }
+        }
+        let .Some(idx) = target else {
+            out.push(row.clone())
+            merge_counts.push(1u64)
+            continue
+        }
+        let merged = out[idx].clone()
+        let next_count = merge_counts[idx] + 1
+        merged.base_value = sum_opt_f64(merged.base_value, row.base_value)
+        merged.roll_min = sum_opt_f64(merged.roll_min, row.roll_min)
+        merged.roll_max = sum_opt_f64(merged.roll_max, row.roll_max)
+        merged.mode = combine_mode(merged.mode, row.mode)
+        merged.filter_chase = merged.filter_chase || row.filter_chase
+        merged.hidden = merged.hidden && row.hidden
+        if row.origin is .Fractured {
+            merged.origin = .Fractured
+            if row.stat_id is .Some(fid) {
+                merged.stat_id = .Some(fid.clone())
+            }
+        }
+        match (merged.tier, row.tier) {
+            (.Some(a), .Some(b)) => { if b < a { merged.tier = .Some(b) } }
+            (.None, .Some(b)) => { merged.tier = .Some(b) }
+            _ => ()
+        }
+        merged.apply_tolerance(tolerance)
+        out[idx] = merged
+        merge_counts[idx] = next_count
+    }
+    for i in 0..out.len() {
+        if merge_counts[i] > 1 {
+            if out[i].base_value is .Some(total) {
+                let updated = replace_first_number_in_text(out[i].text, format_amount(total))
+                out[i].text = "$updated (×${merge_counts[i]})"
+            }
+        }
+    }
+    out
+}

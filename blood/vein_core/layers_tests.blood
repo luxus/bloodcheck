@@ -99,9 +99,12 @@ test "layer 2 smart_rules.json parses, validates version, and matches compiled d
         assert loaded.item_filters.magic_exact_rarity_ilvl_min == defaults.item_filters.magic_exact_rarity_ilvl_min
         assert loaded.item_filters.magic_exact_rarity_max_tier == defaults.item_filters.magic_exact_rarity_max_tier
         assert loaded.item_filters.magic_base_match_base_type == defaults.item_filters.magic_base_match_base_type
+        assert loaded.item_filters.disable_defence_on_unique == defaults.item_filters.disable_defence_on_unique
+        assert loaded.item_filters.exclude_runes_from_q20 == defaults.item_filters.exclude_runes_from_q20
         assert loaded.item_filters.rare_ilvl_auto_min == defaults.item_filters.rare_ilvl_auto_min
         assert loaded.mod_selection.magic_normal_auto_select == defaults.mod_selection.magic_normal_auto_select
         assert loaded.mod_selection.exclude_runes_from_pseudos == defaults.mod_selection.exclude_runes_from_pseudos
+        assert f64_abs(loaded.mod_selection.unique_min_roll_percentile - defaults.mod_selection.unique_min_roll_percentile) < 1e-6
 
         let ee2_raw = read_layer_data_file("ee2_parity.json")
         let .Ok(ee2_loaded) = load_smart_rules_json(ee2_raw) else { assert false; return }
@@ -111,7 +114,10 @@ test "layer 2 smart_rules.json parses, validates version, and matches compiled d
         assert ee2_loaded.item_filters.magic_exact_rarity_ilvl_min == ee2_defaults.item_filters.magic_exact_rarity_ilvl_min
         assert ee2_loaded.item_filters.magic_exact_rarity_max_tier == ee2_defaults.item_filters.magic_exact_rarity_max_tier
         assert ee2_loaded.item_filters.magic_base_match_base_type == ee2_defaults.item_filters.magic_base_match_base_type
+        assert ee2_loaded.item_filters.disable_defence_on_unique == ee2_defaults.item_filters.disable_defence_on_unique
+        assert ee2_loaded.item_filters.exclude_runes_from_q20 == ee2_defaults.item_filters.exclude_runes_from_q20
         assert ee2_loaded.mod_selection.exclude_runes_from_pseudos == ee2_defaults.mod_selection.exclude_runes_from_pseudos
+        assert f64_abs(ee2_loaded.mod_selection.unique_min_roll_percentile - ee2_defaults.mod_selection.unique_min_roll_percentile) < 1e-6
     }
     assert load_smart_rules_json("{\"version\": 99}") is .Err(_)
     assert load_smart_rules_json("not json") is .Err(_)

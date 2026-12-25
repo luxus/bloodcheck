@@ -371,11 +371,14 @@ pub fn SmartRuleSet.default_rules() -> SmartRuleSet {
             magic_exact_rarity_ilvl_min: 75
             magic_exact_rarity_max_tier: 2
             magic_base_match_base_type: true
+            disable_defence_on_unique: true
+            exclude_runes_from_q20: true
         }
         mod_selection: Ee2ModSelectionRules {
             exact_origin_for_fractured: true
             magic_normal_auto_select: true
             exclude_runes_from_pseudos: true
+            unique_min_roll_percentile: 0.25
             unique_hide_const_rolls: false
             unique_auto_enable_max_visible: 0
             hide_runes_on_uniques: true

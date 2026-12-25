@@ -109,18 +109,27 @@ pub fn ModFilterRow.from_parsed_with_groups(
     let has_advanced_mods = opts.has_advanced_mods
     let tolerance = opts.tolerance
     let initial_selected = opts.initial_selected
-    let has_value = modifier.values.len() > 0
+    let eff_opt = vein_core.mod_effective_value(modifier.values.view_of())
+    let has_value = eff_opt is .Some(_)
     let fixed_roll = is_unique
         && ((has_advanced_mods && !vein_core.mod_has_variable_roll(modifier))
             || modifier.unscalable
             || !has_value)
-    let base_value: Option<f64> = if has_value { .Some(modifier.values[0].value) } else { .None }
-    let roll_min: Option<f64> = if has_value { modifier.values[0].min } else { .None }
-    let roll_max: Option<f64> = if has_value { modifier.values[0].max } else { .None }
-    let lower_is_better = if has_value {
-        modifier.lower_is_better || vein_core.is_negative_better_mod(modifier.text, modifier.values[0].value)
-    } else {
-        false
+    let base_value: Option<f64> = match eff_opt {
+        .Some(ev) => .Some(ev.value)
+        .None => .None
+    }
+    let roll_min: Option<f64> = match eff_opt {
+        .Some(ev) => ev.min
+        .None => .None
+    }
+    let roll_max: Option<f64> = match eff_opt {
+        .Some(ev) => ev.max
+        .None => .None
+    }
+    let lower_is_better = match eff_opt {
+        .Some(ev) => modifier.lower_is_better || vein_core.is_negative_better_mod(modifier.text, ev.value)
+        .None => modifier.lower_is_better
     }
 
     let mode: ModFilterMode = .Off
@@ -128,8 +137,8 @@ pub fn ModFilterRow.from_parsed_with_groups(
     let max_text = ""
     if fixed_roll {
         mode = .Off
-        if has_value {
-            min_text = format_amount(modifier.values[0].value)
+        if eff_opt is .Some(ev) {
+            min_text = format_amount(ev.value)
         }
     } else {
         mode = if initial_selected && modifier.stat_id is .Some(_) {
@@ -137,8 +146,7 @@ pub fn ModFilterRow.from_parsed_with_groups(
         } else {
             .Off
         }
-        if has_value {
-            let v = modifier.values[0]
+        if eff_opt is .Some(v) {
             if lower_is_better {
                 max_text = format_amount(suggest_max_bound(v.value, tolerance, v.min, v.max))
             } else if is_unique {
@@ -995,8 +1003,20 @@ pub fn ItemFilterToggles.from_item_with_rules(
     let cat = item.category ?? .Unknown
     let is_ee2 = rules.preset_mode == "ee2_pseudo" || rules.preset_mode == "ee2_exact"
 
-    // Crafting bases (Magic/Normal) filter by native affixes rather than Q20 final defence chips when enabled by rules.
-    if fcfg.disable_defence_on_magic_normal && (item.rarity is .Some(.Magic) || item.rarity is .Some(.Normal)) {
+    if fcfg.exclude_runes_from_q20 {
+        let tol = base.min_roll_tolerance
+        base.armour = NumericFilterField.new_defence(item.armour_q20_native(true), tol)
+        base.evasion = NumericFilterField.new_defence(item.evasion_q20_native(true), tol)
+        base.energy_shield = NumericFilterField.new_defence(item.energy_shield_q20_native(true), tol)
+        base.phys_dps = NumericFilterField.new_numeric(item.physical_dps_q20_native(true), NumericFieldOptions { tolerance: tol })
+        base.ele_dps = NumericFilterField.new_numeric(item.elemental_dps_native(true), NumericFieldOptions { tolerance: tol })
+        base.total_dps = NumericFilterField.new_numeric(item.total_dps_q20_native(true), NumericFieldOptions { tolerance: tol, start_enabled: true })
+    }
+
+    // Crafting bases (Magic/Normal) and Uniques disable Q20 defence chips when enabled by rules to avoid double-filtering.
+    if (fcfg.disable_defence_on_magic_normal && (item.rarity is .Some(.Magic) || item.rarity is .Some(.Normal)))
+        || (fcfg.disable_defence_on_unique && item.rarity is .Some(.Unique))
+    {
         base.armour.mode = .Off
         base.evasion.mode = .Off
         base.energy_shield.mode = .Off
@@ -1342,13 +1362,16 @@ pub fn build_sorted_mod_rows_with_groups(
         unsorted.push(row)
     }
 
+    // Merge duplicate/hybrid explicit-family rows sharing the same normalized trade2 stat ID.
+    let merged = merge_duplicate_explicit_rows(unsorted, tolerance)
+
     // Stable bucket sort for ranks 0..=8 preserving relative order within each group.
     let sorted: Vec<ModFilterRow> = []
     for rank in 0..9 {
         let target = rank.to_u8()
-        for i in 0..unsorted.len() {
-            if mod_sort_rank(unsorted[i]) == target {
-                sorted.push(unsorted[i].clone())
+        for i in 0..merged.len() {
+            if mod_sort_rank(merged[i]) == target {
+                sorted.push(merged[i].clone())
             }
         }
     }

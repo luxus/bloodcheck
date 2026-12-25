@@ -772,3 +772,117 @@ Melee Skills have 65(75-25)% reduced Detonation Time
     let .Some(tmax) = tv.max else { assert false; return }
     assert std.f64.abs(tmax - (-58.0)) < std.f64.EPSILON
 }
+
+test "EE2 and Sidekick parity: flat damage average, negative downside min, duplicate explicit merge, and Caged Mammoth defaults" {
+    // 1. Adds # to # averages both bounds instead of taking values[0] (4 -> 37).
+    let flat_mod = vein_core.ParsedModifier {
+        origin: .Prefix
+        affix_slot: .Some(.Prefix)
+        stat_id: .Some("explicit.stat_1754445556")
+        text: "Adds 4(1-4) to 70(60-71) Lightning damage to Attacks"
+        values: [
+            vein_core.ModValue { value: 4.0, min: .Some(1.0), max: .Some(4.0) }
+            vein_core.ModValue { value: 70.0, min: .Some(60.0), max: .Some(71.0) }
+        ]
+    }
+    let flat_row = ModFilterRow.from_parsed(flat_mod, ModFilterBuildOptions { initial_selected: true, tolerance: 0.9 }, .None, .None)
+    let .Some(flat_base) = flat_row.base_value else { assert false; return }
+    assert std.f64.abs(flat_base - 37.0) < 1e-6
+    assert flat_row.min_text == "33"
+
+    // 2. Negative downside Unique mod uses min (-15 exact, -17 at 10% tol), NOT max.
+    let neg_res_mod = vein_core.ParsedModifier {
+        origin: .Explicit
+        stat_id: .Some("explicit.stat_3372524247")
+        text: "-15(-20--10)% to Fire Resistance"
+        values: [vein_core.ModValue { value: -15.0, min: .Some(-20.0), max: .Some(-10.0) }]
+    }
+    let neg_exact = ModFilterRow.from_parsed(neg_res_mod.clone(), ModFilterBuildOptions { is_unique: true, initial_selected: true, tolerance: 1.0 }, .None, .None)
+    assert !neg_exact.lower_is_better
+    assert neg_exact.min_text == "-15"
+    assert neg_exact.max_text == ""
+    let neg_tol = ModFilterRow.from_parsed(neg_res_mod, ModFilterBuildOptions { is_unique: true, initial_selected: true, tolerance: 0.9 }, .None, .None)
+    assert neg_tol.min_text == "-16"
+    assert neg_tol.max_text == ""
+
+    // 3. Duplicate/hybrid explicit mods sharing one trade2 stat_id merge by summing.
+    let r1 = ModFilterRow.from_parsed(
+        vein_core.ParsedModifier {
+            origin: .Prefix
+            affix_slot: .Some(.Prefix)
+            stat_id: .Some("explicit.stat_3299347043")
+            text: "+80 to maximum Life"
+            values: [vein_core.ModValue { value: 80.0 }]
+            tier: .Some(2)
+        },
+        ModFilterBuildOptions { initial_selected: true, tolerance: 0.9 },
+        .None,
+        .None,
+    )
+    let r2 = ModFilterRow.from_parsed(
+        vein_core.ParsedModifier {
+            origin: .Prefix
+            affix_slot: .Some(.Prefix)
+            stat_id: .Some("explicit.stat_3299347043")
+            text: "+25 to maximum Life"
+            values: [vein_core.ModValue { value: 25.0 }]
+            tier: .Some(4)
+        },
+        ModFilterBuildOptions { initial_selected: false, tolerance: 0.9 },
+        .None,
+        .None,
+    )
+    let merged = merge_duplicate_explicit_rows([r1, r2], 0.9)
+    assert merged.len() == 1
+    let .Some(sum_val) = merged[0].base_value else { assert false; return }
+    assert std.f64.abs(sum_val - 105.0) < 1e-6
+    assert merged[0].min_text == "94"
+    assert merged[0].mode is .Include
+    assert merged[0].text.contains("×2")
+
+    // 4. Full Caged Mammoth: AR chip OFF, 81(80-110)% Armour bottom-roll OFF, other rolls ON, Detonation max -65.
+    let cm_json = """
+{"result":[{"id":"explicit","entries":[
+  {"id":"explicit.stat_1062208444","text":"#% increased Armour","type":"explicit"},
+  {"id":"explicit.stat_2287006936","text":"Aftershocks of Slam skills have #% chance to create Jagged Ground","type":"explicit"},
+  {"id":"explicit.stat_3143918757","text":"#% increased Glory generation","type":"explicit"},
+  {"id":"explicit.stat_113503923","text":"Melee Skills have #% increased Detonation Time","type":"explicit"}
+]}]}
+"""
+    let .Some(cm_db) = vein_core.load_stat_database(cm_json, "") else { assert false; return }
+    let cm_raw = """
+Item Class: Gloves
+Rarity: Unique
+Caged Mammoth
+Titan Mitts
+--------
+Armour: 248 (augmented)
+--------
+Item Level: 77
+--------
+{ Unique Modifier — Armour }
+81(80-110)% increased Armour
+{ Unique Modifier }
+Aftershocks of Slam skills have 18(10-20)% chance to create Jagged Ground
+{ Unique Modifier }
+30(20-30)% increased Glory generation
+{ Unique Modifier }
+Melee Skills have 65(75-25)% reduced Detonation Time
+"""
+    let .Ok(cm_item) = vein_core.parse_item(cm_raw, cm_db) else { assert false; return }
+    let cm_chk = ActiveCheck.new(cm_item, cm_raw, "Standard", 0, 1.0, "securable", "exalted", .Smart, vein_core.PreselectOverrides {}, .None, .None)
+    assert cm_chk.item_filters.armour.mode is .Off
+    for i in 0..cm_chk.mods.len() {
+        let m = cm_chk.mods[i]
+        if m.stat_id is .Some("explicit.stat_1062208444") {
+            assert m.mode is .Off
+        } else if m.stat_id is .Some("explicit.stat_2287006936") {
+            assert m.mode is .Include
+        } else if m.stat_id is .Some("explicit.stat_3143918757") {
+            assert m.mode is .Include
+        } else if m.stat_id is .Some("explicit.stat_113503923") {
+            assert m.mode is .Include
+            assert m.max_text == "-65"
+        }
+    }
+}

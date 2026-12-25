@@ -155,3 +155,150 @@ pub fn ItemCat.trade_category_id(category: ItemCat) -> Option<str> {
 pub fn ParsedItem.is_modifiable(item: ParsedItem) -> bool {
     !item.flags.corrupted && !item.flags.mirrored && !item.flags.sanctified
 }
+
+priv fn mod_matches_local_incr(lower: str, kind: str) -> bool {
+    if !lower.contains("% increased ") {
+        return false
+    }
+    match kind {
+        "armour" => lower.contains("armour")
+        "evasion" => lower.contains("evasion")
+        "energy_shield" => lower.contains("energy shield") && !lower.contains("maximum energy shield")
+        "physical" => lower.contains("physical damage") && !lower.contains("global") && !lower.contains("attacks") && !lower.contains("spells")
+        _ => false
+    }
+}
+
+priv fn local_incr_sums(modifiers: [ParsedModifier], kind: str) -> (f64, f64) {
+    let total_incr = 0.0
+    let rune_incr = 0.0
+    for i in 0..modifiers.len() {
+        let m = modifiers[i]
+        if m.values.len() == 0 {
+            continue
+        }
+        let lower = ascii_lower_str(m.text)
+        if !mod_matches_local_incr(lower, kind) {
+            continue
+        }
+        let v = m.values[0].value
+        total_incr += v
+        if m.origin == .Rune {
+            rune_incr += v
+        }
+    }
+    (total_incr, rune_incr)
+}
+
+priv fn scale_native_q20(
+    raw: f64,
+    quality: Option<u32>,
+    modifiable: bool,
+    total_incr: f64,
+    rune_incr: f64,
+) -> f64 {
+    let adjusted = if rune_incr > 0.0 && total_incr > -99.0 {
+        let native_incr = if total_incr > rune_incr { total_incr - rune_incr } else { 0.0 }
+        raw * (1.0 + native_incr / 100.0) / (1.0 + total_incr / 100.0)
+    } else {
+        raw
+    }
+    scale_to_quality_20(adjusted, quality, modifiable)
+}
+
+priv fn rune_flat_ele_avg(modifiers: [ParsedModifier]) -> f64 {
+    let total = 0.0
+    for i in 0..modifiers.len() {
+        let m = modifiers[i]
+        if m.origin != .Rune {
+            continue
+        }
+        let lower = ascii_lower_str(m.text)
+        if !lower.starts_with("adds ") || lower.contains("to attacks") || lower.contains("to spells") {
+            continue
+        }
+        if lower.contains("fire damage") || lower.contains("cold damage") || lower.contains("lightning damage") {
+            if mod_effective_value(m.values.view_of()) is .Some(eff) {
+                total += eff.value
+            }
+        }
+    }
+    total
+}
+
+priv fn scale_armour_native_q20(
+    value: Option<u32>,
+    item: ParsedItem,
+    kind: str,
+    exclude_runes: bool,
+) -> Option<u32> {
+    let .Some(raw) = value else { return .None }
+    let modifiable = item.is_modifiable()
+    let (total_incr, rune_incr): (f64, f64) = if exclude_runes {
+        local_incr_sums(item.modifiers.view_of(), kind)
+    } else {
+        (0.0, 0.0)
+    }
+    let scaled = scale_native_q20(raw.to_f64(), item.quality, modifiable, total_incr, rune_incr)
+    let clamped = if scaled < 0.0 { 0.0 } else { scaled }
+    .Some(std.f64.round(clamped).to_u32())
+}
+
+/// Armour scaled to Q20, optionally stripping replaceable socketed local runes.
+pub fn ParsedItem.armour_q20_native(item: ParsedItem, exclude_runes: bool) -> Option<u32> {
+    scale_armour_native_q20(item.armour.armour, item, "armour", exclude_runes)
+}
+
+/// Evasion scaled to Q20, optionally stripping replaceable socketed local runes.
+pub fn ParsedItem.evasion_q20_native(item: ParsedItem, exclude_runes: bool) -> Option<u32> {
+    scale_armour_native_q20(item.armour.evasion, item, "evasion", exclude_runes)
+}
+
+/// Energy Shield scaled to Q20, optionally stripping replaceable socketed local runes.
+pub fn ParsedItem.energy_shield_q20_native(item: ParsedItem, exclude_runes: bool) -> Option<u32> {
+    scale_armour_native_q20(item.armour.energy_shield, item, "energy_shield", exclude_runes)
+}
+
+/// Physical DPS scaled to Q20, optionally stripping replaceable socketed local runes.
+pub fn ParsedItem.physical_dps_q20_native(item: ParsedItem, exclude_runes: bool) -> Option<f64> {
+    let dps = item.weapon.physical_dps()?
+    let modifiable = item.is_modifiable()
+    let (total_incr, rune_incr): (f64, f64) = if exclude_runes {
+        local_incr_sums(item.modifiers.view_of(), "physical")
+    } else {
+        (0.0, 0.0)
+    }
+    .Some(scale_native_q20(dps, item.quality, modifiable, total_incr, rune_incr))
+}
+
+/// Elemental DPS, optionally subtracting replaceable flat elemental weapon runes.
+pub fn ParsedItem.elemental_dps_native(item: ParsedItem, exclude_runes: bool) -> Option<f64> {
+    let .Some(aps) = item.weapon.attacks_per_second else { return .None }
+    let edps = item.weapon.elemental_dps()?
+    if !exclude_runes {
+        return .Some(edps)
+    }
+    let rune_avg = rune_flat_ele_avg(item.modifiers.view_of())
+    let native = edps - rune_avg * aps
+    if native > 0.0 { .Some(native) } else { .None }
+}
+
+/// Total DPS scaled to Q20, optionally stripping replaceable socketed local weapon runes.
+pub fn ParsedItem.total_dps_q20_native(item: ParsedItem, exclude_runes: bool) -> Option<f64> {
+    let _ = item.weapon.attacks_per_second?
+    let total = 0.0
+    let any = false
+    if item.physical_dps_q20_native(exclude_runes) is .Some(pdps) {
+        total += pdps
+        any = true
+    }
+    if item.elemental_dps_native(exclude_runes) is .Some(edps) {
+        total += edps
+        any = true
+    }
+    if item.weapon.chaos_dps() is .Some(cdps) {
+        total += cdps
+        any = true
+    }
+    if any { .Some(total) } else { .None }
+}

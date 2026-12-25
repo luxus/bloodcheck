@@ -38,6 +38,8 @@ pub struct Ee2ItemFilterRules {
     pub magic_exact_rarity_ilvl_min: u32 = 0
     pub magic_exact_rarity_max_tier: u32 = 0
     pub magic_base_match_base_type: bool = false
+    pub disable_defence_on_unique: bool = false
+    pub exclude_runes_from_q20: bool = true
 }
 
 pub struct Ee2ModSelectionRules {
@@ -46,6 +48,7 @@ pub struct Ee2ModSelectionRules {
     pub exact_origin_for_fractured: bool = false
     pub magic_normal_auto_select: bool = false
     pub exclude_runes_from_pseudos: bool = true
+    pub unique_min_roll_percentile: f64 = 0.0
     pub unique_hide_const_rolls: bool = false
     pub unique_auto_enable_max_visible: u64 = 0
     pub hide_runes_on_uniques: bool = false
@@ -383,6 +386,8 @@ pub fn SmartRuleSet.ee2_parity_rules() -> SmartRuleSet {
             magic_exact_rarity_ilvl_min: 0
             magic_exact_rarity_max_tier: 0
             magic_base_match_base_type: false
+            disable_defence_on_unique: false
+            exclude_runes_from_q20: true
         }
         mod_selection: Ee2ModSelectionRules {
             exact_explicit_max_tier: 2
@@ -390,6 +395,7 @@ pub fn SmartRuleSet.ee2_parity_rules() -> SmartRuleSet {
             exact_origin_for_fractured: true
             magic_normal_auto_select: false
             exclude_runes_from_pseudos: true
+            unique_min_roll_percentile: 0.0
             unique_hide_const_rolls: true
             unique_auto_enable_max_visible: 3
             hide_runes_on_uniques: true
@@ -484,6 +490,10 @@ priv fn parse_ee2_item_filters(cur: std.json.Cursor, mut out: Ee2ItemFilterRules
             if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.magic_exact_rarity_max_tier = std.f64.round(v).to_u32() }
         } else if f.key_eq("magic_base_match_base_type") {
             if (try f.value.as_bool()) is .Ok(b) { out.magic_base_match_base_type = b }
+        } else if f.key_eq("disable_defence_on_unique") {
+            if (try f.value.as_bool()) is .Ok(b) { out.disable_defence_on_unique = b }
+        } else if f.key_eq("exclude_runes_from_q20") {
+            if (try f.value.as_bool()) is .Ok(b) { out.exclude_runes_from_q20 = b }
         }
     }
 }
@@ -501,6 +511,8 @@ priv fn parse_ee2_mod_selection(cur: std.json.Cursor, mut out: Ee2ModSelectionRu
             if (try f.value.as_bool()) is .Ok(b) { out.magic_normal_auto_select = b }
         } else if f.key_eq("exclude_runes_from_pseudos") {
             if (try f.value.as_bool()) is .Ok(b) { out.exclude_runes_from_pseudos = b }
+        } else if f.key_eq("unique_min_roll_percentile") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 && v <= 1.0 { out.unique_min_roll_percentile = v }
         } else if f.key_eq("unique_hide_const_rolls") {
             if (try f.value.as_bool()) is .Ok(b) { out.unique_hide_const_rolls = b }
         } else if f.key_eq("unique_auto_enable_max_visible") {

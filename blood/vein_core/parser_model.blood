@@ -673,6 +673,47 @@ pub fn mod_has_variable_roll(m: ParsedModifier) -> bool {
     }
 }
 
+/// Computes the effective single `ModValue` for filtering (`values[0]` for single-value mods,
+/// arithmetic mean for multi-value mods such as `Adds # to # Damage`, matching GGG `trade2`, EE2, and Sidekick).
+pub fn mod_effective_value(values: [ModValue]) -> Option<ModValue> {
+    let n = values.len()
+    if n == 0 {
+        return .None
+    }
+    if n == 1 {
+        return .Some(values[0])
+    }
+    let sum_val = 0.0
+    let sum_min = 0.0
+    let sum_max = 0.0
+    let all_min = true
+    let all_max = true
+    let any_dec = false
+    for i in 0..n {
+        let v = values[i]
+        sum_val += v.value
+        if v.is_decimal { any_dec = true }
+        match v.min {
+            .Some(lo) => { sum_min += lo }
+            .None => { all_min = false }
+        }
+        match v.max {
+            .Some(hi) => { sum_max += hi }
+            .None => { all_max = false }
+        }
+    }
+    let denom = n.to_f64()
+    let avg_val = sum_val / denom
+    let eff_min: Option<f64> = if all_min { .Some(sum_min / denom) } else { .None }
+    let eff_max: Option<f64> = if all_max { .Some(sum_max / denom) } else { .None }
+    if eff_min is .Some(a) && eff_max is .Some(b) && a > b {
+        eff_min = .Some(b)
+        eff_max = .Some(a)
+    }
+    let is_decimal = any_dec || f64_abs(avg_val - std.f64.round(avg_val)) > 1e-6
+    .Some(ModValue { value: avg_val, min: eff_min, max: eff_max, is_decimal })
+}
+
 pub struct WeaponStats {
     pub physical_damage: Option<(f64, f64)> = .None
     pub elemental_damage: Vec<(f64, f64)> = []

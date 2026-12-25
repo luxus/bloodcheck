@@ -224,6 +224,7 @@ priv fn all_mod_filters(item: vein_core.ParsedItem, tolerance: f64) -> Vec<ModFi
             modifier.alt_stat_ids.clone(),
             modifier.text,
             modifier.values,
+            modifier.lower_is_better,
             is_unique,
             tolerance,
         ))
@@ -268,6 +269,7 @@ priv fn plan_mod_filters(
             modifier.alt_stat_ids.clone(),
             modifier.text,
             modifier.values,
+            modifier.lower_is_better,
             is_unique,
             tolerance,
         ))
@@ -280,6 +282,7 @@ priv fn one_mod_filter(
     alt_source: Vec<str>,
     mod_text: str,
     values: Vec<vein_core.ModValue>,
+    lower_is_better: bool,
     is_unique: bool,
     tolerance: f64,
 ) -> ModFilterSpec {
@@ -293,9 +296,8 @@ priv fn one_mod_filter(
     }
     let min: Option<f64> = .None
     let max: Option<f64> = .None
-    if values.len() > 0 {
-        let v = values[0]
-        if vein_core.is_negative_better_mod(mod_text, v.value) {
+    if vein_core.mod_effective_value(values.view_of()) is .Some(v) {
+        if lower_is_better || vein_core.is_negative_better_mod(mod_text, v.value) {
             max = .Some(suggest_max_bound(v.value, tolerance, v.min, v.max))
         } else if is_unique {
             min = .Some(vein_core.suggest_unique_min_value(v.value, tolerance, v.min, v.max))

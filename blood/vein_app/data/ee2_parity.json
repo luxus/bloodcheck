@@ -37,7 +37,9 @@
     "disable_defence_on_magic_normal": false,
     "magic_exact_rarity_ilvl_min": 0,
     "magic_exact_rarity_max_tier": 0,
-    "magic_base_match_base_type": false
+    "magic_base_match_base_type": false,
+    "disable_defence_on_unique": false,
+    "exclude_runes_from_q20": true
   },
   "mod_selection": {
     "exact_explicit_max_tier": 2,
@@ -45,6 +47,7 @@
     "exact_origin_for_fractured": true,
     "magic_normal_auto_select": false,
     "exclude_runes_from_pseudos": true,
+    "unique_min_roll_percentile": 0.0,
     "unique_hide_const_rolls": true,
     "unique_auto_enable_max_visible": 3,
     "hide_runes_on_uniques": true,

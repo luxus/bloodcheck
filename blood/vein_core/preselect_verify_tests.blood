@@ -237,7 +237,7 @@ test "preselect smart auto-pick cap, scoring, and ilvl rules" {
 }
 
 test "is_negative_better_mod invariants" {
-    assert is_negative_better_mod("anything", -0.5)
+    assert !is_negative_better_mod("-15% to Fire Resistance", -15.0)
     assert is_negative_better_mod("Reload Time: 1.4 seconds", 1.4)
     assert is_negative_better_mod("12% increased Damage taken", 12.0)
     assert is_negative_better_mod("15% increased Mana Cost", 15.0)

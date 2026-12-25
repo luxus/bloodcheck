@@ -31,6 +31,7 @@ pub struct ModInput {
     pub covered_by_pseudo: bool
     pub stat_suffix: str = ""
     pub filter_chase: bool = false
+    pub roll_percentile: Option<f64> = .None
 }
 
 pub struct PreselectInput {
@@ -68,10 +69,7 @@ priv fn matches_any_keyword(lower: str, keywords: Vec<str>) -> bool {
     }
 }
 
-pub fn is_negative_better_mod(text: str, value: f64) -> bool {
-    if value < 0.0 {
-        return true
-    }
+pub fn is_negative_better_mod(text: str, _value: f64) -> bool {
     let lower = ascii_lower_str(text)
     if lower.contains("reload time") {
         return true
@@ -628,6 +626,7 @@ pub fn build_preselect_plan_with_rules(
         .None => LootFilterMatch {}
     }
     let mods: Vec<ModInput> = []
+    let roll_percentiles: Vec<Option<f64>> = []
     for i in 0..item.modifiers.len() {
         let m = item.modifiers[i]
         let is_skill = match m.stat_id {
@@ -642,8 +641,32 @@ pub fn build_preselect_plan_with_rules(
             .None => ""
         }
         let filter_chase = i < filter_match.chase_mod_indices.len() && filter_match.chase_mod_indices[i]
-        let has_values = m.values.len() > 0
-        let first_val = if has_values { m.values[0].value } else { 0.0 }
+        let eff_opt = mod_effective_value(m.values.view_of())
+        let has_values = eff_opt is .Some(_)
+        let first_val = match eff_opt {
+            .Some(ev) => ev.value
+            .None => 0.0
+        }
+        let roll_percentile: Option<f64> = match eff_opt {
+            .Some(ev) => match (ev.min, ev.max) {
+                (.Some(a), .Some(b)) => {
+                    let lo = if a <= b { a } else { b }
+                    let hi = if a <= b { b } else { a }
+                    let span = hi - lo
+                    if span > 1e-6 {
+                        let lower_better = m.lower_is_better || is_negative_better_mod(m.text, ev.value)
+                        let raw_p = if lower_better { (hi - ev.value) / span } else { (ev.value - lo) / span }
+                        let clamped_p = if raw_p < 0.0 { 0.0 } else if raw_p > 1.0 { 1.0 } else { raw_p }
+                        .Some(clamped_p)
+                    } else {
+                        .None
+                    }
+                }
+                _ => .None
+            }
+            .None => .None
+        }
+        roll_percentiles.push(roll_percentile)
         mods.push(ModInput {
             origin: m.origin
             text: m.text.clone()
@@ -657,6 +680,7 @@ pub fn build_preselect_plan_with_rules(
             covered_by_pseudo: if i < covered.len() { covered[i] } else { false }
             stat_suffix
             filter_chase
+            roll_percentile
         })
     }
 
@@ -701,6 +725,17 @@ pub fn build_preselect_plan_with_rules(
                 && !matches_any_keyword(ascii_lower_str(item.modifiers[i].text), overrides.always_ignore)
             {
                 selected_indices[i] = true
+            }
+            // Skip bottom-quartile variable rolls on Uniques unless explicitly pinned by user overrides.
+            if mode is .Smart && is_unique && selected_indices[i]
+                && rules.mod_selection.unique_min_roll_percentile > 0.0
+                && !matches_any_keyword(ascii_lower_str(item.modifiers[i].text), overrides.always_include)
+            {
+                if i < roll_percentiles.len() {
+                    if roll_percentiles[i] is .Some(pct) && pct < rules.mod_selection.unique_min_roll_percentile {
+                        selected_indices[i] = false
+                    }
+                }
             }
         }
         // Sidekick idea for `vein_smart`: auto-enable ilvl >= 82 on high-ilvl Rares.

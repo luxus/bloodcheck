@@ -835,8 +835,8 @@ pub fn suggest_min_value(value: f64, tolerance: f64) -> f64 {
     if value >= 0.0 {
         std.f64.floor(value * clamped)
     } else {
-        let denom = if clamped < 0.01 { 0.01 } else { clamped }
-        std.f64.floor(value / denom)
+        // Symmetric relative tolerance matching EE2 (`util.ts`) and Sidekick (`INormalizableFilter`).
+        std.f64.floor(value - (-value) * (1.0 - clamped))
     }
 }
 

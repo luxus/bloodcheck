@@ -452,3 +452,36 @@ Melee Skills have 65(75-25)% reduced Detonation Time
     assert m.values[0].min is .Some(lo3) && f64_abs(lo3 - (-75.0)) < 1e-6
     assert m.values[0].max is .Some(hi3) && f64_abs(hi3 - (-25.0)) < 1e-6
 }
+
+test "averages multi-value Adds # to # mods, uses symmetrical negative tolerance, and strips local runes from Q20" {
+    let vals = [
+        ModValue { value: 4.0, min: .Some(1.0), max: .Some(4.0) }
+        ModValue { value: 70.0, min: .Some(60.0), max: .Some(71.0) }
+    ]
+    let .Some(avg) = mod_effective_value(vals) else { assert false; return }
+    assert f64_abs(avg.value - 37.0) < 1e-6
+    assert avg.min is .Some(lo) && f64_abs(lo - 30.5) < 1e-6
+    assert avg.max is .Some(hi) && f64_abs(hi - 37.5) < 1e-6
+
+    let phys_vals = [ModValue { value: 10.0 }, ModValue { value: 15.0 }]
+    let .Some(phys_avg) = mod_effective_value(phys_vals) else { assert false; return }
+    assert f64_abs(phys_avg.value - 12.5) < 1e-6
+
+    assert f64_abs(suggest_min_value(-10.0, 0.9) - (-11.0)) < 1e-6
+    assert f64_abs(suggest_min_value(-10.0, 0.5) - (-15.0)) < 1e-6
+
+    // Base 200 * (1 + 1.00 native + 0.20 rune) * 1.20 Q20 = 528; native without rune = 200 * 2.00 * 1.20 = 480.
+    let item = ParsedItem {
+        item_class: "Body Armours"
+        category: .Some(.BodyArmour)
+        rarity: .Some(.Rare)
+        quality: .Some(20)
+        armour: ArmourStats { armour: .Some(528), evasion: .None, energy_shield: .None, block_chance: .None, spirit: .None }
+        modifiers: [
+            ParsedModifier { origin: .Prefix, text: "100% increased Armour", values: [ModValue { value: 100.0 }] }
+            ParsedModifier { origin: .Rune, text: "20% increased Armour", values: [ModValue { value: 20.0 }] }
+        ]
+    }
+    assert item.armour_q20_native(true) is .Some(480)
+    assert item.armour_q20_native(false) is .Some(528)
+}
