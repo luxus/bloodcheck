@@ -869,6 +869,32 @@ pub fn item_empty_suffix_count(item: ParsedItem) -> Option<u32> {
     .Some(if max_suf > used { max_suf - used } else { 0u32 })
 }
 
+/// Summary of occupied and open prefix/suffix affix slots on Magic/Rare items.
+pub struct AffixSlotSummary {
+    pub prefixes: u32
+    pub suffixes: u32
+    pub max_prefixes: u32
+    pub max_suffixes: u32
+    pub empty_prefixes: u32
+    pub empty_suffixes: u32
+}
+
+/// Computes occupied and open prefix/suffix slots using the shared `item_max_affix_slots` rule.
+/// Returns `.None` for items where prefix/suffix counts are absent or not applicable.
+pub fn item_affix_summary(item: ParsedItem) -> Option<AffixSlotSummary> {
+    let .Some((max_pre, max_suf)) = item_max_affix_slots(item) else { return .None }
+    let .Some(pre) = item.prefix_count else { return .None }
+    let .Some(suf) = item.suffix_count else { return .None }
+    .Some(AffixSlotSummary {
+        prefixes: pre
+        suffixes: suf
+        max_prefixes: max_pre
+        max_suffixes: max_suf
+        empty_prefixes: if max_pre > pre { max_pre - pre } else { 0u32 }
+        empty_suffixes: if max_suf > suf { max_suf - suf } else { 0u32 }
+    })
+}
+
 pub struct StatEntry {
     pub id: str
     pub text: str

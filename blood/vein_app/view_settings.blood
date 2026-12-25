@@ -119,7 +119,7 @@ priv fn render_sidebar(model: Model, p: Palette, mut v: ui.View<Msg>) {
             v.spacer("sb_grow", .Fixed { pt: 1.0 }, .Fill)
 
             v.col("sb_foot", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 16.0, top: 8.0, right: 10.0, bottom: 14.0 } }) { mut v =>
-                v.text("sb_ver", "v0.5.1", text_style(mut v, font_meta(), p.text_faint))
+                v.text("sb_ver", "v0.6.0", text_style(mut v, font_meta(), p.text_faint))
             }
         } else {
             // Collapsed icon rail

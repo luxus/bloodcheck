@@ -42,7 +42,7 @@ are tracked in `docs/blood-ui-gaps.md`.
 
 ```nix
 # In your NixOS flake inputs:
-vein.url = "github:luxus/vein/v0.5.1";
+vein.url = "github:luxus/vein/v0.6.0";
 
 # In environment.systemPackages or home.packages:
 inputs.vein.packages.${pkgs.system}.default

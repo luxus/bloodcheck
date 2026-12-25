@@ -669,3 +669,78 @@ test "active_listing_preview_index prioritizes hover and falls back to keyboard 
     let md = apply(mh, .DismissPopup)
     assert md.popup_hovered_listing is .None
 }
+
+test "check history records, deduplicates, caps at 15, and restores with zero network effects" {
+    let m = Model { screen: .Popup }
+    for i in 0..17 {
+        let item = vein_core.ParsedItem {
+            item_class: "Rings"
+            rarity: .Some(.Rare)
+            name: .Some("Ring $i")
+            base_type: .Some("Gold Ring")
+        }
+        let chk = vein_overlay.ActiveCheck.new(
+            item, "raw-$i", "Standard", 10, 0.9, "securable", "exalted",
+            .Smart, vein_core.PreselectOverrides {}, .None, .None,
+        )
+        record_check_history(mut m, chk)
+    }
+    assert m.check_history.len() == 15
+    assert m.check_history[0].title == "Ring 16"
+    let newest_id = m.check_history[0].id
+    let older_id = m.check_history[3].id
+    let older_title = m.check_history[3].title.clone()
+
+    // Deduplicate existing entry and promote to front.
+    let dup_chk = m.check_history[3].check.clone()
+    record_check_history(mut m, dup_chk)
+    assert m.check_history.len() == 15
+    assert m.check_history[0].id == older_id
+    assert m.check_history[0].title == older_title
+
+    // Update active history price label from completed search result.
+    let updated = m.check_history[0].check.clone()
+    updated.outcome = .Results {
+        result: vein_trade.PriceCheckResult {
+            query_id: "qh"
+            total: 1
+            browser_url: ""
+            listings: [
+                vein_trade.TradeListing { id: "1", account_name: "s1", amount: 18.0, currency: "exalted", indexed: .None, listed_times: 1 }
+            ]
+            distribution: .None
+        }
+    }
+    update_active_history(mut m, updated)
+    assert m.check_history[0].price_label == "18 ex"
+
+    // Selecting an older history entry restores it immediately with zero pending effects.
+    m.pending_effects = []
+    let restored = apply(m, .SelectHistory(newest_id))
+    assert restored.pending_effects.is_empty()
+    assert restored.active_history_id == newest_id
+    let .Active { check: rchk } = restored.phase else { assert false; return }
+    assert rchk.item.name is .Some("Ring 16")
+}
+
+test "Msg.ApplyRelax updates filter state and immediately triggers a fresh RunPriceSearch" {
+    let item = vein_core.ParsedItem {
+        item_class: "Helmets"
+        rarity: .Some(.Rare)
+        name: .Some("Test Mask")
+        base_type: .Some("Faridun Mask")
+        item_level: .Some(82)
+    }
+    let chk = vein_overlay.ActiveCheck.new(
+        item, "raw-rx-msg", "Standard", 10, 0.9, "securable", "exalted",
+        .Smart, vein_core.PreselectOverrides {}, .None, .None,
+    )
+    chk.item_filters.match_base_type = true
+    let m = Model { screen: .Popup, phase: .Active { check: chk } }
+    let next = apply(m, .ApplyRelax(.DropBaseType))
+    assert next.pending_effects.len() == 1
+    assert next.pending_effects[0] is .RunPriceSearch { .. }
+    let .Active { check: after } = next.phase else { assert false; return }
+    assert !after.item_filters.match_base_type
+    assert after.outcome is .Searching { .. }
+}

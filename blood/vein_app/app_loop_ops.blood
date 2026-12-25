@@ -373,7 +373,9 @@ priv fn apply_worker_events(
                             model.screen = .Popup
                             model.popup_hovered_listing = .None
                             model.popup_listing_cursor = 0
+                            let hist_check = check.clone()
                             model.phase = .Active { check }
+                            record_check_history(mut model, hist_check)
                             if !is_visible {
                                 sh.set_visible(true)
                                 is_visible = true
@@ -399,7 +401,9 @@ priv fn apply_worker_events(
                                 next.search_ms = .Some(search_ms)
                                 model.popup_hovered_listing = .None
                                 model.popup_listing_cursor = 0
+                                let hist_next = next.clone()
                                 model.phase = .Active { check: next }
+                                update_active_history(mut model, hist_next)
                             }
                         }
                     }

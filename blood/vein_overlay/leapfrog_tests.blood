@@ -1,0 +1,239 @@
+namespace vein_overlay
+
+priv fn make_test_rare_item(ilvl: u32, prefixes: u32, suffixes: u32, mods: Vec<vein_core.ParsedModifier>) -> vein_core.ParsedItem {
+    vein_core.ParsedItem {
+        item_class: "Helmets"
+        category: .Some(.Helmet)
+        rarity: .Some(.Rare)
+        name: .Some("Grim Crown")
+        base_type: .Some("Faridun Mask")
+        item_level: .Some(ilvl)
+        prefix_count: .Some(prefixes)
+        suffix_count: .Some(suffixes)
+        modifiers: mods.clone()
+    }
+}
+
+priv fn make_test_mod(origin: vein_core.ModOrigin, stat_id: str, text: str, val: f64, lo: f64, hi: f64) -> vein_core.ParsedModifier {
+    vein_core.ParsedModifier {
+        origin: origin
+        text: text.clone()
+        stat_id: .Some(stat_id.clone())
+        values: [vein_core.ModValue { value: val, min: .Some(lo), max: .Some(hi) }]
+    }
+}
+
+test "Match >= N of M emits native trade2 count group for single-ID mods and preserves not group" {
+    let mods: Vec<vein_core.ParsedModifier> = [
+        make_test_mod(.Explicit, "explicit.stat_1", "+80 to maximum Life", 80.0, 70.0, 90.0),
+        make_test_mod(.Explicit, "explicit.stat_2", "+35% to Fire Resistance", 35.0, 30.0, 40.0),
+        make_test_mod(.Explicit, "explicit.stat_3", "+32% to Cold Resistance", 32.0, 30.0, 40.0),
+        make_test_mod(.Explicit, "explicit.stat_4", "+12% to Chaos Resistance", 12.0, 10.0, 15.0),
+    ]
+    let item = make_test_rare_item(80, 2, 2, mods)
+    let check = ActiveCheck.new(
+        item, "raw-rare-helmet", "Standard", 10, 0.9, "securable", "exalted",
+        .All, vein_core.PreselectOverrides {}, .None, .None,
+    )
+    // Exclude one mod to verify `not` group stays separate from `count: N`.
+    let exc_idx: u64 = 0
+    for i in 0..check.mods.len() {
+        if check.mods[i].stat_id is .Some("explicit.stat_4") {
+            exc_idx = i
+            break
+        }
+    }
+    check.apply_mod_exclude(exc_idx)
+    let countable = check.countable_included_mod_count()
+    assert countable >= 3
+    assert check.effective_min_match_count().is_none()
+
+    // Default (All) emits `and` group.
+    let req_all = check.build_request()
+    assert req_all.query.stats.len() >= 2
+    assert req_all.query.stats[0].group_type == "and"
+
+    // Cycling once switches to `>= (M-1)/M` -> emits `count` group with `min = M-1`.
+    check.cycle_min_match_count()
+    let target = countable - 1
+    assert check.effective_min_match_count() == .Some(target)
+    let req_cnt = check.build_request()
+    assert req_cnt.query.stats[0].group_type == "count"
+    let .Some(range) = req_cnt.query.stats[0].value else { assert false; return }
+    let .Some(min_v) = range.min else { assert false; return }
+    assert std.f64.abs(min_v - target.to_f64()) < 1e-6
+    let last_group = req_cnt.query.stats[req_cnt.query.stats.len() - 1]
+    assert last_group.group_type == "not"
+
+    // Cycle down to None (`All`).
+    let guard: i32 = 0
+    while check.effective_min_match_count().is_some() && guard < 10 {
+        check.cycle_min_match_count()
+        guard += 1
+    }
+    assert check.effective_min_match_count().is_none()
+}
+
+test "roll_percentile computes normal, inverted lower-is-better, and None for constant rolls" {
+    let m_mid = make_test_mod(.Explicit, "explicit.stat_10", "+50 to Life", 50.0, 40.0, 60.0)
+    let row_mid = ModFilterRow.from_parsed(m_mid, ModFilterBuildOptions {}, .None, .None)
+    let .Some(p_mid) = row_mid.roll_percentile else { assert false; return }
+    assert std.f64.abs(p_mid - 0.5) < 1e-6
+
+    let m_max = make_test_mod(.Explicit, "explicit.stat_11", "+60 to Life", 60.0, 40.0, 60.0)
+    let row_max = ModFilterRow.from_parsed(m_max, ModFilterBuildOptions {}, .None, .None)
+    let .Some(p_max) = row_max.roll_percentile else { assert false; return }
+    assert std.f64.abs(p_max - 1.0) < 1e-6
+
+    // Lower-is-better inverted range (like Caged Mammoth Detonation Time: 65(75-25) -> 25 is best).
+    let m_inv = vein_core.ParsedModifier {
+        origin: .Explicit
+        text: "Melee Skills have 65(75-25)% reduced Detonation Time"
+        stat_id: .Some("explicit.stat_det")
+        lower_is_better: true
+        values: [vein_core.ModValue { value: 65.0, min: .Some(25.0), max: .Some(75.0) }]
+    }
+    let row_inv = ModFilterRow.from_parsed(m_inv, ModFilterBuildOptions {}, .None, .None)
+    let .Some(p_inv) = row_inv.roll_percentile else { assert false; return }
+    assert std.f64.abs(p_inv - 0.2) < 1e-6
+
+    let m_const = make_test_mod(.Explicit, "explicit.stat_12", "+10 to Strength", 10.0, 10.0, 10.0)
+    let row_const = ModFilterRow.from_parsed(m_const, ModFilterBuildOptions {}, .None, .None)
+    assert row_const.roll_percentile.is_none()
+}
+
+test "market_analysis normalizes currencies, flags price-fixers, and assigns confidence tiers" {
+    let snap = vein_trade.EconomySnapshot {
+        league: "Standard"
+        updated_at_unix: 1_760_000_000
+        divine_to_exalted: 100.0
+        divine_to_chaos: 20.0
+        ninja_count: 1
+        scout_count: 0
+        entries: [
+            vein_trade.EconomyEntry {
+                name: "Chaos Orb"
+                category: "Currency"
+                source: .PoeNinja
+                chaos_value: 1.0
+                exalted_value: 5.0
+                divine_value: 0.05
+            }
+        ]
+    }
+    let .Some(div_ex) = currency_to_exalted("divine", 2.0, .Some(snap.clone())) else { assert false; return }
+    assert std.f64.abs(div_ex - 200.0) < 1e-6
+    let .Some(chaos_ex) = currency_to_exalted("chaos", 4.0, .Some(snap.clone())) else { assert false; return }
+    assert std.f64.abs(chaos_ex - 20.0) < 1e-6
+
+    let now_unix: u64 = 1_760_000_000
+    let rules = vein_core.MarketAnalysisRules {}
+    let listings: Vec<vein_trade.TradeListing> = [
+        // Extreme outlier (< 40% of 100 ex cluster).
+        vein_trade.TradeListing { id: "1", account_name: "bait1", amount: 15.0, currency: "exalted", indexed: .Some("2025-10-09T08:00:00Z"), listed_times: 1 },
+        // Repeat low (< 55% of 100 ex cluster with listed_times >= 2).
+        vein_trade.TradeListing { id: "2", account_name: "bait2", amount: 50.0, currency: "exalted", indexed: .Some("2025-10-09T08:40:00Z"), listed_times: 3 },
+        vein_trade.TradeListing { id: "3", account_name: "ok1", amount: 95.0, currency: "exalted", indexed: .Some("2025-10-09T08:45:00Z"), listed_times: 1 },
+        vein_trade.TradeListing { id: "4", account_name: "ok2", amount: 1.0, currency: "divine", indexed: .Some("2025-10-09T08:50:00Z"), listed_times: 1 },
+        vein_trade.TradeListing { id: "5", account_name: "ok3", amount: 20.0, currency: "chaos", indexed: .Some("2025-10-09T08:52:00Z"), listed_times: 1 },
+        vein_trade.TradeListing { id: "6", account_name: "ok4", amount: 105.0, currency: "exalted", indexed: .Some("2025-10-09T08:53:00Z"), listed_times: 1 },
+    ]
+    let res = vein_trade.PriceCheckResult {
+        query_id: "q1"
+        total: 6
+        browser_url: ""
+        listings: listings
+        distribution: .None
+    }
+    let analysis = analyze_market(res, .Some(snap.clone()), now_unix, rules)
+    assert analysis.mixed_currencies
+    assert analysis.fixer_count == 2
+    assert analysis.valid_count == 4
+    assert analysis.confidence == .Moderate
+    assert analysis.per_listing[0].is_price_fixer
+    assert analysis.per_listing[1].is_price_fixer
+    assert !analysis.per_listing[2].is_price_fixer
+    assert analysis.normalized_currency == "divine"
+
+    // Small cluster (< 4 listings) must never flag price-fixers.
+    let small_res = vein_trade.PriceCheckResult {
+        query_id: "q2"
+        total: 2
+        browser_url: ""
+        listings: [
+            vein_trade.TradeListing { id: "a", account_name: "s1", amount: 1.0, currency: "exalted", indexed: .None, listed_times: 3 },
+            vein_trade.TradeListing { id: "b", account_name: "s2", amount: 100.0, currency: "exalted", indexed: .None, listed_times: 1 },
+        ]
+        distribution: .None
+    }
+    let small_a = analyze_market(small_res, .Some(snap), now_unix, rules)
+    assert small_a.fixer_count == 0
+    assert small_a.confidence == .Thin
+}
+
+test "smart_relax suggests prioritized actions only for 0-2 listings and applies cleanly" {
+    let mods: Vec<vein_core.ParsedModifier> = [
+        make_test_mod(.Explicit, "explicit.stat_1671376347", "+36% to Lightning Resistance", 36.0, 31.0, 40.0),
+        make_test_mod(.Explicit, "explicit.stat_3299347043", "+80 to maximum Life", 80.0, 70.0, 90.0),
+        make_test_mod(.Explicit, "explicit.stat_3261801346", "+30 to Dexterity", 30.0, 25.0, 35.0),
+    ]
+    let item = make_test_rare_item(82, 1, 2, mods)
+    let check = ActiveCheck.new(
+        item, "raw-relax", "Standard", 10, 0.9, "securable", "exalted",
+        .All, vein_core.PreselectOverrides {}, .None, .None,
+    )
+    check.item_filters.match_base_type = true
+    check.item_filters.ilvl.mode = .Include
+    check.set_tolerance(true, 10u32)
+
+    assert suggest_relax_actions(check.clone(), 5).is_empty()
+    let suggestions = suggest_relax_actions(check.clone(), 1)
+    assert suggestions.len() == 3
+    // Priority 1: Any Res/Ele group toggle on the single lightning res mod.
+    assert suggestions[0].action is .EnableAnyElement { .. }
+    apply_relax_action(mut check, suggestions[0].action)
+    assert suggestions[1].action is .ReduceMinMatch { .. }
+    apply_relax_action(mut check, .WidenTolerance { next_pct: 10u32 })
+    assert !check.item_filters.exact_values
+    apply_relax_action(mut check, .DropBaseType)
+    assert !check.item_filters.match_base_type
+    apply_relax_action(mut check, .DropIlvl)
+    assert check.item_filters.ilvl.mode is .Off
+    apply_relax_action(mut check, .DropRarityToNonUnique)
+    assert check.item_filters.rarity_filter == .NonUnique
+}
+
+test "item_affix_summary and toggle_open_affix_filter handle Magic, Rare, and Rare Jewel" {
+    let rare_item = make_test_rare_item(80, 2, 2, [])
+    let .Some(s1) = vein_core.item_affix_summary(rare_item.clone()) else { assert false; return }
+    assert s1.prefixes == 2 && s1.suffixes == 2 && s1.empty_prefixes == 1 && s1.empty_suffixes == 1
+
+    let magic_item = vein_core.ParsedItem {
+        item_class: "Helmets"
+        category: .Some(.Helmet)
+        rarity: .Some(.Magic)
+        prefix_count: .Some(1)
+        suffix_count: .Some(1)
+    }
+    let .Some(s2) = vein_core.item_affix_summary(magic_item) else { assert false; return }
+    assert s2.empty_prefixes == 0 && s2.empty_suffixes == 0
+
+    let jewel_item = vein_core.ParsedItem {
+        item_class: "Jewels"
+        category: .Some(.Jewel)
+        rarity: .Some(.Rare)
+        prefix_count: .Some(2)
+        suffix_count: .Some(2)
+    }
+    let .Some(s3) = vein_core.item_affix_summary(jewel_item) else { assert false; return }
+    assert s3.max_prefixes == 2 && s3.max_suffixes == 2 && s3.empty_prefixes == 0 && s3.empty_suffixes == 0
+
+    let check = ActiveCheck.new(
+        rare_item, "raw-affix", "Standard", 10, 0.9, "securable", "exalted",
+        .Smart, vein_core.PreselectOverrides {}, .None, .None,
+    )
+    assert check.has_open_affix_row()
+    let was_active = check.is_open_affix_active()
+    assert check.toggle_open_affix_filter()
+    assert check.is_open_affix_active() != was_active
+}

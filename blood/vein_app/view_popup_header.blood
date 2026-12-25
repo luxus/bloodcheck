@@ -105,6 +105,16 @@ pub fn render_header_bar(
                     v.row("hdr_sub_line", ui.Box { w: .Fill, min_w: 0.0, gap: 5.0, align: .Center }) { mut v =>
                         v.text("sub", vein_overlay.clip_line(subtitle, 32), text_style(mut v, font_meta(), p.text_muted))
                         render_header_stat_badges(item, p, mut v)
+                        if vein_core.item_affix_summary(item) is .Some(aff) {
+                            let open = aff.empty_prefixes + aff.empty_suffixes
+                            let aff_lbl = if open > 0 {
+                                "${aff.prefixes}P/${aff.suffixes}S · $open open"
+                            } else {
+                                "${aff.prefixes}P/${aff.suffixes}S · Full"
+                            }
+                            let aff_tone: Tone = if open > 0 { .Success } else { .Muted }
+                            status_pill(mut v, "sub_affix", aff_lbl, aff_tone, p)
+                        }
                         if check.filter_badge is .Some(badge) {
                             status_pill(mut v, "sub_filter", "NS · $badge", .Warning, p)
                         }
@@ -314,6 +324,11 @@ pub fn render_item_filters_block(
                 if has_fractured_mods {
                     let frac_label = if any_fractured_exact { "✓ Fractured" } else { "Fractured" }
                     filter_chip(mut v, "chip_fractured", frac_label, .Warning, !any_fractured_exact, p, .ToggleAllFractured)
+                }
+                if check.has_open_affix_row() {
+                    let open_active = check.is_open_affix_active()
+                    let open_lbl = if open_active { "✓ Open Affix" } else { "Open Affix" }
+                    filter_chip(mut v, "chip_open_affix", open_lbl, .Success, !open_active, p, .ToggleOpenAffix)
                 }
                 v.spacer("id_sp", .Fill, .Fixed { pt: 1.0 })
                 if item.item_level is .Some(_) {

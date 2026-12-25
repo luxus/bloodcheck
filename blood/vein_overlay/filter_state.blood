@@ -22,6 +22,7 @@ pub struct ModFilterRow {
     pub base_value: Option<f64> = .None
     pub roll_min: Option<f64> = .None
     pub roll_max: Option<f64> = .None
+    pub roll_percentile: Option<f64> = .None
     pub min_text: str = ""
     pub max_text: str = ""
     pub pseudo_group_label: Option<str> = .None
@@ -173,6 +174,20 @@ pub fn ModFilterRow.from_parsed_with_groups(
         }
         .None => (.None, "Any Ele", "Any×3", [])
     }
+    let roll_percentile: Option<f64> = match (base_value, roll_min, roll_max) {
+        (.Some(val), .Some(rmin), .Some(rmax)) => {
+            let lo = if rmin <= rmax { rmin } else { rmax }
+            let hi = if rmin <= rmax { rmax } else { rmin }
+            if hi > lo + 1e-9 {
+                let raw = (val - lo) / (hi - lo)
+                let clamped = if raw < 0.0 { 0.0 } else if raw > 1.0 { 1.0 } else { raw }
+                .Some(if lower_is_better { 1.0 - clamped } else { clamped })
+            } else {
+                .None
+            }
+        }
+        _ => .None
+    }
     ModFilterRow {
         stat_id: modifier.stat_id.clone()
         alt_stat_ids: modifier.alt_stat_ids.clone()
@@ -192,6 +207,7 @@ pub fn ModFilterRow.from_parsed_with_groups(
         base_value: base_value
         roll_min: roll_min
         roll_max: roll_max
+        roll_percentile: roll_percentile
         min_text: min_text
         max_text: max_text
         pseudo_group_label: pseudo_group_label

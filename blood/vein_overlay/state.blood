@@ -42,6 +42,7 @@ pub struct ActiveCheck {
     pub item_filters: ItemFilterToggles
     pub mods: Vec<ModFilterRow> = []
     pub show_hidden_mods: bool = false
+    pub min_match_count: Option<u64> = .None
     pub outcome: SearchOutcome
     pub travel_status: TravelStatus = .Idle
 }
@@ -158,6 +159,7 @@ pub fn ActiveCheck.new_with_layers(
 /// Builds a `TradeSearchRequest` from the current interactive filter toggles and modifier rows.
 pub fn ActiveCheck.build_request(a: ActiveCheck) -> vein_trade.TradeSearchRequest {
     let item_spec = a.item_filters.to_spec_for_mods(a.mods.view_of())
+    item_spec.min_match_count = a.effective_min_match_count()
     let mod_specs: Vec<ModFilterSpec> = []
     for i in 0..a.mods.len() {
         if a.mods[i].to_mod_filter_spec() is .Some(spec) {
@@ -274,6 +276,107 @@ pub fn ActiveCheck.excluded_mod_count(a: ActiveCheck) -> u64 {
         }
     }
     count
+}
+
+/// Counts included single-ID modifier rows eligible for `Match >= N of M` (`count: N`) grouping.
+pub fn ActiveCheck.countable_included_mod_count(a: ActiveCheck) -> u64 {
+    let count: u64 = 0
+    for i in 0..a.mods.len() {
+        let m = a.mods[i]
+        if m.mode is .Include && m.stat_id is .Some(_) && !m.use_pseudo_group && m.alt_stat_ids.is_empty() {
+            count += 1
+        }
+    }
+    count
+}
+
+/// Returns a clamped active `min_match_count` when at least 2 countable mods are included and `n < countable`.
+pub fn ActiveCheck.effective_min_match_count(a: ActiveCheck) -> Option<u64> {
+    let countable = a.countable_included_mod_count()
+    let .Some(n) = a.min_match_count else { return .None }
+    if countable >= 2 && n >= 1 && n < countable {
+        .Some(n)
+    } else {
+        .None
+    }
+}
+
+/// Cycles `Match >= N/M`: `All -> (M-1)/M -> ... -> 2/M (or 1/2) -> All`.
+pub fn ActiveCheck.cycle_min_match_count(mut a: ActiveCheck) {
+    let countable = a.countable_included_mod_count()
+    if countable < 2 {
+        a.min_match_count = .None
+        return
+    }
+    let min_floor: u64 = if countable == 2 { 1 } else { 2 }
+    match a.effective_min_match_count() {
+        .None => a.min_match_count = .Some(countable - 1)
+        .Some(n) => {
+            if n > min_floor {
+                a.min_match_count = .Some(n - 1)
+            } else {
+                a.min_match_count = .None
+            }
+        }
+    }
+}
+
+priv fn is_empty_affix_stat(stat_id: Option<str>) -> bool {
+    match stat_id {
+        .Some(sid) => {
+            sid == vein_core.PSEUDO_EMPTY_PREFIX_ID
+                || sid == vein_core.PSEUDO_EMPTY_SUFFIX_ID
+                || sid == vein_core.PSEUDO_EMPTY_ANY_ID
+        }
+        .None => false
+    }
+}
+
+/// Returns `true` if `check.mods` contains an empty prefix/suffix/any pseudo filter row.
+pub fn ActiveCheck.has_open_affix_row(a: ActiveCheck) -> bool {
+    for i in 0..a.mods.len() {
+        if is_empty_affix_stat(a.mods[i].stat_id) {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns `true` if any empty-affix pseudo filter row is currently set to `Include`.
+pub fn ActiveCheck.is_open_affix_active(a: ActiveCheck) -> bool {
+    for i in 0..a.mods.len() {
+        if is_empty_affix_stat(a.mods[i].stat_id) && a.mods[i].mode is .Include {
+            return true
+        }
+    }
+    false
+}
+
+/// Toggles all empty-affix pseudo rows on/off (unhiding them when enabled).
+pub fn ActiveCheck.toggle_open_affix_filter(mut a: ActiveCheck) -> bool {
+    let found = false
+    let any_active = false
+    for i in 0..a.mods.len() {
+        if is_empty_affix_stat(a.mods[i].stat_id) {
+            found = true
+            if a.mods[i].mode is .Include {
+                any_active = true
+            }
+        }
+    }
+    if !found {
+        return false
+    }
+    let next_mode: ModFilterMode = if any_active { .Off } else { .Include }
+    for i in 0..a.mods.len() {
+        if is_empty_affix_stat(a.mods[i].stat_id) {
+            a.mods[i].mode = next_mode
+            if next_mode is .Include {
+                a.mods[i].hidden = false
+            }
+        }
+    }
+    true
 }
 
 /// Top-level visual phase rendered by the overlay window.

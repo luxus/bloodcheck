@@ -88,6 +88,7 @@ pub struct ItemFilterSpec {
     pub collapse_sellers: bool = true
     pub indexed_age: Option<str> = .None
     pub min_roll_tolerance: f64 = 0.9
+    pub min_match_count: Option<u64> = .None
 }
 
 /// Three-state filter mode for a modifier row (`Off`, `Include` in `AND`, `Exclude` in `NOT`).
@@ -404,7 +405,7 @@ pub fn build_search_request_with_filters(
     let map_filters = build_map_filters(item_filters)
     let misc_filters = build_misc_filters(item, item_filters)
     let trade_filters = build_trade_query_filters(item_filters)
-    let stats = build_stat_groups(item, mod_filters)
+    let stats = build_stat_groups(item, mod_filters, item_filters.min_match_count)
 
     vein_trade.TradeSearchRequest.by_price_asc(vein_trade.TradeQuery {
         status: vein_trade.TradeStatusFilter { option: item_filters.listing_status.clone() }
@@ -425,8 +426,11 @@ pub fn build_search_request_with_filters(
 priv fn build_stat_groups(
     item: vein_core.ParsedItem,
     mod_filters: [ModFilterSpec],
+    min_match_count: Option<u64>,
 ) -> Vec<vein_trade.TradeStatGroup> {
     let and_filters: Vec<vein_trade.TradeStatFilter> = []
+    let enabled_and_filters: Vec<vein_trade.TradeStatFilter> = []
+    let disabled_and_filters: Vec<vein_trade.TradeStatFilter> = []
     let count_groups: Vec<vein_trade.TradeStatGroup> = []
     let not_filters: Vec<vein_trade.TradeStatFilter> = []
     let has_cannot_load_ammo = false
@@ -467,7 +471,13 @@ priv fn build_stat_groups(
             .Include | .Off => {
                 let disabled = filter.mode is .Off
                 if all_ids.len() == 1 {
-                    and_filters.push(make_filter(all_ids[0], filter, disabled))
+                    let f = make_filter(all_ids[0], filter, disabled)
+                    and_filters.push(f.clone())
+                    if disabled {
+                        disabled_and_filters.push(f)
+                    } else {
+                        enabled_and_filters.push(f)
+                    }
                 } else {
                     let grouped: Vec<vein_trade.TradeStatFilter> = []
                     for k in 0..all_ids.len() {
@@ -498,7 +508,27 @@ priv fn build_stat_groups(
     }
 
     let stats: Vec<vein_trade.TradeStatGroup> = []
-    if !and_filters.is_empty() {
+    let use_count_match = match min_match_count {
+        .Some(n) => enabled_and_filters.len() >= 2 && n >= 1 && n < enabled_and_filters.len()
+        .None => false
+    }
+    if use_count_match {
+        let min_n = (min_match_count ?? 1).to_f64()
+        stats.push(vein_trade.TradeStatGroup {
+            group_type: "count"
+            value: .Some(vein_trade.FilterRange { min: .Some(min_n), max: .None })
+            filters: enabled_and_filters
+            disabled: false
+        })
+        if !disabled_and_filters.is_empty() {
+            stats.push(vein_trade.TradeStatGroup {
+                group_type: "and"
+                value: .None
+                filters: disabled_and_filters
+                disabled: false
+            })
+        }
+    } else if !and_filters.is_empty() {
         stats.push(vein_trade.TradeStatGroup {
             group_type: "and"
             value: .None

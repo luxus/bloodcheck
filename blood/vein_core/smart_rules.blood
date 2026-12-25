@@ -66,6 +66,7 @@ pub struct SmartRuleSet {
     pub count_groups: Vec<CountGroupRuleDef> = []
     pub item_filters: Ee2ItemFilterRules = Ee2ItemFilterRules {}
     pub mod_selection: Ee2ModSelectionRules = Ee2ModSelectionRules {}
+    pub market_analysis: MarketAnalysisRules = MarketAnalysisRules {}
 }
 
 priv fn make_src(suffix: str, mult: f64, required: bool) -> PseudoSourceRule {
@@ -611,8 +612,10 @@ pub fn load_smart_rules_json(json_bytes: [u8]) -> Result<SmartRuleSet, str> {
     let has_count_groups = false
     let item_filters = Ee2ItemFilterRules {}
     let mod_selection = Ee2ModSelectionRules {}
+    let market_analysis = MarketAnalysisRules {}
     let has_item_filters = false
     let has_mod_selection = false
+    let has_market_analysis = false
 
     let it = root
     while (try it.next_field()) is .Ok(.Some(f)) {
@@ -632,6 +635,9 @@ pub fn load_smart_rules_json(json_bytes: [u8]) -> Result<SmartRuleSet, str> {
         } else if f.key_eq("mod_selection") {
             has_mod_selection = true
             parse_ee2_mod_selection(f.value, mut mod_selection)
+        } else if f.key_eq("market_analysis") {
+            has_market_analysis = true
+            parse_market_analysis_rules(f.value, mut market_analysis)
         } else if f.key_eq("pseudos") {
             let pit = f.value
             while (try pit.next_elem()) is .Ok(.Some(el)) {
@@ -664,6 +670,7 @@ pub fn load_smart_rules_json(json_bytes: [u8]) -> Result<SmartRuleSet, str> {
         count_groups: if has_count_groups { count_groups } else { defaults.count_groups }
         item_filters: if has_item_filters { item_filters } else { defaults.item_filters }
         mod_selection: if has_mod_selection { mod_selection } else { defaults.mod_selection }
+        market_analysis: if has_market_analysis { market_analysis } else { defaults.market_analysis }
     })
 }
 

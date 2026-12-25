@@ -3,6 +3,16 @@ namespace vein_core
 // Version 2 declarative ruleset extensions enabling 100% Exiled Exchange 2 (EE2) parity
 // (`ee2_parity.json`) alongside selectable smart scoring (`smart_rules.json`).
 
+/// Declarative market-confidence and price-fixer outlier detection thresholds.
+pub struct MarketAnalysisRules {
+    pub fixer_price_ratio: f64 = 0.55
+    pub fixer_extreme_ratio: f64 = 0.40
+    pub fixer_stale_hours: u64 = 6
+    pub fixer_min_cluster_listings: u64 = 4
+    pub solid_min_listings: u64 = 10
+    pub moderate_min_listings: u64 = 4
+}
+
 pub struct Ee2ItemFilterRules {
     pub omit_category_when_exact_base: bool = false
     pub magic_jewel_exact_rarity: bool = false
@@ -415,6 +425,26 @@ pub fn SmartRuleSet.ee2_parity_rules() -> SmartRuleSet {
                 "morior invictus",
                 "darkness enthroned",
             ]
+        }
+        market_analysis: MarketAnalysisRules {}
+    }
+}
+
+pub fn parse_market_analysis_rules(cur: std.json.Cursor, mut out: MarketAnalysisRules) {
+    let it = cur
+    while (try it.next_field()) is .Ok(.Some(f)) {
+        if f.key_eq("fixer_price_ratio") {
+            if (try f.value.as_f64()) is .Ok(v) && v > 0.0 && v <= 1.0 { out.fixer_price_ratio = v }
+        } else if f.key_eq("fixer_extreme_ratio") {
+            if (try f.value.as_f64()) is .Ok(v) && v > 0.0 && v <= 1.0 { out.fixer_extreme_ratio = v }
+        } else if f.key_eq("fixer_stale_hours") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 0.0 { out.fixer_stale_hours = std.f64.round(v).to_u64() }
+        } else if f.key_eq("fixer_min_cluster_listings") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 2.0 { out.fixer_min_cluster_listings = std.f64.round(v).to_u64() }
+        } else if f.key_eq("solid_min_listings") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 1.0 { out.solid_min_listings = std.f64.round(v).to_u64() }
+        } else if f.key_eq("moderate_min_listings") {
+            if (try f.value.as_f64()) is .Ok(v) && v >= 1.0 { out.moderate_min_listings = std.f64.round(v).to_u64() }
         }
     }
 }

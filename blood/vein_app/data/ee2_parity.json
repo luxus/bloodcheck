@@ -68,6 +68,14 @@
       "Darkness Enthroned"
     ]
   },
+  "market_analysis": {
+    "fixer_price_ratio": 0.55,
+    "fixer_extreme_ratio": 0.40,
+    "fixer_stale_hours": 6,
+    "fixer_min_cluster_listings": 4,
+    "solid_min_listings": 10,
+    "moderate_min_listings": 4
+  },
   "pseudos": [
     {
       "id": "pseudo.pseudo_total_elemental_resistance",

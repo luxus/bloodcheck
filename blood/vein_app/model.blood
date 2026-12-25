@@ -101,6 +101,10 @@ pub struct Model {
     pub detected_loot_filter: Option<str> = .None
     pub loot_filter_status: str = "Not configured"
     pub smart_rules_status: str = "Built-in rules"
+    pub market_rules: vein_core.MarketAnalysisRules = vein_core.MarketAnalysisRules {}
+    pub check_history: Vec<CheckHistoryEntry> = []
+    pub active_history_id: u64 = 0
+    pub next_history_id: u64 = 1
     pub icons: IconGpuStore = IconGpuStore {}
     pub now_unix: u64 = 0
     pub toast: str = ""
@@ -141,6 +145,15 @@ pub struct Model {
     pub drag_start_card_x: f32 = 0.0
     pub drag_start_card_y: f32 = 0.0
     pub pending_effects: Vec<Effect> = []
+}
+
+/// Cached price-check session stored in the in-memory history strip (zero extra API calls).
+pub struct CheckHistoryEntry {
+    pub id: u64
+    pub title: str
+    pub rarity: Option<vein_core.Rarity> = .None
+    pub price_label: str = ""
+    pub check: vein_overlay.ActiveCheck
 }
 
 /// One UI pass; the model lives in a hot box keyed by `model`.
@@ -195,6 +208,10 @@ pub enum Msg {
     ExcludeMod(u64)
     ToggleModOrigin(u64)
     ToggleModPseudoGroup(u64)
+    CycleMinMatchCount
+    ToggleOpenAffix
+    ApplyRelax(vein_overlay.RelaxAction)
+    SelectHistory(u64)
     SetModMin(u64, str)
     SetModMax(u64, str)
     TriggerSearch
@@ -513,6 +530,7 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
             if model.phase is .Active { check } {
                 let next = check.clone()
                 next.apply_mod_cycle(index)
+                next.min_match_count = next.effective_min_match_count()
                 model.phase = .Active { check: next }
             }
         }
@@ -520,6 +538,7 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
             if model.phase is .Active { check } {
                 let next = check.clone()
                 next.apply_mod_exclude(index)
+                next.min_match_count = next.effective_min_match_count()
                 model.phase = .Active { check: next }
             }
         }
@@ -534,7 +553,66 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
             if model.phase is .Active { check } {
                 let next = check.clone()
                 next.apply_mod_pseudo_group_toggle(index)
+                next.min_match_count = next.effective_min_match_count()
                 model.phase = .Active { check: next }
+            }
+        }
+        .CycleMinMatchCount => {
+            if model.phase is .Active { check } {
+                let next = check.clone()
+                next.cycle_min_match_count()
+                let hist_copy = next.clone()
+                model.phase = .Active { check: next }
+                update_active_history(mut model, hist_copy)
+            }
+        }
+        .ToggleOpenAffix => {
+            if model.phase is .Active { check } {
+                let next = check.clone()
+                let _ = next.toggle_open_affix_filter()
+                next.min_match_count = next.effective_min_match_count()
+                let hist_copy = next.clone()
+                model.phase = .Active { check: next }
+                update_active_history(mut model, hist_copy)
+            }
+        }
+        .ApplyRelax(action) => {
+            if model.phase is .Active { check } {
+                let next = check.clone()
+                vein_overlay.apply_relax_action(mut next, action)
+                let req = next.build_request()
+                let browser_url = next.browser_url()
+                next.outcome = .Searching { browser_url }
+                model.active_request_seq += 1
+                model.search_anim_start_ms = model.anim_now_ms
+                model.popup_hovered_listing = .None
+                model.popup_listing_cursor = 0
+                let seq = model.active_request_seq
+                let league = next.league.clone()
+                let currency = next.primary_currency.clone()
+                let hist_copy = next.clone()
+                model.phase = .Active { check: next }
+                update_active_history(mut model, hist_copy)
+                model.pending_effects.push(.RunPriceSearch {
+                    request: req
+                    league
+                    max_fetch: model.settings.max_fetch_listings
+                    currency
+                    seq
+                })
+            }
+        }
+        .SelectHistory(id) => {
+            for i in 0..model.check_history.len() {
+                if model.check_history[i].id == id {
+                    model.active_history_id = id
+                    model.popup_hovered_listing = .None
+                    model.popup_listing_cursor = 0
+                    model.popup_mod_cursor = 0
+                    model.screen = .Popup
+                    model.phase = .Active { check: model.check_history[i].check.clone() }
+                    break
+                }
             }
         }
         .SetModMin(index, text) => {
@@ -989,4 +1067,90 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
         other => apply_settings_msg(mut model, move other)
     }
     model
+}
+
+priv const MAX_CHECK_HISTORY: u64 = 15
+
+priv fn history_price_label(check: vein_overlay.ActiveCheck) -> str {
+    match check.outcome {
+        .Results { result } => {
+            if result.distribution is .Some(dist) {
+                let val = if dist.typical > 0.0 { dist.typical } else { dist.p25 }
+                return "${vein_overlay.format_amount(val)} ${vein_overlay.short_currency(dist.currency)}"
+            }
+            if !result.listings.is_empty() {
+                let l = result.listings[0]
+                return "${vein_overlay.format_amount(l.amount)} ${vein_overlay.short_currency(l.currency)}"
+            }
+            "0 found"
+        }
+        _ => match check.economy {
+            .Some(entry) => {
+                let ((cur, amt), _) = economy_price_parts(entry, check.primary_currency)
+                "$amt ${vein_overlay.short_currency(cur)}"
+            }
+            .None => ""
+        }
+    }
+}
+
+priv fn history_entry_title(item: vein_core.ParsedItem) -> str {
+    item.name.clone() ?? (item.base_type.clone() ?? item.item_class.clone())
+}
+
+/// Inserts or promotes `check` to the front of `model.check_history` (deduped by `raw_text`, capped at 15).
+pub fn record_check_history(mut model: Model, check: vein_overlay.ActiveCheck) {
+    let existing_idx: Option<u64> = .None
+    for i in 0..model.check_history.len() {
+        if model.check_history[i].check.raw_text == check.raw_text && !check.raw_text.is_empty() {
+            existing_idx = .Some(i)
+            break
+        }
+    }
+    let price_lbl = history_price_label(check)
+    let entry_id: u64 = if existing_idx is .Some(idx) {
+        model.check_history[idx].id
+    } else {
+        let id = model.next_history_id
+        model.next_history_id += 1
+        id
+    }
+    let entry = CheckHistoryEntry {
+        id: entry_id
+        title: history_entry_title(check.item)
+        rarity: check.item.rarity
+        price_label: price_lbl
+        check: check.clone()
+    }
+    let next_list: Vec<CheckHistoryEntry> = [entry]
+    for i in 0..model.check_history.len() {
+        if existing_idx is .Some(idx) && i == idx {
+            continue
+        }
+        if next_list.len() >= MAX_CHECK_HISTORY {
+            break
+        }
+        next_list.push(model.check_history[i].clone())
+    }
+    model.check_history = next_list
+    model.active_history_id = entry_id
+}
+
+/// Updates the active history entry's cached snapshot and `price_label` (never triggers network I/O).
+pub fn update_active_history(mut model: Model, check: vein_overlay.ActiveCheck) {
+    let price_lbl = history_price_label(check)
+    for i in 0..model.check_history.len() {
+        let e_id = model.check_history[i].id
+        let e_raw = model.check_history[i].check.raw_text.clone()
+        if (model.active_history_id > 0 && e_id == model.active_history_id)
+            || (!check.raw_text.is_empty() && e_raw == check.raw_text)
+        {
+            model.check_history[i].check = check.clone()
+            if !price_lbl.is_empty() {
+                model.check_history[i].price_label = price_lbl
+            }
+            model.active_history_id = e_id
+            return
+        }
+    }
 }

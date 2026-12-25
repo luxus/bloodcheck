@@ -1,0 +1,157 @@
+namespace vein_app
+
+/// Inline compact roll-percentile quality bar (`28pt × 4pt`) with a crisp `MAX` badge at >= 99.5%.
+pub fn render_roll_bar(pct: f64, p: Palette, mut v: ui.View<Msg>) {
+    let clamped = if pct < 0.0 { 0.0 } else if pct > 1.0 { 1.0 } else { pct }
+    let track_w: f32 = 28.0
+    let fill_w: f32 = (clamped * 28.0).to_f32()
+    let fill_color = if clamped >= 0.95 {
+        gold_ink(p)
+    } else if clamped >= 0.75 {
+        p.success
+    } else if clamped >= 0.30 {
+        p.text_muted
+    } else {
+        p.text_faint
+    }
+    let track_st = v.style(ui.Style {
+        bg: .Some(p.well_canvas)
+        border: .Some(ui.Color.over_srgb(p.tray_edge, fill_color, 0.25))
+        border_w: 0.75
+        radius: 2.0
+        pad: ui.Insets.zero()
+    })
+    let fill_st = v.style(ui.Style {
+        bg: .Some(fill_color)
+        radius: 2.0
+    })
+    v.row("roll_bar", ui.Box { w: .Hug, gap: 3.0, align: .Center }) { mut v =>
+        v.row("rb_track", ui.Box { w: .Fixed { pt: track_w }, h: .Fixed { pt: 4.0 }, align: .Center, justify: .Start, style: track_st }) { mut v =>
+            if fill_w >= 1.5 {
+                v.rect("rb_fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fixed { pt: 4.0 }, style: fill_st })
+            }
+        }
+        if clamped >= 0.995 {
+            let max_st = v.style(ui.Style {
+                bg: .Some(ui.Color.over_srgb(p.well_canvas, gold_ink(p), 0.16))
+                border: .Some(ui.Color.over_srgb(p.tray_edge, gold_ink(p), 0.55))
+                border_w: 0.75
+                radius: 3.0
+                pad: ui.Insets.xy(3.0, 0.5)
+                font: font_ui(8.5, ui.FACE_SEMIBOLD, .Center)
+                color: .Some(gold_ink(p))
+            })
+            v.text("rb_max", "MAX", max_st)
+        }
+    }
+}
+
+/// Renders market liquidity confidence pill (`Solid` / `Moderate` / `Thin`) and optional price-fixer warning count.
+pub fn render_market_confidence_pill(analysis: vein_overlay.MarketAnalysis, p: Palette, mut v: ui.View<Msg>) {
+    let conf_tone: Tone = match analysis.confidence {
+        .Solid => .Success
+        .Moderate => .Warning
+        .Thin => .Muted
+    }
+    v.row("mkt_conf", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        status_pill(mut v, "conf_lbl", analysis.confidence_label, conf_tone, p)
+        if analysis.fixer_count > 0 {
+            let fx_lbl = "${analysis.fixer_count} fixer?"
+            status_pill(mut v, "fixer_cnt", fx_lbl, .Warning, p)
+        }
+    }
+}
+
+/// Compact warning badge rendered on flagged price-fixer outlier rows.
+pub fn render_fixer_badge(p: Palette, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(p.well_canvas, p.warning, 0.16))
+        border: .Some(ui.Color.over_srgb(p.tray_edge, p.warning, 0.45))
+        border_w: 0.75
+        radius: 3.0
+        pad: ui.Insets.xy(3.5, 0.5)
+        font: font_ui(9.0, ui.FACE_SEMIBOLD, .Center)
+        color: .Some(p.warning)
+    })
+    v.text("fixer_tag", "Fixer?", st)
+}
+
+/// Renders a 1-click Smart Relax rescue strip when a search returns 0–2 listings.
+pub fn render_relax_rescue_strip(
+    check: vein_overlay.ActiveCheck,
+    listing_count: u64,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let suggestions = vein_overlay.suggest_relax_actions(check, listing_count)
+    if suggestions.is_empty() {
+        return
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(p.well_canvas, p.bg_accent, 0.08))
+        border: .Some(p.crimson_edge())
+        border_w: 1.0
+        radius: R_WELL
+        corners: .Squircle
+        pad: ui.Insets.xy(10.0, 8.0)
+    })
+    let title = if listing_count == 0 {
+        "No listings — 1-click relax"
+    } else {
+        "Only $listing_count listing(s) — 1-click relax"
+    }
+    v.col("relax_strip", ui.Box { w: .Fill, gap: 6.0, style: st }) { mut v =>
+        v.text("rx_title", title, text_style(mut v, font_ui(11.0, ui.FACE_SEMIBOLD, .Left), p.text_base))
+        v.row("rx_btns", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+            for i in 0..suggestions.len() {
+                let s = suggestions[i]
+                filter_chip(mut v, "rx_$i", s.label, .Accent, false, p, .ApplyRelax(s.action))
+            }
+        }
+    }
+}
+
+/// Compact clickable history pill strip (last 5 recent checks, cached in memory — zero API requests).
+pub fn render_check_history_strip(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let total = model.check_history.len()
+    if total < 2 {
+        return
+    }
+    let shown: u64 = if total > 5 { 5 } else { total }
+    v.row("history_strip", ui.Box { w: .Fill, gap: 5.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+        v.text("hist_lbl", "Recent", text_style(mut v, font_ui(10.0, ui.FACE_MEDIUM, .Left), p.text_faint))
+        for i in 0..shown {
+            let entry = model.check_history[i]
+            let is_active = entry.id == model.active_history_id
+            let edge = if is_active {
+                p.crimson_edge()
+            } else {
+                ui.Color.over_srgb(p.tray_edge, p.rarity_edge(entry.rarity), 0.35)
+            }
+            let bg = if is_active {
+                p.crimson_wash()
+            } else {
+                ui.Color.over_srgb(p.bg_deep, p.well_canvas, 0.65)
+            }
+            let pill_st = v.style(ui.Style {
+                bg: .Some(bg)
+                hover_bg: .Some(if is_active { p.crimson_wash() } else { p.hover })
+                border: .Some(edge)
+                border_w: 1.0
+                radius: 5.0
+                pad: ui.Insets.xy(6.0, 2.5)
+                transition: detent_spring()
+            })
+            let title_clip = vein_overlay.clip_line(entry.title, 13)
+            let name_col = if is_active { p.text_base } else { p.text_muted }
+            v.row("hist_$i", ui.Box { w: .Hug, gap: 4.0, align: .Center, style: pill_st }) { mut v =>
+                v.on_click(.SelectHistory(entry.id))
+                v.text("ht", title_clip, text_style(mut v, font_ui(10.0, ui.FACE_MEDIUM, .Left), name_col))
+                if !entry.price_label.is_empty() {
+                    v.text("hp", entry.price_label, text_style(mut v, font_ui(9.5, ui.FACE_REGULAR, .Left), if is_active { gold_ink(p) } else { p.text_faint }))
+                }
+            }
+        }
+        v.spacer("hist_sp", .Fill, .Fixed { pt: 1.0 })
+    }
+}

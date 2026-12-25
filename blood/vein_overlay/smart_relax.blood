@@ -1,0 +1,155 @@
+namespace vein_overlay
+
+/// 1-click filter relaxation action offered when a `trade2` search returns 0–2 listings.
+pub enum RelaxAction {
+    EnableAnyElement { mod_index: u64 }
+    ReduceMinMatch { target: u64 }
+    WidenTolerance { next_pct: u32 }
+    DropBaseType
+    DropIlvl
+    DropRarityToNonUnique
+}
+
+/// User-facing rescue suggestion derived from the active search filters.
+pub struct RelaxSuggestion {
+    pub label: str
+    pub detail: str
+    pub action: RelaxAction
+}
+
+/// Proposes up to 3 least-lossy 1-click relaxations when `listing_count <= 2`.
+pub fn suggest_relax_actions(check: ActiveCheck, listing_count: u64) -> Vec<RelaxSuggestion> {
+    let out: Vec<RelaxSuggestion> = []
+    if listing_count > 2 {
+        return out
+    }
+
+    // 1. Convert an included specific elemental/attribute/res mod to its `count: 1` group.
+    for i in 0..check.mods.len() {
+        let m = check.mods[i]
+        if m.mode is .Include && m.has_pseudo_group() && !m.use_pseudo_group {
+            out.push(RelaxSuggestion {
+                label: "Use ${m.pseudo_group_chip}"
+                detail: "Match any equivalent family mod"
+                action: .EnableAnyElement { mod_index: i }
+            })
+            break
+        }
+    }
+    if out.len() >= 3 {
+        return out
+    }
+
+    // 2. Drop from exact AND (or N/M) to `Match >= (target)/M`.
+    let countable = check.countable_included_mod_count()
+    if countable >= 3 {
+        match check.effective_min_match_count() {
+            .None => {
+                let target = countable - 1
+                out.push(RelaxSuggestion {
+                    label: "Match ≥ $target/$countable"
+                    detail: "Allow 1 missing modifier"
+                    action: .ReduceMinMatch { target }
+                })
+            }
+            .Some(n) => {
+                if n > 2 {
+                    let target = n - 1
+                    out.push(RelaxSuggestion {
+                        label: "Match ≥ $target/$countable"
+                        detail: "Loosen required mod count"
+                        action: .ReduceMinMatch { target }
+                    })
+                }
+            }
+        }
+    }
+    if out.len() >= 3 {
+        return out
+    }
+
+    // 3. Widen roll tolerance (`Exact -> ±10% -> ±20%`).
+    if check.item_filters.exact_values {
+        out.push(RelaxSuggestion {
+            label: "±10% rolls"
+            detail: "Switch off exact roll bounds"
+            action: .WidenTolerance { next_pct: 10u32 }
+        })
+    } else if check.item_filters.range_percent() < 20u32 {
+        out.push(RelaxSuggestion {
+            label: "±20% rolls"
+            detail: "Widen roll tolerance band"
+            action: .WidenTolerance { next_pct: 20u32 }
+        })
+    }
+    if out.len() >= 3 {
+        return out
+    }
+
+    // 4. Drop base type constraint on Magic/Rare items.
+    let is_magic_or_rare = match check.item.rarity {
+        .Some(.Magic) | .Some(.Rare) => true
+        _ => false
+    }
+    if check.item_filters.match_base_type && is_magic_or_rare {
+        out.push(RelaxSuggestion {
+            label: "Any base"
+            detail: "Search whole item class"
+            action: .DropBaseType
+        })
+    }
+    if out.len() >= 3 {
+        return out
+    }
+
+    // 5. Drop item-level minimum.
+    if check.item_filters.ilvl.mode is .Include {
+        out.push(RelaxSuggestion {
+            label: "Any ilvl"
+            detail: "Remove minimum item level"
+            action: .DropIlvl
+        })
+    }
+    if out.len() >= 3 {
+        return out
+    }
+
+    // 6. Broaden exact Magic/Rare filter to Non-Unique.
+    match check.item_filters.rarity_filter {
+        .Magic | .Rare => {
+            out.push(RelaxSuggestion {
+                label: "Magic + Rare"
+                detail: "Include both non-unique rarities"
+                action: .DropRarityToNonUnique
+            })
+        }
+        _ => {}
+    }
+
+    out
+}
+
+/// Applies a chosen `RelaxAction` to `check`.
+pub fn apply_relax_action(mut check: ActiveCheck, action: RelaxAction) {
+    match action {
+        .EnableAnyElement { mod_index } => {
+            check.apply_mod_pseudo_group_toggle(mod_index)
+            check.min_match_count = check.effective_min_match_count()
+        }
+        .ReduceMinMatch { target } => {
+            check.min_match_count = .Some(target)
+        }
+        .WidenTolerance { next_pct } => {
+            check.set_tolerance(false, next_pct)
+        }
+        .DropBaseType => {
+            check.item_filters.match_base_type = false
+        }
+        .DropIlvl => {
+            check.item_filters.ilvl.mode = .Off
+        }
+        .DropRarityToNonUnique => {
+            check.item_filters.rarity_filter = .NonUnique
+        }
+    }
+}

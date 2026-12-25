@@ -4,14 +4,29 @@ All notable changes to `vein` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-25
+
 ### Added
 
+- **Flexible `Match ≥ N of M` Rare Search (`count: N`):** Added a 1-click toggle in the Modifiers header cycling between `All (M)` and native GGG `trade2` `count: N` stat groups (`≥ (M-1)/M` down to `2/M` or `1/2`) while keeping `not` and multi-ID `count: 1` groups separate.
+- **Market Confidence, Currency Normalization & Price-Fixer Detection:** Added pure `vein_overlay/market_analysis.blood` with declarative `MarketAnalysisRules` (`smart_rules.json` + `ee2_parity.json`), live `EconomySnapshot` conversion across `exalted`/`divine`/`chaos` and core currencies, `Solid`/`Moderate`/`Thin` confidence badges in the hero valuation well, clean mixed-currency estimates, and `Fixer?` outlier flagging for extreme/stale/repeat low bait listings.
+- **Inline Roll-Quality Mini-Bars & `MAX` Badge:** Added `roll_percentile` (inverting `lower_is_better` mods) and compact `28×4pt` roll-quality bars color-coded by percentile (muted / neutral / emerald / gold) with a gold `MAX` badge at `≥ 99.5%`.
+- **Smart `0–2` Listings Rescue (1-Click Relax):** Added `vein_overlay/smart_relax.blood` proposing up to 3 prioritized, least-lossy 1-click relaxations (`Use Any Ele/Res/Attr`, `Match ≥ (M-1)/M`, `±10%`/`±20% rolls`, `Any base`, `Any ilvl`, `Magic + Rare`) whenever a search returns `0–2` listings, applying and re-searching in one click.
+- **Craft Potential Affix Counter & `Open Affix` Chip:** Added `vein_core.item_affix_summary` displaying live `2P/2S · 2 open` / `Full` status pills in the header plaque for Magic/Rare items plus a 1-click `Open Affix` filter chip toggling empty prefix/suffix pseudo rows.
+- **Instant In-Memory Check History Strip:** Keeps the last 15 checked items (deduplicated by raw text) with cached `ActiveCheck` snapshots and typical price tags in a clickable `Recent` pill strip above the footer — switching back executes zero GGG API requests.
 - **Blood-WASM Website (`https://vein.luxus.ai`):** Added `site/` with a pure zero-import Blood-WASM engine (`site/wasm/build.sh` → `vein-web.wasm`, 129 KB) and a Cloudflare Workers (`cf` + `cloudflare.config.ts`) obsidian-and-blood interactive showcase & PoE 2 parser playground.
 
 ### Changed
 
+- **Declarative Rules Engine Overhaul (`SmartRuleSet` v2):** Added Standing Rule #7 (rules first, engine second — no hardcoded workarounds) across `AGENTS.md`, `docs/engineering-core.md`, and `docs/code-quality.md`; moved `exclude_runes_from_pseudos`, `disable_defence_on_magic_normal`, `disable_defence_on_unique`, `unique_min_roll_percentile`, `exclude_runes_from_q20`, `magic_exact_rarity_ilvl_min`, `magic_exact_rarity_max_tier`, `magic_base_match_base_type`, `market_analysis`, and 11 `count_groups` (`Any Ele` / `Any Attr` / `Any Res`) into `smart_rules.json` and `ee2_parity.json` with 1-to-1 parity tests.
 - **Blood `v0.0.23` & `grisetio/blood-nix`:** Upgraded manifests, `blood/package.lock`, `vendor/ui`, `vendor/abi`, and GitHub Actions CI/Release workflows to official Blood `v0.0.23` (`f3fc22cb`), switched `flake.nix` to `github:grisetio/blood-nix` (`blood` + `blood-ui`), added `VEIN_WGPU_INCLUDE`/`VEIN_WGPU_LIB` support to `blood/scripts/ui-cc.sh`, and refreshed `docs/blood-ui-gaps.md`, `README.md`, and `AGENTS.md`.
 - **Search `Left`/`Right` Key Precedence (`#4975`):** Attached focus-owned `View.on_key` bindings to `item_search_input` for empty-query `Left`/`Right` and `Alt+Left`/`Alt+Right` category switching under Blood `v0.0.23`.
+
+### Fixed
+
+- **PoE 2 `trade2/fetch` Parsing (`invalid JSON response`):** Handled structured PoE 2 mod objects, `clean_trade_mod_markup`, `fractured`/`desecrated`/`crafted` routing, `"extended": []`, and surfaced JSON decode details on error.
+- **Full Listing Preview & Extra-Mod Diff:** Removed the 10-mod cap and 54-char clipping on listing previews, fixed bottom footer collision, and highlighted modifiers missing from the user's item with amber left bars and `+$N new` badges.
+- **EE2/Sidekick Engine Parity Fixes:** Normalized inverted and negative roll ranges (`(75-25)`, `(-20--10)`), averaged multi-value mod ranges (`Adds # to #`), removed the bogus `value < 0` negative-better heuristic, merged duplicate/hybrid explicit rows sharing one `trade2` stat ID, fixed symmetric negative tolerance math, and added rune-stripped native Q20 calculations.
 
 ## [0.5.1] - 2026-12-25
 

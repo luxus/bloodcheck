@@ -61,34 +61,34 @@ interface EconomyResponse {
 }
 
 const FALLBACK_RELEASE: ReleaseResponse = {
-  tag: "v0.5.1",
-  name: "Vein v0.5.1",
-  publishedAt: "2026-12-25T05:45:00Z",
+  tag: "v0.6.0",
+  name: "Vein v0.6.0",
+  publishedAt: "2026-12-25T19:55:00Z",
   htmlUrl: "https://github.com/luxus/vein/releases",
   source: "fallback",
   assets: [
     {
-      name: "vein-v0.5.1-x86_64.AppImage",
+      name: "vein-v0.6.0-x86_64.AppImage",
       size: 0,
-      url: "https://github.com/luxus/vein/releases/tag/v0.5.1",
+      url: "https://github.com/luxus/vein/releases/tag/v0.6.0",
       platform: "linux-appimage",
     },
     {
-      name: "vein-v0.5.1-linux-x86_64.tar.gz",
+      name: "vein-v0.6.0-linux-x86_64.tar.gz",
       size: 0,
-      url: "https://github.com/luxus/vein/releases/tag/v0.5.1",
+      url: "https://github.com/luxus/vein/releases/tag/v0.6.0",
       platform: "linux-tarball",
     },
     {
-      name: "vein-v0.5.1-windows-x64.zip",
+      name: "vein-v0.6.0-windows-x64.zip",
       size: 0,
-      url: "https://github.com/luxus/vein/releases/tag/v0.5.1",
+      url: "https://github.com/luxus/vein/releases/tag/v0.6.0",
       platform: "windows-zip",
     },
     {
-      name: "vein-chrome-sync-v0.5.1.zip",
+      name: "vein-chrome-sync-v0.6.0.zip",
       size: 0,
-      url: "https://github.com/luxus/vein/releases/tag/v0.5.1",
+      url: "https://github.com/luxus/vein/releases/tag/v0.6.0",
       platform: "chrome-extension",
     },
   ],
@@ -132,7 +132,7 @@ async function handleLatestRelease(): Promise<Response> {
   try {
     const res = await fetch("https://api.github.com/repos/luxus/vein/releases/latest", {
       headers: {
-        "User-Agent": "vein-site/0.5.1",
+        "User-Agent": "vein-site/0.6.0",
         Accept: "application/vnd.github+json",
       },
       cf: {
@@ -172,7 +172,7 @@ async function handleEconomy(): Promise<Response> {
     const url = `https://poe2scout.com/api/items/currency/currency?league=${encodeURIComponent(league)}`;
     const res = await fetch(url, {
       headers: {
-        "User-Agent": "vein-site/0.5.1",
+        "User-Agent": "vein-site/0.6.0",
         Accept: "application/json",
       },
       cf: {
