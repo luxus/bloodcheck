@@ -34,7 +34,13 @@ build_dir="$work/build"
 repo_dir="$work/repo"
 mkdir -p "$root/dist" "$repo_dir"
 
-flatpak build-init "$build_dir" "$app_id" org.freedesktop.Platform org.freedesktop.Platform 24.08
+mkdir -p "$build_dir/files" "$build_dir/var"
+cat > "$build_dir/metadata" <<EOF
+[Application]
+name=${app_id}
+runtime=${runtime}
+sdk=org.freedesktop.Sdk/x86_64/24.08
+EOF
 
 app="$build_dir/files"
 mkdir -p \
@@ -88,7 +94,7 @@ flatpak build-finish "$build_dir" \
   --filesystem=~/.var/app/com.valvesoftware.Steam:ro \
   --env=VEIN_DATA=/app/share/vein/data
 
-flatpak build-export "$repo_dir" "$build_dir"
+flatpak build-export --disable-sandbox "$repo_dir" "$build_dir"
 out="$root/dist/vein-${version}-x86_64.flatpak"
 flatpak build-bundle \
   --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo \
