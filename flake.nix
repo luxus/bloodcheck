@@ -120,7 +120,7 @@
 
           vendorBloodPkgsCmd = ''
             mkdir -p blood/pkg
-            for d in audio color fuzzy http image motion noise regex schedule svg timeline tls toml verify xml; do
+            for d in audio color fuzzy html http image motion noise regex schedule svg timeline tls toml verify xml; do
               cp -r "${bloodSrc}/pkg/$d" "blood/pkg/$d"
             done
             chmod -R u+w blood/pkg
@@ -140,7 +140,7 @@
             ws = pathlib.Path("blood/workspace.blood")
             wt = ws.read_text()
             extra = [
-                '"pkg/audio"', '"pkg/audio/sfx"', '"pkg/color"', '"pkg/fuzzy"', '"pkg/http"',
+                '"pkg/audio"', '"pkg/audio/sfx"', '"pkg/color"', '"pkg/fuzzy"', '"pkg/html"', '"pkg/http"',
                 '"pkg/image"', '"pkg/motion"', '"pkg/noise"', '"pkg/regex"', '"pkg/schedule"',
                 '"pkg/svg"', '"pkg/timeline"', '"pkg/tls"', '"pkg/tls/io"',
                 '"pkg/toml"', '"pkg/verify"', '"pkg/xml"',
