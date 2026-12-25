@@ -1,0 +1,705 @@
+namespace vein_core
+
+// Multilingual PoE 2 item parsing across all 10 supported game languages:
+// en, de, fr, es, pt, ru, ja, ko, th, cmn-Hant.
+//
+// `LocaleStrings` holds compiled client_strings lookup tables per language.
+// `LocaleDb` lazily loads compact per-language item-name -> English `refName`
+// and localized stat-template -> GGG `trade2` stat suffix mappings from
+// `blood/vein_app/data/locales/{code}.json`.
+
+@derive(Copy, Eq)
+pub enum GameLang {
+    Auto
+    En
+    De
+    Fr
+    Es
+    Pt
+    Ru
+    Ja
+    Ko
+    Th
+    CmnHant
+}
+
+/// Canonical language code used in settings, JSON, and locale filenames.
+pub fn lang_code(lang: GameLang) -> str {
+    match lang {
+        .Auto => "auto"
+        .En => "en"
+        .De => "de"
+        .Fr => "fr"
+        .Es => "es"
+        .Pt => "pt"
+        .Ru => "ru"
+        .Ja => "ja"
+        .Ko => "ko"
+        .Th => "th"
+        .CmnHant => "cmn-Hant"
+    }
+}
+
+/// Human-readable native display label for language pickers.
+pub fn lang_label(lang: GameLang) -> str {
+    match lang {
+        .Auto => "Auto-Detect"
+        .En => "English"
+        .De => "Deutsch"
+        .Fr => "Français"
+        .Es => "Español"
+        .Pt => "Português"
+        .Ru => "Русский"
+        .Ja => "日本語"
+        .Ko => "한국어"
+        .Th => "ไทย"
+        .CmnHant => "繁體中文"
+    }
+}
+
+/// Parses a language code (or common alias) into `GameLang`, defaulting to `.Auto`.
+pub fn lang_from_code(code: str) -> GameLang {
+    match ascii_lower_str(code.trim()) {
+        "en" | "english" => .En
+        "de" | "german" | "deutsch" => .De
+        "fr" | "french" | "français" => .Fr
+        "es" | "spanish" | "español" => .Es
+        "pt" | "pt-br" | "br" | "portuguese" | "português" => .Pt
+        "ru" | "russian" | "русский" => .Ru
+        "ja" | "jp" | "japanese" | "日本語" => .Ja
+        "ko" | "kr" | "korean" | "한국어" => .Ko
+        "th" | "thai" | "ไทย" => .Th
+        "cmn-hant" | "zh" | "zh-tw" | "zh-hant" | "tw" | "繁體中文" => .CmnHant
+        _ => .Auto
+    }
+}
+
+/// Returns all 10 concrete supported PoE 2 game languages in picker order.
+pub fn supported_game_langs() -> [GameLang; 10] {
+    [.En, .De, .Fr, .Es, .Pt, .Ru, .Ja, .Ko, .Th, .CmnHant]
+}
+
+/// Replaces UTF-8 NBSP (`U+00A0`) and narrow NBSP (`U+202F`) with ASCII spaces.
+pub fn normalize_nbsp(s: str) -> str {
+    let raw: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let changed = false
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw[i]
+        if b == 0xC2 && i + 1 < raw.len() && raw[i + 1] == 0xA0 {
+            out.push_byte(' ')
+            changed = true
+            i += 2
+        } else if b == 0xE2 && i + 2 < raw.len() && raw[i + 1] == 0x80 && raw[i + 2] == 0xAF {
+            out.push_byte(' ')
+            changed = true
+            i += 3
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    if !changed { return s.clone() }
+    (try out.to_str()).ok() ?? s.clone()
+}
+
+/// Lowercases ASCII, Latin-1 accented (`À-Ö`, `Ø-Þ`), and Cyrillic (`А-Я`, `Ё`) characters.
+pub fn utf8_lower_basic(s: str) -> str {
+    let raw: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw[i]
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32)
+            i += 1
+        } else if b == 0xC3 && i + 1 < raw.len() {
+            let b2 = raw[i + 1]
+            if (b2 >= 0x80 && b2 <= 0x96) || (b2 >= 0x98 && b2 <= 0x9E) {
+                out.push_byte(0xC3)
+                out.push_byte(b2 + 0x20)
+            } else {
+                out.push_byte(b)
+                out.push_byte(b2)
+            }
+            i += 2
+        } else if b == 0xD0 && i + 1 < raw.len() {
+            let b2 = raw[i + 1]
+            if b2 >= 0x90 && b2 <= 0x9F {
+                out.push_byte(0xD0)
+                out.push_byte(b2 + 0x20)
+            } else if b2 >= 0xA0 && b2 <= 0xAF {
+                out.push_byte(0xD1)
+                out.push_byte(b2 - 0x20)
+            } else if b2 == 0x81 {
+                // Cyrillic Ё -> ё
+                out.push_byte(0xD1)
+                out.push_byte(0x91)
+            } else {
+                out.push_byte(b)
+                out.push_byte(b2)
+            }
+            i += 2
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    (try out.to_str()).ok() ?? s.clone()
+}
+
+/// Normalizes a localized stat template (NBSP, leading sign, `+#`/`-#`, whitespace, case).
+pub fn normalize_template_i18n(text: str) -> str {
+    let sp = normalize_nbsp(text)
+    let trimmed = sp.trim()
+    let stripped = str_strip_prefix(trimmed, "+") ?? (str_strip_prefix(trimmed, "-") ?? trimmed)
+    let r1 = str_replace_all(stripped, "+#", "#")
+    let r2 = str_replace_all(r1, "-#", "#")
+    let toks = split_ws_tokens(r2)
+    let joined = std.text.join(toks, " ")
+    utf8_lower_basic(joined)
+}
+
+/// Detects the PoE 2 game language from localized `Item Class:` / `Rarity:` header lines.
+/// Returns `.En` when no non-English header matches.
+pub fn detect_item_language(clipboard: str) -> GameLang {
+    let lines = str_split_lines_trim_crlf(clipboard)
+    let limit = if lines.len() < 8 { lines.len() } else { 8 }
+    for i in 0..limit {
+        let l = normalize_nbsp(lines[i]).trim()
+        if l.starts_with("Gegenstandsklasse:") || l.starts_with("Seltenheit:") { return .De }
+        if l.starts_with("Classe d'objet:") || l.starts_with("Classe d’objet:") || l.starts_with("Rareté:") { return .Fr }
+        if l.starts_with("Clase de objeto:") || l.starts_with("Rareza:") { return .Es }
+        if l.starts_with("Classe do Item:") || l.starts_with("Raridade:") { return .Pt }
+        if l.starts_with("Класс предмета:") || l.starts_with("Редкость:") { return .Ru }
+        if l.starts_with("アイテムクラス:") || l.starts_with("アイテムクラス：") || l.starts_with("レアリティ:") || l.starts_with("レアリティ：") { return .Ja }
+        if l.starts_with("아이템 종류:") || l.starts_with("아이템 희귀도:") { return .Ko }
+        if l.starts_with("ชนิดไอเทม:") || l.starts_with("ความหายาก:") { return .Th }
+        if l.starts_with("物品種類:") || l.starts_with("物品種類：") || l.starts_with("稀有度:") || l.starts_with("稀有度：") { return .CmnHant }
+        if l.starts_with("Item Class:") {
+            // Check Thai quirk where Item Class is Thai or English header is paired
+            // with localized Rarity below.
+            let next_limit = if lines.len() < 6 { lines.len() } else { 6 }
+            for j in 0..next_limit {
+                let nl = normalize_nbsp(lines[j]).trim()
+                if nl.starts_with("ความหายาก:") { return .Th }
+            }
+            return .En
+        }
+    }
+    .En
+}
+
+/// Strips a `label:` prefix, tolerating an optional space/NBSP before `:` or full-width `：`.
+pub fn strip_label_prefix(line: str, labels: Vec<str>) -> Option<str> {
+    let norm = normalize_nbsp(line).trim()
+    for i in 0..labels.len() {
+        let lbl = labels[i]
+        let bare = str_strip_suffix(lbl, ":") ?? (str_strip_suffix(lbl, "：") ?? lbl)
+        if str_strip_prefix(norm, bare) is .Some(rest) {
+            let rt = rest.trim()
+            if str_strip_prefix(rt, ":") is .Some(v) { return .Some(v.trim()) }
+            if str_strip_prefix(rt, "：") is .Some(v) { return .Some(v.trim()) }
+        }
+    }
+    .None
+}
+
+priv fn starts_with_any(s: str, prefixes: Vec<str>) -> bool {
+    for i in 0..prefixes.len() {
+        if s.starts_with(prefixes[i]) { return true }
+    }
+    false
+}
+
+priv fn contains_any(s: str, needles: Vec<str>) -> bool {
+    for i in 0..needles.len() {
+        if s.contains(needles[i]) { return true }
+    }
+    false
+}
+
+/// Compiled localized client strings for one PoE 2 game language.
+pub struct LocaleStrings {
+    pub lang: GameLang
+    pub item_class_labels: Vec<str> = []
+    pub rarity_labels: Vec<str> = []
+    pub cannot_use_prefixes: Vec<str> = []
+    pub price_note_labels: Vec<str> = []
+    pub item_level_labels: Vec<str> = []
+    pub area_level_labels: Vec<str> = []
+    pub sockets_labels: Vec<str> = []
+    pub requirements_headers: Vec<str> = []
+    pub requires_labels: Vec<str> = []
+    pub req_level_tokens: Vec<str> = []
+    pub req_str_tokens: Vec<str> = []
+    pub req_dex_tokens: Vec<str> = []
+    pub req_int_tokens: Vec<str> = []
+    pub quality_labels: Vec<str> = []
+    pub stack_size_labels: Vec<str> = []
+    pub gem_level_labels: Vec<str> = []
+    pub spirit_labels: Vec<str> = []
+    pub unidentified_tier_labels: Vec<str> = []
+    pub waystone_tier_labels: Vec<str> = []
+    pub armour_labels: Vec<str> = []
+    pub evasion_labels: Vec<str> = []
+    pub energy_shield_labels: Vec<str> = []
+    pub runic_ward_labels: Vec<str> = []
+    pub block_chance_labels: Vec<str> = []
+    pub phys_dmg_labels: Vec<str> = []
+    pub ele_dmg_labels: Vec<str> = []
+    pub fire_dmg_labels: Vec<str> = []
+    pub cold_dmg_labels: Vec<str> = []
+    pub light_dmg_labels: Vec<str> = []
+    pub chaos_dmg_labels: Vec<str> = []
+    pub crit_chance_labels: Vec<str> = []
+    pub aps_labels: Vec<str> = []
+    pub reload_time_labels: Vec<str> = []
+    pub monster_level_labels: Vec<str> = []
+    pub revives_labels: Vec<str> = []
+    pub pack_size_labels: Vec<str> = []
+    pub magic_monsters_labels: Vec<str> = []
+    pub rare_monsters_labels: Vec<str> = []
+    pub item_rarity_labels: Vec<str> = []
+    pub item_quantity_labels: Vec<str> = []
+    pub waystone_drop_labels: Vec<str> = []
+    pub flag_corrupted: Vec<str> = []
+    pub flag_twice_corrupted: Vec<str> = []
+    pub flag_mirrored: Vec<str> = []
+    pub flag_sanctified: Vec<str> = []
+    pub flag_unidentified: Vec<str> = []
+    pub flag_fractured: Vec<str> = []
+    pub flag_desecrated: Vec<str> = []
+    pub flag_foil: Vec<str> = []
+    pub rar_normal: Vec<str> = []
+    pub rar_magic: Vec<str> = []
+    pub rar_rare: Vec<str> = []
+    pub rar_unique: Vec<str> = []
+    pub rar_currency: Vec<str> = []
+    pub rar_gem: Vec<str> = []
+    pub rar_divcard: Vec<str> = []
+    pub rar_quest: Vec<str> = []
+    pub affix_prefixes: Vec<str> = []
+    pub affix_suffixes: Vec<str> = []
+    pub unscalable_markers: Vec<str> = []
+    pub mod_prefix_tokens: Vec<str> = []
+    pub mod_suffix_tokens: Vec<str> = []
+    pub mod_implicit_tokens: Vec<str> = []
+    pub mod_enchant_tokens: Vec<str> = []
+    pub mod_corrupted_tokens: Vec<str> = []
+    pub mod_crafted_tokens: Vec<str> = []
+    pub mod_fractured_tokens: Vec<str> = []
+    pub mod_desecrated_tokens: Vec<str> = []
+    pub mod_rune_tokens: Vec<str> = []
+    pub mod_tier_tokens: Vec<str> = []
+    pub class_map: Map<str, ItemCat> = Map.new()
+}
+
+pub fn insert_class_aliases(mut m: Map<str, ItemCat>, cat: ItemCat, names: [str]) {
+    for i in 0..names.len() {
+        m.insert(utf8_lower_basic(names[i]), cat)
+    }
+}
+
+pub fn base_unscalable_markers(extra: str) -> Vec<str> {
+    let out: Vec<str> = [" — Unscalable Value", " - Unscalable Value", " (unscalable)"]
+    if extra != "" {
+        out.push(extra.clone())
+    }
+    out
+}
+
+/// Builds the localized client string table for the given language.
+pub fn locale_strings(lang: GameLang) -> LocaleStrings {
+    let eff: GameLang = if lang == .Auto { .En } else { lang }
+    match eff {
+        .De => build_de_strings()
+        .Fr => build_fr_strings()
+        .Es => build_es_strings()
+        .Pt => build_pt_strings()
+        .Ru => build_ru_strings()
+        .Ja => build_ja_strings()
+        .Ko => build_ko_strings()
+        .Th => build_th_strings()
+        .CmnHant => build_cmn_hant_strings()
+        _ => build_en_strings()
+    }
+}
+
+pub fn LocaleStrings.rarity_from_label(ls: LocaleStrings, raw: str) -> Rarity {
+    let low = utf8_lower_basic(normalize_nbsp(raw).trim())
+    for i in 0..ls.rar_normal.len() { if low == utf8_lower_basic(ls.rar_normal[i]) { return .Normal } }
+    for i in 0..ls.rar_magic.len() { if low == utf8_lower_basic(ls.rar_magic[i]) { return .Magic } }
+    for i in 0..ls.rar_rare.len() { if low == utf8_lower_basic(ls.rar_rare[i]) { return .Rare } }
+    for i in 0..ls.rar_unique.len() { if low == utf8_lower_basic(ls.rar_unique[i]) { return .Unique } }
+    for i in 0..ls.rar_currency.len() { if low == utf8_lower_basic(ls.rar_currency[i]) { return .Currency } }
+    for i in 0..ls.rar_gem.len() { if low == utf8_lower_basic(ls.rar_gem[i]) { return .Gem } }
+    for i in 0..ls.rar_divcard.len() { if low == utf8_lower_basic(ls.rar_divcard[i]) { return .DivinationCard } }
+    for i in 0..ls.rar_quest.len() { if low == utf8_lower_basic(ls.rar_quest[i]) { return .Quest } }
+    rarity_from_label(raw)
+}
+
+pub fn LocaleStrings.cat_from_item_class(ls: LocaleStrings, raw: str) -> ItemCat {
+    let low = utf8_lower_basic(normalize_nbsp(raw).trim())
+    if ls.class_map.get_cloned(low) is .Some(cat) {
+        return cat
+    }
+    cat_from_item_class(raw)
+}
+
+pub fn LocaleStrings.strip_base_affixes(ls: LocaleStrings, raw: str, rarity: Option<Rarity>) -> str {
+    let s = normalize_nbsp(raw).trim()
+    if rarity is .Some(.Currency) || rarity is .Some(.DivinationCard) || rarity is .Some(.Quest) {
+        return s
+    }
+    loop {
+        let next: Option<str> = .None
+        for i in 0..ls.affix_prefixes.len() {
+            if str_strip_prefix(s, ls.affix_prefixes[i]) is .Some(r) {
+                next = .Some(r.trim())
+                break
+            }
+        }
+        if next is .None {
+            for i in 0..ls.affix_suffixes.len() {
+                if str_strip_suffix(s, ls.affix_suffixes[i]) is .Some(r) {
+                    next = .Some(r.trim())
+                    break
+                }
+            }
+        }
+        if next is .Some(rest) && rest != "" {
+            s = rest
+        } else {
+            break
+        }
+    }
+    s
+}
+
+pub fn LocaleStrings.is_cannot_use(ls: LocaleStrings, line: str) -> bool {
+    starts_with_any(normalize_nbsp(line).trim(), ls.cannot_use_prefixes)
+}
+
+pub fn LocaleStrings.match_flag(ls: LocaleStrings, line: str, mut item: ParsedItem) -> bool {
+    let t = normalize_nbsp(line).trim()
+    if ls.flag_twice_corrupted.contains(t) {
+        item.flags.corrupted = true
+        item.flags.twice_corrupted = true
+        return true
+    }
+    if ls.flag_corrupted.contains(t) { item.flags.corrupted = true; return true }
+    if ls.flag_mirrored.contains(t) { item.flags.mirrored = true; return true }
+    if ls.flag_sanctified.contains(t) { item.flags.sanctified = true; return true }
+    if ls.flag_unidentified.contains(t) { item.flags.unidentified = true; return true }
+    if ls.flag_fractured.contains(t) { item.flags.fractured = true; return true }
+    if ls.flag_desecrated.contains(t) { item.flags.desecrated = true; return true }
+    if ls.flag_foil.contains(t) { item.flags.foil = true; return true }
+    false
+}
+
+pub fn LocaleStrings.parse_mod_info(ls: LocaleStrings, line: str) -> (ModOrigin, Option<AffixSlot>, Option<u32>, Option<str>) {
+    let s1 = str_strip_prefix(line, "{") ?? line
+    let s2 = str_strip_suffix(s1, "}") ?? s1
+    let inner = normalize_nbsp(s2).trim()
+    let head = match str_split_once(inner, "—") {
+        .Some((h, _)) => h.trim()
+        .None => inner
+    }
+    let is_pre = contains_any(head, ls.mod_prefix_tokens) || head.contains("Prefix")
+    let is_suf = contains_any(head, ls.mod_suffix_tokens) || head.contains("Suffix")
+    let origin: ModOrigin = if contains_any(head, ls.mod_fractured_tokens) || head.contains("Fractured") { .Fractured }
+        else if contains_any(head, ls.mod_desecrated_tokens) || head.contains("Desecrated") { .Desecrated }
+        else if contains_any(head, ls.mod_rune_tokens) || head.contains("Rune") { .Rune }
+        else if contains_any(head, ls.mod_implicit_tokens) || head.contains("Implicit") { .Implicit }
+        else if contains_any(head, ls.mod_corrupted_tokens) || head.contains("Corrupted") || head.contains("Corruption") { .Corrupted }
+        else if contains_any(head, ls.mod_enchant_tokens) || head.contains("Enchant") { .Enchant }
+        else if contains_any(head, ls.mod_crafted_tokens) || head.contains("Crafted") { .Crafted }
+        else if is_pre { .Prefix }
+        else if is_suf { .Suffix }
+        else { .Explicit }
+
+    let affix_slot: Option<AffixSlot> = if origin == .Implicit || origin == .Rune || origin == .Enchant || origin == .Corrupted {
+        .None
+    } else if is_pre {
+        .Some(.Prefix)
+    } else if is_suf {
+        .Some(.Suffix)
+    } else {
+        .None
+    }
+
+    let name: Option<str> = match str_split_once(head, "\"") {
+        .Some((_, rest)) => match str_split_once(rest, "\"") {
+            .Some((n, _)) => .Some(n)
+            .None => .None
+        }
+        .None => .None
+    }
+
+    let tier: Option<u32> = .None
+    for i in 0..ls.mod_tier_tokens.len() {
+        if str_split_once(head, ls.mod_tier_tokens[i]) is .Some((_, rest)) {
+            tier = parse_first_u32_any(rest)
+            if tier is .Some(_) { break }
+        }
+    }
+    if tier is .None {
+        if str_split_once(head, "Tier:") is .Some((_, rest)) {
+            tier = parse_first_u32_any(rest)
+        }
+    }
+    (origin, affix_slot, tier, name)
+}
+
+pub fn parse_first_u32_any(raw: str) -> Option<u32> {
+    let bytes: [u8] = raw
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < bytes.len() && !is_ascii_digit(bytes[i]) { i += 1 }
+    while i < bytes.len() && (is_ascii_digit(bytes[i]) || bytes[i] == ',') {
+        if is_ascii_digit(bytes[i]) { out.push_byte(bytes[i]) }
+        i += 1
+    }
+    if out.len() == 0 { return .None }
+    let s = (try out.to_str()).ok()?
+    parse_u32_quiet(s)
+}
+
+/// Compact localized stat matcher mapping a normalized template to canonical `stat_*` suffixes.
+pub struct LocaleStatEntry {
+    pub suffixes: Vec<str>
+    pub fixed_value: Option<f64> = .None
+    pub negate: bool = false
+}
+
+/// Lazily loaded per-language normalization database (`blood/vein_app/data/locales/{code}.json`).
+pub struct LocaleDb {
+    pub lang: GameLang
+    pub items_unique: Map<str, str>
+    pub items_base: Map<str, str>
+    pub items_gem: Map<str, str>
+    pub by_template: Map<str, u64>
+    pub template_buckets: Vec<Vec<LocaleStatEntry>>
+}
+
+pub fn LocaleDb.item_count(db: LocaleDb) -> u64 {
+    db.items_unique.len() + db.items_base.len() + db.items_gem.len()
+}
+
+pub fn LocaleDb.stat_template_count(db: LocaleDb) -> u64 {
+    db.by_template.len()
+}
+
+priv fn decode_json_key(key_raw: [u8]) -> str {
+    let raw = (try std.text.from_utf8_slice(key_raw)).ok() ?? return ""
+    if !raw.contains("\\") {
+        return raw
+    }
+    let quoted = "\"$raw\""
+    (try std.json.decode<str>(quoted)).ok() ?? raw
+}
+
+priv fn load_name_map(cur: std.json.Cursor, mut out: Map<str, str>) {
+    let it = cur
+    while (try it.next_field()) is .Ok(.Some(f)) {
+        let key = decode_json_key(f.key_raw)
+        if (try f.value.as_str()) is .Ok(val) {
+            let norm_key = utf8_lower_basic(normalize_nbsp(key).trim())
+            if norm_key != "" && val != "" {
+                out.insert(norm_key, val)
+            }
+        }
+    }
+}
+
+priv fn push_locale_stat_bucket(
+    mut index: Map<str, u64>,
+    mut buckets: Vec<Vec<LocaleStatEntry>>,
+    key: str,
+    move entry: LocaleStatEntry,
+) {
+    match index.get_cloned(key) {
+        .Some(idx) => buckets[idx].push(entry)
+        .None => {
+            let idx = buckets.len()
+            let v: Vec<LocaleStatEntry> = [entry]
+            buckets.push(move v)
+            index.insert(key.clone(), idx)
+        }
+    }
+}
+
+/// Parses a compact locale JSON file produced by `vein-tool sync-stats`.
+pub fn load_locale_db(lang: GameLang, locale_json: [u8]) -> Option<LocaleDb> {
+    if lang == .Auto || lang == .En || locale_json.len() == 0 {
+        return .None
+    }
+    let root = std.json.Cursor.new(locale_json)
+    if !((try root.kind()) is .Ok(.Object)) { return .None }
+    let items_unique: Map<str, str> = Map.new()
+    let items_base: Map<str, str> = Map.new()
+    let items_gem: Map<str, str> = Map.new()
+    let by_template: Map<str, u64> = Map.new()
+    let template_buckets: Vec<Vec<LocaleStatEntry>> = []
+
+    let it = root
+    while (try it.next_field()) is .Ok(.Some(f)) {
+        if f.key_eq("u") {
+            load_name_map(f.value, mut items_unique)
+        } else if f.key_eq("b") {
+            load_name_map(f.value, mut items_base)
+        } else if f.key_eq("g") {
+            load_name_map(f.value, mut items_gem)
+        } else if f.key_eq("s") {
+            let sit = f.value
+            while (try sit.next_elem()) is .Ok(.Some(el)) {
+                let m_text = ""
+                let suffixes: Vec<str> = []
+                let fixed_value: Option<f64> = .None
+                let negate = false
+                let fit = el
+                while (try fit.next_field()) is .Ok(.Some(ef)) {
+                    if ef.key_eq("m") {
+                        m_text = match (try ef.value.as_str()) { .Ok(s) => s, .Err(_) => "" }
+                    } else if ef.key_eq("s") {
+                        let sfit = ef.value
+                        while (try sfit.next_elem()) is .Ok(.Some(se)) {
+                            if (try se.as_str()) is .Ok(sv) && sv != "" {
+                                suffixes.push(sv)
+                            }
+                        }
+                    } else if ef.key_eq("v") {
+                        if !((try ef.value.kind()) is .Ok(.Null)) {
+                            fixed_value = match (try ef.value.as_f64()) { .Ok(v) => .Some(v), .Err(_) => .None }
+                        }
+                    } else if ef.key_eq("n") {
+                        negate = match (try ef.value.as_bool()) { .Ok(v) => v, .Err(_) => false }
+                    }
+                }
+                let key = normalize_template_i18n(m_text)
+                if key == "" || suffixes.len() == 0 { continue }
+                push_locale_stat_bucket(
+                    mut by_template,
+                    mut template_buckets,
+                    key,
+                    LocaleStatEntry { suffixes, fixed_value, negate },
+                )
+            }
+        }
+    }
+    .Some(LocaleDb { lang, items_unique, items_base, items_gem, by_template, template_buckets })
+}
+
+/// Lazily loads `<data_dir>/locales/<code>.json` for a non-English language.
+pub fn load_locale_db_from_dir(data_dir: str, lang: GameLang) -> Option<LocaleDb> needs { std.sys.Fs } {
+    if lang == .Auto || lang == .En {
+        return .None
+    }
+    let path = std.path.join(std.path.join(data_dir, "locales"), "${lang_code(lang)}.json")
+    let raw = (try std.sys.Fs.read_text(path)).ok()?
+    load_locale_db(lang, raw)
+}
+
+/// Resolves a localized item name, base type, or gem name to its canonical English `refName`.
+pub fn LocaleDb.normalize_item_name(db: LocaleDb, raw: str, rarity: Option<Rarity>) -> Option<str> {
+    let key = utf8_lower_basic(normalize_nbsp(raw).trim())
+    if key == "" { return .None }
+    if rarity is .Some(.Unique) {
+        if db.items_unique.get_cloned(key) is .Some(ref_name) { return .Some(ref_name) }
+    }
+    if rarity is .Some(.Gem) {
+        if db.items_gem.get_cloned(key) is .Some(ref_name) { return .Some(ref_name) }
+    }
+    if db.items_base.get_cloned(key) is .Some(ref_name) { return .Some(ref_name) }
+    if db.items_unique.get_cloned(key) is .Some(ref_name) { return .Some(ref_name) }
+    db.items_gem.get_cloned(key)
+}
+
+/// Strips English and localized inline mod tags and unscalable markers from a mod line.
+pub fn strip_mod_suffixes_i18n(input: str, ls: LocaleStrings) -> (str, bool) {
+    let s = normalize_nbsp(input).trim()
+    let unscalable = false
+    let inline_tags: [str; 9] = [
+        " (augmented)", " (implicit)", " (rune)", " (enchant)",
+        " (fractured)", " (desecrated)", " (crafted)", " (scourge)", " (added rune)",
+    ]
+    loop {
+        let changed = false
+        for i in 0..ls.unscalable_markers.len() {
+            if str_strip_suffix(s, ls.unscalable_markers[i]) is .Some(prefix) {
+                s = str_trim_end_ws(prefix)
+                unscalable = true
+                changed = true
+                break
+            }
+        }
+        if !changed {
+            for i in 0..inline_tags.len() {
+                if str_strip_suffix(s, inline_tags[i]) is .Some(prefix) {
+                    s = str_trim_end_ws(prefix)
+                    changed = true
+                    break
+                }
+            }
+        }
+        if !changed { break }
+    }
+    (s, unscalable)
+}
+
+/// Matches a localized modifier line against `LocaleDb` templates and resolves canonical
+/// GGG `trade2` stat IDs (`explicit.stat_*`, `implicit.stat_*`, etc.) using `en_stats`.
+pub fn LocaleDb.match_mod(
+    db: LocaleDb,
+    en_stats: StatDatabase,
+    ls: LocaleStrings,
+    raw_line: str,
+    origin: ModOrigin,
+    category: Option<ItemCat>,
+) -> Option<StatMatch> {
+    let (cleaned, unscalable) = strip_mod_suffixes_i18n(raw_line, ls)
+    let (template, captured) = extract_numbers_and_template(cleaned)
+    let preferred_kind = origin_stat_bucket(origin)
+    let masks = mask_list(captured.len())
+    if masks.len() == 0 { return .None }
+
+    for mi in 0..masks.len() {
+        let mask = masks[mi]
+        let candidate = render_candidate_mask(template, captured, mask)
+        let key = normalize_template_i18n(candidate)
+        let .Some(bidx) = db.by_template.get_cloned(key) else { continue }
+        let loc_entries = db.template_buckets[bidx]
+        let resolved: Vec<IndexedStatEntry> = []
+        for li in 0..loc_entries.len() {
+            let le = loc_entries[li]
+            for si in 0..le.suffixes.len() {
+                let .Some(sbidx) = en_stats.by_suffix.get_cloned(le.suffixes[si]) else { continue }
+                let targets = en_stats.suffix_buckets[sbidx]
+                for ti in 0..targets.len() {
+                    let cloned = clone_indexed_entry(targets[ti])
+                    cloned.fixed_value = le.fixed_value
+                    cloned.negate = le.negate
+                    cloned.is_alias = true
+                    resolved.push(move cloned)
+                }
+            }
+        }
+        if resolved.len() > 0 {
+            if pick_stat_match_from_entries(
+                resolved.view_of(),
+                en_stats.lower_better_suffixes,
+                key,
+                preferred_kind,
+                category,
+                captured,
+                mask,
+                unscalable,
+            ) is .Some(m) {
+                return .Some(m)
+            }
+        }
+    }
+    .None
+}

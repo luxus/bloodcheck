@@ -47,6 +47,8 @@ pub struct StatDatabase {
     pub by_singular: Map<str, u64>
     pub template_buckets: Vec<Vec<IndexedStatEntry>>
     pub singular_buckets: Vec<Vec<IndexedStatEntry>>
+    pub by_suffix: Map<str, u64> = Map.new()
+    pub suffix_buckets: Vec<Vec<IndexedStatEntry>> = []
     pub lower_better_suffixes: Set<str> = Set.new()
 }
 
@@ -340,7 +342,15 @@ pub fn load_stat_database(stats_json: [u8], aliases_json: [u8]) -> Option<StatDa
         aliases_json,
     )
 
-    .Some(StatDatabase { by_template, by_singular, template_buckets, singular_buckets, lower_better_suffixes: Set.new() })
+    .Some(StatDatabase {
+        by_template
+        by_singular
+        template_buckets
+        singular_buckets
+        by_suffix
+        suffix_buckets
+        lower_better_suffixes: Set.new()
+    })
 }
 
 priv fn parse_lower_better_set(json_bytes: [u8]) -> Set<str> {
@@ -414,9 +424,9 @@ priv fn strip_mod_suffixes(input: str) -> (str, bool) {
     (s, unscalable)
 }
 
-priv struct CapturedNumber {
-    raw: str
-    mod_value: ModValue
+pub struct CapturedNumber {
+    pub raw: str
+    pub mod_value: ModValue
 }
 
 priv fn parse_optional_range(text: str, start: u64) -> (Option<f64>, Option<f64>, u64) {
@@ -441,7 +451,7 @@ priv fn parse_optional_range(text: str, start: u64) -> (Option<f64>, Option<f64>
     (.None, .None, start)
 }
 
-priv fn extract_numbers_and_template(input: str) -> (str, Vec<CapturedNumber>) {
+pub fn extract_numbers_and_template(input: str) -> (str, Vec<CapturedNumber>) {
     let c1 = str_replace_all(input, "()", "")
     let cleaned = str_replace_all(c1, "(...)", "")
     let bytes: [u8] = cleaned
@@ -497,7 +507,7 @@ priv fn mask_has(mask: u8, idx: u64) -> bool {
     (mask & (1u8 << idx.to_u8())) != 0
 }
 
-priv fn render_candidate_mask(template: str, captured: Vec<CapturedNumber>, mask: u8) -> str {
+pub fn render_candidate_mask(template: str, captured: Vec<CapturedNumber>, mask: u8) -> str {
     let bytes: [u8] = template
     let out = std.bytes.Bytes.with_capacity(bytes.len() + 8)
     let idx: u64 = 0
@@ -585,9 +595,8 @@ priv fn pack_rank(kind_r: u8, direct_r: u8, ctx_r: u8, qual_r: u8) -> u32 {
     (kind_r.to_u32() << 24) | (direct_r.to_u32() << 16) | (ctx_r.to_u32() << 8) | qual_r.to_u32()
 }
 
-priv fn pick_stat_match(
-    index: Map<str, u64>,
-    buckets: Vec<Vec<IndexedStatEntry>>,
+pub fn pick_stat_match_from_entries(
+    entries: [IndexedStatEntry],
     lower_better: Set<str>,
     key: str,
     preferred_kind: str,
@@ -596,8 +605,6 @@ priv fn pick_stat_match(
     mask: u8,
     unscalable: bool,
 ) -> Option<StatMatch> {
-    let bidx = index.get_cloned(key)?
-    let entries = buckets[bidx]
     if entries.len() == 0 { return .None }
     let best_rank: u32 = 0
     let best_idx: u64 = 0
@@ -657,6 +664,34 @@ priv fn pick_stat_match(
     })
 }
 
+pub fn clone_indexed_entry(e: IndexedStatEntry) -> IndexedStatEntry {
+    clone_indexed(e)
+}
+
+priv fn pick_stat_match(
+    index: Map<str, u64>,
+    buckets: Vec<Vec<IndexedStatEntry>>,
+    lower_better: Set<str>,
+    key: str,
+    preferred_kind: str,
+    category: Option<ItemCat>,
+    captured: Vec<CapturedNumber>,
+    mask: u8,
+    unscalable: bool,
+) -> Option<StatMatch> {
+    let bidx = index.get_cloned(key)?
+    pick_stat_match_from_entries(
+        buckets[bidx].view_of(),
+        lower_better,
+        key,
+        preferred_kind,
+        category,
+        captured,
+        mask,
+        unscalable,
+    )
+}
+
 priv fn db_is_lower_better_set(lower_better: Set<str>, stat_id: str) -> bool {
     if lower_better.len() == 0 { return false }
     let suffix = match str_split_once(stat_id, ".") {
@@ -666,7 +701,7 @@ priv fn db_is_lower_better_set(lower_better: Set<str>, stat_id: str) -> bool {
     lower_better.contains(suffix)
 }
 
-priv fn mask_list(n: u64) -> Vec<u8> {
+pub fn mask_list(n: u64) -> Vec<u8> {
     match n {
         0 => [0u8]
         1 => [0u8, 1u8]

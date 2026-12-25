@@ -72,6 +72,7 @@ pub struct AppSettings {
     pub dark_mode: bool = true
     pub setup_dismissed: bool = false
     pub results_position: str = "right"
+    pub game_language: str = "auto"
     pub loot_filter_path: Option<str> = .None
     pub chat_commands: Vec<ChatCommand> = default_chat_commands()
     pub regex_hotkeys: Vec<RegexHotkey> = []
@@ -122,6 +123,7 @@ pub fn AppSettings.sanitized(move settings: AppSettings) -> AppSettings {
     }
     settings.auto_check_updates = settings.update_mode != "off"
     settings.results_position = normalize_results_position(settings.results_position.clone()).clone()
+    settings.game_language = normalize_game_language(settings.game_language.clone())
     if settings.loot_filter_path is .Some(raw) {
         let trimmed = raw.trim()
         settings.loot_filter_path = if trimmed.is_empty() { .None } else { .Some(trimmed.clone()) }
@@ -221,6 +223,23 @@ pub fn normalize_results_position(raw: str) -> str {
         "left" => "left"
         "bottom" => "bottom"
         _ => "right"
+    }
+}
+
+/// Validates a PoE 2 game language preference code, falling back to `"auto"`.
+pub fn normalize_game_language(raw: str) -> str {
+    match std.text.ascii_lower_str(raw.trim()) {
+        "en" | "english" => "en"
+        "de" | "german" | "deutsch" => "de"
+        "fr" | "french" => "fr"
+        "es" | "spanish" => "es"
+        "pt" | "pt-br" | "br" | "portuguese" => "pt"
+        "ru" | "russian" => "ru"
+        "ja" | "jp" | "japanese" => "ja"
+        "ko" | "kr" | "korean" => "ko"
+        "th" | "thai" => "th"
+        "cmn-hant" | "zh" | "zh-tw" | "zh-hant" | "tw" => "cmn-Hant"
+        _ => "auto"
     }
 }
 

@@ -273,6 +273,34 @@ pub fn TradeSearchRequest.by_price_asc(move query: TradeQuery) -> TradeSearchReq
     TradeSearchRequest { query, sort }
 }
 
+/// Returns the GGG trade2 web host for a given game language code, defaulting to `www.pathofexile.com`.
+pub fn localized_trade_host(lang_code: str) -> str {
+    match std.text.ascii_lower_str(lang_code.trim()) {
+        "de" => "de.pathofexile.com"
+        "fr" => "fr.pathofexile.com"
+        "es" => "es.pathofexile.com"
+        "pt" | "pt-br" | "br" => "br.pathofexile.com"
+        "ru" => "ru.pathofexile.com"
+        "ja" | "jp" => "jp.pathofexile.com"
+        "ko" | "kr" => "poe.kakaogames.com"
+        "th" => "th.pathofexile.com"
+        "cmn-hant" | "zh" | "zh-tw" | "zh-hant" => "www.pathofexile.tw"
+        _ => "www.pathofexile.com"
+    }
+}
+
+/// Builds the browser fallback URL for a `trade2` search on a localized trade site.
+pub fn trade2_browser_url_for_lang(league: str, query_id: Option<str>, lang_code: str) -> str {
+    let host = localized_trade_host(lang_code)
+    let encoded_league = encode_path_segment(league)
+    if query_id is .Some(id) {
+        if !id.is_empty() {
+            return "https://$host/trade2/search/poe2/$encoded_league/${encode_path_segment(id)}"
+        }
+    }
+    "https://$host/trade2/search/poe2/$encoded_league"
+}
+
 /// Builds the browser fallback URL for a `trade2` search.
 pub fn trade2_browser_url(league: str, query_id: Option<str>) -> str {
     trade2_browser_url_with_query(league, query_id, .None)

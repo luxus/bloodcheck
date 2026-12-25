@@ -278,6 +278,10 @@ pub fn encode_parsed_item_json(item: ParsedItem) -> str {
     json_push_str_vec(mut out, item.unparsed)
     out.push_str(",\"sections\":")
     json_push_str_vec(mut out, item.sections)
+    out.push_str(",\"detected_lang\":")
+    json_push_str_val(mut out, item.detected_lang)
+    out.push_str(",\"localized_name\":")
+    json_push_opt_str(mut out, item.localized_name)
     out.push_byte('}')
     (try out.to_str()).ok() ?? "{}"
 }
@@ -534,6 +538,12 @@ pub fn decode_parsed_item_json(raw: [u8]) -> Option<ParsedItem> {
             item.unparsed = cur_str_vec(f.value)
         } else if f.key_eq("sections") {
             item.sections = cur_str_vec(f.value)
+        } else if f.key_eq("detected_lang") {
+            if (try f.value.as_str()) is .Ok(s) && s != "" {
+                item.detected_lang = s
+            }
+        } else if f.key_eq("localized_name") {
+            item.localized_name = cur_opt_str(f.value)
         }
     }
     .Some(item)

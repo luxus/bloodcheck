@@ -1,0 +1,1024 @@
+namespace vein_core
+
+pub fn build_en_strings() -> LocaleStrings {
+    LocaleStrings {
+        lang: .En
+        item_class_labels: ["Item Class:"]
+        rarity_labels: ["Rarity:"]
+        cannot_use_prefixes: ["You cannot use this item."]
+        price_note_labels: ["Note:"]
+        item_level_labels: ["Item Level:"]
+        area_level_labels: ["Area Level:"]
+        sockets_labels: ["Sockets:"]
+        requirements_headers: ["Requirements:", "Requirements"]
+        requires_labels: ["Requires:"]
+        req_level_tokens: ["Level:"]
+        req_str_tokens: ["Str:", "Strength"]
+        req_dex_tokens: ["Dex:", "Dexterity"]
+        req_int_tokens: ["Int:", "Intelligence"]
+        quality_labels: ["Quality:"]
+        stack_size_labels: ["Stack Size:"]
+        gem_level_labels: ["Level:"]
+        spirit_labels: ["Spirit:"]
+        unidentified_tier_labels: ["Unidentified Tier:"]
+        waystone_tier_labels: ["Waystone Tier:"]
+        armour_labels: ["Armour:"]
+        evasion_labels: ["Evasion Rating:"]
+        energy_shield_labels: ["Energy Shield:"]
+        runic_ward_labels: ["Runic Ward:"]
+        block_chance_labels: ["Block chance:"]
+        phys_dmg_labels: ["Physical Damage:"]
+        ele_dmg_labels: ["Elemental Damage:"]
+        fire_dmg_labels: ["Fire Damage:"]
+        cold_dmg_labels: ["Cold Damage:"]
+        light_dmg_labels: ["Lightning Damage:"]
+        chaos_dmg_labels: ["Chaos Damage:"]
+        crit_chance_labels: ["Critical Hit Chance:"]
+        aps_labels: ["Attacks per Second:"]
+        reload_time_labels: ["Reload Time:"]
+        monster_level_labels: ["Monster Level:"]
+        revives_labels: ["Revives Available:"]
+        pack_size_labels: ["Monster Pack Size:", "Pack Size:"]
+        magic_monsters_labels: ["Magic Monsters:"]
+        rare_monsters_labels: ["Rare Monsters:"]
+        item_rarity_labels: ["Item Rarity:"]
+        item_quantity_labels: ["Item Quantity:"]
+        waystone_drop_labels: ["Waystone Drop Chance:"]
+        flag_corrupted: ["Corrupted"]
+        flag_twice_corrupted: ["Twice Corrupted"]
+        flag_mirrored: ["Mirrored"]
+        flag_sanctified: ["Sanctified"]
+        flag_unidentified: ["Unidentified"]
+        flag_fractured: ["Fractured Item"]
+        flag_desecrated: ["Desecrated Item"]
+        flag_foil: ["Foil Unique"]
+        rar_normal: ["Normal"]
+        rar_magic: ["Magic"]
+        rar_rare: ["Rare"]
+        rar_unique: ["Unique"]
+        rar_currency: ["Currency"]
+        rar_gem: ["Gem"]
+        rar_divcard: ["Divination Card"]
+        rar_quest: ["Quest"]
+        affix_prefixes: ["Superior ", "Exceptional "]
+        affix_suffixes: []
+        unscalable_markers: base_unscalable_markers("")
+        mod_prefix_tokens: ["Prefix"]
+        mod_suffix_tokens: ["Suffix"]
+        mod_implicit_tokens: ["Implicit"]
+        mod_enchant_tokens: ["Enchant", "Enhancement"]
+        mod_corrupted_tokens: ["Corrupted", "Corruption"]
+        mod_crafted_tokens: ["Crafted"]
+        mod_fractured_tokens: ["Fractured"]
+        mod_desecrated_tokens: ["Desecrated"]
+        mod_rune_tokens: ["Rune"]
+        mod_tier_tokens: ["Tier:"]
+    }
+}
+
+pub fn build_de_strings() -> LocaleStrings {
+    let cm: Map<str, ItemCat> = Map.new()
+    insert_class_aliases(mut cm, .BodyArmour, ["Körperrüstungen", "Körperrüstung"])
+    insert_class_aliases(mut cm, .Helmet, ["Helme", "Helm"])
+    insert_class_aliases(mut cm, .Gloves, ["Handschuhe"])
+    insert_class_aliases(mut cm, .Boots, ["Stiefel"])
+    insert_class_aliases(mut cm, .TowerShield, ["Schilde", "Turmschilde"])
+    insert_class_aliases(mut cm, .Buckler, ["Faustschilde"])
+    insert_class_aliases(mut cm, .Focus, ["Fokusse", "Fokus"])
+    insert_class_aliases(mut cm, .Quiver, ["Köcher"])
+    insert_class_aliases(mut cm, .Bow, ["Bögen", "Bogen"])
+    insert_class_aliases(mut cm, .Crossbow, ["Armbrüste", "Armbrust"])
+    insert_class_aliases(mut cm, .OneHandedMace, ["Einhandkolben"])
+    insert_class_aliases(mut cm, .TwoHandedMace, ["Zweihandkolben"])
+    insert_class_aliases(mut cm, .Quarterstaff, ["Kampfstäbe", "Kampfstab"])
+    insert_class_aliases(mut cm, .Spear, ["Speere", "Speer"])
+    insert_class_aliases(mut cm, .Flail, ["Flegel"])
+    insert_class_aliases(mut cm, .OneHandedSword, ["Einhandschwerter"])
+    insert_class_aliases(mut cm, .TwoHandedSword, ["Zweihandschwerter"])
+    insert_class_aliases(mut cm, .OneHandedAxe, ["Einhandäxte"])
+    insert_class_aliases(mut cm, .TwoHandedAxe, ["Zweihandäxte"])
+    insert_class_aliases(mut cm, .Claw, ["Klauen"])
+    insert_class_aliases(mut cm, .Dagger, ["Dolche"])
+    insert_class_aliases(mut cm, .Wand, ["Zauberstäbe", "Zauberstab"])
+    insert_class_aliases(mut cm, .Staff, ["Stäbe", "Stab"])
+    insert_class_aliases(mut cm, .Sceptre, ["Zepter"])
+    insert_class_aliases(mut cm, .Talisman, ["Talismane"])
+    insert_class_aliases(mut cm, .Amulet, ["Amulette", "Amulett"])
+    insert_class_aliases(mut cm, .Ring, ["Ringe", "Ring"])
+    insert_class_aliases(mut cm, .Belt, ["Gürtel"])
+    insert_class_aliases(mut cm, .Jewel, ["Juwelen", "Juwel"])
+    insert_class_aliases(mut cm, .Flask, ["Lebensfläschchen", "Manafläschchen", "Fläschchen"])
+    insert_class_aliases(mut cm, .Charm, ["Phiolen", "Glücksbringer"])
+    insert_class_aliases(mut cm, .Waystone, ["Wegsteine", "Wegstein"])
+    insert_class_aliases(mut cm, .Tablet, ["Tafeln", "Tafel"])
+    insert_class_aliases(mut cm, .SkillGem, ["Fertigkeitengemmen"])
+    insert_class_aliases(mut cm, .SupportGem, ["Unterstützungsgemmen"])
+    insert_class_aliases(mut cm, .Currency, ["Stapelbare Währung", "Währung"])
+    insert_class_aliases(mut cm, .Rune, ["Runen", "Sockelbar"])
+    insert_class_aliases(mut cm, .SoulCore, ["Seelenkerne"])
+    LocaleStrings {
+        lang: .De
+        item_class_labels: ["Gegenstandsklasse:", "Item Class:"]
+        rarity_labels: ["Seltenheit:", "Rarity:"]
+        cannot_use_prefixes: ["Du kannst diesen Gegenstand nicht benutzen.", "You cannot use this item."]
+        price_note_labels: ["Hinweis:", "Note:"]
+        item_level_labels: ["Gegenstandsstufe:", "Item Level:"]
+        area_level_labels: ["Gebietsstufe:", "Area Level:"]
+        sockets_labels: ["Fassungen:", "Sockets:"]
+        requirements_headers: ["Anforderungen:", "Anforderungen", "Requirements:"]
+        requires_labels: ["Erfordert:", "Requires:"]
+        req_level_tokens: ["Stufe:", "Stufe"]
+        req_str_tokens: ["Str:", "Stärke", "Str"]
+        req_dex_tokens: ["Ges:", "Geschick", "Dex:", "Dex"]
+        req_int_tokens: ["Int:", "Intelligenz", "Int"]
+        quality_labels: ["Qualität:", "Quality:"]
+        stack_size_labels: ["Stapelgröße:", "Stack Size:"]
+        gem_level_labels: ["Stufe:", "Level:"]
+        spirit_labels: ["Wille:", "Spirit:"]
+        unidentified_tier_labels: ["Nicht identifizierter Level:", "Unidentified Tier:"]
+        waystone_tier_labels: ["Wegsteinlevel:", "Waystone Tier:"]
+        armour_labels: ["Rüstung:", "Armour:"]
+        evasion_labels: ["Ausweichwert:", "Evasion Rating:"]
+        energy_shield_labels: ["Energieschild:", "Energy Shield:"]
+        runic_ward_labels: ["Runenschutz:", "Runic Ward:"]
+        block_chance_labels: ["Blockchance:", "Block chance:"]
+        phys_dmg_labels: ["Physischer Schaden:", "Physical Damage:"]
+        ele_dmg_labels: ["Elementarschaden:", "Elemental Damage:"]
+        fire_dmg_labels: ["Feuerschaden:", "Fire Damage:"]
+        cold_dmg_labels: ["Kälteschaden:", "Cold Damage:"]
+        light_dmg_labels: ["Blitzschaden:", "Lightning Damage:"]
+        chaos_dmg_labels: ["Chaosschaden:", "Chaos Damage:"]
+        crit_chance_labels: ["Kritische Trefferchance:", "Critical Hit Chance:"]
+        aps_labels: ["Angriffe pro Sekunde:", "Attacks per Second:"]
+        reload_time_labels: ["Nachladezeit:", "Reload Time:"]
+        monster_level_labels: ["Monsterstufe:", "Monster Level:"]
+        revives_labels: ["Wiederbelebungen verfügbar:", "Revives Available:"]
+        pack_size_labels: ["Monstergruppengröße:", "Monster Pack Size:"]
+        magic_monsters_labels: ["Magische Monster:", "Magic Monsters:"]
+        rare_monsters_labels: ["Seltene Monster:", "Rare Monsters:"]
+        item_rarity_labels: ["Gegenstandsseltenheit:", "Item Rarity:"]
+        item_quantity_labels: ["Gegenstandsmenge:", "Item Quantity:"]
+        waystone_drop_labels: ["Wegstein-Dropchance:", "Waystone Drop Chance:"]
+        flag_corrupted: ["Verderbt", "Corrupted"]
+        flag_twice_corrupted: ["Doppelt verderbt", "Twice Corrupted"]
+        flag_mirrored: ["Gespiegelt", "Mirrored"]
+        flag_sanctified: ["Geheiligt", "Sanctified"]
+        flag_unidentified: ["Nicht identifiziert", "Unidentified"]
+        flag_fractured: ["Brüchiger Gegenstand", "Fractured Item"]
+        flag_desecrated: ["Entweihter Gegenstand", "Desecrated Item"]
+        flag_foil: ["Foil-Relikt", "Foil Unique"]
+        rar_normal: ["Normal"]
+        rar_magic: ["Magisch", "Magic"]
+        rar_rare: ["Selten", "Rare"]
+        rar_unique: ["Einzigartig", "Unique"]
+        rar_currency: ["Währung", "Currency"]
+        rar_gem: ["Gemme", "Gem"]
+        rar_divcard: ["Weissagungskarte", "Divination Card"]
+        rar_quest: ["Quest"]
+        affix_prefixes: ["Außergewöhnlicher ", "Außergewöhnliche ", "Außergewöhnliches ", "Superior ", "Exceptional "]
+        affix_suffixes: [" (hochwertig)"]
+        unscalable_markers: base_unscalable_markers(" — Nicht skalierbarer Wert")
+        mod_prefix_tokens: ["Präfix"]
+        mod_suffix_tokens: ["Suffix"]
+        mod_implicit_tokens: ["Implizit"]
+        mod_enchant_tokens: ["Verstärkung", "Verzauber"]
+        mod_corrupted_tokens: ["Verderbnis", "Verderbt"]
+        mod_crafted_tokens: ["Angefertigt"]
+        mod_fractured_tokens: ["Brüchig"]
+        mod_desecrated_tokens: ["Entweiht"]
+        mod_rune_tokens: ["Rune"]
+        mod_tier_tokens: ["Stufe:", "Level:"]
+        class_map: cm
+    }
+}
+
+pub fn build_fr_strings() -> LocaleStrings {
+    let cm: Map<str, ItemCat> = Map.new()
+    insert_class_aliases(mut cm, .BodyArmour, ["Armures", "Armure"])
+    insert_class_aliases(mut cm, .Helmet, ["Casques", "Casque"])
+    insert_class_aliases(mut cm, .Gloves, ["Gants"])
+    insert_class_aliases(mut cm, .Boots, ["Bottes"])
+    insert_class_aliases(mut cm, .TowerShield, ["Boucliers"])
+    insert_class_aliases(mut cm, .Focus, ["Focalisateurs"])
+    insert_class_aliases(mut cm, .Quiver, ["Carquois"])
+    insert_class_aliases(mut cm, .Bow, ["Arcs", "Arc"])
+    insert_class_aliases(mut cm, .Crossbow, ["Arbalètes", "Arbalète"])
+    insert_class_aliases(mut cm, .OneHandedMace, ["Masses à une main"])
+    insert_class_aliases(mut cm, .TwoHandedMace, ["Masses à deux mains"])
+    insert_class_aliases(mut cm, .Quarterstaff, ["Bâtons de combat"])
+    insert_class_aliases(mut cm, .Spear, ["Lances"])
+    insert_class_aliases(mut cm, .Wand, ["Baguettes"])
+    insert_class_aliases(mut cm, .Staff, ["Bâtons"])
+    insert_class_aliases(mut cm, .Sceptre, ["Sceptres"])
+    insert_class_aliases(mut cm, .Amulet, ["Amulettes", "Amulette"])
+    insert_class_aliases(mut cm, .Ring, ["Bagues", "Bague", "Anneaux"])
+    insert_class_aliases(mut cm, .Belt, ["Ceintures", "Ceinture"])
+    insert_class_aliases(mut cm, .Jewel, ["Joyaux", "Joyau"])
+    insert_class_aliases(mut cm, .Flask, ["Flacons de Vie", "Flacons de Mana", "Flacons"])
+    insert_class_aliases(mut cm, .Charm, ["Charmes"])
+    insert_class_aliases(mut cm, .Waystone, ["Pierres de téléportation", "Pierre de téléportation"])
+    insert_class_aliases(mut cm, .Tablet, ["Tablettes"])
+    insert_class_aliases(mut cm, .SkillGem, ["Gemmes d'Aptitude"])
+    insert_class_aliases(mut cm, .SupportGem, ["Gemmes de Soutien"])
+    insert_class_aliases(mut cm, .Currency, ["Objets monétaires empilables", "Objet monétaire", "Objets monétaires"])
+    LocaleStrings {
+        lang: .Fr
+        item_class_labels: ["Classe d'objet:", "Classe d’objet:", "Item Class:"]
+        rarity_labels: ["Rareté:", "Rarity:"]
+        cannot_use_prefixes: ["Vous ne pouvez pas utiliser cet objet", "You cannot use this item."]
+        price_note_labels: ["Commentaire:", "Note:"]
+        item_level_labels: ["Niveau de l'objet:", "Niveau de l’objet:", "Item Level:"]
+        area_level_labels: ["Niveau de la zone:", "Area Level:"]
+        sockets_labels: ["Châsses:", "Sockets:"]
+        requirements_headers: ["Prérequis:", "Prérequis", "Requirements:"]
+        requires_labels: ["Prérequis:", "Requires:"]
+        req_level_tokens: ["Niveau:", "Niveau"]
+        req_str_tokens: ["For:", "Force"]
+        req_dex_tokens: ["Dex:", "Dextérité"]
+        req_int_tokens: ["Int:", "Intelligence"]
+        quality_labels: ["Qualité:", "Quality:"]
+        stack_size_labels: ["Taille de l'ensemble:", "Taille de l’ensemble:", "Stack Size:"]
+        gem_level_labels: ["Niveau:", "Level:"]
+        spirit_labels: ["Esprit:", "Spirit:"]
+        unidentified_tier_labels: ["Unidentified Tier:"]
+        waystone_tier_labels: ["Palier de Pierre de téléportation:", "Waystone Tier:"]
+        armour_labels: ["Armure:", "Armour:"]
+        evasion_labels: ["Score d'Évasion:", "Score d’Évasion:", "Evasion Rating:"]
+        energy_shield_labels: ["Bouclier d'énergie:", "Bouclier d’énergie:", "Energy Shield:"]
+        runic_ward_labels: ["Sauvegarde runique:", "Runic Ward:"]
+        block_chance_labels: ["Chances de Blocage:", "Block chance:"]
+        phys_dmg_labels: ["Dégâts Physiques:", "Dégâts physiques:", "Physical Damage:"]
+        ele_dmg_labels: ["Dégâts Élémentaires:", "Dégâts élémentaires:", "Elemental Damage:"]
+        fire_dmg_labels: ["Dégâts de feu:", "Fire Damage:"]
+        cold_dmg_labels: ["Dégâts de froid:", "Cold Damage:"]
+        light_dmg_labels: ["Dégâts de foudre:", "Lightning Damage:"]
+        chaos_dmg_labels: ["Dégâts de chaos:", "Chaos Damage:"]
+        crit_chance_labels: ["Chances de Touche critique:", "Critical Hit Chance:"]
+        aps_labels: ["Attaques par seconde:", "Attacks per Second:"]
+        reload_time_labels: ["Temps de Rechargement:", "Reload Time:"]
+        monster_level_labels: ["Niveau des monstres:", "Monster Level:"]
+        revives_labels: ["Résurrections disponibles:", "Revives Available:"]
+        pack_size_labels: ["Taille des Groupes:", "Monster Pack Size:"]
+        magic_monsters_labels: ["Monstres magiques:", "Magic Monsters:"]
+        rare_monsters_labels: ["Monstres rares:", "Rare Monsters:"]
+        item_rarity_labels: ["Rareté des objets:", "Item Rarity:"]
+        item_quantity_labels: ["Quantité d'objets:", "Item Quantity:"]
+        waystone_drop_labels: ["Chances de trouver des Pierres de téléportation:", "Waystone Drop Chance:"]
+        flag_corrupted: ["Corrompu", "Corrupted"]
+        flag_twice_corrupted: ["Double Corruption", "Twice Corrupted"]
+        flag_mirrored: ["Reflété", "Mirrored"]
+        flag_sanctified: ["Sanctifié", "Sanctified"]
+        flag_unidentified: ["Non identifié", "Unidentified"]
+        flag_fractured: ["Objet fissuré", "Fractured Item"]
+        flag_desecrated: ["Objet profané", "Desecrated Item"]
+        flag_foil: ["Unique en version surbrillante", "Foil Unique"]
+        rar_normal: ["Normal"]
+        rar_magic: ["Magique", "Magic"]
+        rar_rare: ["Rare"]
+        rar_unique: ["Unique"]
+        rar_currency: ["Objet monétaire", "Currency"]
+        rar_gem: ["Gemme", "Gem"]
+        rar_divcard: ["Carte divinatoire", "Divination Card"]
+        rar_quest: ["Quête", "Quest"]
+        affix_prefixes: ["Exceptionnel ", "Exceptionnelle ", "Exceptionnels ", "Exceptionnelles ", "Superior ", "Exceptional "]
+        affix_suffixes: [" supérieur", " supérieure", " supérieurs", " supérieures"]
+        unscalable_markers: base_unscalable_markers(" — Valeur fixe")
+        mod_prefix_tokens: ["Préfixe"]
+        mod_suffix_tokens: ["Suffixe"]
+        mod_implicit_tokens: ["Implicite"]
+        mod_enchant_tokens: ["Amélioration"]
+        mod_corrupted_tokens: ["Corruption"]
+        mod_crafted_tokens: ["Artisanat"]
+        mod_fractured_tokens: ["Fissuré"]
+        mod_desecrated_tokens: ["Profané"]
+        mod_rune_tokens: ["Rune"]
+        mod_tier_tokens: ["Palier:", "Niveau:", "Rang:"]
+        class_map: cm
+    }
+}
+
+pub fn build_es_strings() -> LocaleStrings {
+    let cm: Map<str, ItemCat> = Map.new()
+    insert_class_aliases(mut cm, .BodyArmour, ["Armaduras corporales", "Armadura corporal"])
+    insert_class_aliases(mut cm, .Helmet, ["Cascos", "Casco"])
+    insert_class_aliases(mut cm, .Gloves, ["Guantes"])
+    insert_class_aliases(mut cm, .Boots, ["Botas"])
+    insert_class_aliases(mut cm, .TowerShield, ["Escudos", "Escudos torre"])
+    insert_class_aliases(mut cm, .Focus, ["Focos"])
+    insert_class_aliases(mut cm, .Quiver, ["Carjajes"])
+    insert_class_aliases(mut cm, .Bow, ["Arcos", "Arco"])
+    insert_class_aliases(mut cm, .Crossbow, ["Ballestas", "Ballesta"])
+    insert_class_aliases(mut cm, .OneHandedMace, ["Mazas a una mano"])
+    insert_class_aliases(mut cm, .TwoHandedMace, ["Mazas a dos manos"])
+    insert_class_aliases(mut cm, .Quarterstaff, ["Bastones largos"])
+    insert_class_aliases(mut cm, .Spear, ["Lanzas"])
+    insert_class_aliases(mut cm, .Wand, ["Varitas"])
+    insert_class_aliases(mut cm, .Staff, ["Báculos"])
+    insert_class_aliases(mut cm, .Sceptre, ["Cetros"])
+    insert_class_aliases(mut cm, .Amulet, ["Amuletos", "Amuleto"])
+    insert_class_aliases(mut cm, .Ring, ["Anillos", "Anillo"])
+    insert_class_aliases(mut cm, .Belt, ["Cinturones", "Cinturón"])
+    insert_class_aliases(mut cm, .Jewel, ["Joyas", "Joya"])
+    insert_class_aliases(mut cm, .Flask, ["Frascos de vida", "Frascos de maná", "Frascos"])
+    insert_class_aliases(mut cm, .Charm, ["Viales"])
+    insert_class_aliases(mut cm, .Waystone, ["Piedras guía", "Piedra guía"])
+    insert_class_aliases(mut cm, .Tablet, ["Tablillas"])
+    insert_class_aliases(mut cm, .SkillGem, ["Gemas de habilidad"])
+    insert_class_aliases(mut cm, .SupportGem, ["Gemas de asistencia"])
+    insert_class_aliases(mut cm, .Currency, ["Objetos monetarios apilables", "Objetos monetarios"])
+    LocaleStrings {
+        lang: .Es
+        item_class_labels: ["Clase de objeto:", "Item Class:"]
+        rarity_labels: ["Rareza:", "Rarity:"]
+        cannot_use_prefixes: ["No puedes usar este objeto.", "You cannot use this item."]
+        price_note_labels: ["Nota:", "Note:"]
+        item_level_labels: ["Nivel de objeto:", "Item Level:"]
+        area_level_labels: ["Nivel del área:", "Area Level:"]
+        sockets_labels: ["Engarces:", "Sockets:"]
+        requirements_headers: ["Requisitos:", "Requisitos", "Requirements:"]
+        requires_labels: ["Requiere:", "Requires:"]
+        req_level_tokens: ["Nivel:", "Nivel"]
+        req_str_tokens: ["Fue:", "Fuerza", "Fue"]
+        req_dex_tokens: ["Des:", "Destreza", "Des"]
+        req_int_tokens: ["Int:", "Inteligencia", "Int"]
+        quality_labels: ["Calidad:", "Quality:"]
+        stack_size_labels: ["Tamaño de la pila:", "Stack Size:"]
+        gem_level_labels: ["Nivel:", "Level:"]
+        spirit_labels: ["Espíritu:", "Spirit:"]
+        unidentified_tier_labels: ["Grado sin identificar:", "Unidentified Tier:"]
+        waystone_tier_labels: ["Grado de la piedra guía:", "Waystone Tier:"]
+        armour_labels: ["Armadura:", "Armour:"]
+        evasion_labels: ["Evasión:", "Evasion Rating:"]
+        energy_shield_labels: ["Escudo de energía:", "Energy Shield:"]
+        runic_ward_labels: ["Barrera rúnica:", "Runic Ward:"]
+        block_chance_labels: ["Probabilidad de bloqueo:", "Block chance:"]
+        phys_dmg_labels: ["Daño físico:", "Physical Damage:"]
+        ele_dmg_labels: ["Daño elemental:", "Elemental Damage:"]
+        fire_dmg_labels: ["Daño de fuego:", "Fire Damage:"]
+        cold_dmg_labels: ["Daño de hielo:", "Cold Damage:"]
+        light_dmg_labels: ["Daño de rayo:", "Lightning Damage:"]
+        chaos_dmg_labels: ["Daño de caos:", "Chaos Damage:"]
+        crit_chance_labels: ["Probabilidad de impacto crítico:", "Critical Hit Chance:"]
+        aps_labels: ["Ataques por segundo:", "Attacks per Second:"]
+        reload_time_labels: ["Tiempo de recarga:", "Reload Time:"]
+        monster_level_labels: ["Nivel de los monstruos:", "Monster Level:"]
+        revives_labels: ["Resurrecciones disponibles:", "Revives Available:"]
+        pack_size_labels: ["Tamaño de los grupos de monstruos:", "Monster Pack Size:"]
+        magic_monsters_labels: ["Monstruos mágicos:", "Magic Monsters:"]
+        rare_monsters_labels: ["Monstruos raros:", "Rare Monsters:"]
+        item_rarity_labels: ["Rareza de objetos:", "Item Rarity:"]
+        item_quantity_labels: ["Cantidad de objetos:", "Item Quantity:"]
+        waystone_drop_labels: ["Probabilidad de que caigan piedras guía:", "Waystone Drop Chance:"]
+        flag_corrupted: ["Corrupto", "Corrupted"]
+        flag_twice_corrupted: ["Doblemente corrupto", "Twice Corrupted"]
+        flag_mirrored: ["Reflejado", "Mirrored"]
+        flag_sanctified: ["Santificado", "Sanctified"]
+        flag_unidentified: ["Sin identificar", "Unidentified"]
+        flag_fractured: ["Objeto fracturado", "Fractured Item"]
+        flag_desecrated: ["Objeto profanado", "Desecrated Item"]
+        flag_foil: ["Único brillante", "Foil Unique"]
+        rar_normal: ["Normal"]
+        rar_magic: ["Mágico", "Magic"]
+        rar_rare: ["Raro", "Rare"]
+        rar_unique: ["Único", "Unique"]
+        rar_currency: ["Objetos monetarios", "Currency"]
+        rar_gem: ["Gema", "Gem"]
+        rar_divcard: ["Carta de adivinación", "Divination Card"]
+        rar_quest: ["Misión", "Quest"]
+        affix_prefixes: ["Superior ", "Exceptional "]
+        affix_suffixes: [" Superior", " Superiores", " excepcional", " excepcionales"]
+        unscalable_markers: base_unscalable_markers(" — Valor fijo")
+        mod_prefix_tokens: ["prefijo", "Prefijo"]
+        mod_suffix_tokens: ["sufijo", "Sufijo"]
+        mod_implicit_tokens: ["implícito", "Implícito"]
+        mod_enchant_tokens: ["Mejoría"]
+        mod_corrupted_tokens: ["corrupción", "Corrupción", "Corrupto"]
+        mod_crafted_tokens: ["fabricación"]
+        mod_fractured_tokens: ["fracturado"]
+        mod_desecrated_tokens: ["profanado"]
+        mod_rune_tokens: ["runa", "Runa"]
+        mod_tier_tokens: ["Grado:", "Nivel:"]
+        class_map: cm
+    }
+}
+
+pub fn build_pt_strings() -> LocaleStrings {
+    let cm: Map<str, ItemCat> = Map.new()
+    insert_class_aliases(mut cm, .BodyArmour, ["Peitorais", "Peitoral"])
+    insert_class_aliases(mut cm, .Helmet, ["Elmos", "Elmo"])
+    insert_class_aliases(mut cm, .Gloves, ["Luvas"])
+    insert_class_aliases(mut cm, .Boots, ["Botas"])
+    insert_class_aliases(mut cm, .TowerShield, ["Escudos", "Escudos Torre"])
+    insert_class_aliases(mut cm, .Focus, ["Focos"])
+    insert_class_aliases(mut cm, .Quiver, ["Aljavas"])
+    insert_class_aliases(mut cm, .Bow, ["Arcos", "Arco"])
+    insert_class_aliases(mut cm, .Crossbow, ["Bestas", "Besta"])
+    insert_class_aliases(mut cm, .OneHandedMace, ["Maças de Uma Mão"])
+    insert_class_aliases(mut cm, .TwoHandedMace, ["Maças de Duas Mãos"])
+    insert_class_aliases(mut cm, .Quarterstaff, ["Bordões"])
+    insert_class_aliases(mut cm, .Spear, ["Lanças"])
+    insert_class_aliases(mut cm, .Wand, ["Varinhas"])
+    insert_class_aliases(mut cm, .Staff, ["Cajados"])
+    insert_class_aliases(mut cm, .Sceptre, ["Cetros"])
+    insert_class_aliases(mut cm, .Amulet, ["Amuletos", "Amuleto"])
+    insert_class_aliases(mut cm, .Ring, ["Anéis", "Anel"])
+    insert_class_aliases(mut cm, .Belt, ["Cintos", "Cinto"])
+    insert_class_aliases(mut cm, .Jewel, ["Joias", "Joia"])
+    insert_class_aliases(mut cm, .Flask, ["Frascos de Vida", "Frascos de Mana", "Frascos"])
+    insert_class_aliases(mut cm, .Charm, ["Patuás"])
+    insert_class_aliases(mut cm, .Waystone, ["Pedras-guia", "Pedra-guia"])
+    insert_class_aliases(mut cm, .Tablet, ["Tábuas"])
+    insert_class_aliases(mut cm, .SkillGem, ["Gemas de Habilidade"])
+    insert_class_aliases(mut cm, .SupportGem, ["Gemas de Suporte"])
+    insert_class_aliases(mut cm, .Currency, ["Moedas Empilháveis", "Moeda"])
+    LocaleStrings {
+        lang: .Pt
+        item_class_labels: ["Classe do Item:", "Item Class:"]
+        rarity_labels: ["Raridade:", "Rarity:"]
+        cannot_use_prefixes: ["Você não pode usar este item.", "You cannot use this item."]
+        price_note_labels: ["Nota:", "Note:"]
+        item_level_labels: ["Nível do Item:", "Item Level:"]
+        area_level_labels: ["Nível da Área:", "Area Level:"]
+        sockets_labels: ["Encaixes:", "Sockets:"]
+        requirements_headers: ["Requisitos:", "Requisitos", "Requirements:"]
+        requires_labels: ["Requer:", "Requires:"]
+        req_level_tokens: ["Nível:", "Nível"]
+        req_str_tokens: ["For:", "Força", "For"]
+        req_dex_tokens: ["Des:", "Destreza", "Des"]
+        req_int_tokens: ["Int:", "Inteligência", "Int"]
+        quality_labels: ["Qualidade:", "Quality:"]
+        stack_size_labels: ["Tamanho da Pilha:", "Stack Size:"]
+        gem_level_labels: ["Nível:", "Level:"]
+        spirit_labels: ["Espírito:", "Spirit:"]
+        unidentified_tier_labels: ["Unidentified Tier:"]
+        waystone_tier_labels: ["Nível da Pedra-guia:", "Waystone Tier:"]
+        armour_labels: ["Armadura:", "Armour:"]
+        evasion_labels: ["Evasão:", "Evasion Rating:"]
+        energy_shield_labels: ["Escudo de Energia:", "Energy Shield:"]
+        runic_ward_labels: ["Salvaguarda Rúnica:", "Runic Ward:"]
+        block_chance_labels: ["Chance de Bloqueio:", "Block chance:"]
+        phys_dmg_labels: ["Dano Físico:", "Physical Damage:"]
+        ele_dmg_labels: ["Dano Elemental:", "Elemental Damage:"]
+        fire_dmg_labels: ["Dano de Fogo:", "Fire Damage:"]
+        cold_dmg_labels: ["Dano de Frio:", "Cold Damage:"]
+        light_dmg_labels: ["Dano Elétrico:", "Lightning Damage:"]
+        chaos_dmg_labels: ["Dano de Caos:", "Chaos Damage:"]
+        crit_chance_labels: ["Chance de Golpe Crítico:", "Critical Hit Chance:"]
+        aps_labels: ["Ataques por Segundo:", "Attacks per Second:"]
+        reload_time_labels: ["Tempo de Recarga:", "Reload Time:"]
+        monster_level_labels: ["Nível dos Monstros:", "Monster Level:"]
+        revives_labels: ["Renascimentos Disponíveis:", "Revives Available:"]
+        pack_size_labels: ["Tamanho de Grupos de Monstros:", "Monster Pack Size:"]
+        magic_monsters_labels: ["Monstros Mágicos:", "Magic Monsters:"]
+        rare_monsters_labels: ["Monstros Raros:", "Rare Monsters:"]
+        item_rarity_labels: ["Raridade de Itens:", "Item Rarity:"]
+        item_quantity_labels: ["Quantidade de Itens:", "Item Quantity:"]
+        waystone_drop_labels: ["Chance de obtenção de Pedra-guia:", "Waystone Drop Chance:"]
+        flag_corrupted: ["Corrompido", "Corrupted"]
+        flag_twice_corrupted: ["Corrompido Duas Vezes", "Twice Corrupted"]
+        flag_mirrored: ["Espelhado", "Mirrored"]
+        flag_sanctified: ["Santificado", "Sanctified"]
+        flag_unidentified: ["Sem Identificação", "Unidentified"]
+        flag_fractured: ["Item Rompido", "Fractured Item"]
+        flag_desecrated: ["Item Profanado", "Desecrated Item"]
+        flag_foil: ["Único Metalizado", "Foil Unique"]
+        rar_normal: ["Normal"]
+        rar_magic: ["Mágico", "Magic"]
+        rar_rare: ["Raro", "Rare"]
+        rar_unique: ["Único", "Unique"]
+        rar_currency: ["Moeda", "Currency"]
+        rar_gem: ["Gema", "Gem"]
+        rar_divcard: ["Carta de Adivinhação", "Divination Card"]
+        rar_quest: ["Missão", "Quest"]
+        affix_prefixes: ["Superior ", "Exceptional "]
+        affix_suffixes: [" Superior", " Excepcional", " Excepcionais"]
+        unscalable_markers: base_unscalable_markers(" — Valor não escalável")
+        mod_prefix_tokens: ["Prefixo"]
+        mod_suffix_tokens: ["Sufixo"]
+        mod_implicit_tokens: ["Implícito"]
+        mod_enchant_tokens: ["Melhoria"]
+        mod_corrupted_tokens: ["Corrupção", "Corrompido"]
+        mod_crafted_tokens: ["Criou"]
+        mod_fractured_tokens: ["Rompido"]
+        mod_desecrated_tokens: ["Profanado"]
+        mod_rune_tokens: ["Runa"]
+        mod_tier_tokens: ["Nível:", "Tier:"]
+        class_map: cm
+    }
+}
+
+pub fn build_ru_strings() -> LocaleStrings {
+    let cm: Map<str, ItemCat> = Map.new()
+    insert_class_aliases(mut cm, .BodyArmour, ["Нательные доспехи", "Доспехи"])
+    insert_class_aliases(mut cm, .Helmet, ["Шлемы", "Шлем"])
+    insert_class_aliases(mut cm, .Gloves, ["Перчатки"])
+    insert_class_aliases(mut cm, .Boots, ["Обувь", "Сапоги"])
+    insert_class_aliases(mut cm, .TowerShield, ["Щиты", "Башенные щиты"])
+    insert_class_aliases(mut cm, .Focus, ["Фокусы"])
+    insert_class_aliases(mut cm, .Quiver, ["Колчаны"])
+    insert_class_aliases(mut cm, .Bow, ["Луки", "Лук"])
+    insert_class_aliases(mut cm, .Crossbow, ["Арбалеты", "Арбалет"])
+    insert_class_aliases(mut cm, .OneHandedMace, ["Одноручные булавы"])
+    insert_class_aliases(mut cm, .TwoHandedMace, ["Двуручные булавы"])
+    insert_class_aliases(mut cm, .Quarterstaff, ["Боевые посохи"])
+    insert_class_aliases(mut cm, .Spear, ["Копья"])
+    insert_class_aliases(mut cm, .Wand, ["Жезлы"])
+    insert_class_aliases(mut cm, .Staff, ["Посохи"])
+    insert_class_aliases(mut cm, .Sceptre, ["Скипетры"])
+    insert_class_aliases(mut cm, .Amulet, ["Амулеты", "Амулет"])
+    insert_class_aliases(mut cm, .Ring, ["Кольца", "Кольцо"])
+    insert_class_aliases(mut cm, .Belt, ["Пояса", "Пояс"])
+    insert_class_aliases(mut cm, .Jewel, ["Самоцветы", "Самоцвет"])
+    insert_class_aliases(mut cm, .Flask, ["Флаконы жизни", "Флаконы маны", "Флаконы"])
+    insert_class_aliases(mut cm, .Charm, ["Обереги"])
+    insert_class_aliases(mut cm, .Waystone, ["Путевые камни", "Путевой камень"])
+    insert_class_aliases(mut cm, .Tablet, ["Плитки"])
+    insert_class_aliases(mut cm, .SkillGem, ["Камни умений"])
+    insert_class_aliases(mut cm, .SupportGem, ["Камни поддержки"])
+    insert_class_aliases(mut cm, .Currency, ["Валюта"])
+    LocaleStrings {
+        lang: .Ru
+        item_class_labels: ["Класс предмета:", "Item Class:"]
+        rarity_labels: ["Редкость:", "Rarity:"]
+        cannot_use_prefixes: ["Вы не можете использовать этот предмет", "You cannot use this item."]
+        price_note_labels: ["Примечание:", "Note:"]
+        item_level_labels: ["Уровень предмета:", "Item Level:"]
+        area_level_labels: ["Уровень области:", "Area Level:"]
+        sockets_labels: ["Гнезда:", "Гнёзда:", "Sockets:"]
+        requirements_headers: ["Требования:", "Требования", "Requirements:"]
+        requires_labels: ["Требуется:", "Requires:"]
+        req_level_tokens: ["Уровень:", "Уровень"]
+        req_str_tokens: ["Сила:", "Сила"]
+        req_dex_tokens: ["Ловк:", "Ловкость"]
+        req_int_tokens: ["Инт:", "Интеллект"]
+        quality_labels: ["Качество:", "Quality:"]
+        stack_size_labels: ["Размер стопки:", "Stack Size:"]
+        gem_level_labels: ["Уровень:", "Level:"]
+        spirit_labels: ["Дух:", "Spirit:"]
+        unidentified_tier_labels: ["Unidentified Tier:"]
+        waystone_tier_labels: ["Уровень путевого камня:", "Waystone Tier:"]
+        armour_labels: ["Броня:", "Armour:"]
+        evasion_labels: ["Уклонение:", "Evasion Rating:"]
+        energy_shield_labels: ["Энергетический щит:", "Energy Shield:"]
+        runic_ward_labels: ["Рунический барьер:", "Runic Ward:"]
+        block_chance_labels: ["Шанс блока:", "Block chance:"]
+        phys_dmg_labels: ["Физический урон:", "Physical Damage:"]
+        ele_dmg_labels: ["Урон от стихий:", "Elemental Damage:"]
+        fire_dmg_labels: ["Урон от огня:", "Fire Damage:"]
+        cold_dmg_labels: ["Урон от холода:", "Cold Damage:"]
+        light_dmg_labels: ["Урон от молнии:", "Lightning Damage:"]
+        chaos_dmg_labels: ["Урон хаосом:", "Chaos Damage:"]
+        crit_chance_labels: ["Шанс крит. попадания:", "Critical Hit Chance:"]
+        aps_labels: ["Атак в секунду:", "Attacks per Second:"]
+        reload_time_labels: ["Время перезарядки:", "Reload Time:"]
+        monster_level_labels: ["Уровень монстров:", "Monster Level:"]
+        revives_labels: ["Доступно возрождений:", "Revives Available:"]
+        pack_size_labels: ["Размер групп монстров:", "Monster Pack Size:"]
+        magic_monsters_labels: ["Волшебные монстры:", "Magic Monsters:"]
+        rare_monsters_labels: ["Редкие монстры:", "Rare Monsters:"]
+        item_rarity_labels: ["Редкость предметов:", "Item Rarity:"]
+        item_quantity_labels: ["Количество предметов:", "Item Quantity:"]
+        waystone_drop_labels: ["Шанс выпадения путевого камня:", "Waystone Drop Chance:"]
+        flag_corrupted: ["Осквернено", "Corrupted"]
+        flag_twice_corrupted: ["Дважды осквернено", "Twice Corrupted"]
+        flag_mirrored: ["Отражено", "Mirrored"]
+        flag_sanctified: ["Освящено", "Sanctified"]
+        flag_unidentified: ["Неопознано", "Unidentified"]
+        flag_fractured: ["Расколотый предмет", "Fractured Item"]
+        flag_desecrated: ["Очернённый предмет", "Desecrated Item"]
+        flag_foil: ["Особый уникальный предмет", "Foil Unique"]
+        rar_normal: ["Обычный", "Normal"]
+        rar_magic: ["Волшебный", "Magic"]
+        rar_rare: ["Редкий", "Rare"]
+        rar_unique: ["Уникальный", "Unique"]
+        rar_currency: ["Валюта", "Currency"]
+        rar_gem: ["Камень", "Gem"]
+        rar_divcard: ["Гадальная карта", "Divination Card"]
+        rar_quest: ["Задание", "Quest"]
+        affix_prefixes: ["Образцовый ", "Образцовая ", "Образцовое ", "Образцовые ", "Superior ", "Exceptional "]
+        affix_suffixes: [" высокого качества"]
+        unscalable_markers: base_unscalable_markers(" — Неизменяемое значение")
+        mod_prefix_tokens: ["Префикс"]
+        mod_suffix_tokens: ["Суффикс"]
+        mod_implicit_tokens: ["Собственное"]
+        mod_enchant_tokens: ["Улучшение"]
+        mod_corrupted_tokens: ["осквернения", "Осквернено"]
+        mod_crafted_tokens: ["Ремесленное"]
+        mod_fractured_tokens: ["Расколотое"]
+        mod_desecrated_tokens: ["Очернённое"]
+        mod_rune_tokens: ["Руна", "руна"]
+        mod_tier_tokens: ["Уровень:", "Ранг:"]
+        class_map: cm
+    }
+}
+
+pub fn build_ja_strings() -> LocaleStrings {
+    let cm: Map<str, ItemCat> = Map.new()
+    insert_class_aliases(mut cm, .BodyArmour, ["鎧"])
+    insert_class_aliases(mut cm, .Helmet, ["兜"])
+    insert_class_aliases(mut cm, .Gloves, ["手袋"])
+    insert_class_aliases(mut cm, .Boots, ["靴"])
+    insert_class_aliases(mut cm, .TowerShield, ["盾"])
+    insert_class_aliases(mut cm, .Focus, ["フォーカス"])
+    insert_class_aliases(mut cm, .Quiver, ["矢筒"])
+    insert_class_aliases(mut cm, .Bow, ["弓"])
+    insert_class_aliases(mut cm, .Crossbow, ["クロスボウ"])
+    insert_class_aliases(mut cm, .OneHandedMace, ["片手メイス"])
+    insert_class_aliases(mut cm, .TwoHandedMace, ["両手メイス"])
+    insert_class_aliases(mut cm, .Quarterstaff, ["クォータースタッフ"])
+    insert_class_aliases(mut cm, .Spear, ["槍"])
+    insert_class_aliases(mut cm, .Wand, ["ワンド"])
+    insert_class_aliases(mut cm, .Staff, ["スタッフ"])
+    insert_class_aliases(mut cm, .Sceptre, ["セプター"])
+    insert_class_aliases(mut cm, .Amulet, ["アミュレット"])
+    insert_class_aliases(mut cm, .Ring, ["指輪"])
+    insert_class_aliases(mut cm, .Belt, ["ベルト"])
+    insert_class_aliases(mut cm, .Jewel, ["ジュエル"])
+    insert_class_aliases(mut cm, .Flask, ["ライフフラスコ", "マナフラスコ", "フラスコ"])
+    insert_class_aliases(mut cm, .Charm, ["チャーム"])
+    insert_class_aliases(mut cm, .Waystone, ["ウェイストーン"])
+    insert_class_aliases(mut cm, .Tablet, ["石板"])
+    insert_class_aliases(mut cm, .SkillGem, ["スキルジェム"])
+    insert_class_aliases(mut cm, .SupportGem, ["サポートジェム"])
+    insert_class_aliases(mut cm, .Currency, ["スタック可能カレンシー", "カレンシー"])
+    LocaleStrings {
+        lang: .Ja
+        item_class_labels: ["アイテムクラス:", "アイテムクラス：", "Item Class:"]
+        rarity_labels: ["レアリティ:", "レアリティ：", "Rarity:"]
+        cannot_use_prefixes: ["このアイテムを使用できません", "You cannot use this item."]
+        price_note_labels: ["メモ:", "メモ：", "Note:"]
+        item_level_labels: ["アイテムレベル:", "アイテムレベル：", "Item Level:"]
+        area_level_labels: ["エリアレベル:", "エリアレベル：", "Area Level:"]
+        sockets_labels: ["ソケット:", "ソケット：", "Sockets:"]
+        requirements_headers: ["装備要求:", "装備要求：", "装備要求", "Requirements:"]
+        requires_labels: ["装備条件：", "装備条件:", "Requires:"]
+        req_level_tokens: ["レベル:", "レベル"]
+        req_str_tokens: ["筋力:", "筋力"]
+        req_dex_tokens: ["器用さ:", "器用さ"]
+        req_int_tokens: ["知性:", "知性"]
+        quality_labels: ["品質:", "品質：", "Quality:"]
+        stack_size_labels: ["スタック数:", "スタック数：", "Stack Size:"]
+        gem_level_labels: ["レベル:", "レベル：", "Level:"]
+        spirit_labels: ["スピリット:", "スピリット：", "Spirit:"]
+        unidentified_tier_labels: ["Unidentified Tier:"]
+        waystone_tier_labels: ["ウェイストーンティア:", "ウェイストーンティア：", "Waystone Tier:"]
+        armour_labels: ["アーマー:", "アーマー：", "Armour:"]
+        evasion_labels: ["回避力:", "回避力：", "Evasion Rating:"]
+        energy_shield_labels: ["エナジーシールド:", "エナジーシールド：", "Energy Shield:"]
+        runic_ward_labels: ["ルーンワード:", "ルーンワード：", "Runic Ward:"]
+        block_chance_labels: ["ブロック率:", "ブロック率：", "Block chance:"]
+        phys_dmg_labels: ["物理ダメージ:", "物理ダメージ：", "Physical Damage:"]
+        ele_dmg_labels: ["元素ダメージ:", "元素ダメージ：", "Elemental Damage:"]
+        fire_dmg_labels: ["火ダメージ:", "火ダメージ：", "Fire Damage:"]
+        cold_dmg_labels: ["冷気ダメージ:", "冷気ダメージ：", "Cold Damage:"]
+        light_dmg_labels: ["雷ダメージ:", "雷ダメージ：", "Lightning Damage:"]
+        chaos_dmg_labels: ["混沌ダメージ:", "Chaos Damage:"]
+        crit_chance_labels: ["クリティカルヒット率:", "クリティカルヒット率：", "Critical Hit Chance:"]
+        aps_labels: ["秒間アタック回数:", "秒間アタック回数：", "Attacks per Second:"]
+        reload_time_labels: ["リロード時間:", "リロード時間：", "Reload Time:"]
+        monster_level_labels: ["モンスターレベル:", "Monster Level:"]
+        revives_labels: ["復活が利用可能:", "Revives Available:"]
+        pack_size_labels: ["パックサイズ:", "Monster Pack Size:"]
+        magic_monsters_labels: ["マジックモンスター:", "Magic Monsters:"]
+        rare_monsters_labels: ["レアモンスター:", "Rare Monsters:"]
+        item_rarity_labels: ["アイテムレアリティ:", "Item Rarity:"]
+        item_quantity_labels: ["アイテム数量:", "Item Quantity:"]
+        waystone_drop_labels: ["ウェイストーンドロップ確率:", "Waystone Drop Chance:"]
+        flag_corrupted: ["コラプト状態", "Corrupted"]
+        flag_twice_corrupted: ["ダブルコラプト状態", "Twice Corrupted"]
+        flag_mirrored: ["ミラー状態", "Mirrored"]
+        flag_sanctified: ["聖別化", "Sanctified"]
+        flag_unidentified: ["未鑑定", "Unidentified"]
+        flag_fractured: ["フラクチャーアイテム", "Fractured Item"]
+        flag_desecrated: ["冒涜アイテム", "Desecrated Item"]
+        flag_foil: ["フォイルユニーク", "Foil Unique"]
+        rar_normal: ["ノーマル", "Normal"]
+        rar_magic: ["マジック", "Magic"]
+        rar_rare: ["レア", "Rare"]
+        rar_unique: ["ユニーク", "Unique"]
+        rar_currency: ["カレンシー", "Currency"]
+        rar_gem: ["ジェム", "Gem"]
+        rar_divcard: ["占いカード", "Divination Card"]
+        rar_quest: ["クエスト", "Quest"]
+        affix_prefixes: ["上質な ", "規格外の ", "Superior ", "Exceptional "]
+        affix_suffixes: []
+        unscalable_markers: base_unscalable_markers(" — スケールできない値")
+        mod_prefix_tokens: ["プレフィックス"]
+        mod_suffix_tokens: ["サフィックス"]
+        mod_implicit_tokens: ["暗黙"]
+        mod_enchant_tokens: ["エンハンス"]
+        mod_corrupted_tokens: ["コラプト"]
+        mod_crafted_tokens: ["クラフト"]
+        mod_fractured_tokens: ["フラクチャー"]
+        mod_desecrated_tokens: ["冒涜"]
+        mod_rune_tokens: ["ルーン"]
+        mod_tier_tokens: ["ティア:", "ティア：", "レベル:"]
+        class_map: cm
+    }
+}
+
+pub fn build_ko_strings() -> LocaleStrings {
+    let cm: Map<str, ItemCat> = Map.new()
+    insert_class_aliases(mut cm, .BodyArmour, ["갑옷"])
+    insert_class_aliases(mut cm, .Helmet, ["투구"])
+    insert_class_aliases(mut cm, .Gloves, ["장갑"])
+    insert_class_aliases(mut cm, .Boots, ["장화"])
+    insert_class_aliases(mut cm, .TowerShield, ["방패"])
+    insert_class_aliases(mut cm, .Focus, ["집중구"])
+    insert_class_aliases(mut cm, .Quiver, ["화살통"])
+    insert_class_aliases(mut cm, .Bow, ["활"])
+    insert_class_aliases(mut cm, .Crossbow, ["쇠뇌"])
+    insert_class_aliases(mut cm, .OneHandedMace, ["한손 철퇴"])
+    insert_class_aliases(mut cm, .TwoHandedMace, ["양손 철퇴"])
+    insert_class_aliases(mut cm, .Quarterstaff, ["육척봉"])
+    insert_class_aliases(mut cm, .Spear, ["창"])
+    insert_class_aliases(mut cm, .Wand, ["마법봉"])
+    insert_class_aliases(mut cm, .Staff, ["지팡이"])
+    insert_class_aliases(mut cm, .Sceptre, ["셉터"])
+    insert_class_aliases(mut cm, .Amulet, ["목걸이"])
+    insert_class_aliases(mut cm, .Ring, ["반지"])
+    insert_class_aliases(mut cm, .Belt, ["허리띠"])
+    insert_class_aliases(mut cm, .Jewel, ["주얼"])
+    insert_class_aliases(mut cm, .Flask, ["생명력 플라스크", "마나 플라스크", "플라스크"])
+    insert_class_aliases(mut cm, .Charm, ["호신부"])
+    insert_class_aliases(mut cm, .Waystone, ["경로석"])
+    insert_class_aliases(mut cm, .Tablet, ["서판"])
+    insert_class_aliases(mut cm, .SkillGem, ["스킬 젬"])
+    insert_class_aliases(mut cm, .SupportGem, ["보조 젬"])
+    insert_class_aliases(mut cm, .Currency, ["중첩 가능 화폐", "화폐"])
+    LocaleStrings {
+        lang: .Ko
+        item_class_labels: ["아이템 종류:", "Item Class:"]
+        rarity_labels: ["아이템 희귀도:", "Rarity:"]
+        cannot_use_prefixes: ["아이템 착용 불가", "You cannot use this item."]
+        price_note_labels: ["메모:", "Note:"]
+        item_level_labels: ["아이템 레벨:", "Item Level:"]
+        area_level_labels: ["지역 레벨:", "Area Level:"]
+        sockets_labels: ["홈:", "Sockets:"]
+        requirements_headers: ["요구사항:", "요구사항", "Requirements:"]
+        requires_labels: ["요구 사항:", "Requires:"]
+        req_level_tokens: ["레벨:", "레벨"]
+        req_str_tokens: ["힘:", "힘"]
+        req_dex_tokens: ["민첩:", "민첩"]
+        req_int_tokens: ["지능:", "지능"]
+        quality_labels: ["퀄리티:", "Quality:"]
+        stack_size_labels: ["중첩 개수:", "Stack Size:"]
+        gem_level_labels: ["레벨:", "Level:"]
+        spirit_labels: ["정신력:", "Spirit:"]
+        unidentified_tier_labels: ["Unidentified Tier:"]
+        waystone_tier_labels: ["경로석 등급:", "Waystone Tier:"]
+        armour_labels: ["방어도:", "Armour:"]
+        evasion_labels: ["회피:", "Evasion Rating:"]
+        energy_shield_labels: ["에너지 보호막:", "Energy Shield:"]
+        runic_ward_labels: ["룬 수호:", "Runic Ward:"]
+        block_chance_labels: ["막기 확률:", "Block chance:"]
+        phys_dmg_labels: ["물리 피해:", "Physical Damage:"]
+        ele_dmg_labels: ["원소 피해:", "Elemental Damage:"]
+        fire_dmg_labels: ["화염 피해:", "Fire Damage:"]
+        cold_dmg_labels: ["냉기 피해:", "Cold Damage:"]
+        light_dmg_labels: ["번개 피해:", "Lightning Damage:"]
+        chaos_dmg_labels: ["카오스 피해:", "Chaos Damage:"]
+        crit_chance_labels: ["치명타 명중 확률:", "Critical Hit Chance:"]
+        aps_labels: ["초당 공격 횟수:", "Attacks per Second:"]
+        reload_time_labels: ["재장전 시간:", "Reload Time:"]
+        monster_level_labels: ["몬스터 레벨:", "Monster Level:"]
+        revives_labels: ["부활 횟수:", "Revives Available:"]
+        pack_size_labels: ["무리 규모:", "Monster Pack Size:"]
+        magic_monsters_labels: ["마법 몬스터:", "Magic Monsters:"]
+        rare_monsters_labels: ["희귀 몬스터:", "Rare Monsters:"]
+        item_rarity_labels: ["아이템 희귀도:", "Item Rarity:"]
+        item_quantity_labels: ["아이템 수량:", "Item Quantity:"]
+        waystone_drop_labels: ["경로석 출현 확률:", "Waystone Drop Chance:"]
+        flag_corrupted: ["타락", "Corrupted"]
+        flag_twice_corrupted: ["두 번 타락", "Twice Corrupted"]
+        flag_mirrored: ["복제", "Mirrored"]
+        flag_sanctified: ["축성", "Sanctified"]
+        flag_unidentified: ["미확인", "Unidentified"]
+        flag_fractured: ["분열된 아이템", "Fractured Item"]
+        flag_desecrated: ["훼손된 아이템", "Desecrated Item"]
+        flag_foil: ["반짝이 버전 고유 아이템", "Foil Unique"]
+        rar_normal: ["일반", "Normal"]
+        rar_magic: ["마법", "Magic"]
+        rar_rare: ["희귀", "Rare"]
+        rar_unique: ["고유", "Unique"]
+        rar_currency: ["화폐", "Currency"]
+        rar_gem: ["젬", "Gem"]
+        rar_divcard: ["점술 카드", "Divination Card"]
+        rar_quest: ["퀘스트", "Quest"]
+        affix_prefixes: ["상급 ", "특출난 ", "Superior ", "Exceptional "]
+        affix_suffixes: []
+        unscalable_markers: base_unscalable_markers(" — 변경이 불가능한 값")
+        mod_prefix_tokens: ["접두어"]
+        mod_suffix_tokens: ["접미어"]
+        mod_implicit_tokens: ["고정 속성"]
+        mod_enchant_tokens: ["향상"]
+        mod_corrupted_tokens: ["타락"]
+        mod_crafted_tokens: ["제작된"]
+        mod_fractured_tokens: ["분열된"]
+        mod_desecrated_tokens: ["훼손된"]
+        mod_rune_tokens: ["룬"]
+        mod_tier_tokens: ["등급:", "레벨:"]
+        class_map: cm
+    }
+}
+
+pub fn build_th_strings() -> LocaleStrings {
+    let cm: Map<str, ItemCat> = Map.new()
+    insert_class_aliases(mut cm, .BodyArmour, ["เสื้อเกราะ"])
+    insert_class_aliases(mut cm, .Helmet, ["หมวก"])
+    insert_class_aliases(mut cm, .Gloves, ["ถุงมือ"])
+    insert_class_aliases(mut cm, .Boots, ["รองเท้า"])
+    insert_class_aliases(mut cm, .TowerShield, ["โล่"])
+    insert_class_aliases(mut cm, .Bow, ["ธนู"])
+    insert_class_aliases(mut cm, .Crossbow, ["หน้าไม้"])
+    insert_class_aliases(mut cm, .Wand, ["ไม้กายสิทธิ์"])
+    insert_class_aliases(mut cm, .Staff, ["พลอง"])
+    insert_class_aliases(mut cm, .Amulet, ["สร้อย"])
+    insert_class_aliases(mut cm, .Ring, ["แหวน"])
+    insert_class_aliases(mut cm, .Belt, ["เข็มขัด"])
+    insert_class_aliases(mut cm, .Jewel, ["จิวเวล"])
+    insert_class_aliases(mut cm, .Flask, ["ขวดยาพลังชีวิต", "ขวดยามานา", "ขวดยา"])
+    insert_class_aliases(mut cm, .Charm, ["ของขลัง"])
+    insert_class_aliases(mut cm, .Waystone, ["ศิลานำทาง"])
+    insert_class_aliases(mut cm, .Currency, ["เงินตรา"])
+    LocaleStrings {
+        lang: .Th
+        item_class_labels: ["ชนิดไอเทม:", "Item Class:"]
+        rarity_labels: ["ความหายาก:", "Rarity:"]
+        cannot_use_prefixes: ["คุณไม่สามารถใช้ไอเทมนี้ได้", "You cannot use this item."]
+        price_note_labels: ["หมายเหตุ:", "Note:"]
+        item_level_labels: ["เลเวลไอเทม:", "Item Level:"]
+        area_level_labels: ["เลเวลพื้นที่:", "Area Level:"]
+        sockets_labels: ["รู:", "Sockets:"]
+        requirements_headers: ["เงื่อนไข:", "เงื่อนไข", "Requirements:"]
+        requires_labels: ["ต้องการ:", "Requires:"]
+        req_level_tokens: ["เลเวล:", "เลเวล"]
+        req_str_tokens: ["Strength", "Str"]
+        req_dex_tokens: ["Dexterity", "Dex"]
+        req_int_tokens: ["Intelligence", "Int"]
+        quality_labels: ["ค่าคุณภาพ:", "Quality:"]
+        stack_size_labels: ["ขนาดกอง:", "Stack Size:"]
+        gem_level_labels: ["เลเวล:", "Level:"]
+        spirit_labels: ["พลังวิญญาณ:", "Spirit:"]
+        unidentified_tier_labels: ["Unidentified Tier:"]
+        waystone_tier_labels: ["ระดับศิลานำทาง:", "Waystone Tier:"]
+        armour_labels: ["เกราะ:", "Armour:"]
+        evasion_labels: ["หลบหลีก:", "Evasion Rating:"]
+        energy_shield_labels: ["โล่พลังงาน:", "Energy Shield:"]
+        runic_ward_labels: ["Runic Ward:"]
+        block_chance_labels: ["โอกาสปัดป้อง:", "Block chance:"]
+        phys_dmg_labels: ["ความเสียหายกายภาพ:", "Physical Damage:"]
+        ele_dmg_labels: ["ความเสียหายธาตุ:", "Elemental Damage:"]
+        fire_dmg_labels: ["ความเสียหายไฟ:", "Fire Damage:"]
+        cold_dmg_labels: ["ความเสียหายน้ำแข็ง:", "Cold Damage:"]
+        light_dmg_labels: ["ความเสียหายสายฟ้า:", "Lightning Damage:"]
+        chaos_dmg_labels: ["ความเสียหายเคออส:", "Chaos Damage:"]
+        crit_chance_labels: ["โอกาสคริติคอล:", "Critical Hit Chance:"]
+        aps_labels: ["จำนวนครั้งที่โจมตีต่อวินาที:", "Attacks per Second:"]
+        reload_time_labels: ["เวลารีโหลด:", "Reload Time:"]
+        monster_level_labels: ["มอนสเตอร์เลเวล:", "Monster Level:"]
+        revives_labels: ["จำนวนสิทธิ์คืนชีพ:", "Revives Available:"]
+        pack_size_labels: ["ขนาดกองมอนสเตอร์:", "Monster Pack Size:"]
+        magic_monsters_labels: ["มอนสเตอร์เมจิก:", "Magic Monsters:"]
+        rare_monsters_labels: ["มอนสเตอร์แรร์:", "Rare Monsters:"]
+        item_rarity_labels: ["ระดับความหายากของไอเทม:", "Item Rarity:"]
+        item_quantity_labels: ["ปริมาณไอเทม:", "Item Quantity:"]
+        waystone_drop_labels: ["โอกาสดรอปศิลานำทาง:", "Waystone Drop Chance:"]
+        flag_corrupted: ["มีมลทิน", "Corrupted"]
+        flag_twice_corrupted: ["มีมลทินคู่", "Twice Corrupted"]
+        flag_mirrored: ["Mirrored"]
+        flag_sanctified: ["พิสุทธิ์", "Sanctified"]
+        flag_unidentified: ["ยังไม่ได้ตรวจสอบ", "Unidentified"]
+        flag_fractured: ["ไอเทมแตกร้าว", "Fractured Item"]
+        flag_desecrated: ["ไอเทมสามานย์", "Desecrated Item"]
+        flag_foil: ["ไอเทมยูนิคฟอยล์", "Foil Unique"]
+        rar_normal: ["ปกติ", "Normal"]
+        rar_magic: ["เมจิก", "Magic"]
+        rar_rare: ["แรร์", "Rare"]
+        rar_unique: ["ยูนิค", "Unique"]
+        rar_currency: ["เงินตรา", "Currency"]
+        rar_gem: ["หิน", "Gem"]
+        rar_divcard: ["ไพ่พยากรณ์", "Divination Card"]
+        rar_quest: ["เควสต์", "Quest"]
+        affix_prefixes: ["Superior ", "Exceptional "]
+        affix_suffixes: [" ดีเด่น"]
+        unscalable_markers: base_unscalable_markers(" — ไม่สามารถเพิ่มผลของค่าตัวเลขนี้ได้")
+        mod_prefix_tokens: ["คำนำหน้า", "Prefix"]
+        mod_suffix_tokens: ["คำต่อท้าย", "Suffix"]
+        mod_implicit_tokens: ["โดยปริยาย", "Implicit"]
+        mod_enchant_tokens: ["เสริม", "Enchant"]
+        mod_corrupted_tokens: ["มลทิน", "Corrupted"]
+        mod_crafted_tokens: ["คราฟต์", "Crafted"]
+        mod_fractured_tokens: ["แตกร้าว", "Fractured"]
+        mod_desecrated_tokens: ["สามานย์", "Desecrated"]
+        mod_rune_tokens: ["รูน", "Rune"]
+        mod_tier_tokens: ["ระดับ:", "Tier:"]
+        class_map: cm
+    }
+}
+
+pub fn build_cmn_hant_strings() -> LocaleStrings {
+    let cm: Map<str, ItemCat> = Map.new()
+    insert_class_aliases(mut cm, .BodyArmour, ["胸甲"])
+    insert_class_aliases(mut cm, .Helmet, ["頭部"])
+    insert_class_aliases(mut cm, .Gloves, ["手套"])
+    insert_class_aliases(mut cm, .Boots, ["鞋子"])
+    insert_class_aliases(mut cm, .TowerShield, ["盾"])
+    insert_class_aliases(mut cm, .Focus, ["法器"])
+    insert_class_aliases(mut cm, .Quiver, ["箭袋"])
+    insert_class_aliases(mut cm, .Bow, ["弓"])
+    insert_class_aliases(mut cm, .Crossbow, ["十字弓"])
+    insert_class_aliases(mut cm, .OneHandedMace, ["單手錘"])
+    insert_class_aliases(mut cm, .TwoHandedMace, ["雙手錘"])
+    insert_class_aliases(mut cm, .Quarterstaff, ["細杖"])
+    insert_class_aliases(mut cm, .Spear, ["長鋒"])
+    insert_class_aliases(mut cm, .Wand, ["法杖"])
+    insert_class_aliases(mut cm, .Staff, ["長杖"])
+    insert_class_aliases(mut cm, .Sceptre, ["權杖"])
+    insert_class_aliases(mut cm, .Amulet, ["項鍊"])
+    insert_class_aliases(mut cm, .Ring, ["戒指"])
+    insert_class_aliases(mut cm, .Belt, ["腰帶"])
+    insert_class_aliases(mut cm, .Jewel, ["珠寶"])
+    insert_class_aliases(mut cm, .Flask, ["生命藥劑", "魔力藥劑", "藥劑"])
+    insert_class_aliases(mut cm, .Charm, ["護符"])
+    insert_class_aliases(mut cm, .Waystone, ["換界石"])
+    insert_class_aliases(mut cm, .Tablet, ["碑牌"])
+    insert_class_aliases(mut cm, .SkillGem, ["技能寶石"])
+    insert_class_aliases(mut cm, .SupportGem, ["輔助寶石"])
+    insert_class_aliases(mut cm, .Currency, ["可堆疊通貨", "通貨"])
+    LocaleStrings {
+        lang: .CmnHant
+        item_class_labels: ["物品種類:", "物品種類：", "Item Class:"]
+        rarity_labels: ["稀有度:", "稀有度：", "Rarity:"]
+        cannot_use_prefixes: ["你無法使用這項裝備", "You cannot use this item."]
+        price_note_labels: ["備註:", "備註：", "Note:"]
+        item_level_labels: ["物品等級:", "物品等級：", "Item Level:"]
+        area_level_labels: ["區域等級:", "區域等級：", "Area Level:"]
+        sockets_labels: ["插槽:", "插槽：", "Sockets:"]
+        requirements_headers: ["需求:", "需求：", "需求", "Requirements:"]
+        requires_labels: ["需求:", "需求：", "Requires:"]
+        req_level_tokens: ["等級:", "等級"]
+        req_str_tokens: ["力量:", "力量"]
+        req_dex_tokens: ["敏捷:", "敏捷"]
+        req_int_tokens: ["智慧:", "智慧"]
+        quality_labels: ["品質:", "品質：", "Quality:"]
+        stack_size_labels: ["堆疊數量:", "堆疊數量：", "Stack Size:"]
+        gem_level_labels: ["等級:", "等級：", "Level:"]
+        spirit_labels: ["精魂:", "精魂：", "Spirit:"]
+        unidentified_tier_labels: ["未鑑定階級:", "Unidentified Tier:"]
+        waystone_tier_labels: ["換界石階級:", "換界石階級：", "Waystone Tier:"]
+        armour_labels: ["護甲值:", "護甲值：", "Armour:"]
+        evasion_labels: ["閃避值:", "閃避值：", "Evasion Rating:"]
+        energy_shield_labels: ["能量護盾:", "能量護盾：", "Energy Shield:"]
+        runic_ward_labels: ["保護:", "保護：", "Runic Ward:"]
+        block_chance_labels: ["格擋機率:", "格擋機率：", "Block chance:"]
+        phys_dmg_labels: ["物理傷害:", "物理傷害：", "Physical Damage:"]
+        ele_dmg_labels: ["元素傷害:", "元素傷害：", "Elemental Damage:"]
+        fire_dmg_labels: ["火焰傷害:", "火焰傷害：", "Fire Damage:"]
+        cold_dmg_labels: ["冰冷傷害:", "冰冷傷害：", "Cold Damage:"]
+        light_dmg_labels: ["閃電傷害:", "閃電傷害：", "Lightning Damage:"]
+        chaos_dmg_labels: ["混沌傷害:", "Chaos Damage:"]
+        crit_chance_labels: ["暴擊率:", "暴擊率：", "Critical Hit Chance:"]
+        aps_labels: ["每秒攻擊次數:", "每秒攻擊次數：", "Attacks per Second:"]
+        reload_time_labels: ["裝填時間:", "裝填時間：", "Reload Time:"]
+        monster_level_labels: ["怪物等級：", "怪物等級:", "Monster Level:"]
+        revives_labels: ["可用的復活數:", "Revives Available:"]
+        pack_size_labels: ["怪群大小:", "怪群大小：", "Monster Pack Size:"]
+        magic_monsters_labels: ["魔法怪物:", "Magic Monsters:"]
+        rare_monsters_labels: ["稀有怪物:", "Rare Monsters:"]
+        item_rarity_labels: ["物品稀有度:", "Item Rarity:"]
+        item_quantity_labels: ["物品數量:", "Item Quantity:"]
+        waystone_drop_labels: ["換界石掉落機率:", "Waystone Drop Chance:"]
+        flag_corrupted: ["已汙染", "Corrupted"]
+        flag_twice_corrupted: ["雙重汙染", "雙重腐化", "雙重 Corrupted", "Twice Corrupted"]
+        flag_mirrored: ["已複製", "Mirrored"]
+        flag_sanctified: ["聖化的", "Sanctified"]
+        flag_unidentified: ["未鑑定", "Unidentified"]
+        flag_fractured: ["破裂之物", "Fractured Item"]
+        flag_desecrated: ["褻瀆之物", "Desecrated Item"]
+        flag_foil: ["貼模傳奇", "Foil Unique"]
+        rar_normal: ["普通", "中", "Normal"]
+        rar_magic: ["魔法", "Magic"]
+        rar_rare: ["稀有", "Rare"]
+        rar_unique: ["傳奇", "Unique"]
+        rar_currency: ["通貨", "Currency"]
+        rar_gem: ["寶石", "Gem"]
+        rar_divcard: ["命運卡", "Divination Card"]
+        rar_quest: ["任務", "Quest"]
+        affix_prefixes: ["精良的 ", "卓越 ", "Superior ", "Exceptional "]
+        affix_suffixes: []
+        unscalable_markers: base_unscalable_markers(" — 無法變動的值")
+        mod_prefix_tokens: ["前綴"]
+        mod_suffix_tokens: ["後綴"]
+        mod_implicit_tokens: ["固定詞綴"]
+        mod_enchant_tokens: ["附魔"]
+        mod_corrupted_tokens: ["汙染"]
+        mod_crafted_tokens: ["已工藝"]
+        mod_fractured_tokens: ["已破裂"]
+        mod_desecrated_tokens: ["已褻瀆"]
+        mod_rune_tokens: ["符文"]
+        mod_tier_tokens: ["階級:", "階級：", "等級:"]
+        class_map: cm
+    }
+}
+

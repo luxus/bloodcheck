@@ -720,3 +720,508 @@ pub fn parse_item_with_db(input: str, stats: StatDatabase, items_db: Option<Item
     }
     .Ok(item)
 }
+
+priv fn clean_lines_locale(section: str, ls: LocaleStrings) -> Vec<str> {
+    let lines = str_split_lines_trim_crlf(section)
+    let out: Vec<str> = []
+    for i in 0..lines.len() {
+        let t = normalize_nbsp(lines[i]).trim()
+        if t != "" && !ls.is_cannot_use(t) {
+            out.push(t)
+        }
+    }
+    out
+}
+
+priv fn parse_header_locale(lines: Vec<str>, ls: LocaleStrings, mut item: ParsedItem) -> Result<(), i32> {
+    let name_lines: Vec<str> = []
+    let saw_header_field = false
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if strip_label_prefix(line, ls.item_class_labels) is .Some(rest) {
+            let cls = rest.trim()
+            item.item_class = cls.clone()
+            item.category = .Some(ls.cat_from_item_class(cls))
+            saw_header_field = true
+        } else if strip_label_prefix(line, ls.rarity_labels) is .Some(rest) {
+            item.rarity = .Some(ls.rarity_from_label(rest))
+            saw_header_field = true
+        } else {
+            name_lines.push(line.clone())
+        }
+    }
+    if !saw_header_field {
+        return .Err(2i32)
+    }
+    if name_lines.len() == 1 {
+        let base_raw = ls.strip_base_affixes(name_lines[0], item.rarity)
+        item.base_type = .Some(base_raw)
+    } else if name_lines.len() >= 2 {
+        item.name = .Some(name_lines[0].clone())
+        item.base_type = .Some(ls.strip_base_affixes(name_lines[1], item.rarity))
+    }
+    .Ok(())
+}
+
+priv fn parse_price_note_locale(lines: Vec<str>, ls: LocaleStrings, mut item: ParsedItem) -> bool {
+    if lines.len() == 1 {
+        if strip_label_prefix(lines[0], ls.price_note_labels) is .Some(rest) {
+            item.price_note = .Some(rest.trim())
+            return true
+        }
+    }
+    false
+}
+
+priv fn parse_item_level_locale(lines: Vec<str>, ls: LocaleStrings, mut item: ParsedItem) -> bool {
+    let matched = false
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if strip_label_prefix(line, ls.item_level_labels) is .Some(rest) {
+            item.item_level = parse_first_u32(rest)
+            matched = true
+        } else if strip_label_prefix(line, ls.area_level_labels) is .Some(rest) {
+            item.area_level = parse_first_u32(rest)
+            matched = true
+        }
+    }
+    matched
+}
+
+priv fn parse_sockets_locale(lines: Vec<str>, ls: LocaleStrings, mut item: ParsedItem) -> bool {
+    if lines.len() == 1 {
+        if strip_label_prefix(lines[0], ls.sockets_labels) is .Some(rest) {
+            let rb: [u8] = rest
+            let count: u64 = 0
+            for i in 0..rb.len() {
+                if rb[i] == 'S' { count += 1 }
+            }
+            item.augment_sockets = if count <= std.u32.MAX.to_u64() { .Some(count.to_u32()) } else { .None }
+            return true
+        }
+    }
+    false
+}
+
+priv fn line_contains_any_token(s: str, toks: Vec<str>) -> bool {
+    for i in 0..toks.len() {
+        if s.contains(toks[i]) { return true }
+    }
+    false
+}
+
+priv fn parse_requirements_locale(lines: Vec<str>, ls: LocaleStrings, mut item: ParsedItem) -> bool {
+    let first = lines[0]
+    let is_hdr = for i in 0..ls.requirements_headers.len() {
+        if first == ls.requirements_headers[i] { break true }
+    } else {
+        false
+    }
+    if is_hdr {
+        for i in 1..lines.len() {
+            let line = lines[i]
+            if strip_label_prefix(line, ls.req_level_tokens) is .Some(r) { item.requirements.level = parse_first_u32(r) }
+            else if strip_label_prefix(line, ls.req_str_tokens) is .Some(r) { item.requirements.strength = parse_first_u32(r) }
+            else if strip_label_prefix(line, ls.req_dex_tokens) is .Some(r) { item.requirements.dexterity = parse_first_u32(r) }
+            else if strip_label_prefix(line, ls.req_int_tokens) is .Some(r) { item.requirements.intelligence = parse_first_u32(r) }
+        }
+        return true
+    }
+    if strip_label_prefix(first, ls.requires_labels) is .Some(rest) {
+        let parts = rest.split(",")
+        for i in 0..parts.len() {
+            let trimmed = parts[i].trim()
+            if line_contains_any_token(trimmed, ls.req_level_tokens) {
+                item.requirements.level = parse_first_u32(trimmed)
+            } else if line_contains_any_token(trimmed, ls.req_str_tokens) {
+                item.requirements.strength = parse_first_u32(trimmed)
+            } else if line_contains_any_token(trimmed, ls.req_dex_tokens) {
+                item.requirements.dexterity = parse_first_u32(trimmed)
+            } else if line_contains_any_token(trimmed, ls.req_int_tokens) {
+                item.requirements.intelligence = parse_first_u32(trimmed)
+            }
+        }
+        return true
+    }
+    false
+}
+
+priv fn parse_quality_locale(line: str, ls: LocaleStrings) -> Option<u32> {
+    if strip_label_prefix(line, ls.quality_labels) is .Some(r) {
+        return parse_first_u32(r)
+    }
+    for i in 0..ls.quality_labels.len() {
+        let lbl = ls.quality_labels[i]
+        let base = str_strip_suffix(lbl, ":") ?? (str_strip_suffix(lbl, "：") ?? lbl)
+        if str_strip_prefix(line, "$base (") is .Some(after) {
+            if str_split_once(after, "):") is .Some((_, val)) {
+                return parse_first_u32(val)
+            }
+            if str_split_once(after, ")：") is .Some((_, val)) {
+                return parse_first_u32(val)
+            }
+        }
+    }
+    .None
+}
+
+priv fn parse_property_locale(lines: Vec<str>, ls: LocaleStrings, mut item: ParsedItem) -> bool {
+    let parsed_any = false
+    let is_gem = item.rarity is .Some(.Gem)
+        || item.category is .Some(.SkillGem)
+        || item.category is .Some(.SupportGem)
+        || item.category is .Some(.MetaGem)
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if parse_quality_locale(line, ls) is .Some(q) {
+            item.quality = .Some(q)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.stack_size_labels) is .Some(rest) {
+            if str_split_once(rest, "/") is .Some((a, b)) {
+                if parse_first_u32(a) is .Some(cur) && parse_first_u32(b) is .Some(mx) {
+                    item.stack_size = .Some(StackSize { current: cur, max: mx })
+                    parsed_any = true
+                }
+            }
+        } else if is_gem && strip_label_prefix(line, ls.gem_level_labels) is .Some(r) {
+            item.gem.level = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.spirit_labels) is .Some(r) {
+            if is_gem { item.gem.spirit_cost = parse_first_u32(r) }
+            else { item.armour.spirit = parse_first_u32(r) }
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.unidentified_tier_labels) is .Some(r) {
+            item.unidentified_tier = parse_first_u32(r)
+            item.flags.unidentified = true
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.waystone_tier_labels) is .Some(r) {
+            item.waystone.tier = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.armour_labels) is .Some(r) {
+            item.armour.armour = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.evasion_labels) is .Some(r) {
+            item.armour.evasion = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.energy_shield_labels) is .Some(r) {
+            item.armour.energy_shield = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.runic_ward_labels) is .Some(r) {
+            item.armour.runic_ward = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.block_chance_labels) is .Some(r) {
+            item.armour.block_chance = parse_first_f64(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.phys_dmg_labels) is .Some(r) {
+            item.weapon.physical_damage = parse_damage_range(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.ele_dmg_labels) is .Some(r) {
+            let parts = r.split(",")
+            for pi in 0..parts.len() {
+                if parse_damage_range(parts[pi]) is .Some(rng) {
+                    item.weapon.elemental_damage.push(rng)
+                }
+            }
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.fire_dmg_labels) is .Some(r) {
+            if parse_damage_range(r) is .Some(rng) { item.weapon.elemental_damage.push(rng) }
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.cold_dmg_labels) is .Some(r) {
+            if parse_damage_range(r) is .Some(rng) { item.weapon.elemental_damage.push(rng) }
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.light_dmg_labels) is .Some(r) {
+            if parse_damage_range(r) is .Some(rng) { item.weapon.elemental_damage.push(rng) }
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.chaos_dmg_labels) is .Some(r) {
+            item.weapon.chaos_damage = parse_damage_range(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.crit_chance_labels) is .Some(r) {
+            item.weapon.crit_chance = parse_first_f64(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.aps_labels) is .Some(r) {
+            item.weapon.attacks_per_second = parse_first_f64(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.reload_time_labels) is .Some(r) {
+            item.weapon.reload_time = parse_first_f64(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.monster_level_labels) is .Some(r) {
+            item.waystone.monster_level = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.revives_labels) is .Some(r) {
+            item.waystone.revives = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.pack_size_labels) is .Some(r) {
+            item.waystone.pack_size = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.magic_monsters_labels) is .Some(r) {
+            item.waystone.magic_monsters = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.rare_monsters_labels) is .Some(r) {
+            item.waystone.rare_monsters = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.item_rarity_labels) is .Some(r) {
+            item.waystone.item_rarity = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.item_quantity_labels) is .Some(r) {
+            item.waystone.item_quantity = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.waystone_drop_labels) is .Some(r) {
+            item.waystone.waystone_drop_chance = parse_first_u32(r)
+            parsed_any = true
+        } else if parse_flask_or_charm_property(line, item) {
+            parsed_any = true
+        }
+    }
+    parsed_any
+}
+
+priv fn match_mod_locale(
+    text: str,
+    origin: ModOrigin,
+    category: Option<ItemCat>,
+    stats: StatDatabase,
+    locale_db: Option<LocaleDb>,
+    ls: LocaleStrings,
+) -> Option<StatMatch> {
+    if locale_db is .Some(ldb) {
+        if ldb.match_mod(stats, ls, text, origin, category) is .Some(m) {
+            return .Some(m)
+        }
+    }
+    match_mod_text_with_context(stats, text, origin, category)
+}
+
+priv fn join_multiline_mod_locale(lines: Vec<str>, start: u64, span: u64, ls: LocaleStrings) -> (str, str) {
+    let unscalable = false
+    let raw_parts: Vec<str> = []
+    let clean_parts: Vec<str> = []
+    for k in 0..span {
+        let orig = lines[start + k]
+        raw_parts.push(orig.clone())
+        let (s, u) = strip_mod_suffixes_i18n(orig, ls)
+        if u { unscalable = true }
+        clean_parts.push(s)
+    }
+    let display = std.text.join(raw_parts, " ")
+    let joined = std.text.join(clean_parts, " ")
+    if unscalable {
+        joined = "$joined (unscalable)"
+    }
+    (display, joined)
+}
+
+priv fn flush_mod_lines_locale(
+    buf: Vec<str>,
+    default_origin: ModOrigin,
+    default_affix_slot: Option<AffixSlot>,
+    tier: Option<u32>,
+    name: Option<str>,
+    stats: StatDatabase,
+    locale_db: Option<LocaleDb>,
+    ls: LocaleStrings,
+    mut item: ParsedItem,
+) {
+    let i: u64 = 0
+    while i < buf.len() {
+        let base_inline = detect_inline_origin(buf[i])
+        let origin = base_inline ?? default_origin
+        let affix_slot: Option<AffixSlot> = match base_inline {
+            .Some(.Implicit) | .Some(.Rune) | .Some(.Enchant) => .None
+            _ => default_affix_slot
+        }
+        let matched_span: u64 = 0
+        let matched_display = ""
+        let matched_val: Option<StatMatch> = .None
+        let spans: [u64; 2] = [3, 2]
+        for si in 0..2 {
+            let span = spans[si]
+            if i + span > buf.len() { continue }
+            let same_origin = for k in 0..span {
+                if detect_inline_origin(buf[i + k]) != base_inline {
+                    break false
+                }
+            } else {
+                true
+            }
+            if !same_origin { continue }
+            let (display_text, joined) = join_multiline_mod_locale(buf, i, span, ls)
+            if match_mod_locale(joined, origin, item.category, stats, locale_db, ls) is .Some(m) {
+                matched_span = span
+                matched_display = display_text
+                matched_val = .Some(m)
+                break
+            }
+        }
+        if matched_span > 0 {
+            push_parsed_modifier(origin, affix_slot, matched_display, move matched_val, tier, clone_opt_str(name), mut item)
+            i += matched_span
+            continue
+        }
+        let single = buf[i].clone()
+        let single_match = match_mod_locale(single, origin, item.category, stats, locale_db, ls)
+        push_parsed_modifier(origin, affix_slot, single, move single_match, tier, clone_opt_str(name), mut item)
+        i += 1
+    }
+}
+
+priv fn parse_modifier_section_locale(
+    lines: Vec<str>,
+    stats: StatDatabase,
+    locale_db: Option<LocaleDb>,
+    ls: LocaleStrings,
+    mut item: ParsedItem,
+) {
+    let current_origin: ModOrigin = .Explicit
+    let current_affix_slot: Option<AffixSlot> = .None
+    let current_tier: Option<u32> = .None
+    let current_name: Option<str> = .None
+    let in_reminder = false
+    let pending: Vec<str> = []
+
+    for i in 0..lines.len() {
+        let trimmed = normalize_nbsp(lines[i]).trim()
+        if trimmed == "" { continue }
+        if trimmed.starts_with("{") && trimmed.ends_with("}") {
+            flush_mod_lines_locale(pending, current_origin, current_affix_slot, current_tier, clone_opt_str(current_name), stats, locale_db, ls, mut item)
+            pending = []
+            item.has_advanced_mods = true
+            let (orig, slot, tier, name) = ls.parse_mod_info(trimmed)
+            current_origin = orig
+            current_affix_slot = slot
+            current_tier = tier
+            current_name = name
+            match slot {
+                .Some(.Prefix) => {
+                    let prev = item.prefix_count ?? 0u32
+                    item.prefix_count = .Some(prev + 1u32)
+                    if item.suffix_count is .None { item.suffix_count = .Some(0u32) }
+                }
+                .Some(.Suffix) => {
+                    let prev = item.suffix_count ?? 0u32
+                    item.suffix_count = .Some(prev + 1u32)
+                    if item.prefix_count is .None { item.prefix_count = .Some(0u32) }
+                }
+                .None => ()
+            }
+            if orig == .Fractured { item.flags.fractured = true }
+            else if orig == .Desecrated { item.flags.desecrated = true }
+            continue
+        }
+        if in_reminder {
+            if trimmed.ends_with(")") { in_reminder = false }
+            continue
+        }
+        if trimmed.starts_with("(") {
+            flush_mod_lines_locale(pending, current_origin, current_affix_slot, current_tier, clone_opt_str(current_name), stats, locale_db, ls, mut item)
+            pending = []
+            if !trimmed.ends_with(")") { in_reminder = true }
+            continue
+        }
+        if is_non_mod_help_line(trimmed, item) {
+            flush_mod_lines_locale(pending, current_origin, current_affix_slot, current_tier, clone_opt_str(current_name), stats, locale_db, ls, mut item)
+            pending = []
+            continue
+        }
+        pending.push(trimmed)
+    }
+    flush_mod_lines_locale(pending, current_origin, current_affix_slot, current_tier, current_name, stats, locale_db, ls, mut item)
+}
+
+/// Parses a PoE 2 clipboard item in any of the 10 supported languages.
+/// When `preferred_lang` is empty or `"auto"`, detects language from item headers.
+/// Normalizes item names and modifier stat IDs to canonical English / GGG `trade2` IDs
+/// while preserving `localized_name` for display and recording `detected_lang`.
+pub fn parse_item_with_locale(
+    input: str,
+    stats: StatDatabase,
+    items_db: Option<ItemDatabase>,
+    locale_db: Option<LocaleDb>,
+    preferred_lang: str,
+) -> Result<ParsedItem, i32> {
+    let pref = lang_from_code(preferred_lang)
+    let eff_lang = if pref == .Auto { detect_item_language(input) } else { pref }
+    if eff_lang == .En {
+        let en_item = parse_item_with_db(input, stats, items_db)?
+        en_item.detected_lang = "en"
+        return .Ok(en_item)
+    }
+    let raw_sections = parse_raw_sections(input)
+    if raw_sections.len() == 0 {
+        return .Err(1i32)
+    }
+    let ls = locale_strings(eff_lang)
+    let item = ParsedItem {
+        sections: raw_sections.clone()
+        detected_lang: lang_code(eff_lang)
+    }
+    let header_lines = clean_lines_locale(raw_sections[0], ls)
+    parse_header_locale(header_lines, ls, mut item)?
+
+    // Normalize localized item name / base type to canonical English refName.
+    if locale_db is .Some(ldb) {
+        if item.name is .Some(loc_n) {
+            if ldb.normalize_item_name(loc_n, item.rarity) is .Some(en_n) {
+                item.localized_name = .Some(loc_n.clone())
+                item.name = .Some(en_n)
+            }
+        }
+        if item.base_type is .Some(loc_b) {
+            if ldb.normalize_item_name(loc_b, item.rarity) is .Some(en_b) {
+                if item.localized_name is .None {
+                    item.localized_name = .Some(loc_b.clone())
+                }
+                item.base_type = .Some(en_b)
+            }
+        }
+    }
+
+    if items_db is .Some(idb) {
+        if idb.lookup_item(item) is .Some(entry) {
+            if (item.category is .None || item.category is .Some(.Unknown)) && entry.category != .Unknown {
+                item.category = .Some(entry.category)
+            }
+            if item.rarity is .Some(.Unique) {
+                if item.name is .None && entry.kind == .Unique {
+                    if item.base_type is .Some(only_name) && entry.unique_base is .Some(ub) {
+                        item.name = .Some(only_name.clone())
+                        item.base_type = .Some(ub.clone())
+                    }
+                } else if item.base_type is .None {
+                    item.base_type = clone_opt_str(entry.unique_base)
+                }
+            }
+        }
+    }
+
+    let in_modifiers = false
+    for i in 1..raw_sections.len() {
+        let lines = clean_lines_locale(raw_sections[i], ls)
+        if lines.len() == 0 { continue }
+        if (lines.len() == 1 && ls.match_flag(lines[0], mut item))
+            || parse_price_note_locale(lines, ls, mut item)
+            || parse_requirements_locale(lines, ls, mut item)
+            || parse_item_level_locale(lines, ls, mut item)
+            || parse_sockets_locale(lines, ls, mut item)
+        {
+            continue
+        }
+        if !in_modifiers && parse_property_locale(lines, ls, mut item) {
+            continue
+        }
+        if item.rarity is .Some(.Currency) && !is_modifier_section(lines) {
+            continue
+        }
+        if is_modifier_section(lines) || in_modifiers || item.rarity is .Some(_) {
+            if is_flavor_text_section(lines, item) {
+                continue
+            }
+            in_modifiers = true
+            parse_modifier_section_locale(lines, stats, locale_db, ls, mut item)
+        } else {
+            for li in 0..lines.len() {
+                item.unparsed.push(lines[li].clone())
+            }
+        }
+    }
+    .Ok(item)
+}
