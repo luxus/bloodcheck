@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Vein — Native Path of Exile 2 Price Checker in Blood</title>
+    <title>Vein — Native Path of Exile 2 Price Checker</title>
     <meta
       name="description"
-      content="Fast native Path of Exile 2 price checker for Linux (Hyprland/Wayland) and Windows, written purely in Blood with GPU rendering and live Blood-WASM demo."
+      content="Fast native Path of Exile 2 price checker for Linux (Hyprland/Wayland) and Windows. Built with the Blood programming language, native GPU rendering, and an interactive WebAssembly demo."
     />
     <link rel="icon" type="image/png" href="/vein-logo.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -42,10 +42,10 @@
           ></canvas>
         </div>
 
-        <h1>Price-check Path of Exile 2 in pure Blood.</h1>
+        <h1>Price-check Path of Exile 2 at native speed.</h1>
         <p class="hero-sub">
-          A native GPU overlay for Linux (Hyprland/Wayland) and Windows. Zero Electron, zero WebView —
-          compiled straight from Blood with Smart Preselect v2, 10-language parsing, and live economy data.
+          Vein is a native GPU overlay for Linux (Hyprland/Wayland) and Windows. Zero Electron, zero WebView —
+          written in the Blood language with Smart Preselect v2, 10-language parsing, and live economy data.
         </p>
 
         <div class="hero-ctas">
@@ -53,7 +53,7 @@
             <span>Download <span data-release-tag>v0.7.0</span></span>
           </a>
           <a class="btn-vein btn-secondary" href="#demo" data-drip-btn="secondary">
-            <span>Try Blood-WASM Demo</span>
+            <span>Try Live Demo</span>
           </a>
         </div>
 
@@ -67,7 +67,7 @@
         <div class="status-strip">
           <span class="status-pill">
             <span class="dot-live"></span>
-            <span data-wasm-pill>Loading vein-web.wasm…</span>
+            <span data-wasm-pill>Loading WebAssembly…</span>
           </span>
           <span class="status-pill" data-econ-ticker>Fetching live PoE 2 rates…</span>
         </div>
@@ -75,10 +75,10 @@
 
       <section class="section" id="demo">
         <div class="section-head">
-          <h2>Interactive 1:1 Blood-WASM Overlay</h2>
+          <h2>Try Vein in Your Browser</h2>
           <p>
-            This is literally Vein’s desktop <code>pkg/ui</code> app compiled straight to zero-import WebAssembly (<code>vein-ui.wasm</code>).
-            Switch presets, jump between Price Check, Search, Settings, and the 4-step Guide, or paste any PoE 2 <code>Ctrl+C</code> item directly into the live overlay.
+            This is the real Vein desktop overlay compiled to WebAssembly (<code>vein-ui.wasm</code>).
+            Switch presets, explore Price Check, Search, Settings, and the 4-step Guide, or paste any PoE 2 <code>Ctrl+C</code> item directly into the overlay.
           </p>
         </div>
         <div id="playground-root"></div>
@@ -91,7 +91,7 @@
         </div>
         <div class="bento">
           <article class="card">
-            <div class="card-kicker">Pure Blood + pkg/ui</div>
+            <div class="card-kicker">Native GPU UI (Blood)</div>
             <h3>Native Wayland &amp; D3D12 Speed</h3>
             <p>
               Renders directly on Vulkan/Wayland layer-shell (Hyprland) and Win32 D3D12 with a transparent click-through startup splash, pulsing V-fissure aura, and 60fps canvas FX.
@@ -108,7 +108,7 @@
             <div class="card-kicker">Verified Engine</div>
             <h3>Property-Tested &amp; Guardrailed</h3>
             <p>
-              Core parser, rate limiter, and overlay invariants are proven with <code>pkg/verify</code> BFS checks and automated Blood tests before every release — zero Rust, zero Cargo.
+              Core parser, rate limiter, and overlay invariants are proven with <code>pkg/verify</code> BFS checks and automated tests before every release — zero Electron, zero Chromium.
             </p>
           </article>
           <article class="card">
@@ -160,7 +160,7 @@
     </main>
 
     <footer>
-      <span>Vein · Native Path of Exile 2 Price Checker written in Blood</span>
+      <span>Vein · Native Path of Exile 2 Price Checker · Built with Blood</span>
       <span>
         <a href="https://github.com/luxus/vein" target="_blank" rel="noopener">GitHub</a>
         &nbsp;·&nbsp;

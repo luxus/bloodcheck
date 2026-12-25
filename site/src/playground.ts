@@ -212,13 +212,13 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
       <div class="vein-ui-paste" data-paste-panel hidden>
         <textarea data-paste-input spellcheck="false" placeholder="Paste any PoE 2 Ctrl+C item here…">${SAMPLE_PASTE}</textarea>
         <div class="vein-ui-paste-actions">
-          <span class="vein-ui-paste-note" data-paste-note>Parsed directly by vein_core inside vein-ui.wasm</span>
-          <button type="button" class="vein-ui-btn-parse" data-parse-submit>Parse in Blood WASM</button>
+          <span class="vein-ui-paste-note" data-paste-note>Parsed live by Vein’s real item parser in WebAssembly</span>
+          <button type="button" class="vein-ui-btn-parse" data-parse-submit>Parse Item</button>
         </div>
       </div>
 
       <div class="vein-ui-frame">
-        <div class="vein-ui-surface" data-ui-surface tabindex="0" aria-label="Interactive Vein PoE 2 Price Checker running Blood pkg/ui via WebAssembly">
+        <div class="vein-ui-surface" data-ui-surface tabindex="0" aria-label="Interactive Vein PoE 2 Price Checker running in WebAssembly">
           <canvas id="vein-ui-back"></canvas>
           <canvas id="vein-ui-labels" aria-hidden="true"></canvas>
           <canvas id="vein-ui-overlay" aria-hidden="true"></canvas>
@@ -489,7 +489,7 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
     if (ok) {
       activeScreen = 0;
       updateActiveChips();
-      pasteNote.textContent = "Parsed live inside Blood vein-ui.wasm!";
+      pasteNote.textContent = "Parsed live in Vein!";
       pasteOpen = false;
       pastePanel.hidden = true;
       togglePasteBtn?.classList.remove("is-active");

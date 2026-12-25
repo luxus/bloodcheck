@@ -121,7 +121,7 @@ async function boot(): Promise<void> {
   try {
     const wasm = await loadVeinWasm(`/vein-web.wasm?v=${__VEIN_WEB_HASH__}`);
     if (wasmPill) {
-      wasmPill.textContent = `vein-web.wasm · ${(wasm.byteSize / 1024).toFixed(0)} KB · 0 host imports · Blood → wasm32`;
+      wasmPill.textContent = `WebAssembly live · ${(wasm.byteSize / 1024).toFixed(0)} KB · 0 host imports`;
     }
     if (heroCanvas) {
       mountHeroSplash(heroCanvas, wasm);
