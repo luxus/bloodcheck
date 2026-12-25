@@ -87,6 +87,11 @@ pub struct Model {
     pub chrome_host_status: str = ""
     pub theme_selector: vein_overlay.ThemeSelectorState = vein_overlay.ThemeSelectorState {}
     pub onboarding_open: bool = false
+    pub onboarding_stage: OnboardingStage = .StepSession
+    pub onboarding_progress_from: f32 = 0.33
+    pub onboarding_progress_to: f32 = 0.33
+    pub onboarding_progress_anim_start_ms: u64 = 0
+    pub onboarding_curl_expanded: bool = false
     pub update_status: vein_overlay.UpdateStatus = .Idle
     pub current_zone: Option<str> = .None
     pub recent_whisper: Option<vein_overlay.WhisperNotice> = .None
@@ -148,6 +153,11 @@ pub enum Msg {
     ToggleSidebar
     OpenOnboarding
     CloseOnboarding
+    OnboardingNext
+    OnboardingPrev
+    SkipAwakening
+    ToggleOnboardingCurl
+    OnboardingGoStep(OnboardingStage)
     OpenThemeSelector
     CloseThemeSelector
     DismissPopup
@@ -313,8 +323,7 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
                 model.screen = .Settings
                 model.settings_tab = .Appearance
             } else if screen is .Guide {
-                model.screen = .Settings
-                model.onboarding_open = true
+                open_onboarding_state(mut model)
             } else {
                 model.screen = screen
             }
@@ -331,16 +340,13 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
         }
         .SetSettingsTab(tab) => model.settings_tab = tab
         .ToggleSidebar => model.sidebar_open = !model.sidebar_open
-        .OpenOnboarding => {
-            model.onboarding_open = true
-            model.screen = .Settings
-        }
-        .CloseOnboarding => {
-            model.onboarding_open = false
-            model.settings.setup_dismissed = true
-            if model.screen is .Guide { model.screen = .Settings }
-            model.pending_effects.push(.SaveSettings)
-        }
+        .OpenOnboarding => open_onboarding_state(mut model)
+        .CloseOnboarding => close_onboarding_state(mut model)
+        .SkipAwakening => skip_awakening_state(mut model)
+        .OnboardingNext => advance_onboarding_state(mut model)
+        .OnboardingPrev => retreat_onboarding_state(mut model)
+        .OnboardingGoStep(stage) => goto_onboarding_stage(mut model, stage)
+        .ToggleOnboardingCurl => model.onboarding_curl_expanded = !model.onboarding_curl_expanded
         .OpenThemeSelector => {
             model.theme_selector.open = true
             model.theme_selector.query = ""
@@ -359,10 +365,8 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
                 model.theme_selector.open = false
             } else if model.listing_dropdown_open {
                 model.listing_dropdown_open = false
-            } else if model.onboarding_open {
-                model.onboarding_open = false
-                model.settings.setup_dismissed = true
-                model.pending_effects.push(.SaveSettings)
+            } else if model.onboarding_open || model.screen is .Guide {
+                dismiss_onboarding_state(mut model)
             } else {
                 model.league_confirm_armed = false
                 model.refresh_confirm_armed = false
@@ -837,6 +841,13 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
             if on {
                 model.refresh_vein_start_ms = 0
                 model.pending_start_refresh_vein = false
+                model.onboarding_progress_anim_start_ms = 0
+                if model.onboarding_stage is .Awakening { .. } {
+                    model.onboarding_stage = .StepSession
+                    let p = onboarding_stage_progress(.StepSession)
+                    model.onboarding_progress_from = p
+                    model.onboarding_progress_to = p
+                }
             }
             model.pending_effects.push(.SaveSettings)
         }

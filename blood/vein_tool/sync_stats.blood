@@ -470,27 +470,238 @@ pub fn sync_stats(root: str, aliases_only: bool) -> Result<Vec<str>, str> needs 
     .Ok(move msgs)
 }
 
+pub const LOCALE_CODES: [str; 9] = ["de", "fr", "es", "pt", "ru", "ja", "ko", "th", "cmn-Hant"]
+
+priv fn normalize_locale_matcher(raw: str) -> str {
+    let b: [u8] = raw.trim()
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let prev_sp = false
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        // UTF-8 NBSP (C2 A0) -> ASCII space
+        if c == 0xC2 && i + 1 < b.len() && b[i + 1] == 0xA0 {
+            if !prev_sp && out.len() > 0 {
+                out.push_byte(' ')
+                prev_sp = true
+            }
+            i += 2
+            continue
+        }
+        // UTF-8 narrow NBSP (E2 80 AF) -> ASCII space
+        if c == 0xE2 && i + 2 < b.len() && b[i + 1] == 0x80 && b[i + 2] == 0xAF {
+            if !prev_sp && out.len() > 0 {
+                out.push_byte(' ')
+                prev_sp = true
+            }
+            i += 3
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+            if !prev_sp && out.len() > 0 {
+                out.push_byte(' ')
+                prev_sp = true
+            }
+            i += 1
+        } else {
+            out.push_byte(c)
+            prev_sp = false
+            i += 1
+        }
+    }
+    (try out.to_str()).ok() ?? ""
+}
+
+priv fn push_locale_name_map(mut b: std.bytes.Bytes, key: str, entries: Map<str, str>) {
+    let keys: Vec<str> = []
+    entries.for_each { k, _ => keys.push(k.clone()) }
+    keys.sort()
+    b.push_str("\"$key\":{")
+    for i in 0..keys.len() {
+        if i > 0 { b.push_byte(',') }
+        let k = keys[i]
+        let .Some(v) = entries.get_view(k) else { continue }
+        std.json.push_str_with(mut b, k, std.json.PutStrOptions {})
+        b.push_byte(':')
+        std.json.push_str_with(mut b, v, std.json.PutStrOptions {})
+    }
+    b.push_byte('}')
+}
+
+/// Extracts compact localized item-name maps and stat matcher aliases from EE2 locale files.
+pub fn build_compact_locale_json(raw_items_ndjson: str, raw_stats_ndjson: str) -> (str, u64, u64) {
+    let uniq_map: Map<str, str> = Map.new()
+    let base_map: Map<str, str> = Map.new()
+    let gem_map: Map<str, str> = Map.new()
+
+    let item_lines = raw_items_ndjson.lines()
+    for i in 0..item_lines.len() {
+        let line = item_lines[i].trim()
+        if line == "" { continue }
+        let doc = (try std.json.decode_value_bytes(line, 64)).ok() ?? continue
+        let name = (obj_str(doc, "name") ?? "").trim()
+        let ref_name = (obj_str(doc, "refName") ?? "").trim()
+        if name == "" || ref_name == "" || name == ref_name { continue }
+        let ns_raw = obj_str(doc, "namespace") ?? "ITEM"
+        match ns_raw {
+            "UNIQUE" => {
+                if !uniq_map.contains(name) {
+                    uniq_map.insert(name, ref_name)
+                }
+            }
+            "GEM" => {
+                if !gem_map.contains(name) {
+                    gem_map.insert(name, ref_name)
+                }
+            }
+            _ => {
+                if !base_map.contains(name) {
+                    base_map.insert(name, ref_name)
+                }
+            }
+        }
+    }
+
+    let seen: Set<str> = Set.new()
+    let stats_out: Vec<AliasRecord> = []
+    let stat_lines = raw_stats_ndjson.lines()
+    for i in 0..stat_lines.len() {
+        let line = stat_lines[i].trim()
+        if line == "" { continue }
+        let doc = (try std.json.decode_value_bytes(line, 64)).ok() ?? continue
+        match obj_field_view(doc, "stats") {
+            .Some(std.json.Value.List { items }) => {
+                for j in 0..items.len() {
+                    process_locale_stat_record(items.get(j), mut seen, mut stats_out)
+                }
+            }
+            _ => process_locale_stat_record(doc, mut seen, mut stats_out)
+        }
+    }
+    stats_out.sort_by { a, b => cmp_alias(a, b) }
+
+    let item_total = uniq_map.len() + base_map.len() + gem_map.len()
+    let stat_total = stats_out.len()
+    let b = std.bytes.Bytes.with_capacity(raw_stats_ndjson.len() / 2 + 1024)
+    b.push_byte('{')
+    push_locale_name_map(mut b, "u", uniq_map)
+    b.push_byte(',')
+    push_locale_name_map(mut b, "b", base_map)
+    b.push_byte(',')
+    push_locale_name_map(mut b, "g", gem_map)
+    b.push_str(",\"s\":[")
+    for i in 0..stats_out.len() {
+        if i > 0 { b.push_byte(',') }
+        let rec = stats_out[i]
+        b.push_str("{\"m\":")
+        std.json.push_str_with(mut b, rec.m, std.json.PutStrOptions {})
+        b.push_str(",\"s\":[")
+        for j in 0..rec.s.len() {
+            if j > 0 { b.push_byte(',') }
+            std.json.push_str_with(mut b, rec.s[j], std.json.PutStrOptions {})
+        }
+        b.push_byte(']')
+        if rec.v is .Some(v) {
+            b.push_str(",\"v\":")
+            b.push_i64(v)
+        }
+        if rec.n {
+            b.push_str(",\"n\":true")
+        }
+        b.push_byte('}')
+    }
+    b.push_str("]}\n")
+    ((try b.to_str()).ok() ?? "{}\n", item_total, stat_total)
+}
+
+priv fn process_locale_stat_record(rec: view std.json.Value, mut seen: Set<str>, mut out: Vec<AliasRecord>) {
+    let .Some(trade) = obj_field_view(rec, "trade") else { return }
+    if obj_field_view(trade, "option") is .Some(_) { return }
+    let .Some(ids) = obj_field_view(trade, "ids") else { return }
+    let suffixes = collect_suffixes(ids)
+    if suffixes.len() == 0 { return }
+    let .Some(matchers) = obj_field_view(rec, "matchers") else { return }
+    let std.json.Value.List { items } = matchers else { return }
+    let sfx_key = std.text.join(suffixes, ",")
+    for i in 0..items.len() {
+        let matcher = items.get(i)
+        let raw_ms = obj_str(matcher, "string") ?? ""
+        let ms = normalize_locale_matcher(raw_ms)
+        if ms == "" { continue }
+        let ms_norm = collapse_spaces_lower(ms)
+        let val: Option<i64> = if ms.contains("#") { .None } else { obj_int(matcher, "value") }
+        let neg = obj_bool(matcher, "negate")
+        let val_key: str = match val {
+            .Some(n) => "$n"
+            .None => "_"
+        }
+        let neg_key: str = if neg { "1" } else { "0" }
+        let dedup_key = "$ms_norm|$sfx_key|$val_key|$neg_key"
+        if !seen.insert(dedup_key) { continue }
+        out.push(AliasRecord { m: ms, s: suffixes.clone(), v: val, n: neg })
+    }
+}
+
+priv fn read_text_file(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    try {
+        .Ok(std.sys.Fs.read_text(path)?)
+    } catch {
+        _ => .Err("failed to read $path")
+    }
+}
+
+priv fn sync_locales_from_ee2_data(data_dir: str, ee2_data_dir: str, mut msgs: Vec<str>) -> Result<(), str> needs { std.sys.Fs } {
+    let locales_out_dir = std.path.join(data_dir, "locales")
+    match (try std.sys.Fs.make_dir_all(locales_out_dir)) {
+        .Ok(_) => ()
+        .Err(_) => return .Err("failed to create $locales_out_dir")
+    }
+    for li in 0..LOCALE_CODES.len() {
+        let code = LOCALE_CODES[li]
+        let lang_dir = std.path.join(ee2_data_dir, code)
+        let stats_path = std.path.join(lang_dir, "stats.ndjson")
+        let items_path = std.path.join(lang_dir, "items.ndjson")
+        let raw_stats = read_text_file(stats_path)?
+        let raw_items = read_text_file(items_path)?
+        let (compact, item_count, stat_count) = build_compact_locale_json(raw_items, raw_stats)
+        if item_count < 200 || stat_count < 500 {
+            return .Err("refusing unexpectedly small locale payload for $code ($item_count items, $stat_count stats)")
+        }
+        let out_path = std.path.join(locales_out_dir, "$code.json")
+        let bytes_len = compact.len()
+        match (try std.sys.write_text(out_path, compact)) {
+            .Ok(_) => ()
+            .Err(_) => return .Err("failed to write $out_path")
+        }
+        msgs.push("updated blood/vein_app/data/locales/$code.json ($item_count items, $stat_count stats, ${bytes_len} bytes)")
+    }
+    .Ok(())
+}
+
 pub fn sync_ee2_local(root: str, ee2_dir: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
     let msgs: Vec<str> = []
     let data_dir = std.path.join(root, "blood/vein_app/data")
+    let repo_data_dir = std.path.join(ee2_dir, "renderer/public/data")
+    let en_under_repo = std.path.join(repo_data_dir, "en/stats.ndjson")
+    let en_under_dir = std.path.join(ee2_dir, "en/stats.ndjson")
+    if (try std.sys.Fs.exists(en_under_repo)).ok() ?? false {
+        let raw_stats = read_text_file(en_under_repo)?
+        let raw_items = read_text_file(std.path.join(repo_data_dir, "en/items.ndjson"))?
+        write_ee2_derived_data(data_dir, raw_stats, .Some(raw_items), mut msgs)?
+        sync_locales_from_ee2_data(data_dir, repo_data_dir, mut msgs)?
+        return .Ok(move msgs)
+    }
+    if (try std.sys.Fs.exists(en_under_dir)).ok() ?? false {
+        let raw_stats = read_text_file(en_under_dir)?
+        let raw_items = read_text_file(std.path.join(ee2_dir, "en/items.ndjson"))?
+        write_ee2_derived_data(data_dir, raw_stats, .Some(raw_items), mut msgs)?
+        sync_locales_from_ee2_data(data_dir, ee2_dir, mut msgs)?
+        return .Ok(move msgs)
+    }
     let stats_path = std.path.join(ee2_dir, "stats.ndjson")
     let items_path = std.path.join(ee2_dir, "items.ndjson")
-    let raw_stats: Option<str> = try {
-        .Some(std.sys.Fs.read_text(stats_path)?)
-    } catch {
-        _ => .None
-    }
-    let .Some(raw_stats) = raw_stats else {
-        return .Err("failed to read $stats_path")
-    }
-    let raw_items: Option<str> = try {
-        .Some(std.sys.Fs.read_text(items_path)?)
-    } catch {
-        _ => .None
-    }
-    let .Some(raw_items) = raw_items else {
-        return .Err("failed to read $items_path")
-    }
+    let raw_stats = read_text_file(stats_path)?
+    let raw_items = read_text_file(items_path)?
     write_ee2_derived_data(data_dir, raw_stats, .Some(raw_items), mut msgs)?
     .Ok(move msgs)
 }

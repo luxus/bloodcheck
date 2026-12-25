@@ -781,6 +781,8 @@ pub struct ParsedItem {
     pub modifiers: Vec<ParsedModifier> = []
     pub unparsed: Vec<str> = []
     pub sections: Vec<str> = []
+    pub detected_lang: str = "en"
+    pub localized_name: Option<str> = .None
 }
 
 pub fn item_max_affix_slots(item: ParsedItem) -> Option<(u32, u32)> {

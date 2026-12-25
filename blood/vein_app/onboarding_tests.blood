@@ -1,0 +1,168 @@
+namespace vein_app
+
+test "onboarding stage indices, progress, and labels" {
+    assert onboarding_stage_index(.Awakening { started_ms: 1 }) == 0u8
+    assert onboarding_stage_index(.StepSession) == 1u8
+    assert onboarding_stage_index(.StepLeague) == 2u8
+    assert onboarding_stage_index(.StepShortcuts) == 3u8
+
+    assert onboarding_stage_progress(.Awakening { started_ms: 1 }) == 0.0
+    assert onboarding_stage_progress(.StepSession) == 0.33
+    assert onboarding_stage_progress(.StepLeague) == 0.66
+    assert onboarding_stage_progress(.StepShortcuts) == 1.0
+
+    assert onboarding_step_label(.Awakening { started_ms: 1 }) == ""
+    assert onboarding_step_label(.StepSession) == "STEP 1 OF 3"
+    assert onboarding_step_label(.StepLeague) == "STEP 2 OF 3"
+    assert onboarding_step_label(.StepShortcuts) == "STEP 3 OF 3"
+    assert onboarding_is_first_step(.StepSession)
+    assert !onboarding_is_first_step(.StepLeague)
+    assert onboarding_is_last_step(.StepShortcuts)
+    assert !onboarding_is_last_step(.StepLeague)
+}
+
+test "onboarding next, prev, skip clamping and reduced_motion bypass" {
+    assert initial_onboarding_stage(false, 500) is .Awakening { started_ms: 500 }
+    assert initial_onboarding_stage(true, 500) is .StepSession
+
+    assert onboarding_next_stage(.Awakening { started_ms: 100 }) is .StepSession
+    assert onboarding_next_stage(.StepSession) is .StepLeague
+    assert onboarding_next_stage(.StepLeague) is .StepShortcuts
+    assert onboarding_next_stage(.StepShortcuts) is .StepShortcuts
+
+    assert onboarding_prev_stage(.Awakening { started_ms: 100 }) is .StepSession
+    assert onboarding_prev_stage(.StepSession) is .StepSession
+    assert onboarding_prev_stage(.StepLeague) is .StepSession
+    assert onboarding_prev_stage(.StepShortcuts) is .StepLeague
+
+    assert onboarding_skip_stage(.Awakening { started_ms: 100 }) is .StepSession
+    assert onboarding_skip_stage(.StepLeague) is .StepLeague
+}
+
+test "awakening auto-advance timing, elapsed clamping, and status lines" {
+    let stage = OnboardingStage.Awakening { started_ms: 1000 }
+    assert !onboarding_should_auto_advance(stage, 1000, false)
+    assert !onboarding_should_auto_advance(stage, 1000 + AWAKENING_DURATION_MS - 1, false)
+    assert onboarding_should_auto_advance(stage, 1000 + AWAKENING_DURATION_MS, false)
+    assert onboarding_should_auto_advance(stage, 1000 + AWAKENING_DURATION_MS + 300, false)
+    assert onboarding_should_auto_advance(stage, 1000, true)
+    assert !onboarding_should_auto_advance(.StepSession, 99999, true)
+
+    assert awakening_elapsed_ms(stage, 500) == 0
+    assert awakening_elapsed_ms(stage, 1500) == 500
+    assert awakening_elapsed_ms(stage, 9999) == AWAKENING_DURATION_MS
+    assert awakening_progress(stage, 1000) == 0.0
+    assert awakening_progress(stage, 1000 + AWAKENING_DURATION_MS) == 1.0
+
+    assert awakening_status_line(100) != awakening_status_line(700)
+    assert awakening_status_line(700) != awakening_status_line(1300)
+    assert awakening_status_line(1300) != awakening_status_line(2000)
+}
+
+test "cardiac_pulse_intensity and search_pulse_intensity stay bounded with lub-dub double beats" {
+    for step in 0u64..80u64 {
+        let t_card = step * (CARDIAC_PERIOD_MS / 80)
+        let c_val = cardiac_pulse_intensity(t_card)
+        assert c_val >= 0.0 && c_val <= 1.0
+
+        let t_srch = step * (PULSE_PERIOD_MS / 80)
+        let s_val = search_pulse_intensity(t_srch)
+        assert s_val >= 0.0 && s_val <= 1.0
+    }
+
+    // Primary systolic peak ("lub") > secondary diastolic peak ("dub") > calm rest trough
+    let lub = cardiac_pulse_intensity(CARDIAC_PERIOD_MS * 20 / 100)
+    let notch = cardiac_pulse_intensity(CARDIAC_PERIOD_MS * 30 / 100)
+    let dub = cardiac_pulse_intensity(CARDIAC_PERIOD_MS * 39 / 100)
+    let rest = cardiac_pulse_intensity(CARDIAC_PERIOD_MS * 75 / 100)
+    assert lub > 0.95
+    assert dub > 0.45 && dub < lub
+    assert notch < 0.05
+    assert rest < 0.01
+
+    // search_pulse_intensity preserves mid-period peak AND emits secondary diastolic beat
+    let s_lub = search_pulse_intensity(PULSE_PERIOD_MS / 2)
+    let s_dub = search_pulse_intensity(PULSE_PERIOD_MS * 70 / 100)
+    let s_rest = search_pulse_intensity(0)
+    assert s_lub > 0.99
+    assert s_dub > 0.45 && s_dub < s_lub
+    assert s_rest < 0.01
+}
+
+test "tick_vein_timers drives awakening auto-advance and converges cleanly to idle" {
+    let m = Model { anim_now_ms: 1000 }
+    let m = apply(m, .OpenOnboarding)
+    assert m.onboarding_open
+    assert m.onboarding_stage is .Awakening { started_ms: 1000 }
+    assert has_active_vein_animation(m, 1500)
+
+    // Mid-awakening stays in Awakening and requests redraw
+    assert tick_vein_timers(mut m, 1800)
+    assert m.onboarding_stage is .Awakening { .. }
+    assert has_active_vein_animation(m, 1800)
+
+    // Reaching AWAKENING_DURATION_MS advances automatically to StepSession and starts progress tween
+    assert tick_vein_timers(mut m, 1000 + AWAKENING_DURATION_MS)
+    assert m.onboarding_stage is .StepSession
+    assert m.onboarding_progress_anim_start_ms == 1000 + AWAKENING_DURATION_MS
+    assert has_active_vein_animation(m, 1000 + AWAKENING_DURATION_MS + 100)
+
+    // After progress tween completes, timer stops and loop converges to idle
+    let after = 1000 + AWAKENING_DURATION_MS + ONBOARDING_PROGRESS_DURATION_MS
+    assert tick_vein_timers(mut m, after)
+    assert m.onboarding_progress_anim_start_ms == 0
+    assert !has_active_vein_animation(m, after + 16)
+    assert !tick_vein_timers(mut m, after + 16)
+}
+
+test "reduced_motion bypasses awakening and stops onboarding animation ticks" {
+    let m = Model { os_reduced_motion: true, anim_now_ms: 2000 }
+    let m = apply(m, .OpenOnboarding)
+    assert m.onboarding_stage is .StepSession
+    assert !has_active_vein_animation(m, 2000)
+
+    // Enabling reduced motion mid-awakening immediately jumps to StepSession
+    let live = Model { anim_now_ms: 3000 }
+    let live = apply(live, .OpenOnboarding)
+    assert live.onboarding_stage is .Awakening { .. }
+    let live = apply(live, .ToggleReducedMotion(true))
+    assert live.onboarding_stage is .StepSession
+    assert live.onboarding_progress_anim_start_ms == 0
+    assert !has_active_vein_animation(live, 3050)
+}
+
+test "onboarding apply transitions, curl toggle, and Escape behavior" {
+    let m = Model { anim_now_ms: 500 }
+    let m = apply(m, .OpenOnboarding)
+    assert m.onboarding_stage is .Awakening { .. }
+
+    // Escape during Awakening skips to Step 1 without dismissing setup
+    let m = apply(m, .DismissPopup)
+    assert m.onboarding_open
+    assert m.onboarding_stage is .StepSession
+
+    // Toggle collapsible manual cURL fallback
+    assert !m.onboarding_curl_expanded
+    let m = apply(m, .ToggleOnboardingCurl)
+    assert m.onboarding_curl_expanded
+
+    // Step forward through League -> Shortcuts -> finish
+    let m = apply(m, .OnboardingNext)
+    assert m.onboarding_stage is .StepLeague
+    let m = apply(m, .OnboardingPrev)
+    assert m.onboarding_stage is .StepSession
+    let m = apply(m, .OnboardingPrev)
+    assert m.onboarding_stage is .StepSession
+    let m = apply(m, .OnboardingNext)
+    let m = apply(m, .OnboardingNext)
+    assert m.onboarding_stage is .StepShortcuts
+    let m = apply(m, .OnboardingNext)
+    assert !m.onboarding_open
+    assert m.settings.setup_dismissed
+
+    // SkipAwakening works directly from Awakening
+    let m2 = apply(Model { anim_now_ms: 100 }, .OpenOnboarding)
+    let m2 = apply(m2, .SkipAwakening)
+    assert m2.onboarding_open
+    assert m2.onboarding_stage is .StepSession
+}

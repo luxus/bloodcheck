@@ -1,0 +1,284 @@
+namespace vein_core
+
+priv fn locale_test_data_dir() -> str needs { std.sys.Fs } {
+    if (try std.sys.Fs.exists("vein_app/data/trade2_stats.json")).ok() ?? false {
+        "vein_app/data"
+    } else {
+        "../blood/vein_app/data"
+    }
+}
+
+priv fn load_test_dbs() -> Option<(StatDatabase, ItemDatabase, str)> needs { std.sys.Fs } {
+    let dir = locale_test_data_dir()
+    let stats_raw = (try std.sys.Fs.read(std.path.join(dir, "trade2_stats.json"))).ok()?
+    let aliases_raw = (try std.sys.Fs.read(std.path.join(dir, "stat_aliases.json"))).ok()?
+    let items_raw = (try std.sys.Fs.read(std.path.join(dir, "items.ndjson"))).ok()?
+    let stats = load_stat_database(stats_raw, aliases_raw)?
+    let items = load_item_database(items_raw)?
+    .Some((stats, items, dir))
+}
+
+priv fn has_stat_id(item: ParsedItem, expected: str) -> bool {
+    for i in 0..item.modifiers.len() {
+        if item.modifiers[i].stat_id is .Some(id) && id == expected {
+            return true
+        }
+    }
+    false
+}
+
+priv fn assert_rare_ring(
+    raw: str,
+    expected_lang: GameLang,
+    expected_localized_base: Option<str>,
+    stats: StatDatabase,
+    items_opt: Option<ItemDatabase>,
+    dir: str,
+) needs { std.sys.Fs } {
+    let ldb = load_locale_db_from_dir(dir, expected_lang)
+    if expected_lang != .En {
+        assert ldb is .Some(_)
+    }
+    let parsed = parse_item_with_locale(raw, stats, items_opt, ldb, "auto")
+    let .Ok(item) = parsed else { assert false; return }
+    assert item.detected_lang == lang_code(expected_lang)
+    assert item.rarity is .Some(.Rare)
+    assert item.category is .Some(.Ring)
+    assert item.base_type is .Some(bt) && bt == "Ruby Ring"
+    match expected_localized_base {
+        .Some(loc_b) => assert item.localized_name is .Some(ln) && ln == loc_b
+        .None => ()
+    }
+    assert item.item_level is .Some(82u32)
+    assert item.flags.corrupted
+    assert has_stat_id(item, "implicit.stat_3372524247")
+    assert has_stat_id(item, "explicit.stat_3299347043")
+    assert has_stat_id(item, "explicit.stat_4080418644")
+}
+
+test "game lang code label and aliases round trip" {
+    let langs = supported_game_langs()
+    assert langs.len() == 10
+    for i in 0..langs.len() {
+        let l = langs[i]
+        let code = lang_code(l)
+        assert lang_from_code(code) == l
+        assert lang_label(l) != ""
+    }
+    assert lang_from_code("auto") == .Auto
+    assert lang_from_code("") == .Auto
+    assert lang_from_code("unknown") == .Auto
+    assert lang_from_code("zh") == .CmnHant
+    assert lang_from_code("zh-TW") == .CmnHant
+    assert lang_from_code("pt-BR") == .Pt
+    assert lang_from_code("jp") == .Ja
+    assert lang_from_code("kr") == .Ko
+}
+
+test "utf8 lower basic and nbsp normalization" {
+    assert normalize_nbsp("Dégâts\u{00A0}de\u{202F}feu") == "Dégâts de feu"
+    assert utf8_lower_basic("RÄNDER ÉLÉMENTAIRES") == "ränder élémentaires"
+    assert utf8_lower_basic("СОПРОТИВЛЕНИЕ ОГНЮ Ё") == "сопротивление огню ё"
+    assert normalize_template_i18n("+#% à la\u{00A0}Résistance au Feu") == "#% à la résistance au feu"
+}
+
+test "detect item language covers all 10 poe2 languages" {
+    assert detect_item_language("Item Class: Rings\nRarity: Rare\nRuby Ring") == .En
+    assert detect_item_language("Gegenstandsklasse: Ringe\nSeltenheit: Selten\nRubinring") == .De
+    assert detect_item_language("Classe d'objet: Bagues\nRareté: Rare\nBague de rubis") == .Fr
+    assert detect_item_language("Clase de objeto: Anillos\nRareza: Raro\nAnillo de rubí") == .Es
+    assert detect_item_language("Classe do Item: Anéis\nRaridade: Raro\nAnel de Rubi") == .Pt
+    assert detect_item_language("Класс предмета: Кольца\nРедкость: Редкий\nКольцо с рубином") == .Ru
+    assert detect_item_language("アイテムクラス: 指輪\nレアリティ: レア\nルビーの指輪") == .Ja
+    assert detect_item_language("아이템 종류: 반지\n아이템 희귀도: 희귀\n루비 반지") == .Ko
+    assert detect_item_language("ชนิดไอเทม: แหวน\nความหายาก: แรร์\nRuby Ring") == .Th
+    assert detect_item_language("Item Class: Rings\nความหายาก: แรร์\nRuby Ring") == .Th
+    assert detect_item_language("物品種類: 戒指\n稀有度: 稀有\n紅玉戒指") == .CmnHant
+}
+
+test "all 9 generated locale dbs load with items and stats" {
+    provide { std.sys.SystemFs } {
+        let dir = locale_test_data_dir()
+        let langs: [GameLang; 9] = [.De, .Fr, .Es, .Pt, .Ru, .Ja, .Ko, .Th, .CmnHant]
+        for i in 0..langs.len() {
+            let l = langs[i]
+            let db_opt = load_locale_db_from_dir(dir, l)
+            let .Some(db) = db_opt else { assert false; return }
+            assert db.item_count() >= 500
+            assert db.stat_template_count() >= 1000
+        }
+        assert load_locale_db_from_dir(dir, .En) is .None
+        assert load_locale_db_from_dir(dir, .Auto) is .None
+    }
+}
+
+test "rare ring parses and normalizes across all 10 languages" {
+    provide { std.sys.SystemFs } {
+        let .Some((stats, items_raw, dir)) = load_test_dbs() else { assert false; return }
+        let items: Option<ItemDatabase> = .Some(items_raw)
+
+        assert_rare_ring(
+            "Item Class: Rings\nRarity: Rare\nDoom Band\nRuby Ring\n--------\nItem Level: 82\n--------\n+28% to Fire Resistance (implicit)\n--------\n+85 to maximum Life\n+32 to Strength\n--------\nCorrupted",
+            .En, .None, stats, items, dir,
+        )
+        assert_rare_ring(
+            "Gegenstandsklasse: Ringe\nSeltenheit: Selten\nVerdammnisband\nRubinring\n--------\nGegenstandsstufe: 82\n--------\n+28% zu Feuerwiderstand (implicit)\n--------\n+85 zu maximalem Leben\n+32 zu Stärke\n--------\nVerderbt",
+            .De, .Some("Rubinring"), stats, items, dir,
+        )
+        assert_rare_ring(
+            "Classe d'objet: Bagues\nRareté: Rare\nBague du Fléau\nBague de rubis\n--------\nNiveau de l'objet: 82\n--------\n+28% à la Résistance au feu (implicit)\n--------\n+85 de Vie maximale\n+32 de Force\n--------\nCorrompu",
+            .Fr, .Some("Bague de rubis"), stats, items, dir,
+        )
+        assert_rare_ring(
+            "Clase de objeto: Anillos\nRareza: Raro\nBanda Maldita\nAnillo de rubí\n--------\nNivel de objeto: 82\n--------\n+28% a la resistencia al fuego (implicit)\n--------\n+85 a la vida máxima\n+32 a la fuerza\n--------\nCorrupto",
+            .Es, .Some("Anillo de rubí"), stats, items, dir,
+        )
+        assert_rare_ring(
+            "Classe do Item: Anéis\nRaridade: Raro\nAnel da Perdição\nAnel de Rubi\n--------\nNível do Item: 82\n--------\n+28% à resistência a dano de fogo (implicit)\n--------\n+85 de vida máxima\n+32 à Força\n--------\nCorrompido",
+            .Pt, .Some("Anel de Rubi"), stats, items, dir,
+        )
+        assert_rare_ring(
+            "Класс предмета: Кольца\nРедкость: Редкий\nКольцо Рока\nКольцо с рубином\n--------\nУровень предмета: 82\n--------\n+28% к сопротивлению огню (implicit)\n--------\n+85 к максимуму здоровья\n+32 к силе\n--------\nОсквернено",
+            .Ru, .Some("Кольцо с рубином"), stats, items, dir,
+        )
+        assert_rare_ring(
+            "アイテムクラス: 指輪\nレアリティ: レア\nドゥームバンド\nルビーの指輪\n--------\nアイテムレベル: 82\n--------\n火耐性 +28% (implicit)\n--------\n最大ライフ +85\n筋力 +32\n--------\nコラプト状態",
+            .Ja, .Some("ルビーの指輪"), stats, items, dir,
+        )
+        assert_rare_ring(
+            "아이템 종류: 반지\n아이템 희귀도: 희귀\n파멸의 고리\n루비 반지\n--------\n아이템 레벨: 82\n--------\n화염 저항 +28% (implicit)\n--------\n생명력 최대치 +85\n힘 +32\n--------\n타락",
+            .Ko, .Some("루비 반지"), stats, items, dir,
+        )
+        assert_rare_ring(
+            "ชนิดไอเทม: แหวน\nความหายาก: แรร์\nDoom Band\nRuby Ring\n--------\nเลเวลไอเทม: 82\n--------\nค่าต้านทาน ไฟ +28% (implicit)\n--------\nพลังชีวิตสูงสุด +85\nStrength +32\n--------\nมีมลทิน",
+            .Th, .None, stats, items, dir,
+        )
+        assert_rare_ring(
+            "物品種類: 戒指\n稀有度: 稀有\n末日之環\n紅玉戒指\n--------\n物品等級: 82\n--------\n+28%火焰抗性 (implicit)\n--------\n+85最大生命\n+32點力量\n--------\n已汙染",
+            .CmnHant, .Some("紅玉戒指"), stats, items, dir,
+        )
+    }
+}
+
+test "unique item currency and waystone parse across multiple locales" {
+    provide { std.sys.SystemFs } {
+        let .Some((stats, items_raw, dir)) = load_test_dbs() else { assert false; return }
+        let items: Option<ItemDatabase> = .Some(items_raw)
+
+        // German Unique: Goldkranz -> Goldrim
+        let de_db = load_locale_db_from_dir(dir, .De)
+        let de_unique = "Gegenstandsklasse: Helme\nSeltenheit: Einzigartig\nGoldkranz\nLederkappe\n--------\nGegenstandsstufe: 45\n--------\n+35% zu allen Elementarwiderständen"
+        let res_u = parse_item_with_locale(de_unique, stats, items, de_db, "auto")
+        let .Ok(u) = res_u else { assert false; return }
+        assert u.detected_lang == "de"
+        assert u.rarity is .Some(.Unique)
+        assert u.category is .Some(.Helmet)
+        assert u.name is .Some(n) && n == "Goldrim"
+        assert u.localized_name is .Some(ln) && ln == "Goldkranz"
+        assert has_stat_id(u, "explicit.stat_2901986750")
+
+        // Japanese Currency: 高貴なオーブ -> Exalted Orb
+        let ja_db = load_locale_db_from_dir(dir, .Ja)
+        let ja_cur = "アイテムクラス: スタック可能カレンシー\nレアリティ: カレンシー\n高貴なオーブ\n--------\nスタック数: 10/20"
+        let res_c = parse_item_with_locale(ja_cur, stats, items, ja_db, "auto")
+        let .Ok(c) = res_c else { assert false; return }
+        assert c.detected_lang == "ja"
+        assert c.rarity is .Some(.Currency)
+        assert c.base_type is .Some(bt) && bt == "Exalted Orb"
+        assert c.localized_name is .Some(ln) && ln == "高貴なオーブ"
+        assert c.stack_size is .Some(ss) && ss.current == 10u32 && ss.max == 20u32
+
+        // Korean Waystone (Tier 15) + Twice Corrupted
+        let ko_db = load_locale_db_from_dir(dir, .Ko)
+        let ko_ws = "아이템 종류: 경로석\n아이템 희귀도: 희귀\n광기의 길\n경로석 (15등급)\n--------\n경로석 등급: 15\n아이템 희귀도: +45%\n무리 규모: +18%\n--------\n아이템 레벨: 82\n--------\n두 번 타락"
+        let res_w = parse_item_with_locale(ko_ws, stats, items, ko_db, "auto")
+        let .Ok(w) = res_w else { assert false; return }
+        assert w.detected_lang == "ko"
+        assert w.category is .Some(.Waystone)
+        assert w.base_type is .Some(bt) && bt == "Waystone (Tier 15)"
+        assert w.waystone.tier is .Some(15u32)
+        assert w.waystone.item_rarity is .Some(45u32)
+        assert w.waystone.pack_size is .Some(18u32)
+        assert w.flags.corrupted && w.flags.twice_corrupted
+
+        // Traditional Chinese Currency: 崇高石 -> Exalted Orb
+        let zh_db = load_locale_db_from_dir(dir, .CmnHant)
+        let zh_cur = "物品種類: 可堆疊通貨\n稀有度: 通貨\n崇高石\n--------\n堆疊數量: 5/20"
+        let res_z = parse_item_with_locale(zh_cur, stats, items, zh_db, "auto")
+        let .Ok(z) = res_z else { assert false; return }
+        assert z.detected_lang == "cmn-Hant"
+        assert z.rarity is .Some(.Currency)
+        assert z.base_type is .Some(bt) && bt == "Exalted Orb"
+        assert z.stack_size is .Some(ss) && ss.current == 5u32 && ss.max == 20u32
+
+        // French Waystone (Tier 15) + NBSP + Note + price
+        let fr_db = load_locale_db_from_dir(dir, .Fr)
+        let fr_ws = "Classe d'objet: Pierres de téléportation\nRareté: Rare\nChemin Sombre\nPierre de téléportation (Palier 15)\n--------\nPalier de Pierre de téléportation: 15\nNiveau des monstres\u{00A0}: 79\n--------\nCommentaire: ~price 10 exalted"
+        let res_fw = parse_item_with_locale(fr_ws, stats, items, fr_db, "auto")
+        let .Ok(fw) = res_fw else { assert false; return }
+        assert fw.detected_lang == "fr"
+        assert fw.category is .Some(.Waystone)
+        assert fw.base_type is .Some(bt) && bt == "Waystone (Tier 15)"
+        assert fw.waystone.tier is .Some(15u32)
+        assert fw.waystone.monster_level is .Some(79u32)
+        assert fw.price_note is .Some(pn) && pn == "~price 10 exalted"
+
+        // Russian Unique: Золотой колпак -> Goldrim
+        let ru_db = load_locale_db_from_dir(dir, .Ru)
+        let ru_u = "Класс предмета: Шлемы\nРедкость: Уникальный\nЗолотой колпак\nКожаный колпак\n--------\nУровень предмета: 40\n--------\n+32% к сопротивлению всем стихиям"
+        let res_ru = parse_item_with_locale(ru_u, stats, items, ru_db, "auto")
+        let .Ok(ru) = res_ru else { assert false; return }
+        assert ru.detected_lang == "ru"
+        assert ru.name is .Some(n) && n == "Goldrim"
+        assert ru.localized_name is .Some(ln) && ln == "Золотой колпак"
+        assert has_stat_id(ru, "explicit.stat_2901986750")
+
+        // Spanish Currency: Orbe exaltado -> Exalted Orb
+        let es_db = load_locale_db_from_dir(dir, .Es)
+        let es_cur = "Clase de objeto: Objetos monetarios apilables\nRareza: Objetos monetarios\nOrbe exaltado\n--------\nTamaño de la pila: 3/20"
+        let res_es = parse_item_with_locale(es_cur, stats, items, es_db, "auto")
+        let .Ok(es) = res_es else { assert false; return }
+        assert es.detected_lang == "es"
+        assert es.base_type is .Some(bt) && bt == "Exalted Orb"
+
+        // Portuguese Currency: Orbe Exaltado -> Exalted Orb
+        let pt_db = load_locale_db_from_dir(dir, .Pt)
+        let pt_cur = "Classe do Item: Moedas Empilháveis\nRaridade: Moeda\nOrbe Exaltado\n--------\nTamanho da Pilha: 7/20"
+        let res_pt = parse_item_with_locale(pt_cur, stats, items, pt_db, "auto")
+        let .Ok(pt) = res_pt else { assert false; return }
+        assert pt.detected_lang == "pt"
+        assert pt.base_type is .Some(bt) && bt == "Exalted Orb"
+
+        // Thai Waystone (Tier 15)
+        let th_db = load_locale_db_from_dir(dir, .Th)
+        let th_ws = "ชนิดไอเทม: ศิลานำทาง\nความหายาก: ปกติ\nศิลานำทาง (ระดับ 15)\n--------\nระดับศิลานำทาง: 15\n--------\nเลเวลไอเทม: 82"
+        let res_th = parse_item_with_locale(th_ws, stats, items, th_db, "auto")
+        let .Ok(th) = res_th else { assert false; return }
+        assert th.detected_lang == "th"
+        assert th.category is .Some(.Waystone)
+        assert th.base_type is .Some(bt) && bt == "Waystone (Tier 15)"
+        assert th.waystone.tier is .Some(15u32)
+    }
+}
+
+test "parsed item json round trips detected lang and localized name" {
+    let item = ParsedItem {
+        item_class: "Ringe"
+        category: .Some(.Ring)
+        rarity: .Some(.Rare)
+        base_type: .Some("Ruby Ring")
+        detected_lang: "de"
+        localized_name: .Some("Rubinring")
+    }
+    let encoded = encode_parsed_item_json(item)
+    let decoded = decode_parsed_item_json(encoded)
+    let .Some(d) = decoded else { assert false; return }
+    assert d.detected_lang == "de"
+    assert d.localized_name is .Some(ln) && ln == "Rubinring"
+
+    // Legacy JSON without new fields defaults cleanly.
+    let legacy = decode_parsed_item_json("{\"item_class\":\"Rings\",\"base_type\":\"Ruby Ring\"}")
+    let .Some(ld) = legacy else { assert false; return }
+    assert ld.detected_lang == "en"
+    assert ld.localized_name is .None
+}

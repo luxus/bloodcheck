@@ -55,9 +55,16 @@ pub fn render(move model: Model, mut v: ui.View<Msg>) -> Model {
             v.key(ui.KeyIn.Down, ui.Mods {}, .NavDown)
         }
         if !model.typing_field {
-            v.key(ui.KeyIn.Left, ui.Mods {}, .NavLeft)
-            v.key(ui.KeyIn.Right, ui.Mods {}, .NavRight)
-            v.key(ui.KeyIn.Enter, ui.Mods {}, .NavConfirm)
+            if is_onboarding_visible(model) {
+                v.key(ui.KeyIn.Enter, ui.Mods {}, .OnboardingNext)
+                v.key(ui.KeyIn.Space, ui.Mods {}, .OnboardingNext)
+                v.key(ui.KeyIn.Right, ui.Mods {}, .OnboardingNext)
+                v.key(ui.KeyIn.Left, ui.Mods {}, .OnboardingPrev)
+            } else {
+                v.key(ui.KeyIn.Left, ui.Mods {}, .NavLeft)
+                v.key(ui.KeyIn.Right, ui.Mods {}, .NavRight)
+                v.key(ui.KeyIn.Enter, ui.Mods {}, .NavConfirm)
+            }
             v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { ctrl: true }, .PasteClipboard)
             v.key(ui.KeyIn.Char { ch: 86u32 }, ui.Mods { ctrl: true }, .PasteClipboard)
             v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true }, .PasteClipboard)
@@ -152,7 +159,7 @@ priv fn render_shell_card(
                         .Guide => {
                             v.col("guide_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(20.0) }) { mut v =>
                                 let dialog_st = sheet_dialog_style(mut v, p)
-                                v.col("guide_card", ui.Box { w: .Fixed { pt: 620.0 }, max_w: 620.0, h: .Hug, max_h: 620.0, style: dialog_st }) { mut v =>
+                                v.col("guide_card", ui.Box { w: .Fixed { pt: ONBOARDING_CARD_W }, max_w: ONBOARDING_CARD_W, h: .Fixed { pt: ONBOARDING_CARD_H }, max_h: ONBOARDING_CARD_H, style: dialog_st }) { mut v =>
                                     render_onboarding_content(model, p, mut v)
                                 }
                             }
@@ -204,7 +211,7 @@ priv fn render_shell_card(
                     v.row("ob_mid", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                         v.spacer("ob_left", .Fill, .Fixed { pt: 0.0 })
                         let modal_st = sheet_dialog_style(mut v, p)
-                        v.col("onboarding_modal_card", ui.Box { w: .Fixed { pt: 620.0 }, max_w: 620.0, h: .Hug, max_h: 620.0, style: modal_st }) { mut v =>
+                        v.col("onboarding_modal_card", ui.Box { w: .Fixed { pt: ONBOARDING_CARD_W }, max_w: ONBOARDING_CARD_W, h: .Fixed { pt: ONBOARDING_CARD_H }, max_h: ONBOARDING_CARD_H, style: modal_st }) { mut v =>
                             render_onboarding_content(model, p, mut v)
                         }
                         v.spacer("ob_right", .Fill, .Fixed { pt: 0.0 })
