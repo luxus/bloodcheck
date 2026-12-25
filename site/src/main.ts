@@ -44,15 +44,17 @@ async function hydrateRelease(): Promise<void> {
       byPlatform.set(a.platform, a);
     }
     const bindings: Array<[string, string]> = [
-      ["linux-appimage", "[data-dl='linux-appimage']"],
+      ["linux-flatpak", "[data-dl='linux-flatpak']"],
       ["linux-tarball", "[data-dl='linux-tarball']"],
       ["windows-installer", "[data-dl='windows-installer']"],
+      ["windows-zip", "[data-dl='windows-zip']"],
       ["chrome-extension", "[data-dl='chrome-extension']"],
     ];
     for (const [platform, selector] of bindings) {
       const link = document.querySelector<HTMLAnchorElement>(selector);
       const asset =
         byPlatform.get(platform) ??
+        (platform === "linux-flatpak" ? byPlatform.get("linux-tarball") : undefined) ??
         (platform === "windows-installer" ? byPlatform.get("windows-zip") : undefined);
       if (link && asset) {
         link.href = asset.url;
@@ -84,29 +86,32 @@ async function hydrateEconomy(onDivine: (val: number) => void): Promise<void> {
   }
 }
 
-function wireCopyButton(): void {
-  const btn = document.querySelector<HTMLButtonElement>("[data-copy-nix]");
-  if (!btn) return;
-  const cmd = "nix run github:luxus/vein";
-  btn.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(cmd);
-      const label = btn.querySelector<HTMLElement>("[data-copy-label]");
-      if (label) {
+function wireCopyButtons(): void {
+  const bind = (btn: HTMLButtonElement, cmd: string) => {
+    btn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(cmd);
+        const label = btn.querySelector<HTMLElement>("span") ?? btn;
         const prev = label.textContent ?? "Copy";
         label.textContent = "Copied";
         window.setTimeout(() => {
           label.textContent = prev;
         }, 1600);
+      } catch {
+        // Clipboard API unavailable.
       }
-    } catch {
-      // Clipboard API unavailable.
-    }
+    });
+  };
+  const heroBtn = document.querySelector<HTMLButtonElement>("[data-copy-nix]");
+  if (heroBtn) bind(heroBtn, "nix run github:luxus/vein");
+  document.querySelectorAll<HTMLButtonElement>("[data-copy-cmd]").forEach((btn) => {
+    const cmd = btn.dataset.copyCmd;
+    if (cmd) bind(btn, cmd);
   });
 }
 
 async function boot(): Promise<void> {
-  wireCopyButton();
+  wireCopyButtons();
   void hydrateRelease();
   void hydrateEconomy(() => {});
 

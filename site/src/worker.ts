@@ -20,7 +20,7 @@ interface NormalizedAsset {
   name: string;
   size: number;
   url: string;
-  platform: "linux-appimage" | "linux-tarball" | "windows-installer" | "windows-zip" | "chrome-extension" | "other";
+  platform: "linux-flatpak" | "linux-appimage" | "linux-tarball" | "windows-installer" | "windows-zip" | "chrome-extension" | "other";
 }
 
 interface ReleaseResponse {
@@ -67,13 +67,13 @@ const FALLBACK_RELEASE: ReleaseResponse = {
   source: "fallback",
   assets: [
     {
-      name: "vein-v0.7.0-x86_64.AppImage",
+      name: "vein-0.7.0-x86_64.flatpak",
       size: 0,
       url: "https://github.com/luxus/vein/releases/tag/v0.7.0",
-      platform: "linux-appimage",
+      platform: "linux-flatpak",
     },
     {
-      name: "vein-v0.7.0-linux-x86_64.tar.gz",
+      name: "vein-0.7.0-x86_64-unknown-linux-gnu.tar.gz",
       size: 0,
       url: "https://github.com/luxus/vein/releases/tag/v0.7.0",
       platform: "linux-tarball",
@@ -91,7 +91,7 @@ const FALLBACK_RELEASE: ReleaseResponse = {
       platform: "windows-zip",
     },
     {
-      name: "vein-chrome-sync-v0.7.0.zip",
+      name: "vein-chrome-sync.zip",
       size: 0,
       url: "https://github.com/luxus/vein/releases/tag/v0.7.0",
       platform: "chrome-extension",
@@ -114,6 +114,7 @@ const FALLBACK_ECONOMY: EconomyResponse = {
 function classifyPlatform(name: string): NormalizedAsset["platform"] {
   const low = name.toLowerCase();
   if (low.includes("chrome") || low.includes("extension")) return "chrome-extension";
+  if (low.endsWith(".flatpak")) return "linux-flatpak";
   if (low.endsWith(".appimage")) return "linux-appimage";
   if (low.includes("linux") && (low.endsWith(".tar.gz") || low.endsWith(".tgz"))) return "linux-tarball";
   if (low.includes("win") && low.endsWith("-setup.exe")) return "windows-installer";

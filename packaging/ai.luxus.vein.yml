@@ -1,0 +1,42 @@
+id: ai.luxus.vein
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: vein
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.freedesktop.Notifications
+  - --filesystem=xdg-run/hypr:ro
+  - --filesystem=~/.local/share/Steam:ro
+  - --filesystem=~/.var/app/com.valvesoftware.Steam:ro
+  - --env=VEIN_DATA=/app/share/vein/data
+
+modules:
+  - name: vein
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 vein /app/bin/vein
+      - install -Dm755 vein-chrome-sync /app/bin/vein-chrome-sync
+      - install -Dm755 lib/libwgpu_native.so /app/lib/libwgpu_native.so
+      - install -d /app/share/vein/data/locales /app/share/vein/fonts /app/share/vein/extensions/chrome-sync
+      - install -m644 data/*.json data/*.ndjson data/*.png /app/share/vein/data/
+      - install -m644 data/locales/*.json /app/share/vein/data/locales/
+      - install -m644 fonts/*.ttf fonts/LICENSE.txt /app/share/vein/fonts/
+      - cp -r extensions/chrome-sync/. /app/share/vein/extensions/chrome-sync/
+      - install -Dm644 ai.luxus.vein.desktop /app/share/applications/ai.luxus.vein.desktop
+      - install -Dm644 ai.luxus.vein.metainfo.xml /app/share/metainfo/ai.luxus.vein.metainfo.xml
+      - install -Dm644 vein.png /app/share/icons/hicolor/256x256/apps/ai.luxus.vein.png
+    sources:
+      - type: archive
+        url: https://github.com/luxus/vein/releases/download/v0.7.0/vein-0.7.0-x86_64-unknown-linux-gnu.tar.gz
+        sha256: REPLACE_WITH_RELEASE_TARBALL_SHA256
+      - type: file
+        path: ai.luxus.vein.desktop
+      - type: file
+        path: ai.luxus.vein.metainfo.xml

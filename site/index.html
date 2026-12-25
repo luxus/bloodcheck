@@ -86,37 +86,97 @@
 
       <section class="section" id="features">
         <div class="section-head">
-          <h2>Built like a game overlay should be.</h2>
-          <p>No Chromium bloat sitting behind Path of Exile 2. Just native frames, crisp typography, and verified parser logic.</p>
+          <h2>Built to price-check faster — and smarter.</h2>
+          <p>Everything you need mid-map, without the bloat, guesswork, or bait listings.</p>
         </div>
         <div class="bento">
-          <article class="card">
-            <div class="card-kicker">Native GPU UI (Blood)</div>
-            <h3>Native Wayland &amp; D3D12 Speed</h3>
+          <article class="card feature-card">
+            <div class="feature-top">
+              <span class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z"/>
+                  <path d="M9 12l2 2 4-4"/>
+                </svg>
+              </span>
+              <span class="card-kicker">Price Intelligence</span>
+            </div>
+            <h3>Beat Price-Fixers &amp; Guesswork</h3>
             <p>
-              Renders directly on Vulkan/Wayland layer-shell (Hyprland) and Win32 D3D12 with a transparent click-through startup splash, pulsing V-fissure aura, and 60fps canvas FX.
+              Automatically flags bait lowballs, normalizes currencies, matches flexible rare mods (<code>≥ 3 of 5</code>), and relaxes dry searches in one click.
             </p>
+            <div class="mini-preview">
+              <span class="mp-price">30 ex</span>
+              <span class="mp-pill mp-amber">Moderate</span>
+              <span class="mp-pill mp-fixer">1 fixer?</span>
+              <span class="mp-muted">Clean ≈ 38 ex</span>
+              <span class="mp-chip">Match 3/5</span>
+            </div>
           </article>
-          <article class="card">
-            <div class="card-kicker">Smart Preselect v2</div>
-            <h3>10-Language PoE 2 Parsing</h3>
+
+          <article class="card feature-card">
+            <div class="feature-top">
+              <span class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/>
+                </svg>
+              </span>
+              <span class="card-kicker">Affix &amp; Roll Radar</span>
+            </div>
+            <h3>Spot Craftable Drops Instantly</h3>
             <p>
-              Parses items in English, German, French, Spanish, Russian, and more. Aggregates Pseudo resistances/life/attributes while preserving Magic rarity eligibility and clear green/red value coding.
+              See open prefix/suffix slots at a glance, inline roll-quality bars with gold <code>MAX</code> badges, Magic base checks, and auto-detected loot filters.
             </p>
+            <div class="mini-preview">
+              <span class="mp-pill mp-green">2P/2S · 2 open</span>
+              <span class="mp-bar-wrap" aria-hidden="true"><span class="mp-bar-fill"></span></span>
+              <span class="mp-pill mp-gold">MAX</span>
+              <span class="mp-muted">NeverSink</span>
+            </div>
           </article>
-          <article class="card">
-            <div class="card-kicker">Verified Engine</div>
-            <h3>Property-Tested &amp; Guardrailed</h3>
+
+          <article class="card feature-card">
+            <div class="feature-top">
+              <span class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+                </svg>
+              </span>
+              <span class="card-kicker">Built for Gaming</span>
+            </div>
+            <h3>Instant Overlay, Zero FPS Tax</h3>
             <p>
-              Core parser, rate limiter, and overlay invariants are proven with <code>pkg/verify</code> BFS checks and automated tests before every release — zero Electron, zero Chromium.
+              No Electron or Chromium draining RAM behind PoE 2. Opens in milliseconds with a 15-item instant history strip and full 10-language item parsing.
             </p>
+            <div class="mini-preview">
+              <span class="mp-stat">Native GPU</span>
+              <span class="mp-stat">0% Electron</span>
+              <span class="mp-stat">10 Languages</span>
+              <span class="mp-stat">15 History</span>
+            </div>
           </article>
-          <article class="card">
-            <div class="card-kicker">Live Ecosystem</div>
-            <h3>Chrome Session Sync &amp; Economy</h3>
+
+          <article class="card feature-card">
+            <div class="feature-top">
+              <span class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/>
+                  <polyline points="16 7 22 7 22 13"/>
+                </svg>
+              </span>
+              <span class="card-kicker">Connected to Wraeclast</span>
+            </div>
+            <h3>Live Economy &amp; Hover Diffs</h3>
             <p>
-              Pairs with the standalone native messaging host (<code>io.vein.sync</code>) for authenticated trade2 queries plus instant <code>poe2scout</code> pricing trends across currencies, uniques, and bases.
+              Real <code>poe2scout</code> &amp; <code>poe.ninja</code> price curves, listing hover previews showing mods your item is missing, and optional Chrome session sync.
             </p>
+            <div class="mini-preview">
+              <svg class="mp-spark" viewBox="0 0 54 16" width="54" height="16" aria-hidden="true">
+                <polyline fill="none" stroke="#2ee58d" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" points="1,13 11,11 20,12 31,7 41,8 53,2"/>
+              </svg>
+              <span class="mp-pill mp-green">+15% 7d</span>
+              <span class="mp-chip">Hover Diff</span>
+              <span class="mp-chip">Trade (B)</span>
+            </div>
           </article>
         </div>
       </section>
@@ -124,37 +184,144 @@
       <section class="section" id="install">
         <div class="section-head">
           <h2>Install Vein</h2>
-          <p>Download the latest build for your desktop or run it straight through Nix flakes.</p>
+          <p>Choose your platform. Free, open source, zero installers you don’t trust.</p>
         </div>
-        <div class="dl-grid">
-          <a class="dl-card" href="https://github.com/luxus/vein/releases" target="_blank" rel="noopener" data-dl="linux-appimage">
-            <div>
-              <div class="dl-title">Linux AppImage</div>
-              <div class="dl-meta" data-dl-meta>x86_64 · Wayland / Hyprland</div>
+
+        <div class="install-layout">
+          <div class="install-card install-linux">
+            <div class="install-card-head">
+              <div class="os-badge os-linux" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
+                  <path d="M12.5 2c-1.7 0-2.9 1.4-2.9 3.6 0 .8.1 1.6.1 2.2 0 .9-.7 1.7-1.4 2.5C7 11.7 5.7 13.4 5.7 15.8c0 1.4.4 2.5 1 3.4-.7.3-1.4.7-1.4 1.4 0 .9 1.3 1.4 2.9 1.4 1.1 0 1.9-.3 2.5-.7.4.1.9.2 1.3.2s.9-.1 1.3-.2c.6.4 1.4.7 2.5.7 1.6 0 2.9-.5 2.9-1.4 0-.7-.7-1.1-1.4-1.4.6-.9 1-2 1-3.4 0-2.4-1.3-4.1-2.6-5.5-.7-.8-1.4-1.6-1.4-2.5 0-.6.1-1.4.1-2.2C15.4 3.4 14.2 2 12.5 2zm-1 3.5c.3 0 .6.4.6.9s-.3.9-.6.9-.6-.4-.6-.9.3-.9.6-.9zm2 0c.3 0 .6.4.6.9s-.3.9-.6.9-.6-.4-.6-.9.3-.9.6-.9zm-1 2.2c.9 0 1.7.4 1.7.9s-.8.9-1.7.9-1.7-.4-1.7-.9.8-.9 1.7-.9zm-.5 3.1c1.8 0 3.3 2.1 3.3 4.7 0 2.1-.9 3.8-2.2 4.3-.3-.6-1-.9-1.1-.9s-.8.3-1.1.9c-1.3-.5-2.2-2.2-2.2-4.3 0-2.6 1.5-4.7 3.3-4.7z"/>
+                </svg>
+              </div>
+              <div>
+                <h3>Linux</h3>
+                <p class="install-sub">Wayland · Hyprland · Steam Deck · X11</p>
+              </div>
+              <span class="install-tag">Primary</span>
             </div>
-            <span class="dl-arrow">↓</span>
-          </a>
-          <a class="dl-card" href="https://github.com/luxus/vein/releases" target="_blank" rel="noopener" data-dl="linux-tarball">
-            <div>
-              <div class="dl-title">Linux Portable Tarball</div>
-              <div class="dl-meta" data-dl-meta>x86_64 · tar.gz</div>
+
+            <div class="linux-actions">
+              <a class="dl-btn dl-btn-primary" href="https://github.com/luxus/vein/releases" target="_blank" rel="noopener" data-dl="linux-flatpak">
+                <span class="dl-btn-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+                    <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
+                    <path d="M12 22V12M21 7l-9 5-9-5"/>
+                  </svg>
+                </span>
+                <span class="dl-btn-copy">
+                  <span class="dl-title">Download Flatpak</span>
+                  <span class="dl-meta" data-dl-meta>vein-0.7.0-x86_64.flatpak · Sandboxed bundle</span>
+                </span>
+                <span class="dl-arrow">↓</span>
+              </a>
+
+              <a class="dl-btn dl-btn-secondary" href="https://github.com/luxus/vein/releases" target="_blank" rel="noopener" data-dl="linux-tarball">
+                <span class="dl-btn-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 8v13H3V8"/>
+                    <path d="M1 3h22v5H1z"/>
+                    <path d="M10 12h4"/>
+                  </svg>
+                </span>
+                <span class="dl-btn-copy">
+                  <span class="dl-title">Portable Tarball</span>
+                  <span class="dl-meta" data-dl-meta>x86_64 · .tar.gz · Extract &amp; run</span>
+                </span>
+                <span class="dl-arrow">↓</span>
+              </a>
             </div>
-            <span class="dl-arrow">↓</span>
-          </a>
-          <a class="dl-card" href="https://github.com/luxus/vein/releases" target="_blank" rel="noopener" data-dl="windows-installer">
-            <div>
-              <div class="dl-title">Windows Installer</div>
-              <div class="dl-meta" data-dl-meta>x64 · Setup .exe · Start Menu &amp; Desktop</div>
+
+            <details class="install-details">
+              <summary>
+                <span>Optional: Terminal, Tarball &amp; Nix Flake instructions</span>
+                <span class="details-chev" aria-hidden="true">▾</span>
+              </summary>
+              <div class="cmd-grid">
+                <div class="cmd-item">
+                  <span class="cmd-label">Nix Flake (run directly)</span>
+                  <div class="cmd-box">
+                    <code>nix run github:luxus/vein</code>
+                    <button type="button" data-copy-cmd="nix run github:luxus/vein"><span>Copy</span></button>
+                  </div>
+                </div>
+                <div class="cmd-item">
+                  <span class="cmd-label">Nix Profile (install)</span>
+                  <div class="cmd-box">
+                    <code>nix profile install github:luxus/vein</code>
+                    <button type="button" data-copy-cmd="nix profile install github:luxus/vein"><span>Copy</span></button>
+                  </div>
+                </div>
+                <div class="cmd-item">
+                  <span class="cmd-label">Flatpak CLI</span>
+                  <div class="cmd-box">
+                    <code>flatpak install --user vein-*-x86_64.flatpak &amp;&amp; flatpak run ai.luxus.vein</code>
+                    <button type="button" data-copy-cmd="flatpak install --user vein-*-x86_64.flatpak && flatpak run ai.luxus.vein"><span>Copy</span></button>
+                  </div>
+                </div>
+                <div class="cmd-item">
+                  <span class="cmd-label">Portable Tarball CLI</span>
+                  <div class="cmd-box">
+                    <code>tar -xzf vein-*-linux-gnu.tar.gz &amp;&amp; ./vein-*/vein</code>
+                    <button type="button" data-copy-cmd="tar -xzf vein-*-linux-gnu.tar.gz && ./vein-*/vein"><span>Copy</span></button>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <div class="install-row-2">
+            <div class="install-card">
+              <div class="install-card-head">
+                <div class="os-badge os-windows" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+                    <path d="M3 4.5l7.5-1v7.7H3V4.5zm8.7-1.2L21 2v9.2h-9.3V3.3zM3 12.6h7.5v7.7L3 19.2v-6.6zm8.7 0H21v9.4l-9.3-1.3v-8.1z"/>
+                  </svg>
+                </div>
+                <div>
+                  <h3>Windows</h3>
+                  <p class="install-sub">Windows 10 / 11 · x64</p>
+                </div>
+              </div>
+              <a class="dl-btn dl-btn-secondary" href="https://github.com/luxus/vein/releases" target="_blank" rel="noopener" data-dl="windows-installer">
+                <span class="dl-btn-copy">
+                  <span class="dl-title">Windows Installer (.exe)</span>
+                  <span class="dl-meta" data-dl-meta>Start Menu &amp; Desktop icon · No admin needed</span>
+                </span>
+                <span class="dl-arrow">↓</span>
+              </a>
+              <a class="dl-inline-link" href="https://github.com/luxus/vein/releases" target="_blank" rel="noopener" data-dl="windows-zip">
+                Or download Portable .zip <span class="dl-meta" data-dl-meta></span> →
+              </a>
             </div>
-            <span class="dl-arrow">↓</span>
-          </a>
-          <a class="dl-card" href="https://github.com/luxus/vein/releases" target="_blank" rel="noopener" data-dl="chrome-extension">
-            <div>
-              <div class="dl-title">Chrome Sync Extension</div>
-              <div class="dl-meta" data-dl-meta>io.vein.sync native messaging</div>
+
+            <div class="install-card">
+              <div class="install-card-head">
+                <div class="os-badge os-chrome" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <circle cx="12" cy="12" r="9"/>
+                    <circle cx="12" cy="12" r="3.5"/>
+                    <line x1="12" y1="8.5" x2="20.4" y2="8.5"/>
+                    <line x1="9" y1="13.8" x2="4.8" y2="6.5"/>
+                    <line x1="15" y1="13.8" x2="10.8" y2="20.9"/>
+                  </svg>
+                </div>
+                <div>
+                  <h3>Chrome Sync</h3>
+                  <p class="install-sub">Optional helper extension</p>
+                </div>
+              </div>
+              <a class="dl-btn dl-btn-secondary" href="https://github.com/luxus/vein/releases" target="_blank" rel="noopener" data-dl="chrome-extension">
+                <span class="dl-btn-copy">
+                  <span class="dl-title">Chrome Extension (.zip)</span>
+                  <span class="dl-meta" data-dl-meta>Auto-syncs POESESSID via io.vein.sync</span>
+                </span>
+                <span class="dl-arrow">↓</span>
+              </a>
+              <p class="install-note">Optional — unauthenticated trade links work without it.</p>
             </div>
-            <span class="dl-arrow">↓</span>
-          </a>
+          </div>
         </div>
       </section>
     </main>

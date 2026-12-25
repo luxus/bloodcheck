@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>ai.luxus.vein</id>
+  <name>Vein</name>
+  <summary>Native Path of Exile 2 price checker overlay</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="ai.luxus">
+    <name>luxus</name>
+  </developer>
+  <description>
+    <p>
+      Vein is a fast, native GPU price-checker overlay for Path of Exile 2 written in the
+      Blood programming language. Zero Electron, zero WebView.
+    </p>
+    <ul>
+      <li>Price-fixer detection, market confidence badges, and flexible rare mod matching</li>
+      <li>Inline roll quality bars, open affix counter, and automatic loot-filter detection</li>
+      <li>10-language PoE 2 item parsing with Smart Preselect v2 and instant 15-item history</li>
+      <li>Live poe2scout &amp; poe.ninja economy trends and optional Chrome session sync</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">ai.luxus.vein.desktop</launchable>
+  <url type="homepage">https://vein.luxus.ai</url>
+  <url type="bugtracker">https://github.com/luxus/vein/issues</url>
+  <url type="vcs-browser">https://github.com/luxus/vein</url>
+  <categories>
+    <category>Game</category>
+    <category>Utility</category>
+  </categories>
+  <keywords>
+    <keyword>Path of Exile</keyword>
+    <keyword>PoE2</keyword>
+    <keyword>Price Checker</keyword>
+    <keyword>Trade</keyword>
+  </keywords>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.7.0" date="2026-12-25">
+      <description>
+        <p>Default Smart Preselect v2 preset, multi loot-filter picker, 4-step onboarding guide, and live 1:1 WebAssembly demo.</p>
+      </description>
+    </release>
+  </releases>
+</component>
