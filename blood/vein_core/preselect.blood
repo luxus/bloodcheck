@@ -690,10 +690,13 @@ pub fn build_preselect_plan_with_rules(
             hidden_indices.push(false)
             let is_frac_exact = rules.mod_selection.exact_origin_for_fractured && item.modifiers[i].origin == .Fractured
             exact_origin_indices.push(is_frac_exact)
-            // Sidekick idea for `vein_smart`: auto-select crafting-base mods on Normal/Magic items.
+            // Auto-select native non-rune, non-pseudo-covered mods on Normal/Magic crafting bases.
             if mode is .Smart && rules.mod_selection.magic_normal_auto_select
                 && (item.rarity is .Some(.Normal) || item.rarity is .Some(.Magic))
                 && item.modifiers[i].stat_id is .Some(_)
+                && item.modifiers[i].origin != .Rune
+                && !(i < covered.len() && covered[i])
+                && !matches_any_keyword(ascii_lower_str(item.modifiers[i].text), overrides.always_ignore)
             {
                 selected_indices[i] = true
             }

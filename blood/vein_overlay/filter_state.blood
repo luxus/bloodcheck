@@ -942,6 +942,23 @@ pub fn ItemFilterToggles.from_item_with_rules(
     let cat = item.category ?? .Unknown
     let is_ee2 = rules.preset_mode == "ee2_pseudo" || rules.preset_mode == "ee2_exact"
 
+    // Crafting bases (Magic/Normal) filter by native affixes rather than Q20 final defence chips.
+    if item.rarity is .Some(.Magic) || item.rarity is .Some(.Normal) {
+        base.armour.mode = .Off
+        base.evasion.mode = .Off
+        base.energy_shield.mode = .Off
+    }
+
+    // High-ilvl Magic crafting bases and Magic jewels default to Magic rarity on both presets.
+    if fcfg.magic_jewel_exact_rarity && item.rarity is .Some(.Magic) && cat == .Jewel {
+        base.rarity_filter = .Magic
+    } else if item.rarity is .Some(.Magic)
+        && cat != .Waystone && cat != .Tablet && cat != .Flask && cat != .Charm && cat != .Relic
+        && (item.item_level ?? 0) >= rules.scoring.magic_ilvl_min
+    {
+        base.rarity_filter = .Magic
+    }
+
     base.omit_category_when_exact_base = fcfg.omit_category_when_exact_base
     if is_ee2 {
         let exact_cat = vein_core.is_ee2_exact_base_category(cat)
@@ -952,9 +969,7 @@ pub fn ItemFilterToggles.from_item_with_rules(
         if exact_cat || is_cannon || use_exact {
             base.match_base_type = true
         }
-        if fcfg.magic_jewel_exact_rarity && item.rarity is .Some(.Magic) && cat == .Jewel {
-            base.rarity_filter = .Magic
-        } else if use_exact && item.rarity is .Some(.Magic) && cat != .Waystone && cat != .Tablet && cat != .Flask && cat != .Charm && cat != .Relic {
+        if use_exact && item.rarity is .Some(.Magic) && cat != .Waystone && cat != .Tablet && cat != .Flask && cat != .Charm && cat != .Relic {
             base.rarity_filter = .Magic
         } else if use_exact && item.rarity is .Some(.Normal) {
             base.rarity_filter = .Normal

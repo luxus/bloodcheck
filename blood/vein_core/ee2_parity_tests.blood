@@ -137,7 +137,7 @@ test "ee2 unique hides constant rolls and auto-enables when <= 3 visible mods" {
     assert plan.hidden_indices[1]
 }
 
-test "ee2 hides chaos res pseudo when sole source is rune" {
+test "ee2 excludes rune from chaos res pseudo when sole source is rune" {
     let rules = SmartRuleSet.ee2_parity_rules()
     let item = ParsedItem {
         item_class: "Helmets"
@@ -153,15 +153,9 @@ test "ee2 hides chaos res pseudo when sole source is rune" {
         ]
     }
     let (pseudos, _) = build_aggregate_pseudos_with_rules(item, true, rules)
-    let saw_chaos = false
     for i in 0..pseudos.len() {
-        if pseudos[i].stat_id == PSEUDO_TOTAL_CHAOS_RES_ID {
-            saw_chaos = true
-            assert pseudos[i].hidden
-            assert !pseudos[i].preselected
-        }
+        assert pseudos[i].stat_id != PSEUDO_TOTAL_CHAOS_RES_ID
     }
-    assert saw_chaos
 }
 
 test "ee2 8-mod waystone emits exact # Modifiers pseudo and hides explicit mods" {

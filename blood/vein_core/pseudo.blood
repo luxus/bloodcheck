@@ -186,7 +186,8 @@ pub fn build_aggregate_pseudos_with_rules(
 
     for idx in 0..item.modifiers.len() {
         let m = item.modifiers[idx]
-        if m.values.len() == 0 || !std.f64.is_finite(m.values[0].value) || m.values[0].value <= 0.0 {
+        // Replaceable socketed runes never inflate aggregate pseudos.
+        if m.origin == .Rune || m.values.len() == 0 || !std.f64.is_finite(m.values[0].value) || m.values[0].value <= 0.0 {
             mod_suffixes.push(.None)
             mod_vals.push(0.0)
             continue
@@ -315,7 +316,9 @@ pub fn build_aggregate_pseudos_with_rules(
         cand.hidden = hide_cand
         out.push(cand)
         active_groups.push(rule.group.clone())
-        mark_covered(mut covered, indices)
+        if do_preselect {
+            mark_covered(mut covered, indices)
+        }
     }
 
     (out, covered)

@@ -538,3 +538,104 @@ test "toggles elemental pseudo count-1 group for Fire Cold Lightning stats" {
     }
     assert found_count
 }
+
+test "Magic helmet excludes rune from Ele Res pseudo, avoids double-selecting covered res and EV/ES chips, and sets Magic rarity at high ilvl" {
+    let tiny_json = """
+{"result":[{"id":"explicit","entries":[
+  {"id":"explicit.stat_3372524247","text":"+#% to Fire Resistance","type":"explicit"},
+  {"id":"explicit.stat_1671376347","text":"+#% to Lightning Resistance","type":"explicit"},
+  {"id":"explicit.stat_1999113824","text":"#% increased Evasion and Energy Shield","type":"explicit"}
+]},{"id":"rune","entries":[
+  {"id":"rune.stat_3372524247","text":"+#% to Fire Resistance","type":"rune"}
+]}]}
+"""
+    let .Some(db) = vein_core.load_stat_database(tiny_json, "") else { assert false; return }
+    let raw = """
+Item Class: Helmets
+Rarity: Magic
+Illusory Faridun Mask of the Lightning
+--------
+Evasion Rating: 339 (augmented)
+Energy Shield: 103 (augmented)
+--------
+Requires: Level 70, 54 (unmet) Dex, 54 Int
+--------
+Sockets: S 
+--------
+Item Level: 77
+--------
++18% to Fire Resistance (rune)
+--------
+{ Prefix Modifier "Illusory" (Tier: 1) — Evasion, Energy Shield }
+98(92-100)% increased Evasion and Energy Shield
+{ Suffix Modifier "of the Lightning" (Tier: 2) — Elemental, Lightning, Resistance }
++36(36-40)% to Lightning Resistance
+"""
+    let .Ok(item) = vein_core.parse_item(raw, db) else { assert false; return }
+    let chk = ActiveCheck.new(
+        item.clone(),
+        raw,
+        "Standard",
+        0,
+        1.0,
+        "securable",
+        "exalted",
+        .Smart,
+        vein_core.PreselectOverrides {},
+        .None,
+        .None,
+    )
+    assert chk.item_filters.evasion.mode is .Off
+    assert chk.item_filters.energy_shield.mode is .Off
+    assert chk.item_filters.rarity_filter is .NonUnique
+    assert chk.item_filters.ilvl.mode is .Off
+
+    let saw_pseudo = false
+    let saw_rune = false
+    let saw_pre = false
+    let saw_suf = false
+    for i in 0..chk.mods.len() {
+        let m = chk.mods[i]
+        if m.origin is .Pseudo && m.stat_id is .Some(sid) && sid == vein_core.PSEUDO_TOTAL_ELE_RES_ID {
+            saw_pseudo = true
+            assert m.mode is .Include
+            let .Some(bv) = m.base_value else { assert false; return }
+            assert std.f64.abs(bv - 36.0) < std.f64.EPSILON
+        } else if m.origin is .Rune {
+            saw_rune = true
+            assert m.mode is .Off
+        } else if m.origin is .Prefix {
+            saw_pre = true
+            assert m.mode is .Include
+        } else if m.origin is .Suffix {
+            saw_suf = true
+            assert m.mode is .Off
+        }
+    }
+    assert saw_pseudo && saw_rune && saw_pre && saw_suf
+
+    let hi_item = item.clone()
+    hi_item.item_level = .Some(80)
+    let hi_chk = ActiveCheck.new(
+        hi_item,
+        raw,
+        "Standard",
+        0,
+        1.0,
+        "securable",
+        "exalted",
+        .Smart,
+        vein_core.PreselectOverrides {},
+        .None,
+        .None,
+    )
+    assert hi_chk.item_filters.rarity_filter is .Magic
+    assert hi_chk.item_filters.ilvl.mode is .Include
+    let req = hi_chk.build_request()
+    let .Some(tf) = req.query.filters.type_filters else { assert false; return }
+    let .Some(rar) = tf.filters.rarity else { assert false; return }
+    assert rar.option == "magic"
+    let .Some(ilvl) = tf.filters.ilvl else { assert false; return }
+    let .Some(ilvl_min) = ilvl.min else { assert false; return }
+    assert std.f64.abs(ilvl_min - 80.0) < std.f64.EPSILON
+}

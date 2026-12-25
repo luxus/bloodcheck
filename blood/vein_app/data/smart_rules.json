@@ -134,7 +134,7 @@
       "id": "pseudo.pseudo_total_elemental_resistance",
       "label": "+#% total Elemental Resistance",
       "group": "ele_res",
-      "preselect_min": 45,
+      "preselect_min": 20,
       "require_non_rune": true,
       "sources": [
         { "suffix": "stat_2901986750", "mult": 3 },

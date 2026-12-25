@@ -180,7 +180,7 @@ pub fn SmartRuleSet.default_rules() -> SmartRuleSet {
             id: PSEUDO_TOTAL_ELE_RES_ID
             label: "+#% total Elemental Resistance"
             group: "ele_res"
-            preselect_min: .Some(45.0)
+            preselect_min: .Some(20.0)
             require_non_rune: true
             sources: [
                 make_src("stat_2901986750", 3.0, false),
