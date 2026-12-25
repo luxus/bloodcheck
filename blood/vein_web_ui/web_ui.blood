@@ -64,10 +64,44 @@ struct WebState {
     model: vein_app.Model
     surface: ui.web.Surface<vein_app.Msg>
     db: vein_core.StatDatabase
+    stats_count: u64 = 0
+    last_custom_raw: str = ""
     now_unix: u64
     pending_open_url: str = ""
     dynamic_icon_slots: Vec<str> = []
     last_icon_sig: str = ""
+}
+
+@derive(std.Json)
+priv struct WebReportMod {
+    pub idx: u64
+    pub origin: str
+    pub badge: str
+    pub text: str
+    @std.Json(omit_empty: true) pub stat_id: Option<str> = .None
+    pub mode: str
+    pub hidden: bool
+    pub fixed_roll: bool
+    pub min_text: str
+    @std.Json(omit_empty: true) pub tier: Option<u32> = .None
+}
+
+@derive(std.Json)
+priv struct WebActiveReport {
+    pub raw_text: str
+    pub item_class: str
+    @std.Json(omit_empty: true) pub category: Option<str> = .None
+    @std.Json(omit_empty: true) pub rarity: Option<str> = .None
+    @std.Json(omit_empty: true) pub name: Option<str> = .None
+    @std.Json(omit_empty: true) pub base_type: Option<str> = .None
+    @std.Json(omit_empty: true) pub item_level: Option<u32> = .None
+    pub corrupted: bool
+    pub unmodifiable: bool
+    @std.Json(omit_empty: true) pub charm_slots: Option<u32> = .None
+    pub granted_skills: Vec<str> = []
+    pub unparsed: Vec<str> = []
+    pub stats_templates: u64
+    pub mods: Vec<WebReportMod> = []
 }
 
 priv fn load_web_stat_db() -> Option<vein_core.StatDatabase> {
@@ -357,10 +391,13 @@ pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     let .Some(db) = load_web_stat_db() else { return 0u64 }
     let model = build_initial_model(db, DEMO_NOW_UNIX)
     let surface = ui.web.Surface.open<vein_app.Msg>(width, height, reduced)
+    let stats_count = vein_core.stats_template_count(db)
     std.hot.box_new<WebState>(WebState {
         model
         surface
         db
+        stats_count
+        last_custom_raw: ""
         now_unix: DEMO_NOW_UNIX
         pending_open_url: ""
         dynamic_icon_slots: []
@@ -434,6 +471,7 @@ pub fn vein_ui_load_preset(handle: u64, preset_id: u32) -> bool {
     s.model.popup_hovered_listing = .None
     s.model.popup_listing_cursor = 0
     s.model.popup_mod_cursor = 0
+    s.last_custom_raw = ""
     vein_app.record_check_history(mut s.model, chk.clone())
     s.model.phase = .Active { check: chk }
     s.surface.invalidate()
@@ -520,16 +558,111 @@ pub fn vein_ui_read_icon_slots(handle: u64, mut out: [u8]) -> u32 {
     src.len().to_u32()
 }
 
+@export("vein_ui_load_stats_db")
+pub fn vein_ui_load_stats_db(
+    handle: u64,
+    stats_data: [u8],
+    aliases_data: [u8],
+    lower_better_data: [u8],
+) -> bool {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if stats_data.is_empty() {
+        return false
+    }
+    let .Some(db) = vein_core.load_stat_database_with_polarity(stats_data, aliases_data, lower_better_data) else {
+        return false
+    }
+    let count = vein_core.stats_template_count(db)
+    if count < 500 {
+        return false
+    }
+    s.db = db
+    s.stats_count = count
+    if !s.last_custom_raw.is_empty() {
+        if build_custom_check(s.last_custom_raw, s.db, s.now_unix) is .Some(chk) {
+            vein_app.record_check_history(mut s.model, chk.clone())
+            s.model.phase = .Active { check: chk }
+        }
+    }
+    s.surface.invalidate()
+    true
+}
+
+@export("vein_ui_read_active_report")
+pub fn vein_ui_read_active_report(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let .Active { check } = s.model.phase else { return 0u32 }
+    let cat_opt: Option<str> = match check.item.category {
+        .Some(c) => .Some(vein_core.cat_serde_name(c))
+        .None => .None
+    }
+    let rar_opt: Option<str> = match check.item.rarity {
+        .Some(r) => .Some(vein_core.rarity_serde_name(r))
+        .None => .None
+    }
+    let mods: Vec<WebReportMod> = []
+    for i in 0..check.mods.len() {
+        let row = check.mods[i]
+        let (badge, _) = vein_overlay.origin_badge_label(row.origin, row.affix_slot)
+        let mode_str = match row.mode {
+            .Include => "Include"
+            .Exclude => "Exclude"
+            .Off => "Off"
+        }
+        mods.push(WebReportMod {
+            idx: i
+            origin: vein_core.origin_serde_name(row.origin)
+            badge
+            text: row.text.clone()
+            stat_id: row.stat_id.clone()
+            mode: mode_str
+            hidden: row.hidden
+            fixed_roll: row.fixed_roll
+            min_text: row.min_text.clone()
+            tier: row.tier
+        })
+    }
+    let report = WebActiveReport {
+        raw_text: check.raw_text.clone()
+        item_class: check.item.item_class.clone()
+        category: cat_opt
+        rarity: rar_opt
+        name: check.item.name.clone()
+        base_type: check.item.base_type.clone()
+        item_level: check.item.item_level
+        corrupted: check.item.flags.corrupted
+        unmodifiable: check.item.flags.unmodifiable
+        charm_slots: check.item.charm_slots
+        granted_skills: check.item.granted_skills.clone()
+        unparsed: check.item.unparsed.clone()
+        stats_templates: s.stats_count
+        mods
+    }
+    let encoded = std.json.encode(report)
+    let src = std.bytes.of_str(encoded)
+    if src.len() > out.len() {
+        return 0u32
+    }
+    for i in 0..src.len() {
+        out[i] = src[i]
+    }
+    src.len().to_u32()
+}
+
 @export("vein_ui_parse_text")
 pub fn vein_ui_parse_text(handle: u64, data: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
     defer { std.hot.box_put<WebState>(handle, move s) }
     let text = std.text.from_utf8_lossy(data)
     let .Some(chk) = build_custom_check(text, s.db, s.now_unix) else { return false }
+    s.last_custom_raw = text.clone()
     s.model.screen = .Popup
     s.model.popup_hovered_listing = .None
     s.model.popup_listing_cursor = 0
     s.model.popup_mod_cursor = 0
+    s.last_custom_raw = ""
     vein_app.record_check_history(mut s.model, chk.clone())
     s.model.phase = .Active { check: chk }
     s.surface.invalidate()

@@ -86,22 +86,15 @@ pub fn data_search_roots() -> Vec<str> needs { std.sys.Env, std.sys.Process } {
     out
 }
 
-/// Loads the stat database, preferring the cached `trade2/data/stats` JSON if valid, plus EE2 polarity suffixes.
-pub fn load_stat_database() -> Option<vein_core.StatDatabase> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+priv fn load_local_aliases_and_polarity() -> Option<(std.bytes.Bytes, std.bytes.Bytes)> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let roots = data_search_roots()
     let aliases_opt: Option<std.bytes.Bytes> = .None
-    let stats_opt: Option<std.bytes.Bytes> = .None
     let lb_opt: Option<std.bytes.Bytes> = .None
     for i in 0..roots.len() {
         if roots[i].is_empty() { continue }
         if aliases_opt is .None {
             if (try std.sys.Fs.read_regular_bounded("${roots[i]}/stat_aliases.json", 4 * 1024 * 1024)) is .Ok(a) {
                 aliases_opt = .Some(move a)
-            }
-        }
-        if stats_opt is .None {
-            if (try std.sys.Fs.read_regular_bounded("${roots[i]}/trade2_stats.json", 16 * 1024 * 1024)) is .Ok(s) {
-                stats_opt = .Some(move s)
             }
         }
         if lb_opt is .None {
@@ -111,9 +104,51 @@ pub fn load_stat_database() -> Option<vein_core.StatDatabase> needs { std.sys.Fs
         }
     }
     let .Some(aliases) = aliases_opt else { return .None }
-    let lb_opt_bytes: std.bytes.Bytes = match lb_opt {
+    let lb_bytes: std.bytes.Bytes = match lb_opt {
         .Some(b) => move b
         .None => std.bytes.Bytes.new()
+    }
+    .Some((move aliases, move lb_bytes))
+}
+
+priv fn refresh_stats_cache_if_stale(
+    creds: vein_trade.TradeCredentials,
+    now_unix: u64,
+    force: bool,
+) -> Option<vein_core.StatDatabase> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client } {
+    if !force {
+        if vein_trade.StatsCacheStore.load_default() is .Ok(.Some((_, updated_at))) {
+            if !vein_trade.StatsCacheStore.is_stale(updated_at, now_unix, vein_trade.DEFAULT_ECONOMY_TTL_SECS) {
+                return .None
+            }
+        }
+    }
+    let .Ok(client) = vein_trade.TradeClient.new(creds.clone()) else { return .None }
+    let .Ok(raw_json) = client.fetch_stats_json() else { return .None }
+    let .Some((aliases, lb_bytes)) = load_local_aliases_and_polarity() else { return .None }
+    let raw_bytes = std.bytes.of_str(raw_json.clone())
+    let .Some(db) = vein_core.load_stat_database_with_polarity(raw_bytes.view_of(), aliases.view_of(), lb_bytes.view_of()) else {
+        return .None
+    }
+    if vein_core.stats_template_count(db) < 500 {
+        return .None
+    }
+    let _ = vein_trade.StatsCacheStore.save(raw_json)
+    .Some(db)
+}
+
+/// Loads the stat database, preferring the cached `trade2/data/stats` JSON if valid, plus EE2 polarity suffixes.
+pub fn load_stat_database() -> Option<vein_core.StatDatabase> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let .Some((aliases, lb_opt_bytes)) = load_local_aliases_and_polarity() else { return .None }
+    let roots = data_search_roots()
+    let stats_opt: Option<std.bytes.Bytes> = .None
+    for i in 0..roots.len() {
+        if roots[i].is_empty() { continue }
+        if stats_opt is .None {
+            if (try std.sys.Fs.read_regular_bounded("${roots[i]}/trade2_stats.json", 16 * 1024 * 1024)) is .Ok(s) {
+                stats_opt = .Some(move s)
+            }
+        }
     }
     if vein_trade.StatsCacheStore.load_default() is .Ok(.Some((cached_json, _age))) {
         if cached_json.len() > 32 {
@@ -793,6 +828,9 @@ pub fn run_worker_loop(
             }
             .RefreshEconomy { league, force } => {
                 let now = vein_trade.now_unix_secs()
+                if refresh_stats_cache_if_stale(creds.clone(), now, force) is .Some(fresh_db) {
+                    stat_db = .Some(fresh_db)
+                }
                 if !force {
                     if vein_trade.EconomyCacheStore.load_for_league(league.clone()) is .Ok(.Some(cached)) {
                         if !cached.is_stale(now, vein_trade.DEFAULT_ECONOMY_TTL_SECS) {

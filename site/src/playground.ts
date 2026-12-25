@@ -1,6 +1,89 @@
 import { EV } from "./ui-web/abi.js";
 import { renderer, type UiWebDrawFn } from "./ui-web/render.js";
-import { openWindow, type UiWebFrame, type UiWebWindow } from "./ui-web/window.js";
+import { openWindow, type UiWebFrame, type UiWebWindow, type WebActiveReport, type WebReportMod } from "./ui-web/window.js";
+
+const REPORT_CATEGORIES = [
+  "Wrong Base Type",
+  "Wrong Rarity",
+  "Wrong ilvl",
+  "Wrong Granted Skill",
+  "Missing / Wrong Pseudo",
+  "Wrong Trade Query",
+] as const;
+
+type RowExpectation = "select" | "skip" | "hide" | "show" | "match" | "ignore";
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function modActualStateLabel(m: WebReportMod): string {
+  if (!m.stat_id) return "[?] Unmatched";
+  if (m.hidden) return "Hidden";
+  if (m.mode === "Include") return "Selected";
+  if (m.mode === "Exclude") return "Excluded";
+  return "Off";
+}
+
+function expectationLabel(exp: RowExpectation): string {
+  switch (exp) {
+    case "select": return "Select";
+    case "skip": return "Skip (Off)";
+    case "hide": return "Hide";
+    case "show": return "Show";
+    case "match": return "Should match stat";
+    case "ignore": return "Not a mod / ignore";
+  }
+}
+
+function buildIssueMarkdown(
+  report: WebActiveReport,
+  selectedCategories: Set<string>,
+  rowExpectations: Map<number, RowExpectation>,
+  comment: string,
+): { title: string; body: string } {
+  const itemLabel = [report.name, report.base_type].filter(Boolean).join(" — ") || report.item_class || "PoE 2 Item";
+  const title = `[Item report] ${itemLabel}`;
+  const lines: string[] = [
+    "### Item Summary (Vein actual)",
+    `- **Item:** ${itemLabel}`,
+    `- **Rarity / Class / ilvl:** ${report.rarity ?? "Unknown"} · ${report.category ?? report.item_class} · ilvl ${report.item_level ?? "?"}`,
+    `- **Flags:** corrupted=\`${report.corrupted}\`, unmodifiable=\`${report.unmodifiable}\`${report.charm_slots != null ? `, charm_slots=\`${report.charm_slots}\`` : ""}`,
+  ];
+  if (report.granted_skills.length > 0) {
+    lines.push(`- **Granted Skills (property):** ${report.granted_skills.map((s) => `\`${s}\``).join(", ")}`);
+  }
+  if (report.unparsed.length > 0) {
+    lines.push(`- **Unparsed lines:** ${report.unparsed.map((s) => `\`${s}\``).join(", ")}`);
+  }
+  lines.push(`- **Parser DB:** \`vein-ui.wasm\` (${report.stats_templates} stat templates) · \`v0.7.1\``);
+
+  if (selectedCategories.size > 0) {
+    lines.push("", "### Issue Categories", ...Array.from(selectedCategories).map((c) => `- [x] ${c}`));
+  }
+
+  if (comment.trim()) {
+    lines.push("", "### Comment", comment.trim());
+  }
+
+  lines.push("", "### Actual vs. Expected Modifiers", "| # | Badge | Actual | Expected | Modifier |", "|---|---|---|---|---|");
+  for (const m of report.mods) {
+    const exp = rowExpectations.get(m.idx);
+    const actual = modActualStateLabel(m) + (m.min_text ? ` (min ${m.min_text})` : "");
+    const expText = exp ? `**${expectationLabel(exp)}**` : "—";
+    const modSafe = m.text.replace(/\|/g, "\\|").replace(/\n/g, " / ");
+    const idNote = m.stat_id ? ` \`${m.stat_id}\`` : "";
+    lines.push(`| ${m.idx + 1} | \`${m.badge}\` | ${actual} | ${expText} | ${modSafe}${idNote} |`);
+  }
+
+  lines.push("", "### Raw Item Clipboard", "```text", report.raw_text.trim(), "```");
+  return { title, body: lines.join("\n") };
+}
 
 const LOGICAL_W = 920;
 const LOGICAL_H = 560;
@@ -188,7 +271,12 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
   let activePreset = 0;
   let activeScreen = 0;
   let pasteOpen = false;
+  let reportOpen = false;
   let disposed = false;
+  let fullStatsLoaded = false;
+  let currentReport: WebActiveReport | null = null;
+  const selectedCategories = new Set<string>();
+  const rowExpectations = new Map<number, RowExpectation>();
 
   root.innerHTML = `
     <div class="vein-ui-shell">
@@ -206,6 +294,7 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
               `<button type="button" class="vein-ui-chip${s.id === activeScreen ? " is-active" : ""}" data-screen="${s.id}">${s.label}</button>`,
           ).join("")}
           <button type="button" class="vein-ui-chip vein-ui-chip-paste" data-toggle-paste>Paste Item</button>
+          <button type="button" class="vein-ui-chip vein-ui-chip-report" data-toggle-report>Something wrong?</button>
         </div>
       </div>
 
@@ -214,6 +303,45 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
         <div class="vein-ui-paste-actions">
           <span class="vein-ui-paste-note" data-paste-note>Parsed live by Vein’s real item parser in WebAssembly</span>
           <button type="button" class="vein-ui-btn-parse" data-parse-submit>Parse Item</button>
+        </div>
+      </div>
+
+      <div class="vein-ui-report" data-report-panel hidden>
+        <div class="vein-ui-report-head">
+          <div>
+            <div class="vein-ui-report-kicker">Report unexpected parsing or preselect</div>
+            <div class="vein-ui-report-title" data-report-item-title>Active Item</div>
+            <div class="vein-ui-report-sub" data-report-item-meta></div>
+          </div>
+          <div class="vein-ui-report-head-actions">
+            <span class="vein-ui-report-db" data-report-db-badge>Loading full stats DB…</span>
+            <button type="button" class="vein-ui-chip vein-ui-chip-paste" data-report-paste-another>Paste another item</button>
+          </div>
+        </div>
+
+        <div class="vein-ui-report-cats" data-report-cats>
+          ${REPORT_CATEGORIES.map(
+            (c) =>
+              `<button type="button" class="vein-ui-chip vein-ui-report-cat" data-report-cat="${escapeHtml(c)}">${escapeHtml(c)}</button>`,
+          ).join("")}
+        </div>
+
+        <div class="vein-ui-report-card">
+          <div class="vein-ui-report-card-head">
+            <span>2nd item view — click what you expected</span>
+            <span data-report-diff-count>0 changes marked</span>
+          </div>
+          <div class="vein-ui-report-mods" data-report-mods></div>
+        </div>
+
+        <textarea class="vein-ui-report-comment" data-report-comment spellcheck="false" placeholder="Optional comment — e.g. what should be selected, matched, or ignored…"></textarea>
+
+        <div class="vein-ui-report-actions">
+          <span class="vein-ui-paste-note" data-report-status>Opens a prefilled GitHub issue on github.com/luxus/vein</span>
+          <div class="vein-ui-group">
+            <button type="button" class="vein-ui-chip" data-report-copy>Copy Markdown</button>
+            <button type="button" class="vein-ui-btn-parse" data-report-open-issue>Open GitHub Issue ↗</button>
+          </div>
         </div>
       </div>
 
@@ -244,6 +372,105 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
   const pastePanel = root.querySelector<HTMLElement>("[data-paste-panel]")!;
   const pasteInput = root.querySelector<HTMLTextAreaElement>("[data-paste-input]")!;
   const pasteNote = root.querySelector<HTMLElement>("[data-paste-note]")!;
+  const reportPanel = root.querySelector<HTMLElement>("[data-report-panel]")!;
+  const reportTitle = root.querySelector<HTMLElement>("[data-report-item-title]")!;
+  const reportMeta = root.querySelector<HTMLElement>("[data-report-item-meta]")!;
+  const reportDbBadge = root.querySelector<HTMLElement>("[data-report-db-badge]")!;
+  const reportDiffCount = root.querySelector<HTMLElement>("[data-report-diff-count]")!;
+  const reportMods = root.querySelector<HTMLElement>("[data-report-mods]")!;
+  const reportComment = root.querySelector<HTMLTextAreaElement>("[data-report-comment]")!;
+  const reportStatus = root.querySelector<HTMLElement>("[data-report-status]")!;
+  const toggleReportBtn = root.querySelector<HTMLButtonElement>("[data-toggle-report]");
+
+  const updateReportDiffCount = () => {
+    const parts: string[] = [];
+    if (rowExpectations.size > 0) parts.push(`${rowExpectations.size} mod${rowExpectations.size === 1 ? "" : "s"} marked`);
+    if (selectedCategories.size > 0) parts.push(`${selectedCategories.size} categor${selectedCategories.size === 1 ? "y" : "ies"}`);
+    reportDiffCount.textContent = parts.length > 0 ? parts.join(" · ") : "0 changes marked";
+  };
+
+  const renderReportMods = () => {
+    if (!currentReport) {
+      reportMods.innerHTML = `<div class="vein-ui-report-empty">No active item loaded yet.</div>`;
+      updateReportDiffCount();
+      return;
+    }
+    const titleParts = [currentReport.name, currentReport.base_type].filter(Boolean);
+    reportTitle.textContent = titleParts.join(" — ") || currentReport.item_class || "Active Item";
+    const metaParts: string[] = [
+      currentReport.rarity ?? "Unknown",
+      currentReport.category ?? currentReport.item_class,
+      `ilvl ${currentReport.item_level ?? "?"}`,
+    ];
+    if (currentReport.granted_skills.length > 0) {
+      metaParts.push(`Skill: ${currentReport.granted_skills.join(", ")}`);
+    }
+    if (currentReport.unparsed.length > 0) {
+      metaParts.push(`${currentReport.unparsed.length} unparsed`);
+    }
+    reportMeta.textContent = metaParts.join(" · ");
+    reportDbBadge.textContent = fullStatsLoaded
+      ? `Full DB · ${currentReport.stats_templates.toLocaleString()} stats`
+      : `Demo DB · ${currentReport.stats_templates.toLocaleString()} stats`;
+    reportDbBadge.classList.toggle("is-full", fullStatsLoaded);
+
+    if (currentReport.mods.length === 0) {
+      reportMods.innerHTML = `<div class="vein-ui-report-empty">No modifiers parsed for this item. Use the category chips or comment below if modifiers were missed.</div>`;
+      updateReportDiffCount();
+      return;
+    }
+
+    reportMods.innerHTML = currentReport.mods
+      .map((m) => {
+        const exp = rowExpectations.get(m.idx);
+        const stateClass = !m.stat_id
+          ? "is-unmatched"
+          : m.hidden
+            ? "is-hidden"
+            : m.mode === "Include"
+              ? "is-selected"
+              : "is-off";
+        const buttons: Array<{ action: RowExpectation; label: string }> = !m.stat_id
+          ? [
+              { action: "match", label: "Should match stat" },
+              { action: "ignore", label: "Not a mod / ignore" },
+            ]
+          : [
+              m.mode === "Include"
+                ? { action: "skip", label: "✕ Skip" }
+                : { action: "select", label: "✓ Select" },
+              m.hidden
+                ? { action: "show", label: "Show" }
+                : { action: "hide", label: "Hide" },
+            ];
+        return `
+          <div class="vein-ui-report-row ${stateClass}${exp ? " has-exp" : ""}">
+            <span class="vein-ui-report-badge">${escapeHtml(m.badge)}</span>
+            <span class="vein-ui-report-state">${escapeHtml(modActualStateLabel(m))}</span>
+            <span class="vein-ui-report-text">${escapeHtml(m.text)}${m.min_text ? ` <em>(min ${escapeHtml(m.min_text)})</em>` : ""}</span>
+            <span class="vein-ui-report-btns">
+              ${buttons
+                .map(
+                  (b) =>
+                    `<button type="button" class="vein-ui-exp-btn${exp === b.action ? " is-active" : ""}" data-exp-idx="${m.idx}" data-exp-action="${b.action}">${b.label}</button>`,
+                )
+                .join("")}
+            </span>
+          </div>
+        `;
+      })
+      .join("");
+    updateReportDiffCount();
+  };
+
+  const refreshReport = (resetExpectations = false) => {
+    if (!win || win.dead) return;
+    currentReport = win.readActiveReport();
+    if (resetExpectations) {
+      rowExpectations.clear();
+    }
+    renderReportMods();
+  };
 
   const updateActiveChips = () => {
     root.querySelectorAll<HTMLButtonElement>("[data-preset]").forEach((btn) => {
@@ -437,6 +664,24 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
       .catch((err) => {
         console.warn("Economy snapshot fetch skipped:", err);
       });
+
+    void Promise.all([
+      fetch(`/data/trade2_stats.json?v=${__VEIN_STATS_HASH__}`).then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`)))),
+      fetch(`/data/stat_aliases.json?v=${__VEIN_STATS_HASH__}`).then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`)))),
+      fetch(`/data/lower_better_stats.json?v=${__VEIN_STATS_HASH__}`).then((r) => (r.ok ? r.text() : "[]")),
+    ])
+      .then(([statsJson, aliasesJson, lbJson]) => {
+        if (disposed || !win || win.dead) return;
+        if (win.loadStatsDb(statsJson, aliasesJson, lbJson)) {
+          fullStatsLoaded = true;
+          step(0, 0, 0, 0);
+          refreshReport(false);
+        }
+      })
+      .catch((err) => {
+        console.warn("Full stats DB fetch skipped:", err);
+        reportDbBadge.textContent = "Demo DB (full DB unavailable)";
+      });
   } catch (err) {
     fail(err);
     return () => {};
@@ -501,6 +746,7 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
       win.loadPreset(activePreset);
       updateActiveChips();
       step();
+      refreshReport(true);
     });
   });
 
@@ -560,9 +806,98 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
       pastePanel.hidden = true;
       togglePasteBtn?.classList.remove("is-active");
       step();
+      refreshReport(true);
     } else {
       pasteNote.textContent = "Could not parse item — make sure it starts with Item Class: / Rarity:.";
     }
+  });
+
+  toggleReportBtn?.addEventListener("click", () => {
+    reportOpen = !reportOpen;
+    reportPanel.hidden = !reportOpen;
+    toggleReportBtn.classList.toggle("is-active", reportOpen);
+    if (reportOpen) {
+      refreshReport(false);
+    }
+  });
+
+  root.querySelector<HTMLButtonElement>("[data-report-paste-another]")?.addEventListener("click", () => {
+    pasteOpen = true;
+    pastePanel.hidden = false;
+    togglePasteBtn?.classList.add("is-active");
+    pasteInput.focus();
+    pasteInput.select();
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-report-cat]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cat = btn.dataset.reportCat || "";
+      if (!cat) return;
+      if (selectedCategories.has(cat)) {
+        selectedCategories.delete(cat);
+        btn.classList.remove("is-active");
+      } else {
+        selectedCategories.add(cat);
+        btn.classList.add("is-active");
+      }
+      updateReportDiffCount();
+    });
+  });
+
+  reportMods.addEventListener("click", (e) => {
+    const target = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-exp-idx]");
+    if (!target) return;
+    const idx = Number(target.dataset.expIdx);
+    const action = target.dataset.expAction as RowExpectation | undefined;
+    if (!Number.isInteger(idx) || !action) return;
+    if (rowExpectations.get(idx) === action) {
+      rowExpectations.delete(idx);
+    } else {
+      rowExpectations.set(idx, action);
+    }
+    renderReportMods();
+  });
+
+  const copyMarkdown = async (text: string): Promise<boolean> => {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  root.querySelector<HTMLButtonElement>("[data-report-copy]")?.addEventListener("click", () => {
+    if (!currentReport) return;
+    const { body } = buildIssueMarkdown(currentReport, selectedCategories, rowExpectations, reportComment.value);
+    void copyMarkdown(body).then((ok) => {
+      reportStatus.textContent = ok
+        ? "Copied Markdown report to clipboard."
+        : "Clipboard blocked — select text manually.";
+    });
+  });
+
+  root.querySelector<HTMLButtonElement>("[data-report-open-issue]")?.addEventListener("click", () => {
+    if (!currentReport) return;
+    const { title, body } = buildIssueMarkdown(currentReport, selectedCategories, rowExpectations, reportComment.value);
+    const fullUrl =
+      `https://github.com/luxus/vein/issues/new?labels=bug&title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+    if (fullUrl.length <= 7000) {
+      window.open(fullUrl, "_blank", "noopener,noreferrer");
+      reportStatus.textContent = "Opened prefilled GitHub issue draft in a new tab.";
+      return;
+    }
+    void copyMarkdown(body).then((ok) => {
+      const shortBody = ok
+        ? "Full item report copied to clipboard — press Ctrl+V here."
+        : "Item report was too long for URL — please use Copy Markdown and paste it here.";
+      const shortUrl =
+        `https://github.com/luxus/vein/issues/new?labels=bug&title=${encodeURIComponent(title)}&body=${encodeURIComponent(shortBody)}`;
+      window.open(shortUrl, "_blank", "noopener,noreferrer");
+      reportStatus.textContent = ok
+        ? "Report exceeded URL limit — full Markdown copied to clipboard, press Ctrl+V in GitHub."
+        : "Report exceeded URL limit — click Copy Markdown and paste it in GitHub.";
+    });
   });
 
   return () => {

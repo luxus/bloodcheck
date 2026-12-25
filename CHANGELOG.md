@@ -4,6 +4,21 @@ All notable changes to `vein` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-25
+
+### Added
+
+- **Dynamic Fontconfig Multi-Font Fallback (Linux):** Replaced the single static fallback face in `blood/vendor/ui/linux/{text_linux.c,wgpu_linux.c}` with a 16-slot dynamic Fontconfig fallback chain (`FC_CHARSET` + `FC_COLOR = FcFalse`) so CJK, Thai, and rare symbols render and measure cleanly without `NOGLYPH` boxes.
+- **24h Background `StatsCacheStore` Auto-Refresh:** `vein_app`'s background worker now refreshes live GGG `/api/trade2/data/stats` into `~/.cache/vein/trade2_stats.json` alongside economy sync and hot-reloads the in-memory `StatDatabase` when stale.
+- **Automated Game-Data Audit Workflow & `just audit-data`:** Added `.github/workflows/sync-game-data.yml` (weekly + `workflow_dispatch`) to sync live GGG/EE2 data, run full `blood check`/`blood lint`/Corpus Audit tests/guards, open or update a PR when clean, or open/comment a deduplicated GitHub Issue on schema drift. Strengthened the `trade2_stats.json` corpus audit in `parser_tests.blood` with strict `skill.*` `Level #` and trailing qualifier checks.
+- **Full 1:1 Web Stats DB & Interactive `"Something wrong?"` Issue Reporter (`vein.luxus.ai`):** Shipped the full `trade2_stats.json` + `stat_aliases.json` + `lower_better_stats.json` to `site/public/data/`, added `vein_ui_load_stats_db` and `vein_ui_read_active_report` to `vein-ui.wasm`, and added an interactive `"Something wrong?"` panel with a 2nd clickable item card (mark expected Select/Skip/Hide/Show/Match/Ignore per mod + categories + comment) that opens a prefilled GitHub issue draft or copies Markdown.
+- **Full-Catalog Web Economy Search & 3-Day Cron Refresh:** Added `site/scripts/refresh-economy.mjs`, `site/public/economy-snapshot.json` (1,165+ live entries), dynamic icon slot binding (`16..=63`), search auto-focus, and `.github/workflows/refresh-economy.yml`.
+- **Flatpak Packaging & Paste Auto-Select:** Added `packaging/build-flatpak.sh` / `ai.luxus.vein.{desktop,metainfo.xml,yml}` and auto-select on `Paste Item`.
+
+### Fixed
+
+- **Structural `Grants Skill:` & 4-Line Unique Mod Parsing:** Added first-class `ModOrigin.Skill`, `ItemFlags.unmodifiable`, `ParsedItem.{charm_slots,granted_skills}`, 10-language labels (`Grants Skill:`, `Charm Slots:`, `Radius:`, `Limited to:`, `Number of Trials:`, `Monster Rarity:`, `Monster Effectiveness:`, `Unmodifiable`), standalone `Grants Skill:` section parsing (intrinsic levelless class skills like `Parry`, `Raise Shield`, and `Spear Throw` map cleanly to `granted_skills` with zero hardcoded skill lists), 4-line multi-line mod joining (`[4, 3, 2]`), and refreshed `trade2_stats.json` to 9,632 live entries.
+
 ## [0.7.0] - 2026-12-25
 
 ### Added

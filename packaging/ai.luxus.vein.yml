@@ -34,7 +34,7 @@ modules:
       - install -Dm644 vein.png /app/share/icons/hicolor/256x256/apps/ai.luxus.vein.png
     sources:
       - type: archive
-        url: https://github.com/luxus/vein/releases/download/v0.7.0/vein-0.7.0-x86_64-unknown-linux-gnu.tar.gz
+        url: https://github.com/luxus/vein/releases/download/v0.7.1/vein-0.7.1-x86_64-unknown-linux-gnu.tar.gz
         sha256: REPLACE_WITH_RELEASE_TARBALL_SHA256
       - type: file
         path: ai.luxus.vein.desktop

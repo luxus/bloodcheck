@@ -1371,3 +1371,234 @@ footer a:hover {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--text-dim);
 }
+
+.vein-ui-chip-report {
+  border-color: rgba(240, 178, 72, 0.42);
+  color: #f3cc80;
+}
+
+.vein-ui-chip-report:hover,
+.vein-ui-chip-report.is-active {
+  border-color: rgba(243, 204, 128, 0.85);
+  background: rgba(240, 178, 72, 0.16);
+  color: #ffe3aa;
+}
+
+.vein-ui-report {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  background: linear-gradient(165deg, rgba(22, 12, 16, 0.96) 0%, rgba(12, 7, 10, 0.98) 100%);
+  border: 1px solid rgba(240, 178, 72, 0.34);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.42);
+}
+
+.vein-ui-report[hidden] {
+  display: none;
+}
+
+.vein-ui-report-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.vein-ui-report-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.vein-ui-report-kicker {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #f3cc80;
+}
+
+.vein-ui-report-title {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.vein-ui-report-sub {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.vein-ui-report-db {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text-dim);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.vein-ui-report-db.is-full {
+  border-color: rgba(46, 229, 141, 0.36);
+  background: rgba(46, 229, 141, 0.12);
+  color: #79efb7;
+}
+
+.vein-ui-report-cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vein-ui-report-card {
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(8, 4, 6, 0.85);
+  overflow: hidden;
+}
+
+.vein-ui-report-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.vein-ui-report-mods {
+  display: flex;
+  flex-direction: column;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.vein-ui-report-row {
+  display: grid;
+  grid-template-columns: 52px 92px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  font-size: 12px;
+}
+
+.vein-ui-report-row:last-child {
+  border-bottom: none;
+}
+
+.vein-ui-report-row.has-exp {
+  background: rgba(240, 178, 72, 0.09);
+}
+
+.vein-ui-report-row.is-unmatched .vein-ui-report-state {
+  color: #ff9aa3;
+}
+
+.vein-ui-report-row.is-selected .vein-ui-report-state {
+  color: #79efb7;
+}
+
+.vein-ui-report-row.is-hidden .vein-ui-report-text {
+  opacity: 0.58;
+}
+
+.vein-ui-report-badge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-dim);
+}
+
+.vein-ui-report-state {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.vein-ui-report-text {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.vein-ui-report-text em {
+  font-style: normal;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.vein-ui-report-btns {
+  display: flex;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+
+.vein-ui-exp-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-dim);
+  border-radius: 5px;
+  padding: 3px 7px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.vein-ui-exp-btn:hover {
+  border-color: rgba(243, 204, 128, 0.65);
+  color: var(--text);
+}
+
+.vein-ui-exp-btn.is-active {
+  border-color: rgba(243, 204, 128, 0.9);
+  background: rgba(240, 178, 72, 0.24);
+  color: #ffe8b5;
+}
+
+.vein-ui-report-empty {
+  padding: 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.vein-ui-report-comment {
+  width: 100%;
+  min-height: 64px;
+  resize: vertical;
+  border-radius: 7px;
+  border: 1px solid #2e1a22;
+  background: #0a0608;
+  color: var(--text);
+  padding: 9px 10px;
+  font-family: inherit;
+  font-size: 12.5px;
+}
+
+.vein-ui-report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+@media (max-width: 720px) {
+  .vein-ui-report-row {
+    grid-template-columns: 48px minmax(0, 1fr);
+  }
+  .vein-ui-report-state,
+  .vein-ui-report-btns {
+    grid-column: 1 / -1;
+  }
+}

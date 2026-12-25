@@ -516,6 +516,23 @@ priv fn count_numeric_tokens(s: str) -> u64 {
     count
 }
 
+priv fn has_capitalized_trailing_paren(text: str) -> bool {
+    if !text.ends_with(")") { return false }
+    let .Ok(open) = (try text.rfind(" (")) else { return false }
+    let start = open + 2
+    let end = text.len() - 1
+    if end <= start + 1 { return false }
+    let raw: [u8] = text
+    let first = raw[start]
+    if !(first >= 'A' && first <= 'Z') { return false }
+    for i in start..end {
+        let b = raw[i]
+        let ok = is_ascii_alpha(b) || b == ' '
+        if !ok { return false }
+    }
+    true
+}
+
 priv fn is_known_stat_qualifier(text: str) -> bool {
     let known: [str; 10] = [
         " (Local)",
@@ -578,8 +595,11 @@ test "trade2_stats corpus audit enforces parser limits and parses 3-4 line stats
                 assert lc <= 4
                 let nt = count_numeric_tokens(etext)
                 assert nt <= 4
-                if etext.ends_with(")") && is_known_stat_qualifier(etext) {
-                    let _ = eid
+                if grp_id == "skill" {
+                    assert etext.contains("Level #")
+                }
+                if has_capitalized_trailing_paren(etext) {
+                    assert is_known_stat_qualifier(etext)
                 }
                 if lc >= 3 && !etext.starts_with("Glorifying the defilement") {
                     // Replace '#' with concrete value "10" and parse as a full clipboard item.

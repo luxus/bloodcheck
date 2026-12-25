@@ -208,6 +208,49 @@ export async function openWindow(bytes, width, height, reduced) {
         return !!e.vein_ui_parse_text?.(handle, planes.input.ptr, payload.length)
       })
     },
+    loadStatsDb(statsText, aliasesText, lowerBetterText) {
+      const bStats = encoder.encode(statsText)
+      const bAliases = encoder.encode(aliasesText || '[]')
+      const bLb = encoder.encode(lowerBetterText || '[]')
+      if (!bStats.length || bStats.length > 8 * 1024 * 1024) return false
+      return guard(() => {
+        const pStats = alloc(bStats.length)
+        let pAliases = 0
+        let pLb = 0
+        try {
+          pAliases = alloc(Math.max(bAliases.length, 1))
+          pLb = alloc(Math.max(bLb.length, 1))
+          // Copy after all allocations so any memory.grow cannot detach an earlier view.
+          new Uint8Array(e.memory.buffer, pStats, bStats.length).set(bStats)
+          if (bAliases.length > 0) new Uint8Array(e.memory.buffer, pAliases, bAliases.length).set(bAliases)
+          if (bLb.length > 0) new Uint8Array(e.memory.buffer, pLb, bLb.length).set(bLb)
+          return !!e.vein_ui_load_stats_db?.(
+            handle,
+            pStats, bStats.length,
+            pAliases, bAliases.length,
+            pLb, bLb.length,
+          )
+        } finally {
+          if (pLb) e.blood_free(pLb, Math.max(bLb.length, 1))
+          if (pAliases) e.blood_free(pAliases, Math.max(bAliases.length, 1))
+          e.blood_free(pStats, bStats.length)
+        }
+      })
+    },
+    readActiveReport() {
+      return guard(() => {
+        const cap = 65536
+        ensurePlane(planes.input, cap)
+        const n = (e.vein_ui_read_active_report?.(handle, planes.input.ptr, planes.input.cap) ?? 0) >>> 0
+        if (n === 0 || n > planes.input.cap) return null
+        const raw = decoder.decode(new Uint8Array(e.memory.buffer, planes.input.ptr, n))
+        try {
+          return JSON.parse(raw)
+        } catch {
+          return null
+        }
+      })
+    },
     loadEconomyJson(jsonText) {
       const payload = encoder.encode(jsonText)
       if (!payload.length || payload.length > 4 * 1024 * 1024) return false

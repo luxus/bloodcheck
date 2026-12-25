@@ -1,6 +1,6 @@
 # Blood Rewrite Ledger and `pkg/ui` Platform Gaps
 
-Live status of `vein` in pure Blood (`.blood`). Updated for **`v0.7.0`** +
+Live status of `vein` in pure Blood (`.blood`). Updated for **`v0.7.1`** +
 Blood **`v0.0.23`** (`f3fc22cb`) + `grisetio/blood-nix` (2026-12-25): signature
 Vein Bloody obsidian-crimson UI, transparent click-through startup splash HUD,
 Arc-style Awakening onboarding ritual, 10-language PoE 2 support,

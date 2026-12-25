@@ -53,6 +53,8 @@ Package {
             "vein_ui_take_open_url",
             "vein_ui_load_economy_json",
             "vein_ui_read_icon_slots",
+            "vein_ui_load_stats_db",
+            "vein_ui_read_active_report",
         ]
     }
 }

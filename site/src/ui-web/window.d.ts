@@ -48,11 +48,43 @@ export interface UiWebFrame {
   pointerFocus?: boolean
 }
 
+export interface WebReportMod {
+  idx: number
+  origin: string
+  badge: string
+  text: string
+  stat_id?: string
+  mode: 'Include' | 'Off' | 'Exclude'
+  hidden: boolean
+  fixed_roll: boolean
+  min_text: string
+  tier?: number
+}
+
+export interface WebActiveReport {
+  raw_text: string
+  item_class: string
+  category?: string
+  rarity?: string
+  name?: string
+  base_type?: string
+  item_level?: number
+  corrupted: boolean
+  unmodifiable: boolean
+  charm_slots?: number
+  granted_skills: string[]
+  unparsed: string[]
+  stats_templates: number
+  mods: WebReportMod[]
+}
+
 export interface UiWebWindow {
   readonly dead: boolean
   loadPreset(presetId: number): boolean
   setScreen(screenId: number): boolean
   parseText(text: string): boolean
+  loadStatsDb(statsText: string, aliasesText: string, lowerBetterText: string): boolean
+  readActiveReport(): WebActiveReport | null
   loadEconomyJson(jsonText: string): boolean
   readIconSlots(): Array<{ slot: number; url: string }>
   takeOpenUrl(): string | null

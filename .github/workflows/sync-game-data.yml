@@ -1,0 +1,150 @@
+name: Sync PoE 2 Game Data
+
+on:
+  schedule:
+    - cron: "0 5 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+env:
+  BLOOD_VERSION: "0.0.23"
+  BLOOD_LINUX_SHA256: "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
+
+jobs:
+  sync:
+    name: Sync stats & run parser corpus audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang lld pkg-config unzip curl
+
+      - name: Install Blood v${{ env.BLOOD_VERSION }}
+        run: |
+          set -euo pipefail
+          archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${archive}"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/$archive"
+          echo "${BLOOD_LINUX_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$HOME/.local/blood"
+          chmod +x "$HOME/.local/blood/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - name: Fetch Blood packages & build vein-tool
+        working-directory: blood
+        run: |
+          blood pkg fetch
+          mkdir -p target
+          BLOOD_HOST_CC=clang BLOOD_CC="$PWD/cc.sh" blood build vein_tool.main -o target/vein-tool
+
+      - name: Sync live GGG trade2 & EE2 data
+        id: sync
+        run: |
+          set -euo pipefail
+          ./blood/target/vein-tool sync-stats | tee sync.log
+          if git diff --quiet blood/vein_app/data/; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No game data changes."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff --stat blood/vein_app/data/ | tee diffstat.txt
+          fi
+
+      - name: Run full Blood check, lint, corpus audit tests & guards
+        id: audit
+        if: steps.sync.outputs.changed == 'true'
+        run: |
+          set +e
+          {
+            (cd blood && blood check && blood lint vein_tool vein_core vein_trade vein_platform vein_overlay vein_app vein_chrome_sync promo_video) &&
+            (cd blood && BLOOD_HOST_CC=clang BLOOD_CC="$PWD/cc.sh" blood test) &&
+            ./blood/target/vein-tool guards .
+          } 2>&1 | tee audit.log
+          status="${PIPESTATUS[0]}"
+          echo "status=${status}" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Open or update Pull Request on clean audit
+        if: steps.sync.outputs.changed == 'true' && steps.audit.outputs.status == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p site/public/data
+          cp blood/vein_app/data/trade2_stats.json site/public/data/
+          cp blood/vein_app/data/stat_aliases.json site/public/data/
+          cp blood/vein_app/data/lower_better_stats.json site/public/data/
+
+          branch="chore/sync-game-data"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add blood/vein_app/data/ site/public/data/
+          git commit -m "chore(data): sync PoE 2 game data"
+          git push --force origin "$branch"
+
+          summary="$(cat sync.log)"
+          diffstat="$(cat diffstat.txt)"
+          body="Automated PoE 2 game data sync from live GGG \`trade2/data/stats\` + EE2.
+
+          \`\`\`
+          ${summary}
+          \`\`\`
+
+          \`\`\`
+          ${diffstat}
+          \`\`\`
+
+          All Blood checks, lint rules, corpus audit tests, and guardrails passed."
+
+          existing="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
+          if [[ -n "$existing" ]]; then
+            gh pr comment "$existing" --body "Updated \`${branch}\` with latest PoE 2 game data sync."
+          else
+            gh pr create \
+              --head "$branch" \
+              --base main \
+              --title "chore(data): sync PoE 2 game data" \
+              --body "$body"
+          fi
+
+      - name: Open or update GitHub Issue on corpus audit failure
+        if: steps.sync.outputs.changed == 'true' && steps.audit.outputs.status != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          title="[audit] PoE 2 game data schema drift"
+          tail_log="$(tail -n 80 audit.log || true)"
+          diffstat="$(cat diffstat.txt || true)"
+          body="The scheduled PoE 2 game data sync detected a schema change that failed \`blood check\`, \`blood lint\`, corpus audit tests, or guardrails.
+
+          ### Diff Stat
+          \`\`\`
+          ${diffstat}
+          \`\`\`
+
+          ### Audit Output (tail)
+          \`\`\`
+          ${tail_log}
+          \`\`\`
+
+          Run \`just audit-data\` locally to inspect and add a structural fix."
+
+          existing="$(gh issue list --state open --search "\"${title}\" in:title" --json number,title --jq ".[] | select(.title == \"${title}\") | .number" | head -n 1)"
+          if [[ -n "$existing" ]]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --label "bug" --body "$body"
+          fi
+          exit 1

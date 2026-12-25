@@ -5,7 +5,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 OUT_WASM="$SCRIPT_DIR/../public/vein-web.wasm"
 
-mkdir -p "$(dirname "$OUT_WASM")"
+mkdir -p "$(dirname "$OUT_WASM")" "$SCRIPT_DIR/../public/data"
+cp "$REPO_ROOT/blood/vein_app/data/trade2_stats.json" "$SCRIPT_DIR/../public/data/"
+cp "$REPO_ROOT/blood/vein_app/data/stat_aliases.json" "$SCRIPT_DIR/../public/data/"
+cp "$REPO_ROOT/blood/vein_app/data/lower_better_stats.json" "$SCRIPT_DIR/../public/data/"
 
 UNWRAPPED_CLANG="$(ls -d /nix/store/*-clang-21.*/bin/clang 2>/dev/null | grep -v wrapper | head -n 1 || true)"
 if [[ -z "$UNWRAPPED_CLANG" ]]; then

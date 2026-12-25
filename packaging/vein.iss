@@ -6,7 +6,7 @@
 ;   /DIconFile=C:\path\to\packaging\vein.ico
 
 #ifndef AppVersion
-  #define AppVersion "0.7.0"
+  #define AppVersion "0.7.1"
 #endif
 #ifndef StageDir
   #define StageDir "..\dist\stage"

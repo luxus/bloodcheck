@@ -36,6 +36,11 @@
   </keywords>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.7.1" date="2026-12-25">
+      <description>
+        <p>Dynamic Fontconfig multi-font fallback, structural Grants Skill &amp; 4-line mod parsing, 24h background stats cache refresh, automated game-data audits, and full WebAssembly item report tool.</p>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-25">
       <description>
         <p>Default Smart Preselect v2 preset, multi loot-filter picker, 4-step onboarding guide, and live 1:1 WebAssembly demo.</p>

@@ -37,13 +37,16 @@ sync-stats *args:
     cd blood && BLOOD_HOST_CC="${BLOOD_HOST_CC:-${BLOOD_CC:-clang}}" BLOOD_CC="$PWD/cc.sh" blood build vein_tool.main -o target/vein-tool
     ./blood/target/vein-tool sync-stats {{args}}
 
+# Sync live PoE 2 game data and run the full CI audit (including corpus checks).
+audit-data: sync-stats ci
+
 # Build the standalone Blood Chrome Native Messaging host.
 vein-chrome-sync:
     mkdir -p blood/target
     cd blood && BLOOD_HOST_CC="${BLOOD_HOST_CC:-${BLOOD_CC:-clang}}" BLOOD_CC="$PWD/cc.sh" blood build vein_chrome_sync.main -o target/vein-chrome-sync
 
 # Build the Linux x86_64 single-file Flatpak bundle in dist/.
-flatpak version="0.7.0":
+flatpak version="0.7.1":
     bash packaging/build-flatpak.sh "{{version}}"
 
 # Build the Chrome Web Store upload ZIP (strips pinned dev "key" and README.md).
