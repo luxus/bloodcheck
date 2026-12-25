@@ -151,6 +151,7 @@ priv fn parse_flag_section(lines: Vec<str>, mut item: ParsedItem) -> bool {
         "Fractured Item" => item.flags.fractured = true
         "Desecrated Item" => item.flags.desecrated = true
         "Foil Unique" => item.flags.foil = true
+        "Unmodifiable" => item.flags.unmodifiable = true
         _ => return false
     }
     true
@@ -242,7 +243,19 @@ priv fn parse_core_property(line: str, is_gem: bool, mut item: ParsedItem) -> bo
         item.quality = parse_first_u32(rest)
         return true
     }
-    if item.category is .Some(.Jewel) && (line.starts_with("Limited to:") || line.starts_with("Radius:")) {
+    if (item.category is .Some(.Jewel)
+        || item.category is .Some(.Relic)
+        || item.category is .Some(.Tablet)
+        || item.category is .Some(.Charm))
+        && (line.starts_with("Limited to:") || line.starts_with("Radius:"))
+    {
+        return true
+    }
+    if str_strip_prefix(line, "Charm Slots:") is .Some(rest) {
+        item.charm_slots = parse_first_u32(rest)
+        return true
+    }
+    if line.starts_with("Number of Trials:") {
         return true
     }
     if str_strip_prefix(line, "Stack Size:") is .Some(rest) {
@@ -313,6 +326,7 @@ priv fn parse_waystone_property(line: str, mut item: ParsedItem) -> bool {
     else if str_strip_prefix(line, "Item Rarity:") is .Some(r) { item.waystone.item_rarity = parse_first_u32(r) }
     else if str_strip_prefix(line, "Item Quantity:") is .Some(r) { item.waystone.item_quantity = parse_first_u32(r) }
     else if str_strip_prefix(line, "Waystone Drop Chance:") is .Some(r) { item.waystone.waystone_drop_chance = parse_first_u32(r) }
+    else if line.starts_with("Monster Rarity:") || line.starts_with("Monster Effectiveness:") { }
     else { return false }
     true
 }
@@ -401,7 +415,17 @@ priv fn is_non_mod_help_line(line: str, item: ParsedItem) -> bool {
         || line.contains("Refill at Wells")) {
         return true
     }
-    item.category is .Some(.Tablet) && line.starts_with("Can be used in a personal Map Device")
+    if item.category is .Some(.Tablet) && line.starts_with("Can be used in a personal Map Device") {
+        return true
+    }
+    if item.category is .Some(.Waystone) && line.starts_with("Can be used in a Map Device") {
+        return true
+    }
+    if item.category is .Some(.Relic) && line.starts_with("Place this item onto the Relic Altar") {
+        return true
+    }
+    (item.category is .Some(.Rune) || item.category is .Some(.SoulCore))
+        && (line.starts_with("Place into an item socket") || line.starts_with("Place into a Socket"))
 }
 
 priv fn strip_prefix_icase(s: str, prefix: str) -> Option<str> {
@@ -666,8 +690,8 @@ priv fn flush_mod_lines(
         let matched_span: u64 = 0
         let matched_display = ""
         let matched_val: Option<StatMatch> = .None
-        let spans: [u64; 2] = [3, 2]
-        for si in 0..2 {
+        let spans: [u64; 3] = [4, 3, 2]
+        for si in 0..3 {
             let span = spans[si]
             if i + span > buf.len() { continue }
             let same_origin = for k in 0..span {
@@ -755,6 +779,64 @@ priv fn parse_modifier_section(lines: Vec<str>, stats: StatDatabase, mut item: P
     flush_mod_lines(pending, current_origin, current_affix_slot, current_tier, current_name, stats, mut item)
 }
 
+priv fn parse_granted_skill_section(lines: Vec<str>, stats: StatDatabase, mut item: ParsedItem) -> bool {
+    if lines.len() == 0 { return false }
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if l.starts_with("{") || str_strip_prefix(l, "Grants Skill:") is .None {
+            return false
+        }
+    }
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let rest = (str_strip_prefix(line, "Grants Skill:") ?? "").trim()
+        if rest == "" { continue }
+        if match_mod_text_with_context(stats, line, .Skill, item.category) is .Some(m) {
+            push_parsed_modifier(.Skill, .None, line, .Some(m), .None, .None, mut item)
+        } else {
+            let (_, nums) = extract_numbers_and_template(rest)
+            if nums.len() == 0 {
+                item.granted_skills.push(rest)
+            } else {
+                push_parsed_modifier(.Skill, .None, line, .None, .None, .None, mut item)
+            }
+        }
+    }
+    true
+}
+
+priv fn parse_granted_skill_section_locale(
+    lines: Vec<str>,
+    stats: StatDatabase,
+    locale_db: Option<LocaleDb>,
+    ls: LocaleStrings,
+    mut item: ParsedItem,
+) -> bool {
+    if lines.len() == 0 { return false }
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if l.starts_with("{") || strip_label_prefix(l, ls.grants_skill_labels) is .None {
+            return false
+        }
+    }
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let rest = (strip_label_prefix(line, ls.grants_skill_labels) ?? "").trim()
+        if rest == "" { continue }
+        if match_mod_locale(line, .Skill, item.category, stats, locale_db, ls) is .Some(m) {
+            push_parsed_modifier(.Skill, .None, line, .Some(m), .None, .None, mut item)
+        } else {
+            let (_, nums) = extract_numbers_and_template(rest)
+            if nums.len() == 0 {
+                item.granted_skills.push(rest)
+            } else {
+                push_parsed_modifier(.Skill, .None, line, .None, .None, .None, mut item)
+            }
+        }
+    }
+    true
+}
+
 pub fn parse_item(input: str, stats: StatDatabase) -> Result<ParsedItem, i32> {
     parse_item_with_db(input, stats, .None)
 }
@@ -796,6 +878,7 @@ pub fn parse_item_with_db(input: str, stats: StatDatabase, items_db: Option<Item
             || parse_requirements_section(lines, mut item)
             || parse_item_level_section(lines, mut item)
             || parse_sockets_section(lines, mut item)
+            || parse_granted_skill_section(lines, stats, mut item)
         {
             continue
         }
@@ -1068,6 +1151,22 @@ priv fn parse_property_locale(lines: Vec<str>, ls: LocaleStrings, mut item: Pars
         } else if strip_label_prefix(line, ls.waystone_drop_labels) is .Some(r) {
             item.waystone.waystone_drop_chance = parse_first_u32(r)
             parsed_any = true
+        } else if strip_label_prefix(line, ls.charm_slots_labels) is .Some(r) {
+            item.charm_slots = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.trial_count_labels) is .Some(_)
+            || strip_label_prefix(line, ls.monster_rarity_labels) is .Some(_)
+            || strip_label_prefix(line, ls.monster_effectiveness_labels) is .Some(_)
+        {
+            parsed_any = true
+        } else if (item.category is .Some(.Jewel)
+            || item.category is .Some(.Relic)
+            || item.category is .Some(.Tablet)
+            || item.category is .Some(.Charm))
+            && (strip_label_prefix(line, ls.limited_to_labels) is .Some(_)
+                || strip_label_prefix(line, ls.radius_labels) is .Some(_))
+        {
+            parsed_any = true
         } else if parse_flask_or_charm_property(line, item) {
             parsed_any = true
         }
@@ -1132,8 +1231,8 @@ priv fn flush_mod_lines_locale(
         let matched_span: u64 = 0
         let matched_display = ""
         let matched_val: Option<StatMatch> = .None
-        let spans: [u64; 2] = [3, 2]
-        for si in 0..2 {
+        let spans: [u64; 3] = [4, 3, 2]
+        for si in 0..3 {
             let span = spans[si]
             if i + span > buf.len() { continue }
             let same_origin = for k in 0..span {
@@ -1302,6 +1401,7 @@ pub fn parse_item_with_locale(
             || parse_requirements_locale(lines, ls, mut item)
             || parse_item_level_locale(lines, ls, mut item)
             || parse_sockets_locale(lines, ls, mut item)
+            || parse_granted_skill_section_locale(lines, stats, locale_db, ls, mut item)
         {
             continue
         }

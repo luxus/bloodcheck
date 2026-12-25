@@ -629,10 +629,10 @@ pub fn build_preselect_plan_with_rules(
     let roll_percentiles: Vec<Option<f64>> = []
     for i in 0..item.modifiers.len() {
         let m = item.modifiers[i]
-        let is_skill = match m.stat_id {
+        let is_skill = m.origin == .Skill || (match m.stat_id {
             .Some(sid) => sid.starts_with("skill.")
             .None => false
-        }
+        })
         let stat_suffix = match m.stat_id {
             .Some(sid) => match str_split_once(sid, ".") {
                 .Some((_, rest)) => rest

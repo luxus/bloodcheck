@@ -282,3 +282,16 @@ test "parsed item json round trips detected lang and localized name" {
     assert ld.detected_lang == "en"
     assert ld.localized_name is .None
 }
+
+test "german buckler parses granted skill and unmodifiable flag structurally" {
+    provide { std.sys.SystemFs } {
+        let .Some((stats, items_raw, dir)) = load_test_dbs() else { assert false; return }
+        let de_db = load_locale_db_from_dir(dir, .De)
+        let raw = "Gegenstandsklasse: Faustschilde\nSeltenheit: Einzigartig\nDunkelhalt\nLederfaustschild\n--------\nGegenstandsstufe: 80\n--------\nGewährt Fertigkeit: Parieren\n--------\nNicht modifizierbar"
+        let .Ok(item) = parse_item_with_locale(raw, stats, .Some(items_raw), de_db, "auto") else { assert false; return }
+        assert item.detected_lang == "de"
+        assert item.granted_skills.len() == 1 && item.granted_skills[0] == "Parieren"
+        assert item.flags.unmodifiable
+        assert item.modifiers.len() == 0 && item.unparsed.len() == 0
+    }
+}

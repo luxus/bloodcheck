@@ -485,3 +485,197 @@ test "averages multi-value Adds # to # mods, uses symmetrical negative tolerance
     assert item.armour_q20_native(true) is .Some(480)
     assert item.armour_q20_native(false) is .Some(528)
 }
+
+priv fn count_lines(s: str) -> u64 {
+    let raw: [u8] = s
+    let n: u64 = 1
+    for i in 0..raw.len() {
+        if raw[i] == '\n' { n += 1 }
+    }
+    n
+}
+
+priv fn count_numeric_tokens(s: str) -> u64 {
+    let raw: [u8] = s
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw[i]
+        if b == '#' {
+            count += 1
+            i += 1
+        } else if is_ascii_digit(b) {
+            count += 1
+            while i < raw.len() && (is_ascii_digit(raw[i]) || raw[i] == '.') {
+                i += 1
+            }
+        } else {
+            i += 1
+        }
+    }
+    count
+}
+
+priv fn is_known_stat_qualifier(text: str) -> bool {
+    let known: [str; 10] = [
+        " (Local)",
+        " (Global)",
+        " (Charm)",
+        " (Flask)",
+        " (Jewel)",
+        " (Weapons)",
+        " (Armour)",
+        " (Jewellery)",
+        " (Gold Piles)",
+        " (Tablets)",
+    ]
+    for i in 0..known.len() {
+        if text.ends_with(known[i]) { return true }
+    }
+    false
+}
+
+test "trade2_stats corpus audit enforces parser limits and parses 3-4 line stats" {
+    provide { std.sys.SystemFs } {
+        let stats_raw = read_data_file("trade2_stats.json")
+        let aliases_raw = read_data_file("stat_aliases.json")
+        let .Some(db) = load_stat_database(stats_raw, aliases_raw) else { assert false; return }
+
+        let root = std.json.Cursor.new(stats_raw)
+        let .Ok(result_cur) = (try root.field("result")) else { assert false; return }
+        let total_entries: u64 = 0
+        let multiline_checked: u64 = 0
+        let git = result_cur
+        while (try git.next_elem()) is .Ok(.Some(grp)) {
+            let grp_id = ""
+            let entries: Vec<(str, str)> = []
+            let gfit = grp
+            while (try gfit.next_field()) is .Ok(.Some(gf)) {
+                if gf.key_eq("id") {
+                    grp_id = match (try gf.value.as_str()) { .Ok(s) => s, .Err(_) => "" }
+                } else if gf.key_eq("entries") {
+                    let eit = gf.value
+                    while (try eit.next_elem()) is .Ok(.Some(ent)) {
+                        let eid = ""
+                        let etext = ""
+                        let efit = ent
+                        while (try efit.next_field()) is .Ok(.Some(ef)) {
+                            if ef.key_eq("id") {
+                                eid = match (try ef.value.as_str()) { .Ok(s) => s, .Err(_) => "" }
+                            } else if ef.key_eq("text") {
+                                etext = match (try ef.value.as_str()) { .Ok(s) => s, .Err(_) => "" }
+                            }
+                        }
+                        entries.push((eid, etext))
+                    }
+                }
+            }
+            if grp_id == "pseudo" { continue }
+            for ei in 0..entries.len() {
+                let (eid, etext) = entries[ei]
+                total_entries += 1
+                let lc = count_lines(etext)
+                assert lc <= 4
+                let nt = count_numeric_tokens(etext)
+                assert nt <= 4
+                if etext.ends_with(")") && is_known_stat_qualifier(etext) {
+                    let _ = eid
+                }
+                if lc >= 3 && !etext.starts_with("Glorifying the defilement") {
+                    // Replace '#' with concrete value "10" and parse as a full clipboard item.
+                    let concrete = str_replace_all(etext, "#", "10")
+                    let raw_item = "Item Class: Belts\nRarity: Unique\nTest Unique\nLeather Belt\n--------\nItem Level: 80\n--------\n{ Unique Modifier }\n$concrete"
+                    let .Ok(parsed) = parse_item(raw_item, db) else { assert false; return }
+                    assert parsed.modifiers.len() == 1
+                    assert parsed.modifiers[0].stat_id is .Some(_)
+                    multiline_checked += 1
+                }
+            }
+        }
+        assert total_entries >= 9000
+        assert multiline_checked >= 4
+    }
+}
+
+test "structural granted skills, properties, flags, and 4-line unique mods parse cleanly" {
+    provide { std.sys.SystemFs } {
+        let .Some(db) = load_real_stats() else { assert false; return }
+
+        // Dunkelhalt Buckler: intrinsic Parry skill goes to granted_skills, not an unmatched EXP mod.
+        let dunkelhalt = """
+Item Class: Bucklers
+Rarity: Unique
+Dunkelhalt
+Leather Buckler
+--------
+Block chance: 25% (augmented)
+Evasion Rating: 31 (augmented)
+--------
+Item Level: 80
+--------
+Grants Skill: Parry
+--------
+{ Unique Modifier }
+27(20-30)% increased Block chance
+{ Unique Modifier — Evasion }
++21(20-30) to Evasion Rating
+{ Unique Modifier }
+You take 50% of damage from Blocked Hits
+{ Unique Modifier }
+50% increased Parried Debuff Magnitude
+--------
+"A thief in the night, Draven did creep,
+families asleep, taken, held on high.
+Clever, he thought, 'til his children paid.
+Nay, villain, a man never bleeds alone."
+"""
+        let .Ok(d) = parse_item(dunkelhalt, db) else { assert false; return }
+        assert d.granted_skills.len() == 1 && d.granted_skills[0] == "Parry"
+        assert d.modifiers.len() == 4
+        for i in 0..d.modifiers.len() {
+            assert d.modifiers[i].stat_id is .Some(_)
+        }
+
+        // Shield (Raise Shield) & Spear (Spear Throw): same structural rule, zero hardcoding.
+        let shield = "Item Class: Tower Shields\nRarity: Normal\nSplintered Tower Shield\n--------\nItem Level: 12\n--------\nGrants Skill: Raise Shield"
+        let .Ok(sh) = parse_item(shield, db) else { assert false; return }
+        assert sh.granted_skills.len() == 1 && sh.granted_skills[0] == "Raise Shield"
+        assert sh.modifiers.len() == 0
+
+        let spear = "Item Class: Spears\nRarity: Normal\nIronhead Spear\n--------\nItem Level: 12\n--------\nGrants Skill: Spear Throw"
+        let .Ok(sp) = parse_item(spear, db) else { assert false; return }
+        assert sp.granted_skills.len() == 1 && sp.granted_skills[0] == "Spear Throw"
+        assert sp.modifiers.len() == 0
+
+        // Leveled skill section (Staff): parsed as ModOrigin.Skill matched against skill.* bucket.
+        let staff = "Item Class: Staves\nRarity: Rare\nTest Staff\nAshen Staff\n--------\nItem Level: 80\n--------\nGrants Skill: Level 18 Firebolt"
+        let .Ok(st) = parse_item(staff, db) else { assert false; return }
+        assert st.granted_skills.len() == 0
+        assert st.modifiers.len() == 1
+        assert st.modifiers[0].origin == .Skill
+        assert st.modifiers[0].stat_id is .Some(sid) && sid.starts_with("skill.")
+
+        // Unique explicit levelless skill inside { Unique Modifier }: stays a matched explicit mod.
+        let uniq_skill = "Item Class: Belts\nRarity: Unique\nTest Belt\nUtility Belt\n--------\nItem Level: 80\n--------\n{ Unique Modifier }\nGrants Skill: Unleash"
+        let .Ok(us) = parse_item(uniq_skill, db) else { assert false; return }
+        assert us.granted_skills.len() == 0
+        assert us.modifiers.len() == 1
+        assert us.modifiers[0].stat_id is .Some("explicit.stat_4154227677")
+
+        // Belt properties & Unmodifiable flag.
+        let belt = "Item Class: Belts\nRarity: Unique\nIngenious Belt\nUtility Belt\n--------\nCharm Slots: 3\n--------\nItem Level: 80\n--------\nUnmodifiable"
+        let .Ok(bl) = parse_item(belt, db) else { assert false; return }
+        assert bl.charm_slots is .Some(3u32)
+        assert bl.flags.unmodifiable
+        assert bl.modifiers.len() == 0
+
+        // Waystone properties & help line + Relic help line.
+        let ws = "Item Class: Waystones\nRarity: Rare\nTest Waystone\nWaystone (Tier 15)\n--------\nWaystone Tier: 15\nMonster Rarity: +45%\nMonster Effectiveness: +22%\n--------\nItem Level: 82\n--------\nCan be used in a Map Device to open a Map."
+        let .Ok(wsi) = parse_item(ws, db) else { assert false; return }
+        assert wsi.modifiers.len() == 0 && wsi.unparsed.len() == 0
+
+        let relic = "Item Class: Relics\nRarity: Unique\nTest Relic\nAmphora Relic\n--------\nItem Level: 80\n--------\nPlace this item onto the Relic Altar at the start of the Trial of the Sekhemas."
+        let .Ok(ri) = parse_item(relic, db) else { assert false; return }
+        assert ri.modifiers.len() == 0 && ri.unparsed.len() == 0
+    }
+}

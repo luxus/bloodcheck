@@ -201,6 +201,7 @@ pub fn origin_badge_label(
         (.Crafted, .None) => ("CRFT", "muted")
         (.Implicit, _) => ("IMP", "accent")
         (.Rune, _) => ("RUNE", "accent")
+        (.Skill, _) => ("SKILL", "accent")
         (.Enchant | .Corrupted, _) => ("ENCH", "danger")
         (.Explicit | .Mutated, _) => ("EXP", "muted")
     }

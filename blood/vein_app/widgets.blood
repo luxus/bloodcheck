@@ -1028,6 +1028,7 @@ pub fn origin_tag(mut v: ui.View<Msg>, key: str, label: str, origin: vein_core.M
         .Enchant => rgb(0xDEC286u32)
         .Implicit => rgb(0xCBA8A8u32)
         .Rune => rgb(0x5BD4C9u32)
+        .Skill => rgb(0x88B4E8u32)
         .Corrupted => p.danger
         .Pseudo => p.text_muted
         _ => p.text_faint

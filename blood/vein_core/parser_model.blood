@@ -570,6 +570,7 @@ pub enum ModOrigin {
     Mutated
     Corrupted
     Pseudo
+    Skill
 }
 
 pub fn origin_stat_bucket(o: ModOrigin) -> str {
@@ -580,6 +581,7 @@ pub fn origin_stat_bucket(o: ModOrigin) -> str {
         .Fractured => "fractured"
         .Desecrated => "desecrated"
         .Pseudo => "pseudo"
+        .Skill => "skill"
         .Explicit | .Prefix | .Suffix | .Crafted | .Mutated => "explicit"
     }
 }
@@ -598,6 +600,7 @@ pub fn origin_from_code(code: i32) -> ModOrigin {
         9 => .Mutated
         10 => .Corrupted
         11 => .Pseudo
+        12 => .Skill
         _ => .Explicit
     }
 }
@@ -616,6 +619,7 @@ pub fn origin_serde_name(o: ModOrigin) -> str {
         .Mutated => "Mutated"
         .Corrupted => "Corrupted"
         .Pseudo => "Pseudo"
+        .Skill => "Skill"
     }
 }
 
@@ -633,6 +637,7 @@ pub fn origin_from_serde_name(s: str) -> ModOrigin {
         "Mutated" => .Mutated
         "Corrupted" => .Corrupted
         "Pseudo" => .Pseudo
+        "Skill" => .Skill
         _ => .Explicit
     }
 }
@@ -795,6 +800,7 @@ pub struct ItemFlags {
     pub fractured: bool = false
     pub desecrated: bool = false
     pub foil: bool = false
+    pub unmodifiable: bool = false
 }
 
 pub struct ParsedItem {
@@ -808,6 +814,8 @@ pub struct ParsedItem {
     pub area_level: Option<u32> = .None
     pub unidentified_tier: Option<u32> = .None
     pub augment_sockets: Option<u32> = .None
+    pub charm_slots: Option<u32> = .None
+    pub granted_skills: Vec<str> = []
     pub price_note: Option<str> = .None
     pub requirements: Requirements = Requirements {}
     pub weapon: WeaponStats = WeaponStats {}

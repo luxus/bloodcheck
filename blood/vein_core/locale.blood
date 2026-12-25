@@ -264,6 +264,14 @@ pub struct LocaleStrings {
     pub item_rarity_labels: Vec<str> = []
     pub item_quantity_labels: Vec<str> = []
     pub waystone_drop_labels: Vec<str> = []
+    pub grants_skill_labels: Vec<str> = []
+    pub charm_slots_labels: Vec<str> = []
+    pub radius_labels: Vec<str> = []
+    pub limited_to_labels: Vec<str> = []
+    pub trial_count_labels: Vec<str> = []
+    pub monster_rarity_labels: Vec<str> = []
+    pub monster_effectiveness_labels: Vec<str> = []
+    pub flag_unmodifiable: Vec<str> = []
     pub flag_corrupted: Vec<str> = []
     pub flag_twice_corrupted: Vec<str> = []
     pub flag_mirrored: Vec<str> = []
@@ -396,6 +404,7 @@ pub fn LocaleStrings.match_flag(ls: LocaleStrings, line: str, mut item: ParsedIt
     if ls.flag_fractured.contains(t) { item.flags.fractured = true; return true }
     if ls.flag_desecrated.contains(t) { item.flags.desecrated = true; return true }
     if ls.flag_foil.contains(t) { item.flags.foil = true; return true }
+    if ls.flag_unmodifiable.contains(t) { item.flags.unmodifiable = true; return true }
     false
 }
 

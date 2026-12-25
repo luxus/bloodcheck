@@ -1259,7 +1259,7 @@ pub fn allowed_non_unique_rarities(mods: [ModFilterRow]) -> (bool, bool) {
             continue
         }
         match row.origin {
-            .Implicit | .Enchant | .Corrupted | .Rune | .Pseudo => { continue }
+            .Implicit | .Enchant | .Corrupted | .Rune | .Pseudo | .Skill => { continue }
             _ => {}
         }
         total += 1
@@ -1307,7 +1307,7 @@ priv fn mod_sort_rank(row: ModFilterRow) -> u8 {
         (.Pseudo, .None) => 0u8
         (.Corrupted | .Enchant, _) => 1u8
         (.Implicit, _) => 2u8
-        (.Rune, _) => 3u8
+        (.Rune, _) | (.Skill, _) => 3u8
         (.Pseudo, .Some(.Prefix)) => 5u8
         (.Pseudo, .Some(.Suffix)) => 7u8
         (_, .Some(.Prefix)) | (.Prefix, _) => 4u8
