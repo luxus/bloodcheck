@@ -14,15 +14,16 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    blood-nix = {
+      url = "github:grisetio/blood-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
-    { self, nixpkgs }:
+    { self, nixpkgs, blood-nix }:
     let
       version = "0.5.1";
-      bloodVersion = "0.0.22";
-      bloodRev = "08618a7c632b406c9baa69cd545212b9c7b51a90";
-      wgpuVersion = "v29.0.1.1";
 
       forLinux = f:
         nixpkgs.lib.genAttrs [ "x86_64-linux" ] (
@@ -68,55 +69,10 @@
       mkVein =
         pkgs:
         let
-          bloodSrc = pkgs.fetchFromGitHub {
-            owner = "anomalyco";
-            repo = "blood";
-            rev = bloodRev;
-            hash = "sha256-P3CaYWHyxmCEOoQ3k8mxOT/5pm4ogKKkumXogTSp+JM=";
-          };
-
-          bloodToolchain = pkgs.stdenv.mkDerivation {
-            pname = "blood-bin";
-            version = bloodVersion;
-            src = pkgs.fetchurl {
-              url = "https://github.com/anomalyco/blood/releases/download/v${bloodVersion}/blood-${bloodVersion}-linux-x86_64.tar.gz";
-              hash = "sha256-8hiUUldZZ/ANdU6KnGfcapFfnY6BELZVFNz1JUfiC3s=";
-            };
-            nativeBuildInputs = [ pkgs.patchelf pkgs.clang pkgs.lld ];
-            dontFixup = true;
-            dontUnpack = true;
-            installPhase = ''
-              mkdir -p "$out/bin"
-              tar -xzf "$src" -C "$out/bin" blood
-              chmod +x "$out/bin/blood"
-              patchelf --set-interpreter "${pkgs.stdenv.cc.bintools.dynamicLinker}" "$out/bin/blood"
-              export HOME="$TMPDIR"
-              export BLOOD_STD_STORE=0
-              export BLOOD_DIRECT_LD=0
-              export BLOOD_CC="${pkgs.clang}/bin/clang"
-              export BLOOD_JOBS="$NIX_BUILD_CORES"
-              export BLOOD_THREADS="$NIX_BUILD_CORES"
-              cp -R "${bloodSrc}" "$TMPDIR/blood-src"
-              chmod -R u+w "$TMPDIR/blood-src"
-              (cd "$TMPDIR/blood-src" && "$out/bin/blood" build --std-store "$out/bin/std-store")
-            '';
-          };
-
-          wgpuNative = pkgs.stdenv.mkDerivation {
-            pname = "wgpu-native";
-            version = wgpuVersion;
-            src = pkgs.fetchzip {
-              url = "https://github.com/gfx-rs/wgpu-native/releases/download/${wgpuVersion}/wgpu-linux-x86_64-release.zip";
-              hash = "sha256-/EJ6yy1PETqcny5d2ZM2ZJ5VgVTDvqGaSSmIvqamcwM=";
-              stripRoot = false;
-            };
-            nativeBuildInputs = [ pkgs.autoPatchelfHook ];
-            buildInputs = [ pkgs.stdenv.cc.cc.lib pkgs.vulkan-loader pkgs.wayland pkgs.libxcb ];
-            installPhase = ''
-              mkdir -p "$out"
-              cp -r include lib "$out/"
-            '';
-          };
+          system = pkgs.stdenv.hostPlatform.system;
+          blood = blood-nix.packages.${system}.blood;
+          blood-ui = blood-nix.packages.${system}.blood-ui;
+          bloodSrc = blood.source;
 
           vendorBloodPkgsCmd = ''
             mkdir -p blood/pkg
@@ -161,7 +117,7 @@
           src = self;
 
           nativeBuildInputs = [
-            bloodToolchain
+            blood
             pkgs.python3
             pkgs.makeWrapper
             pkgs.patchelf
@@ -170,7 +126,7 @@
             pkgs.lld
             pkgs.file
           ];
-          buildInputs = buildDeps pkgs ++ [ wgpuNative ];
+          buildInputs = buildDeps pkgs ++ [ blood-ui ];
 
           dontUseCmakeConfigure = true;
           dontUseMesonConfigure = true;
@@ -179,10 +135,10 @@
             runHook preBuild
             export HOME="$TMPDIR"
             export XDG_CACHE_HOME="$TMPDIR/cache"
-            export BLOOD_STD_STORE="${bloodToolchain}/bin/std-store"
-            export BLOOD_DIRECT_LD=0
-            export VEIN_WGPU_PREFIX="${wgpuNative}"
             export BLOOD_HOST_CC="${pkgs.clang}/bin/clang"
+            export NIX_LDFLAGS="-L${blood-ui}/lib ''${NIX_LDFLAGS:-}"
+            export VEIN_WGPU_INCLUDE="${blood-ui.dev}/include"
+            export VEIN_WGPU_LIB="${blood-ui}/lib"
             mkdir -p blood/target
             ${vendorBloodPkgsCmd}
 
@@ -209,7 +165,7 @@
 
             install -Dm755 blood/target/vein "$out/bin/vein"
             install -Dm755 blood/target/vein-chrome-sync "$out/bin/vein-chrome-sync"
-            install -Dm755 "${wgpuNative}/lib/libwgpu_native.so" "$out/lib/libwgpu_native.so"
+            install -Dm755 "${blood-ui}/lib/libwgpu_native.so" "$out/lib/libwgpu_native.so"
             install -m644 blood/vein_app/data/*.json blood/vein_app/data/*.ndjson blood/vein_app/data/*.png "$out/share/vein/data/"
             install -m644 blood/vein_app/data/locales/*.json "$out/share/vein/data/locales/"
             install -m644 blood/vein_app/assets/fonts/*.ttf blood/vein_app/assets/fonts/LICENSE.txt "$out/share/vein/fonts/"
@@ -259,12 +215,15 @@
       devShells = forAllSystems (
         pkgs:
         let
-          dlopenPath = pkgs.lib.makeLibraryPath (runtimeLibs pkgs);
+          system = pkgs.stdenv.hostPlatform.system;
+          blood-ui = blood-nix.packages.${system}.blood-ui;
+          dlopenPath = pkgs.lib.makeLibraryPath (runtimeLibs pkgs ++ [ blood-ui ]);
         in
         {
-          default = pkgs.mkShell {
+          default = blood-nix.lib.${system}.mkDevShell {
+            seedDeps = false;
+            buildInputs = [ blood-ui ];
             packages = [
-              pkgs.git
               pkgs.just
               pkgs.wl-clipboard
               pkgs.xclip
@@ -272,6 +231,8 @@
             ] ++ buildDeps pkgs;
 
             shellHook = ''
+              export VEIN_WGPU_INCLUDE="${blood-ui.dev}/include"
+              export VEIN_WGPU_LIB="${blood-ui}/lib"
               export LD_LIBRARY_PATH="${dlopenPath}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
               echo "Vein — PoE 2 Price Checker written in Blood"
               echo "just ci        — check, test, guards"

@@ -45,7 +45,12 @@ for dir in /nix/store/*-vulkan-loader-*/lib; do
 done
 fi
 
-if [ -f "$wgpu/include/webgpu/webgpu.h" ]; then
+if [ -n "${VEIN_WGPU_INCLUDE:-}" ] && [ -f "$VEIN_WGPU_INCLUDE/webgpu/webgpu.h" ]; then
+    flags="$flags -DUI_LINUX_HAS_WGPU=1 -isystem $VEIN_WGPU_INCLUDE"
+    if [ -n "${VEIN_WGPU_LIB:-}" ] && [ -d "$VEIN_WGPU_LIB" ]; then
+        libs="$libs -L$VEIN_WGPU_LIB -Wl,-rpath,$VEIN_WGPU_LIB"
+    fi
+elif [ -f "$wgpu/include/webgpu/webgpu.h" ]; then
     flags="$flags -DUI_LINUX_HAS_WGPU=1 -isystem $wgpu/include"
     libs="$libs -L$wgpu/lib -Wl,-rpath,$wgpu/lib"
 fi

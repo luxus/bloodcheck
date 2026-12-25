@@ -22,10 +22,12 @@ adoption, local `vendor/ui` patches, Blood-native guardrails, and module splits.
 
 ## Pins and toolchain
 
-- Blood packages are pinned to latest `dev` (`08618a7c632b406c9baa69cd545212b9c7b51a90`)
+- Blood packages are pinned to official **`v0.0.23`** (`f3fc22cb0beab5bef698feaf274a7d472deb61af`)
   in `blood/*/package.blood` and locked in `blood/package.lock` (18 verified deps,
-  including `fuzzy`, `motion`, `color`, and `noise`).
-- `blood/vendor/ui` and `blood/vendor/abi` are synced directly from `08618a7c`
+  including `fuzzy`, `motion`, `color`, `noise`, and `html`).
+- Nix builds and dev shells use `github:grisetio/blood-nix` (`blood` + `blood-ui` with
+  `wgpu-native` **`v29.0.1.1`**).
+- `blood/vendor/ui` and `blood/vendor/abi` are synced directly from `f3fc22cb`
   (upstream `compiler/check/provide/policy.blood` still disallows `Cap.Unsafe` for external
   `.blood/pkgs/*` dependencies, so local vendoring remains required).
 - `blood/cc.sh` expands Blood's `@response-file` link invocations for wrapped compilers.
@@ -38,11 +40,12 @@ adoption, local `vendor/ui` patches, Blood-native guardrails, and module splits.
 |---|---|---|
 | 2026-12-24 | `0d07ddcf89721ce27cff19f8a346029fc0f28937` (`v0.0.22`) | Initial `v0.5.0` pin + manual local patches `033f14b0`, `100ed29d` |
 | 2026-12-25 | `08618a7c632b406c9baa69cd545212b9c7b51a90` (`dev`, `2026-12-24 18:33:48 -0800`, `#4428`) | Full sync of 18 locked deps + `vendor/ui` + `vendor/abi` + `flake.nix`; verified on `blood 0.0.22 (#63304391, store vintage #ce5d0f30)` |
+| 2026-12-25 | `f3fc22cb0beab5bef698feaf274a7d472deb61af` (`v0.0.23`) | Upgraded to official `v0.0.23`, switched `flake.nix` to `grisetio/blood-nix` (`blood` + `blood-ui`), synced `vendor/ui` + `vendor/abi` + CI/Release workflows |
 
 To inspect everything new in upstream `anomalyco/blood` since the last sync:
 
 ```bash
-git -C ../blood fetch origin dev && git -C ../blood log --oneline 08618a7c632b406c9baa69cd545212b9c7b51a90..origin/dev -- pkg/ui pkg/abi pkg/http pkg/tls pkg/image pkg/motion pkg/color pkg/fuzzy pkg/noise pkg/verify pkg/toml pkg/regex pkg/svg pkg/audio pkg/timeline std/
+git -C ../blood fetch origin dev && git -C ../blood log --oneline f3fc22cb0beab5bef698feaf274a7d472deb61af..origin/dev -- pkg/ui pkg/abi pkg/http pkg/tls pkg/image pkg/motion pkg/color pkg/fuzzy pkg/noise pkg/verify pkg/toml pkg/regex pkg/svg pkg/audio pkg/timeline std/
 ```
 
 ## Local `vendor/ui` patches
@@ -50,7 +53,7 @@ git -C ../blood fetch origin dev && git -C ../blood log --oneline 08618a7c632b40
 - **`blood/vendor/ui/linux/wgpu_linux.c`**: explicitly pass `WGPUInstanceExtras`
   (`Vulkan | GL` backends) and wire `wgpuSetLogCallback` / `BLOODCHECK_WGPU_LOG`
   (default `Off`) for NixOS/wgpu-native v29 compatibility.
-- All prior `033f14b0` / `100ed29d` patches are now included directly via the `08618a7c` sync.
+- All prior `033f14b0` / `100ed29d` patches are included directly via the `v0.0.23` (`f3fc22cb`) sync.
 
 ## Progress (`v0.5.0`)
 
@@ -64,13 +67,13 @@ git -C ../blood fetch origin dev && git -C ../blood log --oneline 08618a7c632b40
 | `vein_tool` | `blood/vein_tool` | `done` | Blood-native `guards.blood` (package boundaries, single rev pin, view/FX event-loop guard, file/folder limits, private strings, lockfile check) and `dep_budget.blood` (`blood/package.lock`), `sync_stats.blood` compact locale generator |
 | `vein_chrome_sync` | `blood/vein_chrome_sync` | `done` (Linux + Windows) | Unix socket on Linux, Named Pipe `\\.\pipe\vein_ipc` on Windows |
 
-## Improved / Working at `08618a7c`
+## Improved / Working at `v0.0.23` (`f3fc22cb`)
 
 1. **Wayland layer-shell overlay** (`zwlr_layer_shell_v1`) — full-canvas overlay with cursor-anchored placement and keyboard exclusivity works on Hyprland.
-2. **Wayland cursor shapes** — `wp_cursor_shape_device_v1` works natively on Wayland.
+2. **Wayland cursor shapes & rotated display size** — `wp_cursor_shape_device_v1` works natively on Wayland, with rotated display size & X11 cursor shape fixes (`#4745`).
 3. **Wayland IME** — active and routed through `EV_PREEDIT` / `EV_COMMIT`.
-4. **Symbol / file / emoji icons on Linux** — `linux_lower_icons` (`shell_linux.c:1254-1520`) now lowers `IconRun`s without requiring a BGRA8 atlas.
-5. **Single-line text fields & Windows Alt chords** — upstream `033f14b0` (vertical centering) and `100ed29d` (Alt chords, scancodes, `EV_TEXT` base key, key-up) are synced directly via `08618a7c`.
+4. **Symbol / file / emoji icons & shaped glyphs on Linux** — `linux_lower_icons` works without a BGRA8 atlas; glyph atlas allows up to 2048px (`#4627`) and shaped-glyph scratch buffer grows past 4096 (`#4603`).
+5. **Single-line text fields, focused-key priority & Linux scroll** — upstream `033f14b0` (vertical centering), `100ed29d` (Windows Alt chords), `#4975` (focused text-field keys ahead of `View.key` shortcuts), and `#4477` (pointer position before scrolling on Linux) are all synced via `v0.0.23`.
 
 ## Planned / Later Improvements (Linux & `pkg/ui`)
 

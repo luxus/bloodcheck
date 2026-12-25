@@ -26,7 +26,7 @@ Package {
             name: "image"
             source: .Git {
                 url: "https://github.com/anomalyco/blood.git"
-                rev: "08618a7c632b406c9baa69cd545212b9c7b51a90"
+                rev: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
                 path: "pkg/image"
             }
         }
@@ -34,7 +34,7 @@ Package {
             name: "http"
             source: .Git {
                 url: "https://github.com/anomalyco/blood.git"
-                rev: "08618a7c632b406c9baa69cd545212b9c7b51a90"
+                rev: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
                 path: "pkg/http"
             }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
@@ -43,7 +43,7 @@ Package {
             name: "motion"
             source: .Git {
                 url: "https://github.com/anomalyco/blood.git"
-                rev: "08618a7c632b406c9baa69cd545212b9c7b51a90"
+                rev: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
                 path: "pkg/motion"
             }
         }
@@ -51,7 +51,7 @@ Package {
             name: "color"
             source: .Git {
                 url: "https://github.com/anomalyco/blood.git"
-                rev: "08618a7c632b406c9baa69cd545212b9c7b51a90"
+                rev: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
                 path: "pkg/color"
             }
         }
@@ -59,7 +59,7 @@ Package {
             name: "noise"
             source: .Git {
                 url: "https://github.com/anomalyco/blood.git"
-                rev: "08618a7c632b406c9baa69cd545212b9c7b51a90"
+                rev: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
                 path: "pkg/noise"
             }
         }

@@ -66,6 +66,14 @@ priv fn render_search_top_bar(model: Model, p: Palette, mut v: ui.View<Msg>) {
                     ui.FieldSpec { w: .Fill, h: .Fixed { pt: 26.0 }, style: bare_field_st },
                     |move text| .SetSearchQuery(move text),
                 )
+                // With blood v0.0.23 (#4975), focused text fields claim Left/Right ahead of View.key;
+                // attach focus-owned bindings here so empty-query arrows and Alt+arrows still switch categories.
+                if !has_query {
+                    v.on_key(ui.KeyIn.Left, ui.Mods {}, .NavLeft)
+                    v.on_key(ui.KeyIn.Right, ui.Mods {}, .NavRight)
+                }
+                v.on_key(ui.KeyIn.Left, ui.Mods { opt: true }, .NavLeft)
+                v.on_key(ui.KeyIn.Right, ui.Mods { opt: true }, .NavRight)
                 if has_query {
                     let clear_st = v.style(ui.Style {
                         bg: .Some(ui.Color.clear())

@@ -2,7 +2,7 @@ Package {
     name: "vein_core"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [
-        Dep { name: "http", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "08618a7c632b406c9baa69cd545212b9c7b51a90", path: "pkg/http" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "f3fc22cb0beab5bef698feaf274a7d472deb61af", path: "pkg/http" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
-    test_deps: [Dep { name: "verify", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "08618a7c632b406c9baa69cd545212b9c7b51a90", path: "pkg/verify" } }]
+    test_deps: [Dep { name: "verify", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "f3fc22cb0beab5bef698feaf274a7d472deb61af", path: "pkg/verify" } }]
 }
