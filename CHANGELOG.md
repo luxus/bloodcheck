@@ -2,6 +2,17 @@
 
 All notable changes to `vein` will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **Blood-WASM Website (`https://vein.luxus.ai`):** Added `site/` with a pure zero-import Blood-WASM engine (`site/wasm/build.sh` → `vein-web.wasm`, 129 KB) and a Cloudflare Workers (`cf` + `cloudflare.config.ts`) obsidian-and-blood interactive showcase & PoE 2 parser playground.
+
+### Changed
+
+- **Blood `v0.0.23` & `grisetio/blood-nix`:** Upgraded manifests, `blood/package.lock`, `vendor/ui`, `vendor/abi`, and GitHub Actions CI/Release workflows to official Blood `v0.0.23` (`f3fc22cb`), switched `flake.nix` to `github:grisetio/blood-nix` (`blood` + `blood-ui`), added `VEIN_WGPU_INCLUDE`/`VEIN_WGPU_LIB` support to `blood/scripts/ui-cc.sh`, and refreshed `docs/blood-ui-gaps.md`, `README.md`, and `AGENTS.md`.
+- **Search `Left`/`Right` Key Precedence (`#4975`):** Attached focus-owned `View.on_key` bindings to `item_search_input` for empty-query `Left`/`Right` and `Alt+Left`/`Alt+Right` category switching under Blood `v0.0.23`.
+
 ## [0.5.1] - 2026-12-25
 
 ### Added

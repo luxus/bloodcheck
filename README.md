@@ -2,10 +2,12 @@
 
 **Vein — PoE 2 Price Checker written in Blood.**
 
-Native Path of Exile 2 price checker for **Linux** (Wayland / Hyprland) and
-**Windows**, written in [Blood](https://github.com/anomalyco/blood) with the
+A native GPU overlay for **Linux** (Wayland / Hyprland) and **Windows**,
+written in [Blood](https://github.com/anomalyco/blood) (`v0.0.23`) with the
 `pkg/ui` retained-mode toolkit. No Electron, no WebView, no .NET, no automated
 trading.
+
+Live Blood-WASM demo & downloads: **https://vein.luxus.ai**
 
 `vein` reads a PoE 2 item from the clipboard, parses it, builds a
 conservative `trade2` query, fetches listings, and shows a compact overlay HUD
@@ -19,21 +21,21 @@ Vein is a native overlay HUD with:
 - `search` + `fetch` against the official `trade2` API, with Cloudflare/401/429
   detection and the GGG rate-limit policy,
 - a five-screen `pkg/ui` shell: **Price** (header/chips, defence row, Smart Preselect v2 modifier/pseudo rows with tier/min, price range, hideout requests, listings, URL),
-  **Search** (name/base lookup with results), **Settings** (General, Shortcuts,
-  Chat, Regex, Account), **Guide**, and **Themes**,
+  **Search** (name/base lookup with results and auto-focus), **Settings** (General, Shortcuts,
+  Chat, Regex, Account), **Guide** (Awakening onboarding ritual), and **Themes**,
+- transparent click-through `300×340` startup splash HUD with pulsing red V-fissure heartbeat glow and dripping blood,
+- 10-language PoE 2 parsing (`en`, `de`, `fr`, `es`, `pt`, `ru`, `ja`, `ko`, `th`, `cmn-Hant`) and 14 cached core currency icons,
 - `F5` refresh from the clipboard, `F6` copy the browser URL, `Esc` close,
 - settings persisted to `~/.config/vein/settings.json` and loaded on start,
-- Windows global hotkeys (`F5` / `F6`) once the host registers them; on Linux the
-  same chords work while the HUD is focused until `pkg/ui` lands global hotkeys.
+- global hotkeys and native system tray on both Windows (`WH_KEYBOARD_LL` + Win32 tray) and Linux (Hyprland `zwlr_layer_shell_v1` overlay + `StatusNotifierItem` tray).
 
-Footprint on the reference Hyprland/NVIDIA host: **3.43 MiB** binary,
-**~138 MiB** RSS with the NVIDIA Vulkan ICD selected. Default Vulkan discovery
-loads every Mesa ICD (llvmpipe/LLVM) and lands around 230 MiB; set
+Footprint on the reference Hyprland/NVIDIA host: **~6.5 MiB** release binary
+(incl. bundled UI host), **~135–140 MiB** RSS with the NVIDIA Vulkan ICD selected.
+Default Vulkan discovery loads every Mesa ICD (llvmpipe/LLVM) and lands higher; set
 `VK_ICD_FILENAMES` to the NVIDIA ICD in the launcher if that matters.
 
-The Linux HUD is a transparent, borderless, non-key `SurfaceMode.OverlayHud`
-window. It is **not** a `zwlr_layer_shell_v1` surface yet, so the compositor
-places it and click-through is not available; Linux global hotkeys and the tray
+Remaining upstream `pkg/ui` platform gaps (Wayland right-click / horizontal scroll,
+per-rect click-through, `UI_CAP_ICONS`, AT-SPI2, and `pkg/ui/desktop` on Linux)
 are tracked in `docs/blood-ui-gaps.md`.
 
 ## NixOS / Flake Install
@@ -81,13 +83,16 @@ nix.settings = {
 
 Requirements:
 
-- Blood compiler with `pkg/ui` (a dev build is recommended; `pkg/ui` is vendored
-  under `blood/vendor/ui` so no package download is needed),
-- Clang 19+ and the development packages for Wayland, XCB (xcb + xcb-randr),
-  xkbcommon, FreeType, Fontconfig (and HarfBuzz for text),
-- `wgpu-native` v29 headers and library. Point `VEIN_WGPU_PREFIX` at the
-  unpacked release (default `~/.local/wgpu-native`, containing
-  `include/webgpu/webgpu.h` and `lib/libwgpu_native.so`).
+- Using Nix (recommended): run `nix develop path:.` (powered by
+  [`grisetio/blood-nix`](https://github.com/grisetio/blood-nix)), which supplies
+  Blood **`v0.0.23`**, `blood-ui` (`wgpu-native` v29), Clang, `lld`, and all
+  Linux GUI development libraries automatically.
+- Without Nix:
+  - Blood **`v0.0.23`** compiler (`pkg/ui` is vendored under `blood/vendor/ui`),
+  - Clang 19+ and the development packages for Wayland, XCB (xcb + xcb-randr),
+    xkbcommon, FreeType, Fontconfig (and HarfBuzz for text),
+  - `wgpu-native` v29 headers and library via `VEIN_WGPU_PREFIX` (default
+    `~/.local/wgpu-native`) or split `VEIN_WGPU_INCLUDE` / `VEIN_WGPU_LIB`.
 
 ```sh
 just vein-app       # -> blood/target/vein
@@ -109,9 +114,10 @@ wl-paste | ./blood/target/vein --headless
 ```
 
 `blood/scripts/ui-cc.sh` wraps the host compiler: it expands Blood's response
-files, replays `NIX_CFLAGS_COMPILE` on Nix, and locates wgpu-native/XCB. On a
-regular Linux distribution with headers in the system paths, `BLOOD_CC=clang`
-also works.
+files, replays `NIX_CFLAGS_COMPILE` on Nix, and locates `wgpu-native` (either
+`blood-ui`'s split `VEIN_WGPU_INCLUDE`/`VEIN_WGPU_LIB` or `VEIN_WGPU_PREFIX`)
+and XCB. On a regular Linux distribution with headers in the system paths,
+`BLOOD_CC=clang` also works.
 
 Data files (`blood/vein_app/data/*.json`) are read from
 `VEIN_DATA`, `blood/vein_app/data`, `vein_app/data`, or
@@ -136,6 +142,7 @@ just ci             # all of the above
 | `blood/vein_platform` | settings, hotkeys, geometry, Steam discovery, `Client.txt` tailing |
 | `blood/vein_core` | item parser, stat matcher, pseudo stats, Smart Preselect v2, anointments, waystones |
 | `blood/vendor/ui` | vendored `pkg/ui` (retained UI, Wayland/X11/Win32 host, wgpu) |
+| `site/` | Blood-WASM engine (`site/wasm`, zero host imports) and Cloudflare Workers showcase (`vein.luxus.ai`) |
 | `docs/blood-ui-gaps.md` | migration ledger and remaining `pkg/ui` platform gaps |
 | `docs/button-logic.md` | every original button/handler mapped to its Blood destination |
 
