@@ -13,146 +13,43 @@
   };
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    blood-nix = {
-      url = "github:grisetio/blood-nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    blood-nix.url = "github:grisetio/blood-nix/v0.4.0";
+    nixpkgs.follows = "blood-nix/nixpkgs";
   };
 
   outputs =
-    { self, nixpkgs, blood-nix }:
+    { self, blood-nix, nixpkgs }:
     let
       version = "0.5.1";
-
-      forLinux = f:
-        nixpkgs.lib.genAttrs [ "x86_64-linux" ] (
-          system: f (import nixpkgs { inherit system; })
-        );
-
+      systems = [ "x86_64-linux" "aarch64-linux" ];
       forAllSystems = f:
-        nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (
-          system: f (import nixpkgs { inherit system; })
-        );
-
-      runtimeLibs =
-        pkgs: with pkgs; [
-          wayland
-          libxkbcommon
-          fontconfig.lib
-          freetype
-          harfbuzz
-          libxcb
-          vulkan-loader
-          mesa
-          systemdLibs
-          dbus.lib
-        ];
-
-      buildDeps =
-        pkgs: with pkgs; [
-          pkg-config
-          fontconfig
-          freetype
-          harfbuzz
-          libxkbcommon
-          libxcb
-          xorgproto
-          wayland
-          vulkan-loader
-          dbus
-          clang
-          lld
-          mold
-        ];
+        nixpkgs.lib.genAttrs systems (system: f system nixpkgs.legacyPackages.${system});
 
       mkVein =
-        pkgs:
+        system: pkgs:
         let
-          system = pkgs.stdenv.hostPlatform.system;
-          blood = blood-nix.packages.${system}.blood;
-          blood-ui = blood-nix.packages.${system}.blood-ui;
-          bloodSrc = blood.source;
-
-          vendorBloodPkgsCmd = ''
-            mkdir -p blood/pkg
-            for d in audio color fuzzy html http image motion noise regex schedule svg timeline tls toml verify xml; do
-              cp -r "${bloodSrc}/pkg/$d" "blood/pkg/$d"
-            done
-            chmod -R u+w blood/pkg
-            python3 - <<'PY'
-            import pathlib, re
-            for rel in [
-                "blood/vein_app/package.blood",
-                "blood/vein_overlay/package.blood",
-                "blood/vein_core/package.blood",
-                "blood/vein_tool/package.blood",
-                "blood/promo_video/package.blood",
-            ]:
-                p = pathlib.Path(rel)
-                text = p.read_text()
-                text = re.sub(r",?\s*source:\s*\.Git\s*\{[^}]*\}", "", text)
-                p.write_text(text)
-            ws = pathlib.Path("blood/workspace.blood")
-            wt = ws.read_text()
-            extra = [
-                '"pkg/audio"', '"pkg/audio/sfx"', '"pkg/color"', '"pkg/fuzzy"', '"pkg/html"', '"pkg/http"',
-                '"pkg/image"', '"pkg/motion"', '"pkg/noise"', '"pkg/regex"', '"pkg/schedule"',
-                '"pkg/svg"', '"pkg/timeline"', '"pkg/tls"', '"pkg/tls/io"',
-                '"pkg/toml"', '"pkg/verify"', '"pkg/xml"',
-            ]
-            ins = ",\n        ".join(extra) + ",\n    ]"
-            wt = wt.replace("    ]", "        " + ins, 1)
-            ws.write_text(wt)
-            PY
-            rm -f blood/package.lock
-          '';
-
-          libPath = pkgs.lib.makeLibraryPath (runtimeLibs pkgs);
+          bloodLib = blood-nix.lib.${system};
+          bloodUi = blood-nix.packages.${system}.blood-ui;
           binPath = pkgs.lib.makeBinPath [ pkgs.wl-clipboard pkgs.xclip pkgs.xdg-utils ];
         in
-        pkgs.stdenv.mkDerivation {
+        bloodLib.buildBloodPackage {
           pname = "vein";
           inherit version;
-          src = self;
+          src = ./blood;
+          entry = "vein_app.main";
+          release = true;
+          doCheck = true;
 
-          nativeBuildInputs = [
-            blood
-            pkgs.python3
-            pkgs.makeWrapper
-            pkgs.patchelf
-            pkgs.pkg-config
-            pkgs.clang
-            pkgs.lld
-            pkgs.file
-          ];
-          buildInputs = buildDeps pkgs ++ [ blood-ui ];
+          nativeBuildInputs = [ pkgs.makeWrapper ];
+          buildInputs = [ bloodUi pkgs.dbus ];
 
-          dontUseCmakeConfigure = true;
-          dontUseMesonConfigure = true;
-
-          buildPhase = ''
-            runHook preBuild
-            export HOME="$TMPDIR"
-            export XDG_CACHE_HOME="$TMPDIR/cache"
-            export BLOOD_HOST_CC="${pkgs.clang}/bin/clang"
-            export NIX_LDFLAGS="-L${blood-ui}/lib ''${NIX_LDFLAGS:-}"
-            export VEIN_WGPU_INCLUDE="${blood-ui.dev}/include"
-            export VEIN_WGPU_LIB="${blood-ui}/lib"
-            mkdir -p blood/target
-            ${vendorBloodPkgsCmd}
-
-            cd blood
-            BLOOD_CC="$PWD/scripts/ui-cc.sh" blood build vein_app.main -o target/vein
-            BLOOD_CC="$PWD/cc.sh" blood build vein_chrome_sync.main -o target/vein-chrome-sync
-            cd ..
-            runHook postBuild
+          postBuild = ''
+            blood build vein_chrome_sync.main --release -o "$TMPDIR/blood-out/bin/vein-chrome-sync"
           '';
 
-          installPhase = ''
-            runHook preInstall
-            mkdir -p "$out/bin" "$out/lib" \
-              "$out/share/vein/data" \
+          postInstall = ''
+            install -Dm755 "$TMPDIR/blood-out/bin/vein-chrome-sync" "$out/bin/vein-chrome-sync"
+            mkdir -p \
               "$out/share/vein/data/locales" \
               "$out/share/vein/fonts" \
               "$out/share/vein/extensions/chrome-sync" \
@@ -162,84 +59,72 @@
               "$out/share/icons/hicolor/48x48/apps" \
               "$out/share/icons/hicolor/16x16/apps" \
               "$out/share/pixmaps"
+            install -m644 vein_app/data/*.json vein_app/data/*.ndjson vein_app/data/*.png "$out/share/vein/data/"
+            install -m644 vein_app/data/locales/*.json "$out/share/vein/data/locales/"
+            install -m644 vein_app/assets/fonts/*.ttf vein_app/assets/fonts/LICENSE.txt "$out/share/vein/fonts/"
+            cp -r ${./extensions/chrome-sync}/. "$out/share/vein/extensions/chrome-sync/"
+            install -Dm644 ${./packaging/vein.desktop} "$out/share/applications/vein.desktop"
+            install -Dm644 ${./packaging/vein.png} "$out/share/icons/hicolor/256x256/apps/vein.png"
+            install -Dm644 ${./extensions/chrome-sync/icons/icon128.png} "$out/share/icons/hicolor/128x128/apps/vein.png"
+            install -Dm644 ${./extensions/chrome-sync/icons/icon48.png} "$out/share/icons/hicolor/48x48/apps/vein.png"
+            install -Dm644 ${./extensions/chrome-sync/icons/icon16.png} "$out/share/icons/hicolor/16x16/apps/vein.png"
+            install -Dm644 ${./packaging/vein.png} "$out/share/pixmaps/vein.png"
 
-            install -Dm755 blood/target/vein "$out/bin/vein"
-            install -Dm755 blood/target/vein-chrome-sync "$out/bin/vein-chrome-sync"
-            install -Dm755 "${blood-ui}/lib/libwgpu_native.so" "$out/lib/libwgpu_native.so"
-            install -m644 blood/vein_app/data/*.json blood/vein_app/data/*.ndjson blood/vein_app/data/*.png "$out/share/vein/data/"
-            install -m644 blood/vein_app/data/locales/*.json "$out/share/vein/data/locales/"
-            install -m644 blood/vein_app/assets/fonts/*.ttf blood/vein_app/assets/fonts/LICENSE.txt "$out/share/vein/fonts/"
-            cp -r extensions/chrome-sync/. "$out/share/vein/extensions/chrome-sync/"
-            install -Dm644 packaging/vein.desktop "$out/share/applications/vein.desktop"
-            install -Dm644 packaging/vein.png "$out/share/icons/hicolor/256x256/apps/vein.png"
-            install -Dm644 extensions/chrome-sync/icons/icon128.png "$out/share/icons/hicolor/128x128/apps/vein.png"
-            install -Dm644 extensions/chrome-sync/icons/icon48.png "$out/share/icons/hicolor/48x48/apps/vein.png"
-            install -Dm644 extensions/chrome-sync/icons/icon16.png "$out/share/icons/hicolor/16x16/apps/vein.png"
-            install -Dm644 packaging/vein.png "$out/share/pixmaps/vein.png"
-
-            patchelf --set-rpath "$out/lib:${libPath}" "$out/bin/vein"
             wrapProgram "$out/bin/vein" \
               --set-default VEIN_DATA "$out/share/vein/data" \
-              --suffix LD_LIBRARY_PATH : "$out/lib:${libPath}" \
               --suffix PATH : "${binPath}"
-            runHook postInstall
           '';
 
-          meta = with pkgs.lib; {
+          meta = {
             description = "Native Path of Exile 2 price checker written in Blood";
             homepage = "https://github.com/luxus/vein";
-            license = licenses.mit;
+            license = pkgs.lib.licenses.mit;
             mainProgram = "vein";
-            platforms = [ "x86_64-linux" ];
           };
         };
     in
     {
-      packages = forLinux (pkgs: rec {
-        vein = mkVein pkgs;
+      packages = forAllSystems (system: pkgs: rec {
+        vein = mkVein system pkgs;
         default = vein;
       });
 
-      apps = forLinux (pkgs: rec {
+      apps = forAllSystems (system: pkgs: rec {
         vein = {
           type = "app";
-          program = "${mkVein pkgs}/bin/vein";
+          program = "${mkVein system pkgs}/bin/vein";
         };
         default = vein;
       });
 
       overlays.default = final: _prev: {
-        vein = mkVein final;
+        vein = mkVein final.stdenv.hostPlatform.system final;
       };
 
-      devShells = forAllSystems (
-        pkgs:
+      devShells = forAllSystems (system: pkgs:
         let
-          system = pkgs.stdenv.hostPlatform.system;
-          blood-ui = blood-nix.packages.${system}.blood-ui;
-          dlopenPath = pkgs.lib.makeLibraryPath (runtimeLibs pkgs ++ [ blood-ui ]);
+          bloodUi = blood-nix.packages.${system}.blood-ui;
         in
         {
           default = blood-nix.lib.${system}.mkDevShell {
-            seedDeps = false;
-            buildInputs = [ blood-ui ];
+            src = ./blood;
+            buildInputs = [ bloodUi pkgs.dbus ];
             packages = [
               pkgs.just
               pkgs.wl-clipboard
               pkgs.xclip
               pkgs.xdg-utils
-            ] ++ buildDeps pkgs;
-
+              pkgs.pkg-config
+              pkgs.file
+            ];
             shellHook = ''
-              export VEIN_WGPU_INCLUDE="${blood-ui.dev}/include"
-              export VEIN_WGPU_LIB="${blood-ui}/lib"
-              export LD_LIBRARY_PATH="${dlopenPath}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+              export VEIN_WGPU_INCLUDE="${bloodUi.dev}/include"
+              export VEIN_WGPU_LIB="${bloodUi}/lib"
               echo "Vein — PoE 2 Price Checker written in Blood"
               echo "just ci        — check, test, guards"
               echo "just vein-app  — build the overlay"
             '';
           };
-        }
-      );
+        });
     };
 }
