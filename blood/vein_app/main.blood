@@ -1037,7 +1037,9 @@ priv fn run_app() -> u8 needs {
         if load_stat_database() is .Some(db) {
             let anoint = load_anointment_database()
             let item_db = load_item_database()
-            if build_active_check_full(initial_text, settings.clone(), db, item_db, anoint, init_rules, init_filter, cached_economy.clone(), 0) is .Ok(chk) {
+            let init_loc_cache: Map<str, vein_core.LocaleDb> = Map.new()
+            let init_loc_db = resolve_locale_db(initial_text, settings.game_language.clone(), mut init_loc_cache)
+            if build_active_check_with_locale(initial_text, settings.clone(), db, item_db, init_loc_db, anoint, init_rules, init_filter, cached_economy.clone(), 0) is .Ok(chk) {
                 model.phase = .Active { check: chk }
             }
         }

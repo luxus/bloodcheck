@@ -340,7 +340,51 @@ priv fn render_stage_league(model: Model, p: Palette, mut v: ui.View<Msg>) {
         }
     }
 
-    // [INTEGRATION] Game Language selector
+    // Game Language selector (auto-detect or pin any of the 10 PoE 2 locales)
+    let cur_lang = vein_platform.normalize_game_language(model.settings.game_language.clone())
+    let cur_lang_lbl = vein_core.lang_label(vein_core.lang_from_code(cur_lang))
+    let lang_opts: [(str, str); 6] = [
+        ("auto", "Auto"),
+        ("en", "EN"),
+        ("de", "DE"),
+        ("fr", "FR"),
+        ("es", "ES"),
+        ("pt", "PT"),
+    ]
+    let lang_opts2: [(str, str); 5] = [
+        ("ru", "RU"),
+        ("ja", "JA"),
+        ("ko", "KO"),
+        ("th", "TH"),
+        ("cmn-Hant", "ZH"),
+    ]
+    let lang_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(OBSIDIAN_CARD_BG, 1.0))
+        border: .Some(ui.Color.from_rgb(OBSIDIAN_EDGE, 1.0))
+        border_w: 1.0
+        radius: R_WELL
+        corners: .Squircle
+        pad: ui.Insets.xy(14.0, 9.0)
+    })
+    v.col("s2_lang", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: lang_st }) { mut v =>
+        v.row("s2_lang_hdr", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.text("lbl", "Game Language", text_style(mut v, font_meta(), ui.Color.from_rgb(ROSE_ASH, 1.0)))
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+            v.text("cur", cur_lang_lbl, text_style(mut v, font_meta(), ui.Color.from_rgb(BONE_TEXT, 0.92)))
+        }
+        v.row("s2_lang_r1", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            for i in 0..6u64 {
+                let (code, short) = lang_opts[i]
+                let selected = cur_lang == code
+                filter_chip(mut v, "ob_ln1_$i", short, if selected { Tone.Accent } else { Tone.Neutral }, !selected, p, .SetGameLanguage(code.clone()))
+            }
+            for j in 0..5u64 {
+                let (code, short) = lang_opts2[j]
+                let selected = cur_lang == code
+                filter_chip(mut v, "ob_ln2_$j", short, if selected { Tone.Accent } else { Tone.Neutral }, !selected, p, .SetGameLanguage(code.clone()))
+            }
+        }
+    }
 
     // Ready-state summary well
     let ready_st = v.style(ui.Style {

@@ -283,13 +283,73 @@ priv fn render_appearance_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
 
 priv fn render_general_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
     render_league_section(model, p, mut v)
-    // TODO(multilang): wire Game Language selector row here after `multilang` merges.
+    render_language_section(model, p, mut v)
     render_integration_section(model, p, mut v)
     render_updates_section(model, p, mut v)
     if model.current_zone.is_some() || !model.recent_whispers.is_empty() {
         render_activity_section(model, p, mut v)
     }
     render_application_section(p, mut v)
+}
+
+priv fn render_language_section(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let cur = vein_platform.normalize_game_language(model.settings.game_language.clone())
+    let cur_label = vein_core.lang_label(vein_core.lang_from_code(cur))
+    let langs: [(str, str); 11] = [
+        ("auto", "Auto"),
+        ("en", "EN"),
+        ("de", "DE"),
+        ("fr", "FR"),
+        ("es", "ES"),
+        ("pt", "PT"),
+        ("ru", "RU"),
+        ("ja", "JA"),
+        ("ko", "KO"),
+        ("th", "TH"),
+        ("cmn-Hant", "ZH"),
+    ]
+    v.col("sec_language", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        settings_section_header(mut v, "lngh", .Globe, "Game Language", cur_label, p)
+        v.col("lang_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_style(mut v, p, 14.0, 11.0) }) { mut v =>
+            settings_row_copy(
+                mut v,
+                "lng_copy",
+                "PoE 2 client language",
+                "Auto-detects clipboard item language, or pin one explicitly. Trade queries always map to canonical English IDs.",
+                p,
+            )
+            v.row("lng_r1", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                for i in 0..6u64 {
+                    let (code, short) = langs[i]
+                    let selected = cur == code
+                    filter_chip(
+                        mut v,
+                        "lng_c_$i",
+                        short,
+                        if selected { Tone.Accent } else { Tone.Neutral },
+                        !selected,
+                        p,
+                        .SetGameLanguage(code.clone()),
+                    )
+                }
+            }
+            v.row("lng_r2", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                for i in 6..11u64 {
+                    let (code, short) = langs[i]
+                    let selected = cur == code
+                    filter_chip(
+                        mut v,
+                        "lng_c_$i",
+                        short,
+                        if selected { Tone.Accent } else { Tone.Neutral },
+                        !selected,
+                        p,
+                        .SetGameLanguage(code.clone()),
+                    )
+                }
+            }
+        }
+    }
 }
 
 priv fn render_league_section(model: Model, p: Palette, mut v: ui.View<Msg>) {

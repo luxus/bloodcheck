@@ -242,6 +242,7 @@ pub enum Msg {
     SetClientPath(str)
     DetectClientPath
     SetResultsPosition(str)
+    SetGameLanguage(str)
     SetLootFilterPath(str)
     DetectLootFilter
     ReloadLootFilter
@@ -886,6 +887,11 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
         }
         .SetResultsPosition(pos) => {
             model.settings.results_position = vein_platform.normalize_results_position(pos)
+            model.toast = "Saved"
+            model.pending_effects.push(.SaveSettings)
+        }
+        .SetGameLanguage(code) => {
+            model.settings.game_language = vein_platform.normalize_game_language(code)
             model.toast = "Saved"
             model.pending_effects.push(.SaveSettings)
         }

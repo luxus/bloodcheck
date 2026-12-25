@@ -272,6 +272,41 @@ pub fn build_active_check(
     )
 }
 
+/// Lazily loads a compact locale database from `<root>/locales/<code>.json`.
+pub fn load_locale_database(lang: vein_core.GameLang) -> Option<vein_core.LocaleDb> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if lang == .Auto || lang == .En {
+        return .None
+    }
+    let roots = data_search_roots()
+    for i in 0..roots.len() {
+        if roots[i].is_empty() { continue }
+        if vein_core.load_locale_db_from_dir(roots[i], lang) is .Some(db) {
+            return .Some(db)
+        }
+    }
+    .None
+}
+
+/// Resolves and caches the `LocaleDb` needed for `text` under `preferred_lang`.
+pub fn resolve_locale_db(
+    text: str,
+    preferred_lang: str,
+    mut cache: Map<str, vein_core.LocaleDb>,
+) -> Option<vein_core.LocaleDb> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let pref = vein_core.lang_from_code(preferred_lang)
+    let eff = if pref == .Auto { vein_core.detect_item_language(text) } else { pref }
+    if eff == .Auto || eff == .En {
+        return .None
+    }
+    let code = vein_core.lang_code(eff)
+    if cache.get_cloned(code) is .Some(hit) {
+        return .Some(hit)
+    }
+    let loaded = load_locale_database(eff)?
+    cache.insert(code, loaded.clone())
+    .Some(loaded)
+}
+
 /// Builds an `ActiveCheck` using Layer 1 `ItemDatabase`, Layer 2 `SmartRuleSet`, and Layer 3 `LootFilterProfile`.
 pub fn build_active_check_full(
     text: str,
@@ -284,7 +319,34 @@ pub fn build_active_check_full(
     economy_opt: Option<vein_trade.EconomySnapshot>,
     copy_ms: u64,
 ) -> Result<vein_overlay.ActiveCheck, str> {
-    let item = match vein_core.parse_item_with_db(text, db, item_db) {
+    build_active_check_with_locale(
+        text,
+        settings,
+        db,
+        item_db,
+        .None,
+        anoint_db,
+        rules,
+        filter_profile,
+        economy_opt,
+        copy_ms,
+    )
+}
+
+/// Builds an `ActiveCheck` with full multilingual PoE 2 parsing via `LocaleDb`.
+pub fn build_active_check_with_locale(
+    text: str,
+    settings: vein_platform.AppSettings,
+    db: vein_core.StatDatabase,
+    item_db: Option<vein_core.ItemDatabase>,
+    locale_db: Option<vein_core.LocaleDb>,
+    anoint_db: Option<vein_core.AnointmentDb>,
+    rules: vein_core.SmartRuleSet,
+    filter_profile: Option<vein_core.LootFilterProfile>,
+    economy_opt: Option<vein_trade.EconomySnapshot>,
+    copy_ms: u64,
+) -> Result<vein_overlay.ActiveCheck, str> {
+    let item = match vein_core.parse_item_with_locale(text, db, item_db, locale_db, settings.game_language.clone()) {
         .Ok(parsed) => parsed
         .Err(_) => return .Err("Clipboard did not contain a readable PoE 2 item")
     }
@@ -552,6 +614,7 @@ pub fn run_worker_loop(
         .None => empty_stat_database()
     }
     let item_db = load_item_database()
+    let locale_cache: Map<str, vein_core.LocaleDb> = Map.new()
     let active_preset = vein_platform.normalize_rules_preset(initial_rules_preset)
     let (smart_rules, _rules_status) = load_smart_rules_for_preset(active_preset.clone())
     let (loot_filter, _filter_status) = load_loot_filter(initial_filter_path)
@@ -576,7 +639,8 @@ pub fn run_worker_loop(
             .Shutdown => break
             .CheckText { text, settings, seq } => {
                 if stat_db is .Some(db) {
-                    match build_active_check_full(text, settings, db, item_db, anoint_db, smart_rules, loot_filter, economy, 0) {
+                    let loc_db = resolve_locale_db(text, settings.game_language.clone(), mut locale_cache)
+                    match build_active_check_with_locale(text, settings, db, item_db, loc_db, anoint_db, smart_rules, loot_filter, economy, 0) {
                         .Ok(check) => { let _ = ev_tx.try_send(.ItemChecked { check, seq }) }
                         .Err(msg) => { let _ = ev_tx.try_send(.Toast { text: msg }) }
                     }
@@ -607,7 +671,8 @@ pub fn run_worker_loop(
                 match copy_res {
                     .Ok(out) => {
                         if stat_db is .Some(db) {
-                            match build_active_check_full(out.text, settings, db, item_db, anoint_db, smart_rules, loot_filter, economy, out.elapsed_ms) {
+                            let loc_db = resolve_locale_db(out.text, settings.game_language.clone(), mut locale_cache)
+                            match build_active_check_with_locale(out.text, settings, db, item_db, loc_db, anoint_db, smart_rules, loot_filter, economy, out.elapsed_ms) {
                                 .Ok(check) => { let _ = ev_tx.try_send(.CopiedItemReady { check, seq }) }
                                 .Err(msg) => { let _ = ev_tx.try_send(.CopyFailed { detail: msg }) }
                             }
