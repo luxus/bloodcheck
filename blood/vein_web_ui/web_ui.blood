@@ -65,6 +65,7 @@ struct WebState {
     surface: ui.web.Surface<vein_app.Msg>
     db: vein_core.StatDatabase
     now_unix: u64
+    pending_open_url: str = ""
 }
 
 priv fn load_web_stat_db() -> Option<vein_core.StatDatabase> {
@@ -277,13 +278,20 @@ priv fn on_web(mut model: vein_app.Model, move msg: vein_app.Msg, move cmds: ui.
                     next.phase = .Active { check: updated }
                     vein_app.update_active_history(mut next, hist_copy)
                 }
+                next.toast = "Web demo: live search is disabled (demo results only) — Open in Browser (B) works live"
+                next.toast_until_ms = 0
             }
             .OpenUrl { url } => {
-                next.toast = "Demo link: $url"
+                if !url.is_empty() {
+                    next.pending_effects.push(.OpenUrl { url })
+                    next.toast = "Opening live PoE 2 link in new tab…"
+                    next.toast_until_ms = 0
+                }
             }
             .CloseApp => {
                 // Keep the interactive demo open in the browser.
                 next.toast = ""
+                next.toast_until_ms = 0
             }
             _ => {}
         }
@@ -302,6 +310,7 @@ pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
         surface
         db
         now_unix: DEMO_NOW_UNIX
+        pending_open_url: ""
     })
 }
 
@@ -316,9 +325,40 @@ pub fn step_surface(
 ) -> u32 {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
     defer { std.hot.box_put<WebState>(handle, move s) }
-    s.model.anim_now_ms = now_ns / 1_000_000u64
+    let now_ms = now_ns / 1_000_000u64
+    s.model.anim_now_ms = now_ms
+    if !s.model.toast.is_empty() && s.model.toast_until_ms > 0 && now_ms >= s.model.toast_until_ms {
+        s.model.toast = ""
+        s.model.toast_until_ms = 0
+        s.surface.invalidate()
+    }
     let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, draw_web, on_web)
+    let effects = std.mem.replace(mut s.model.pending_effects, [])
+    for eff in move effects {
+        if eff is .OpenUrl { url } && !url.is_empty() {
+            s.pending_open_url = url
+        }
+    }
+    if !s.model.toast.is_empty() && s.model.toast_until_ms == 0 {
+        s.model.toast_until_ms = now_ms + 5000u64
+    }
     ui.web.write_header(h, mut header)
+}
+
+@export("vein_ui_take_open_url")
+pub fn vein_ui_take_open_url(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.pending_open_url.is_empty() {
+        return 0u32
+    }
+    let url = std.mem.replace(mut s.pending_open_url, "")
+    let src = std.bytes.of_str(url)
+    let n = if src.len() < out.len() { src.len() } else { out.len() }
+    for i in 0..n {
+        out[i] = src[i]
+    }
+    n.to_u32()
 }
 
 @export("edit_surface")

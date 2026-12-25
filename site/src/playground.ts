@@ -7,6 +7,27 @@ const LOGICAL_H = 560;
 const IMAGE_EXTERNAL_BIT = 0x80000000 >>> 0;
 const IMAGE_INST_STRIDE = 64;
 
+function isAllowedExternalUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "https:") return false;
+    const h = u.hostname.toLowerCase();
+    return (
+      h === "pathofexile.com" ||
+      h.endsWith(".pathofexile.com") ||
+      h === "poe.game.daum.net" ||
+      h === "www.poe2wiki.net" ||
+      h === "poe2db.tw" ||
+      h === "www.craftofexile.com" ||
+      h === "poe.ninja" ||
+      h === "poe2scout.com" ||
+      h === "github.com"
+    );
+  } catch {
+    return false;
+  }
+}
+
 interface WebIconSlotSpec {
   src: string;
   rounded?: boolean;
@@ -207,7 +228,8 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
 
       <div class="vein-ui-meta">
         <span class="vein-ui-badge" data-ui-backend>Loading vein-ui.wasm…</span>
-        <span>Real Blood <code>pkg/ui/web</code> · 0 imports · 1:1 Desktop Overlay</span>
+        <span>Web demo results · <strong>Open in Browser (B)</strong> opens live PoE 2 Trade</span>
+        <a data-open-fallback target="_blank" rel="noopener noreferrer" hidden style="color:#ff8a96;font-weight:600;text-decoration:underline;">Open live link ↗</a>
       </div>
     </div>
   `;
@@ -218,6 +240,7 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
   const overlayCanvas = root.querySelector<HTMLCanvasElement>("#vein-ui-overlay")!;
   const overlayLabelsCanvas = root.querySelector<HTMLCanvasElement>("#vein-ui-overlay-labels")!;
   const backendBadge = root.querySelector<HTMLElement>("[data-ui-backend]")!;
+  const openFallback = root.querySelector<HTMLAnchorElement>("[data-open-fallback]")!;
   const pastePanel = root.querySelector<HTMLElement>("[data-paste-panel]")!;
   const pasteInput = root.querySelector<HTMLTextAreaElement>("[data-paste-input]")!;
   const pasteNote = root.querySelector<HTMLElement>("[data-paste-note]")!;
@@ -236,6 +259,7 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
   let win: UiWebWindow | null = null;
   let raf = 0;
   let timer = 0;
+  let toastClearTimer = 0;
   let iconPaintRaf = 0;
   let lastFrame: UiWebFrame | null = null;
   const loadedIcons = new Map<number, { img: HTMLImageElement; rounded: boolean }>();
@@ -290,6 +314,27 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
     try {
       const frame = win.step(performance.now(), kind, mods, a, b);
       lastFrame = frame;
+      const openUrl = win.takeOpenUrl();
+      if (openUrl && isAllowedExternalUrl(openUrl)) {
+        const opened = window.open(openUrl, "_blank", "noopener,noreferrer");
+        if (!opened) {
+          openFallback.href = openUrl;
+          openFallback.textContent = "Popup blocked — open live link ↗";
+          openFallback.hidden = false;
+        } else {
+          openFallback.hidden = true;
+        }
+      }
+      if (kind === EV.up || kind === EV.key || kind === EV.text) {
+        if (toastClearTimer) {
+          window.clearTimeout(toastClearTimer);
+          toastClearTimer = 0;
+        }
+        toastClearTimer = window.setTimeout(() => {
+          toastClearTimer = 0;
+          step(0, 0, 0, 0);
+        }, 5200);
+      }
       const scale = getScale();
       const baseInk = (surface.querySelector("#vein-ui-labels") as HTMLCanvasElement | null)?.getContext("2d") ?? null;
       const overlayInk = (surface.querySelector("#vein-ui-overlay-labels") as HTMLCanvasElement | null)?.getContext("2d") ?? null;
@@ -457,6 +502,10 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
   return () => {
     disposed = true;
     clearSched();
+    if (toastClearTimer) {
+      window.clearTimeout(toastClearTimer);
+      toastClearTimer = 0;
+    }
     if (iconPaintRaf) {
       cancelAnimationFrame(iconPaintRaf);
       iconPaintRaf = 0;

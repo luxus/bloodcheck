@@ -208,6 +208,14 @@ export async function openWindow(bytes, width, height, reduced) {
         return !!e.vein_ui_parse_text?.(handle, planes.input.ptr, payload.length)
       })
     },
+    takeOpenUrl() {
+      return guard(() => {
+        ensurePlane(planes.input, 8192)
+        const n = (e.vein_ui_take_open_url?.(handle, planes.input.ptr, planes.input.cap) ?? 0) >>> 0
+        if (n === 0 || n > planes.input.cap) return null
+        return decoder.decode(new Uint8Array(e.memory.buffer, planes.input.ptr, n))
+      })
+    },
     edit(now, id, command, anchor, caret, data = '', basis = undefined) {
       const payload = encoder.encode(data)
       if (payload.length > MAX_EDIT_BYTES) return false

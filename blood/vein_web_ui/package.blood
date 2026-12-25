@@ -50,6 +50,7 @@ Package {
             "vein_ui_load_preset",
             "vein_ui_set_screen",
             "vein_ui_parse_text",
+            "vein_ui_take_open_url",
         ]
     }
 }

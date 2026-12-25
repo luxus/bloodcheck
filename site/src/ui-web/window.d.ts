@@ -53,6 +53,7 @@ export interface UiWebWindow {
   loadPreset(presetId: number): boolean
   setScreen(screenId: number): boolean
   parseText(text: string): boolean
+  takeOpenUrl(): string | null
   edit(now: number, id: bigint, command: number, anchor: number, caret: number, data?: string, basis?: bigint): boolean
   step(now: number, kind?: number, mods?: number, a?: number, b?: number): UiWebFrame
   close(): void
