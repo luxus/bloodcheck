@@ -166,40 +166,7 @@ pub struct TradeFetchResponse {
 pub struct TradeFetchEntry {
     pub id: str
     pub listing: TradeListingDetails
-    @std.Json(omit_empty: true) pub item: Option<TradeFetchedItem> = .None
-}
-
-/// Numeric combat/defence stats under `item.extended` in `trade2/fetch`.
-@derive(std.Json, std.Default)
-pub struct TradeItemExtended {
-    @std.Json(omit_empty: true) pub ar: Option<f64> = .None
-    @std.Json(omit_empty: true) pub ev: Option<f64> = .None
-    @std.Json(omit_empty: true) pub es: Option<f64> = .None
-    @std.Json(omit_empty: true) pub dps: Option<f64> = .None
-    @std.Json(omit_empty: true) pub pdps: Option<f64> = .None
-    @std.Json(omit_empty: true) pub edps: Option<f64> = .None
-}
-
-/// Raw `item` payload returned inside a GGG `trade2/fetch` entry.
-@derive(std.Json, std.Default)
-pub struct TradeFetchedItem {
-    @std.Json(omit_empty: true) pub name: Option<str> = .None
-    @std.Json(rename: "typeLine", omit_empty: true) pub type_line: Option<str> = .None
-    @std.Json(rename: "baseType", omit_empty: true) pub base_type: Option<str> = .None
-    @std.Json(omit_empty: true) pub rarity: Option<str> = .None
-    @std.Json(rename: "frameType", omit_empty: true) pub frame_type: Option<u64> = .None
-    @std.Json(omit_empty: true) pub ilvl: Option<u64> = .None
-    @std.Json(omit_empty: true) pub corrupted: Option<bool> = .None
-    @std.Json(omit_empty: true) pub mirrored: Option<bool> = .None
-    @std.Json(omit_empty: true) pub identified: Option<bool> = .None
-    @std.Json(rename: "enchantMods", omit_empty: true) pub enchant_mods: Option<Vec<str>> = .None
-    @std.Json(rename: "runeMods", omit_empty: true) pub rune_mods: Option<Vec<str>> = .None
-    @std.Json(rename: "implicitMods", omit_empty: true) pub implicit_mods: Option<Vec<str>> = .None
-    @std.Json(rename: "fracturedMods", omit_empty: true) pub fractured_mods: Option<Vec<str>> = .None
-    @std.Json(rename: "desecratedMods", omit_empty: true) pub desecrated_mods: Option<Vec<str>> = .None
-    @std.Json(rename: "explicitMods", omit_empty: true) pub explicit_mods: Option<Vec<str>> = .None
-    @std.Json(rename: "craftedMods", omit_empty: true) pub crafted_mods: Option<Vec<str>> = .None
-    @std.Json(omit_empty: true) pub extended: Option<TradeItemExtended> = .None
+    @std.Json(omit_empty: true) pub item: Option<std.json.Value> = .None
 }
 
 /// Flattened item preview ready for hover / keyboard-selection tooltip display.
@@ -479,29 +446,232 @@ priv fn rarity_from_fetched_item(rarity_opt: Option<str>, frame_type: Option<u64
     }
 }
 
-/// Converts a raw GGG `trade2/fetch` `item` payload into a display-ready `ListingItemPreview`.
-pub fn preview_from_fetched_item(raw_opt: Option<TradeFetchedItem>) -> Option<ListingItemPreview> {
+/// Strips PoE 2 trade2 bracket markup (`[Key|Display]` → `Display`, `[Display]` → `Display`).
+pub fn clean_trade_mod_markup(raw: str) -> str {
+    let n = raw.len()
+    let out = ""
+    let i: u64 = 0
+    while i < n {
+        if raw.byte(i) == 91 {
+            let close: Option<u64> = .None
+            let last_pipe: Option<u64> = .None
+            let j: u64 = i + 1
+            while j < n {
+                let b = raw.byte(j)
+                if b == 124 {
+                    last_pipe = .Some(j)
+                } else if b == 93 {
+                    close = .Some(j)
+                    break
+                }
+                j += 1
+            }
+            if close is .Some(end_idx) {
+                let content_start = match last_pipe {
+                    .Some(p) => p + 1
+                    .None => i + 1
+                }
+                if content_start < end_idx {
+                    out.push(raw[content_start..end_idx])
+                }
+                i = end_idx + 1
+            } else {
+                out.push(raw[i..n])
+                break
+            }
+        } else {
+            let seg_start = i
+            while i < n && raw.byte(i) != 91 {
+                i += 1
+            }
+            out.push(raw[seg_start..i])
+        }
+    }
+    out.trim().clone()
+}
+
+priv fn json_opt_str(obj: std.json.Value, key: str) -> Option<str> {
+    match obj.get_view(key) {
+        .Some(v) => v.as_str()
+        .None => .None
+    }
+}
+
+priv fn json_opt_u64(obj: std.json.Value, key: str) -> Option<u64> {
+    match obj.get_view(key) {
+        .Some(v) => v.as_u64()
+        .None => .None
+    }
+}
+
+priv fn json_opt_f64(obj: std.json.Value, key: str) -> Option<f64> {
+    match obj.get_view(key) {
+        .Some(v) => v.as_f64()
+        .None => .None
+    }
+}
+
+priv fn json_opt_bool(obj: std.json.Value, key: str) -> Option<bool> {
+    match obj.get_view(key) {
+        .Some(v) => v.as_bool()
+        .None => .None
+    }
+}
+
+priv fn mod_flag_is_true(mod_obj: std.json.Value, flag: str) -> bool {
+    match mod_obj.get_view("flags") {
+        .Some(flags) => {
+            if !flags.is_object() {
+                return false
+            }
+            json_opt_bool(flags, flag) ?? false
+        }
+        .None => false
+    }
+}
+
+priv fn route_explicit_mod_bucket(mod_obj: std.json.Value) -> str {
+    let domain = match json_opt_str(mod_obj, "domain") {
+        .Some(d) => d
+        .None => ""
+    }
+    if domain == "fractured" || mod_flag_is_true(mod_obj, "fractured") {
+        return "fractured"
+    }
+    if domain == "desecrated" || mod_flag_is_true(mod_obj, "desecrated") {
+        return "desecrated"
+    }
+    if domain == "crafted" || mod_flag_is_true(mod_obj, "crafted") {
+        return "crafted"
+    }
+    if domain == "implicit" {
+        return "implicit"
+    }
+    if domain == "rune" {
+        return "rune"
+    }
+    if domain == "enchant" {
+        return "enchant"
+    }
+    "explicit"
+}
+
+priv fn push_mod_to_bucket(
+    bucket: str,
+    move text: str,
+    mut enchant_mods: Vec<str>,
+    mut rune_mods: Vec<str>,
+    mut implicit_mods: Vec<str>,
+    mut fractured_mods: Vec<str>,
+    mut desecrated_mods: Vec<str>,
+    mut explicit_mods: Vec<str>,
+    mut crafted_mods: Vec<str>,
+) {
+    if text.is_empty() {
+        return
+    }
+    match bucket {
+        "enchant" => enchant_mods.push(move text)
+        "rune" => rune_mods.push(move text)
+        "implicit" => implicit_mods.push(move text)
+        "fractured" => fractured_mods.push(move text)
+        "desecrated" => desecrated_mods.push(move text)
+        "crafted" => crafted_mods.push(move text)
+        _ => explicit_mods.push(move text)
+    }
+}
+
+priv fn collect_fetched_mods(
+    raw: std.json.Value,
+    key: str,
+    default_bucket: str,
+    allow_reroute: bool,
+    mut enchant_mods: Vec<str>,
+    mut rune_mods: Vec<str>,
+    mut implicit_mods: Vec<str>,
+    mut fractured_mods: Vec<str>,
+    mut desecrated_mods: Vec<str>,
+    mut explicit_mods: Vec<str>,
+    mut crafted_mods: Vec<str>,
+) {
+    let .Some(arr) = raw.get_view(key) else { return }
+    if !arr.is_array() {
+        return
+    }
+    for i in 0..arr.len() {
+        let .Some(elem) = arr.at_view(i) else { continue }
+        if elem.is_str() {
+            if elem.as_str() is .Some(s) {
+                let cleaned = clean_trade_mod_markup(s)
+                push_mod_to_bucket(
+                    default_bucket,
+                    move cleaned,
+                    mut enchant_mods,
+                    mut rune_mods,
+                    mut implicit_mods,
+                    mut fractured_mods,
+                    mut desecrated_mods,
+                    mut explicit_mods,
+                    mut crafted_mods,
+                )
+            }
+        } else if elem.is_object() {
+            if json_opt_str(elem, "description") is .Some(desc) {
+                let cleaned = clean_trade_mod_markup(desc)
+                let bucket = if allow_reroute {
+                    route_explicit_mod_bucket(elem)
+                } else {
+                    default_bucket
+                }
+                push_mod_to_bucket(
+                    bucket,
+                    move cleaned,
+                    mut enchant_mods,
+                    mut rune_mods,
+                    mut implicit_mods,
+                    mut fractured_mods,
+                    mut desecrated_mods,
+                    mut explicit_mods,
+                    mut crafted_mods,
+                )
+            }
+        }
+    }
+}
+
+/// Converts a raw GGG `trade2/fetch` `item` JSON payload into a display-ready `ListingItemPreview`.
+pub fn preview_from_fetched_item(raw_opt: Option<std.json.Value>) -> Option<ListingItemPreview> {
     let .Some(raw) = raw_opt else { return .None }
-    let name = match raw.name {
+    if !raw.is_object() {
+        return .None
+    }
+    let name = match json_opt_str(raw, "name") {
         .Some(s) => s.trim().clone()
         .None => ""
     }
-    let base_raw = match raw.base_type {
+    let base_raw = match json_opt_str(raw, "baseType") {
         .Some(s) => s.trim().clone()
         .None => ""
     }
-    let type_line = match raw.type_line {
+    let type_line = match json_opt_str(raw, "typeLine") {
         .Some(s) => s.trim().clone()
         .None => ""
     }
     let base_type = if !base_raw.is_empty() { base_raw } else { type_line }
-    let enchant_mods = (raw.enchant_mods ?? []).clone()
-    let rune_mods = (raw.rune_mods ?? []).clone()
-    let implicit_mods = (raw.implicit_mods ?? []).clone()
-    let fractured_mods = (raw.fractured_mods ?? []).clone()
-    let desecrated_mods = (raw.desecrated_mods ?? []).clone()
-    let explicit_mods = (raw.explicit_mods ?? []).clone()
-    let crafted_mods = (raw.crafted_mods ?? []).clone()
+    let enchant_mods: Vec<str> = []
+    let rune_mods: Vec<str> = []
+    let implicit_mods: Vec<str> = []
+    let fractured_mods: Vec<str> = []
+    let desecrated_mods: Vec<str> = []
+    let explicit_mods: Vec<str> = []
+    let crafted_mods: Vec<str> = []
+    collect_fetched_mods(raw, "enchantMods", "enchant", false, mut enchant_mods, mut rune_mods, mut implicit_mods, mut fractured_mods, mut desecrated_mods, mut explicit_mods, mut crafted_mods)
+    collect_fetched_mods(raw, "runeMods", "rune", false, mut enchant_mods, mut rune_mods, mut implicit_mods, mut fractured_mods, mut desecrated_mods, mut explicit_mods, mut crafted_mods)
+    collect_fetched_mods(raw, "implicitMods", "implicit", false, mut enchant_mods, mut rune_mods, mut implicit_mods, mut fractured_mods, mut desecrated_mods, mut explicit_mods, mut crafted_mods)
+    collect_fetched_mods(raw, "fracturedMods", "fractured", false, mut enchant_mods, mut rune_mods, mut implicit_mods, mut fractured_mods, mut desecrated_mods, mut explicit_mods, mut crafted_mods)
+    collect_fetched_mods(raw, "desecratedMods", "desecrated", false, mut enchant_mods, mut rune_mods, mut implicit_mods, mut fractured_mods, mut desecrated_mods, mut explicit_mods, mut crafted_mods)
+    collect_fetched_mods(raw, "explicitMods", "explicit", true, mut enchant_mods, mut rune_mods, mut implicit_mods, mut fractured_mods, mut desecrated_mods, mut explicit_mods, mut crafted_mods)
+    collect_fetched_mods(raw, "craftedMods", "crafted", false, mut enchant_mods, mut rune_mods, mut implicit_mods, mut fractured_mods, mut desecrated_mods, mut explicit_mods, mut crafted_mods)
     let mod_total = enchant_mods.len()
         + rune_mods.len()
         + implicit_mods.len()
@@ -512,28 +682,34 @@ pub fn preview_from_fetched_item(raw_opt: Option<TradeFetchedItem>) -> Option<Li
     if name.is_empty() && base_type.is_empty() && mod_total == 0 {
         return .None
     }
-    let (ar, ev, es, dps, pdps, edps) = match raw.extended {
-        .Some(ext) => (
-            opt_f64_to_u64(ext.ar),
-            opt_f64_to_u64(ext.ev),
-            opt_f64_to_u64(ext.es),
-            ext.dps ?? 0.0,
-            ext.pdps ?? 0.0,
-            ext.edps ?? 0.0,
-        )
+    let (ar, ev, es, dps, pdps, edps) = match raw.get_view("extended") {
+        .Some(ext) => {
+            if ext.is_object() {
+                (
+                    opt_f64_to_u64(json_opt_f64(ext, "ar")),
+                    opt_f64_to_u64(json_opt_f64(ext, "ev")),
+                    opt_f64_to_u64(json_opt_f64(ext, "es")),
+                    json_opt_f64(ext, "dps") ?? 0.0,
+                    json_opt_f64(ext, "pdps") ?? 0.0,
+                    json_opt_f64(ext, "edps") ?? 0.0,
+                )
+            } else {
+                (0u64, 0u64, 0u64, 0.0f64, 0.0f64, 0.0f64)
+            }
+        }
         .None => (0u64, 0u64, 0u64, 0.0f64, 0.0f64, 0.0f64)
     }
-    let unidentified = match raw.identified {
+    let unidentified = match json_opt_bool(raw, "identified") {
         .Some(false) => true
         _ => false
     }
     .Some(ListingItemPreview {
         name
         base_type
-        rarity: rarity_from_fetched_item(raw.rarity, raw.frame_type)
-        ilvl: raw.ilvl ?? 0
-        corrupted: raw.corrupted ?? false
-        mirrored: raw.mirrored ?? false
+        rarity: rarity_from_fetched_item(json_opt_str(raw, "rarity"), json_opt_u64(raw, "frameType"))
+        ilvl: json_opt_u64(raw, "ilvl") ?? 0
+        corrupted: json_opt_bool(raw, "corrupted") ?? false
+        mirrored: json_opt_bool(raw, "mirrored") ?? false
         unidentified
         ar
         ev

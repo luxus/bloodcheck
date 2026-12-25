@@ -410,11 +410,14 @@ priv fn decode_text<T: std.Json>(text: str, status: u16) -> Result<T, TradeError
     try {
         .Ok(std.json.decode<T>(text)?)
     } catch {
-        std.json.Bad { .. } => .Err(.ApiError {
-            status: status
-            code: .None
-            message: "invalid JSON response"
-        })
+        std.json.Bad { at, field, expected, found } => {
+            let detail = std.json.Bad { at, field, expected, found }.format()
+            .Err(.ApiError {
+                status: status
+                code: .None
+                message: "invalid JSON response ($detail)"
+            })
+        }
     }
 }
 

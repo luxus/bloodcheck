@@ -176,6 +176,56 @@ test "decodes GGG trade2 fetch item metadata into ListingItemPreview" {
     assert item.explicit_mods.len() == 2
 }
 
+test "decodes PoE 2 trade2 fetch structured mod objects and cleans markup" {
+    assert clean_trade_mod_markup("[Gain] 39% of Damage as Extra [Lightning] Damage")
+        == "Gain 39% of Damage as Extra Lightning Damage"
+    assert clean_trade_mod_markup("[ShamanOnlyMods|Bonded]: 30% increased [Immobilised|Immobilisation] Buildup")
+        == "Bonded: 30% increased Immobilisation Buildup"
+    assert clean_trade_mod_markup("+30% to [Resistances|Cold Resistance]")
+        == "+30% to Cold Resistance"
+    assert clean_trade_mod_markup("unclosed [bracket") == "unclosed [bracket"
+
+    let json = "{\"result\":[{\"id\":\"staff1\",\"listing\":{\"indexed\":\"2026-12-25T12:00:00Z\",\"account\":{\"name\":\"ExileOne\"},\"price\":{\"type\":\"~price\",\"amount\":1,\"currency\":\"regal\"}},\"item\":{\"name\":\"Rapture Branch\",\"typeLine\":\"Gelid Staff\",\"baseType\":\"Gelid Staff\",\"rarity\":\"Rare\",\"frameType\":2,\"ilvl\":81,\"identified\":true,\"implicitMods\":[{\"description\":\"+30% to [Resistances|Cold Resistance]\",\"domain\":\"implicit\"}],\"runeMods\":[{\"description\":\"[ShamanOnlyMods|Bonded]: 30% increased [Immobilised|Immobilisation] Buildup\",\"domain\":\"rune\"}],\"explicitMods\":[{\"description\":\"[Gain] 39% of Damage as Extra [Lightning] Damage\",\"domain\":\"explicit\",\"hash\":\"stat.explicit.stat_3278136794\"},{\"description\":\"10% increased [LightRadius|Light Radius]\",\"domain\":\"fractured\",\"flags\":{\"fractured\":true}}],\"extended\":{\"hashes\":{\"explicit\":[[\"explicit.stat_3278136794\",[0]]]}}}},{\"id\":\"staff2\",\"listing\":{\"indexed\":\"2026-12-25T12:00:00Z\",\"account\":{\"name\":\"ExileTwo\"},\"price\":{\"type\":\"~b/o\",\"amount\":2,\"currency\":\"regal\"}},\"item\":{\"name\":\"\",\"typeLine\":\"Ashen Staff\",\"baseType\":\"Ashen Staff\",\"rarity\":\"Normal\",\"frameType\":0,\"ilvl\":60,\"identified\":true,\"extended\":[]}}]}"
+    let decoded = match (try std.json.decode<TradeFetchResponse>(json)) {
+        .Ok(r) => r
+        .Err(_) => { assert false; return }
+    }
+    let entries: Vec<TradeFetchEntry> = []
+    for i in 0..decoded.result.len() {
+        if decoded.result[i] is .Some(e) { entries.push(e.clone()) }
+    }
+    let listings = group_listings(entries.view_of())
+    assert listings.len() == 2
+
+    let .Some(staff) = listings[0].item else { assert false; return }
+    assert staff.name == "Rapture Branch"
+    assert staff.base_type == "Gelid Staff"
+    assert staff.rarity == "Rare"
+    assert staff.ilvl == 81
+    assert staff.ar == 0
+    assert staff.ev == 0
+    assert staff.es == 0
+    assert staff.implicit_mods.len() == 1
+    assert staff.implicit_mods[0] == "+30% to Cold Resistance"
+    assert staff.rune_mods.len() == 1
+    assert staff.rune_mods[0] == "Bonded: 30% increased Immobilisation Buildup"
+    assert staff.explicit_mods.len() == 1
+    assert staff.explicit_mods[0] == "Gain 39% of Damage as Extra Lightning Damage"
+    assert staff.fractured_mods.len() == 1
+    assert staff.fractured_mods[0] == "10% increased Light Radius"
+
+    let .Some(normal_staff) = listings[1].item else { assert false; return }
+    assert normal_staff.name.is_empty()
+    assert normal_staff.base_type == "Ashen Staff"
+    assert normal_staff.rarity == "Normal"
+    assert normal_staff.ilvl == 60
+    assert normal_staff.ar == 0
+    assert normal_staff.ev == 0
+    assert normal_staff.es == 0
+    assert normal_staff.dps == 0.0
+    assert normal_staff.explicit_mods.is_empty()
+}
+
 priv fn listing(id: str, account: str, amount: f64, currency: str) -> TradeListing {
     TradeListing {
         id: id.clone()
