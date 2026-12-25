@@ -37,6 +37,17 @@ test "drips and fissure buffers fill exact expected lengths" {
     let dn = vein_web_drips_step(450, 150.0, 0u32, mut drips[0..32])
     assert(dn == 32u32)
 
+    let _ = vein_web_drips_step(500, 150.0, 0u32, mut drips[0..32])
+    let r_early = drips[3]
+    let _ = vein_web_drips_step(2500, 150.0, 0u32, mut drips[0..32])
+    let r_mid = drips[3]
+    let _ = vein_web_drips_step(3850, 150.0, 0u32, mut drips[0..32])
+    let r_full = drips[3]
+    assert(r_early < r_mid && r_mid < r_full)
+
+    let _ = vein_web_drips_step(4800, 150.0, 0u32, mut drips[0..32])
+    assert(drips[6] > 0.5)
+
     let fiss: [f32; 69] = [0.0; 69]
     let fn_len = vein_web_fissure_step(400.0, 12.0, 0.5, 0.8, 1.0, 2.2, 77u32, 0u32, mut fiss[0..69])
     assert(fn_len == 69u32)

@@ -91,6 +91,61 @@ function drawCoalescingDrip(
   ctx.stroke();
 }
 
+function edgeProfileY(dx: number): number {
+  const nd = Math.min(1, Math.abs(dx) / 36);
+  return 164.0 + (1 - nd * nd) * 1.8;
+}
+
+function drawEdgeBead(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  r: number,
+  alpha: number,
+): void {
+  if (alpha <= 0.02 || r <= 0.25) return;
+  ctx.fillStyle = fillBloodGradient(ctx, x, y + r * 0.12, r * 1.12, alpha);
+  ctx.beginPath();
+  // Slightly flattened against the underside of the stone rim
+  ctx.moveTo(x - r * 1.12, y - r * 0.42);
+  ctx.quadraticCurveTo(x, y - r * 0.28, x + r * 1.12, y - r * 0.42);
+  ctx.bezierCurveTo(x + r * 1.08, y + r * 0.92, x - r * 1.08, y + r * 0.92, x - r * 1.12, y - r * 0.42);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = `rgba(255, 198, 204, ${(alpha * 0.58).toFixed(3)})`;
+  ctx.lineWidth = Math.max(0.45, r * 0.20);
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.arc(x, y + r * 0.08, r * 0.56, Math.PI * 1.14, Math.PI * 1.48, false);
+  ctx.stroke();
+}
+
+function drawCoalescingBridge(
+  ctx: CanvasRenderingContext2D,
+  fx: number,
+  fy: number,
+  fr: number,
+  ax: number,
+  ay: number,
+  ar: number,
+  alpha: number,
+): void {
+  const dir = fx < ax ? 1 : -1;
+  const x0 = fx + dir * fr * 0.55;
+  const x1 = ax - dir * ar * 0.55;
+  const midX = (x0 + x1) * 0.5;
+  const thick = Math.max(0.7, Math.min(fr, ar) * 0.52);
+  ctx.fillStyle = `rgba(98, 4, 10, ${(alpha * 0.88).toFixed(3)})`;
+  ctx.beginPath();
+  ctx.moveTo(x0, fy - fr * 0.45);
+  ctx.quadraticCurveTo(midX, (fy + ay) * 0.5 - thick * 0.35, x1, ay - ar * 0.5);
+  ctx.lineTo(x1, ay + ar * 0.42);
+  ctx.quadraticCurveTo(midX, (fy + ay) * 0.5 + thick * 0.65, x0, fy + fr * 0.48);
+  ctx.closePath();
+  ctx.fill();
+}
+
 function drawFallingTeardrop(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -287,66 +342,73 @@ export function mountHeroSplash(
     ctx.arc(cx, LOGO_CY, 102 * breathe, 0, Math.PI * 2);
     ctx.fill();
 
-    // 2. Curved thin wet blood rivulets hugging the bottom stone edge toward 2 pooling points
+    // 2. Subtle curved wet crimson film hugging the bottom stone edge
     ctx.lineCap = "round";
-    const drawRivulet = (x0: number, y0: number, cpx: number, cpy: number, x1: number, y1: number) => {
-      ctx.strokeStyle = "rgba(30, 1, 4, 0.78)";
-      ctx.lineWidth = 3.1;
-      ctx.beginPath();
-      ctx.moveTo(x0, y0);
-      ctx.quadraticCurveTo(cpx, cpy, x1, y1);
-      ctx.stroke();
+    ctx.strokeStyle = "rgba(30, 1, 4, 0.58)";
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.moveTo(cx - 34, edgeProfileY(-35));
+    ctx.quadraticCurveTo(cx + 1, 167.2, cx + 34, edgeProfileY(33));
+    ctx.stroke();
 
-      ctx.strokeStyle = "rgba(96, 4, 10, 0.90)";
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.moveTo(x0, y0);
-      ctx.quadraticCurveTo(cpx, cpy, x1, y1);
-      ctx.stroke();
+    ctx.strokeStyle = "rgba(92, 4, 10, 0.72)";
+    ctx.lineWidth = 1.05;
+    ctx.beginPath();
+    ctx.moveTo(cx - 33, edgeProfileY(-34));
+    ctx.quadraticCurveTo(cx + 1, 167.0, cx + 33, edgeProfileY(32));
+    ctx.stroke();
 
-      ctx.strokeStyle = "rgba(196, 20, 32, 0.42)";
-      ctx.lineWidth = 0.65;
-      ctx.beginPath();
-      ctx.moveTo(x0, y0 - 0.35);
-      ctx.quadraticCurveTo(cpx, cpy - 0.35, x1, y1 - 0.35);
-      ctx.stroke();
-    };
-    drawRivulet(cx - 33, 160.5, cx - 25, 164.0, cx - 17.5, 164.5);
-    drawRivulet(cx - 17.5, 164.5, cx - 7, 165.4, cx + 1.5, 165.5);
-    drawRivulet(cx + 31, 160.5, cx + 18, 164.8, cx + 1.5, 165.5);
-
-    // 3. Two staggered coalescing blood drops & 2 converging rim micro-beads from Blood-WASM
+    // 3. Four staggered edge droplets sliding downhill & coalescing into 1 central drop
     const drips = wasm.dripsStep(elapsedMs, cx, reduced);
-    for (let b = 0; b < 2; b++) {
-      const mBase = 24 + b * 4;
-      const mx = drips[mBase] ?? cx;
-      const my = drips[mBase + 1] ?? 162;
-      const mr = drips[mBase + 2] ?? 0;
-      const ma = drips[mBase + 3] ?? 0;
-      if (ma > 0.02 && mr > 0.25) {
-        drawCoalescingDrip(ctx, mx, my, my, mr, 0, 0, ma);
+    const ax = drips[0] ?? cx + 1;
+    const ay = drips[1] ?? 165.8;
+    const beadY = drips[2] ?? 166.5;
+    const beadR = drips[3] ?? 1.5;
+    const neckW = drips[4] ?? 0;
+    const neckActive = drips[5] ?? 0;
+
+    for (let f = 0; f < 4; f++) {
+      const fBase = 12 + f * 5;
+      const fx = drips[fBase] ?? ax;
+      const fy = drips[fBase + 1] ?? ay;
+      const fr = drips[fBase + 2] ?? 0;
+      const fa = drips[fBase + 3] ?? 0;
+      const startX = drips[fBase + 4] ?? fx;
+      if (fa > 0.02 && fr > 0.25) {
+        // Faint wet smear trail behind the sliding droplet
+        if (Math.abs(fx - startX) > 1.5) {
+          ctx.strokeStyle = `rgba(110, 6, 12, ${(fa * 0.44).toFixed(3)})`;
+          ctx.lineWidth = Math.max(0.7, fr * 0.52);
+          ctx.beginPath();
+          ctx.moveTo(startX, edgeProfileY(startX - ax) + 0.25);
+          ctx.quadraticCurveTo(
+            (startX + fx) * 0.5,
+            edgeProfileY((startX + fx) * 0.5 - ax) + 0.35,
+            fx,
+            fy - 0.1,
+          );
+          ctx.stroke();
+        }
+        // Liquid meniscus bridge pulling into the central drop right before merge
+        const dist = Math.abs(fx - ax);
+        if (dist < beadR + fr + 4.5 && fa > 0.12) {
+          drawCoalescingBridge(ctx, fx, fy, fr, ax, Math.min(beadY, ay + beadR * 0.55), beadR, fa);
+        }
+        drawEdgeBead(ctx, fx, fy, fr, fa);
       }
     }
-    for (let i = 0; i < 2; i++) {
-      const base = i * 12;
-      const ax = drips[base] ?? cx;
-      const ay = drips[base + 1] ?? 165;
-      const beadY = drips[base + 2] ?? 166;
-      const beadR = drips[base + 3] ?? 1.5;
-      const neckW = drips[base + 4] ?? 0;
-      const neckActive = drips[base + 5] ?? 0;
-      drawCoalescingDrip(ctx, ax, ay, beadY, beadR, neckW, neckActive, 1);
 
-      if ((drips[base + 6] ?? 0) > 0.5) {
-        drawFallingTeardrop(
-          ctx,
-          drips[base + 7] ?? ax,
-          drips[base + 8] ?? ay + 25,
-          drips[base + 9] ?? 3.2,
-          drips[base + 10] ?? 1.4,
-          drips[base + 11] ?? 0,
-        );
-      }
+    drawCoalescingDrip(ctx, ax, ay, beadY, beadR, neckW, neckActive, 1);
+
+    if ((drips[6] ?? 0) > 0.5) {
+      drawFallingTeardrop(
+        ctx,
+        drips[7] ?? ax,
+        drips[8] ?? ay + 25.8,
+        drips[9] ?? 4.5,
+        drips[10] ?? 1.4,
+        drips[11] ?? 0,
+      );
     }
 
     // 4. Centered obsidian emblem with quiet dark rim and organic inner V-fissure pulse

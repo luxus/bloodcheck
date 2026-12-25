@@ -152,135 +152,136 @@ pub fn vein_web_search_pulse(elapsed_ms: u64) -> f32 {
     clamp01(if lub > dub { lub } else { dub })
 }
 
-/// Computes 2 staggered coalescing blood pooling points plus 2 converging rim micro-beads.
-/// Layout:
-///   - 2 pooling points × 12 f32s = 24 f32s:
+priv fn edge_profile_y(dx: f32) -> f32 {
+    let nd = clamp01(abs_f32(dx) / 36.0)
+    164.0 + (1.0 - nd * nd) * 1.8
+}
+
+priv fn smoothstep_range(u: f32, lo: f32, hi: f32) -> f32 {
+    let t = sub_progress(u, lo, hi)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Computes edge-coalescing blood droplets merging along the bottom edge into 1 central drop.
+/// Layout (32 f32s total):
+///   - `out[0..12]` central accumulating drop:
 ///     `[anchor_x, anchor_y, bead_y, bead_r, neck_w, neck_active, drop_active, drop_x, drop_y, drop_r, drop_elong, drop_alpha]`
-///   - 2 converging rim micro-beads × 4 f32s = 8 f32s:
-///     `[x, y, r, alpha]`
-/// Total written = `32` f32s.
+///   - `out[12..32]` 4 staggered edge feeder droplets × 5 f32s:
+///     `[x, y, r, alpha, start_x]`
 @export("vein_web_drips_step")
 pub fn vein_web_drips_step(elapsed_ms: u64, cx: f32, reduced: u32, mut out: [f32]) -> u32 {
     if out.len() < 32 {
         return 0u32
     }
-    let ax: [f32; 2] = [cx + 1.5, cx - 17.5]
-    let ay: [f32; 2] = [165.0, 164.0]
-    let max_rs: [f32; 2] = [4.3, 3.2]
-    let periods_ms: [f32; 2] = [4200.0, 5900.0]
-    let offsets_ms: [f32; 2] = [300.0, 2450.0]
-
+    let period_ms: f32 = 5600.0
+    let anchor_x = cx + 1.0
+    let anchor_y: f32 = 165.8
     let is_reduced = reduced != 0u32
     let e_f = elapsed_ms.to_f32()
-    let k_out: u64 = 0
+    let cycle_u = if is_reduced {
+        0.58
+    } else {
+        let k = (e_f / period_ms).to_i64().to_f32()
+        clamp01((e_f - k * period_ms) / period_ms)
+    }
 
-    for i in 0..2 {
-        let anchor_x = ax[i]
-        let anchor_y = ay[i]
-        let max_r = max_rs[i]
-        let cycle_u = if is_reduced {
-            if i == 0 { 0.48 } else { 0.24 }
+    let start_dxs: [f32; 4] = [-31.0, 29.0, -21.0, 22.0]
+    let emerge_us: [f32; 4] = [0.03, 0.15, 0.32, 0.47]
+    let merge_us: [f32; 4] = [0.22, 0.39, 0.55, 0.69]
+    let base_rs: [f32; 4] = [1.85, 1.95, 1.80, 1.90]
+    let masses: [f32; 4] = [0.25, 0.26, 0.24, 0.26]
+
+    let acc_mass: f32 = 0.10
+    let merge_pulse: f32 = 0.0
+    for f in 0..4 {
+        let mu = merge_us[f]
+        acc_mass += masses[f] * smoothstep_range(cycle_u, mu - 0.035, mu + 0.03)
+        merge_pulse += 0.04 * raised_bell(cycle_u, mu + 0.015, 0.045)
+
+        let k_f: u64 = 12 + f * 5
+        let sdx = start_dxs[f]
+        let sx = anchor_x + sdx
+        let eu = emerge_us[f]
+        if cycle_u > eu && cycle_u < mu + 0.02 {
+            let t = clamp01((cycle_u - eu) / (mu - eu))
+            let move_t = clamp01((t - 0.22) / 0.78)
+            let glide = move_t * move_t * (2.2 - 1.2 * move_t)
+            let dx = lerp(sdx, 0.0, glide)
+            let fx = anchor_x + dx
+            let fy = edge_profile_y(dx) + 0.4 + 0.5 * clamp01(t * 4.0)
+            let fr = base_rs[f] * (0.45 + 0.55 * ease_crisp(clamp01(t * 3.5))) * (1.0 - 0.35 * sub_progress(t, 0.85, 1.0))
+            let fa = clamp01(t * 6.0) * (1.0 - sub_progress(t, 0.90, 1.0))
+            out[k_f] = fx
+            out[k_f + 1] = fy
+            out[k_f + 2] = fr
+            out[k_f + 3] = fa
+            out[k_f + 4] = sx
         } else {
-            let shifted = e_f + offsets_ms[i]
-            let p = periods_ms[i]
-            let k = (shifted / p).to_i64().to_f32()
-            clamp01((shifted - k * p) / p)
+            out[k_f] = sx
+            out[k_f + 1] = edge_profile_y(sdx)
+            out[k_f + 2] = 0.0
+            out[k_f + 3] = 0.0
+            out[k_f + 4] = sx
         }
+    }
 
-        let bead_y = anchor_y + 0.8
-        let bead_r: f32 = 1.4
-        let neck_w: f32 = 0.0
-        let neck_active: f32 = 0.0
-        let drop_active: f32 = 0.0
-        let drop_x = anchor_x
-        let drop_y: f32 = 0.0
-        let drop_r: f32 = 0.0
-        let drop_elong: f32 = 1.0
-        let drop_alpha: f32 = 0.0
+    let bead_y = anchor_y + 0.7
+    let bead_r: f32 = 1.4
+    let neck_w: f32 = 0.0
+    let neck_active: f32 = 0.0
+    let drop_active: f32 = 0.0
+    let drop_x = anchor_x
+    let drop_y: f32 = 0.0
+    let drop_r: f32 = 0.0
+    let drop_elong: f32 = 1.0
+    let drop_alpha: f32 = 0.0
 
-        if cycle_u < 0.58 {
-            let g = ease_crisp(cycle_u / 0.58)
-            bead_y = anchor_y + 1.0 + g * 7.5
-            bead_r = 1.5 + g * (max_r - 1.5)
-            neck_w = lerp(max_r * 1.15, max_r * 0.72, g)
-            neck_active = 1.0
-        } else if cycle_u < 0.73 {
-            let t = clamp01((cycle_u - 0.58) / 0.15)
-            bead_y = anchor_y + 8.5 + 17.0 * t * t
-            bead_r = max_r * (1.0 - 0.08 * t)
-            neck_w = lerp(max_r * 0.72, 0.42, ease_crisp(t))
-            neck_active = 1.0 - 0.35 * t
-        } else {
-            let ft = clamp01((cycle_u - 0.73) / 0.27)
-            let recoil = clamp01(1.0 - ft * 2.8)
-            bead_y = anchor_y + 0.8
-            bead_r = 1.35 + recoil * 0.25
-            neck_w = 0.0
-            neck_active = 0.0
-            if !is_reduced {
-                let dy = anchor_y + 25.5 + 148.0 * ft * ft
-                let fade_tail = 1.0 - sub_progress(dy, 272.0, 330.0)
-                if dy < 334.0 && fade_tail > 0.01 {
-                    drop_active = 1.0
-                    drop_y = dy
-                    drop_r = max_r * (0.94 - 0.14 * ft)
-                    drop_elong = 1.35 + ft * 0.85
-                    drop_alpha = fade_tail
-                }
+    if cycle_u < 0.70 {
+        let norm_m = clamp01((acc_mass - 0.10) / 1.01)
+        let swell = clamp01(norm_m + merge_pulse)
+        bead_r = 1.45 + 3.45 * (swell * 0.55 + ease_crisp(swell) * 0.45)
+        bead_y = anchor_y + 0.7 + norm_m * 7.6
+        neck_w = bead_r * (1.10 - 0.25 * norm_m)
+        neck_active = if norm_m > 0.12 { 1.0 } else { 0.0 }
+    } else if cycle_u < 0.80 {
+        let t = clamp01((cycle_u - 0.70) / 0.10)
+        bead_y = anchor_y + 8.3 + 17.5 * t * t
+        bead_r = 4.9 * (1.0 - 0.07 * t)
+        neck_w = lerp(4.1, 0.38, ease_crisp(t))
+        neck_active = 1.0 - 0.30 * t
+    } else {
+        let ft = clamp01((cycle_u - 0.80) / 0.20)
+        let recoil = clamp01(1.0 - ft * 3.0)
+        bead_y = anchor_y + 0.7
+        bead_r = 1.4 + recoil * 0.35
+        neck_w = 0.0
+        neck_active = 0.0
+        if !is_reduced {
+            let dy = anchor_y + 25.8 + 148.0 * ft * ft
+            let fade = 1.0 - sub_progress(dy, 274.0, 332.0)
+            if dy < 335.0 && fade > 0.01 {
+                drop_active = 1.0
+                drop_y = dy
+                drop_r = 4.55 * (1.0 - 0.14 * ft)
+                drop_elong = 1.38 + ft * 0.88
+                drop_alpha = fade
             }
         }
-
-        out[k_out] = anchor_x
-        out[k_out + 1] = anchor_y
-        out[k_out + 2] = bead_y
-        out[k_out + 3] = bead_r
-        out[k_out + 4] = neck_w
-        out[k_out + 5] = neck_active
-        out[k_out + 6] = drop_active
-        out[k_out + 7] = drop_x
-        out[k_out + 8] = drop_y
-        out[k_out + 9] = drop_r
-        out[k_out + 10] = drop_elong
-        out[k_out + 11] = drop_alpha
-        k_out += 12
     }
 
-    // 2 converging rim micro-beads sliding inward along the curved lower stone edge
-    let primary_u = if is_reduced {
-        0.35
-    } else {
-        let shifted = e_f + offsets_ms[0]
-        let p = periods_ms[0]
-        let k = (shifted / p).to_i64().to_f32()
-        clamp01((shifted - k * p) / p)
-    }
-    let starts_x: [f32; 2] = [cx - 32.0, cx + 30.0]
-    let mb_offsets: [f32; 2] = [0.02, 0.16]
-    let mb_spans: [f32; 2] = [0.46, 0.42]
-    let mb_rs: [f32; 2] = [1.55, 1.35]
-    for b in 0..2 {
-        let raw_t = (primary_u - mb_offsets[b]) / mb_spans[b]
-        if raw_t > 0.0 && raw_t < 1.0 {
-            let t = clamp01(raw_t)
-            let eased = t * t * (3.0 - 2.0 * t)
-            let bx = lerp(starts_x[b], ax[0], eased)
-            let curve = eased * eased
-            let by = lerp(161.2, 165.4, curve)
-            let alpha_in = clamp01(t * 5.0)
-            let alpha_out = clamp01((1.0 - t) * 4.5)
-            out[k_out] = bx
-            out[k_out + 1] = by
-            out[k_out + 2] = mb_rs[b] * (0.8 + 0.3 * eased)
-            out[k_out + 3] = alpha_in * alpha_out
-        } else {
-            out[k_out] = starts_x[b]
-            out[k_out + 1] = 161.2
-            out[k_out + 2] = 0.0
-            out[k_out + 3] = 0.0
-        }
-        k_out += 4
-    }
-    k_out.to_u32()
+    out[0] = anchor_x
+    out[1] = anchor_y
+    out[2] = bead_y
+    out[3] = bead_r
+    out[4] = neck_w
+    out[5] = neck_active
+    out[6] = drop_active
+    out[7] = drop_x
+    out[8] = drop_y
+    out[9] = drop_r
+    out[10] = drop_elong
+    out[11] = drop_alpha
+    32u32
 }
 
 /// Computes 23 jagged basalt fissure points `(x, y, heat)` matching `draw_fissure_line`.

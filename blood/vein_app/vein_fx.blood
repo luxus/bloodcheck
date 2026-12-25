@@ -1020,8 +1020,19 @@ priv fn draw_blood_drop(
     c.line(fx_pt(x - radius * 0.34, y - radius * 0.30), fx_pt(x - radius * 0.34, y - radius * 0.24), fx_stroke(spec_col, radius * 0.42))
 }
 
-/// Draws curved wet blood rivulets hugging the bottom edge, 2 converging micro-beads,
-/// and 2 staggered coalescing meniscus drops that swell, neck, and pinch off cleanly (0 tris).
+priv fn splash_edge_y(dx: f32) -> f32 {
+    let ad = if dx < 0.0 { -dx } else { dx }
+    let nd = clamp01_fx(ad / 36.0)
+    164.0 + (1.0 - nd * nd) * 1.8
+}
+
+priv fn splash_smoothstep(u: f32, lo: f32, hi: f32) -> f32 {
+    let t = sub_progress(u, lo, hi)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Draws 4 staggered blood beads emerging along the bottom edge, sliding downhill into 1 central
+/// accumulating drop, visibly swelling it until critical mass, then pinching off as 1 heavy teardrop (0 tris).
 priv fn draw_splash_drips(
     mut c: ui.canvas.Ctx,
     cx: f32,
@@ -1030,79 +1041,78 @@ priv fn draw_splash_drips(
     reduced_motion: bool,
 ) {
     if env <= 0.01 { return }
-    let ax: [f32; 2] = [cx + 1.5, cx - 17.5]
-    let ay: [f32; 2] = [165.0, 164.0]
-    let max_rs: [f32; 2] = [4.3, 3.2]
-    let periods_ms: [f32; 2] = [4200.0, 5900.0]
-    let offsets_ms: [f32; 2] = [300.0, 2450.0]
+    let period_ms: f32 = 5600.0
+    let anchor_x = cx + 1.0
+    let anchor_y: f32 = 165.8
     let e_f = elapsed_ms.to_f32()
-    let rim_c = fx_rgb(0x1E0104u32, env * 0.78)
-    let body_c = fx_rgb(0x60040Au32, env * 0.90)
-    let spec_c = fx_rgb(0xC41420u32, env * 0.42)
-
-    // Thin curved wet rivulets gathering toward the 2 pooling points
-    let xs_r: [f32; 7] = [cx - 33.0, cx - 25.0, cx - 17.5, cx - 7.0, cx + 1.5, cx + 18.0, cx + 31.0]
-    let ys_r: [f32; 7] = [160.5, 163.2, 164.5, 165.2, 165.5, 163.8, 160.5]
-    for i in 1..7 {
-        c.line(fx_pt(xs_r[i - 1], ys_r[i - 1]), fx_pt(xs_r[i], ys_r[i]), fx_stroke(rim_c, 3.1))
-        c.line(fx_pt(xs_r[i - 1], ys_r[i - 1]), fx_pt(xs_r[i], ys_r[i]), fx_stroke(body_c, 1.8))
-        c.line(fx_pt(xs_r[i - 1], ys_r[i - 1] - 0.35), fx_pt(xs_r[i], ys_r[i] - 0.35), fx_stroke(spec_c, 0.65))
-    }
-
-    // 2 sliding micro-beads feeding the primary pool
-    let p0_u = if reduced_motion {
-        0.35
+    let cycle_u = if reduced_motion {
+        0.58
     } else {
-        let sh = e_f + offsets_ms[0]
-        clamp01_fx((sh - (sh / periods_ms[0]).to_i64().to_f32() * periods_ms[0]) / periods_ms[0])
+        clamp01_fx((e_f - (e_f / period_ms).to_i64().to_f32() * period_ms) / period_ms)
     }
-    let m_starts: [f32; 2] = [cx - 32.0, cx + 30.0]
-    let m_offs: [f32; 2] = [0.02, 0.16]
-    let m_spans: [f32; 2] = [0.46, 0.42]
-    let m_rs: [f32; 2] = [1.5, 1.3]
-    for b in 0..2 {
-        let raw_t = (p0_u - m_offs[b]) / m_spans[b]
-        if raw_t > 0.0 && raw_t < 1.0 {
-            let t = clamp01_fx(raw_t)
-            let ez = t * t * (3.0 - 2.0 * t)
-            let bx = m_starts[b] + (ax[0] - m_starts[b]) * ez
-            let by = 161.2 + (165.4 - 161.2) * ez * ez
-            let ma = env * clamp01_fx(t * 5.0) * clamp01_fx((1.0 - t) * 4.5)
-            draw_blood_drop(mut c, bx, by, m_rs[b] * (0.8 + 0.3 * ez), 0.0, ma)
+
+    // Thin curved wet crimson film hugging the bottom stone edge
+    let film_rim = fx_rgb(0x1E0104u32, env * 0.58)
+    let film_body = fx_rgb(0x5C040Au32, env * 0.72)
+    let prev_x = anchor_x - 34.0
+    let prev_y = splash_edge_y(-34.0)
+    for si in 1..=8 {
+        let dx = -34.0 + (si.to_f32() / 8.0) * 68.0
+        let nx = anchor_x + dx
+        let ny = splash_edge_y(dx)
+        c.line(fx_pt(prev_x, prev_y), fx_pt(nx, ny), fx_stroke(film_rim, 2.0))
+        c.line(fx_pt(prev_x, prev_y), fx_pt(nx, ny), fx_stroke(film_body, 1.05))
+        prev_x = nx
+        prev_y = ny
+    }
+
+    let start_dxs: [f32; 4] = [-31.0, 29.0, -21.0, 22.0]
+    let emerge_us: [f32; 4] = [0.03, 0.15, 0.32, 0.47]
+    let merge_us: [f32; 4] = [0.22, 0.39, 0.55, 0.69]
+    let base_rs: [f32; 4] = [1.85, 1.95, 1.80, 1.90]
+    let masses: [f32; 4] = [0.25, 0.26, 0.24, 0.26]
+
+    let acc_mass: f32 = 0.10
+    let merge_pulse: f32 = 0.0
+    for f in 0..4 {
+        let mu = merge_us[f]
+        acc_mass += masses[f] * splash_smoothstep(cycle_u, mu - 0.035, mu + 0.03)
+        merge_pulse += 0.04 * raised_bell(cycle_u, mu + 0.015, 0.045)
+        let eu = emerge_us[f]
+        if cycle_u > eu && cycle_u < mu + 0.02 {
+            let t = clamp01_fx((cycle_u - eu) / (mu - eu))
+            let mt = clamp01_fx((t - 0.22) / 0.78)
+            let glide = mt * mt * (2.2 - 1.2 * mt)
+            let sdx = start_dxs[f]
+            let dx = sdx * (1.0 - glide)
+            let fx = anchor_x + dx
+            let fy = splash_edge_y(dx) + 0.4 + 0.5 * clamp01_fx(t * 4.0)
+            let fr = base_rs[f] * (0.45 + 0.55 * ease_crisp(clamp01_fx(t * 3.5))) * (1.0 - 0.35 * sub_progress(t, 0.85, 1.0))
+            let fa = env * clamp01_fx(t * 6.0) * (1.0 - sub_progress(t, 0.90, 1.0))
+            draw_blood_drop(mut c, fx, fy, fr, 0.0, fa)
         }
     }
 
-    // 2 independent coalescing & necking pooling beads + falling teardrops
-    for i in 0..2 {
-        let anchor_x = ax[i]
-        let anchor_y = ay[i]
-        let max_r = max_rs[i]
-        let cycle_u = if reduced_motion {
-            if i == 0 { 0.48 } else { 0.24 }
-        } else {
-            let sh = e_f + offsets_ms[i]
-            clamp01_fx((sh - (sh / periods_ms[i]).to_i64().to_f32() * periods_ms[i]) / periods_ms[i])
-        }
-        if cycle_u < 0.58 {
-            let g = ease_crisp(cycle_u / 0.58)
-            let by = anchor_y + 1.0 + g * 7.5
-            let br = 1.5 + g * (max_r - 1.5)
-            draw_blood_drop(mut c, anchor_x, by, br, by - anchor_y, env)
-        } else if cycle_u < 0.73 {
-            let t = clamp01_fx((cycle_u - 0.58) / 0.15)
-            let by = anchor_y + 8.5 + 17.0 * t * t
-            let br = max_r * (1.0 - 0.08 * t)
-            draw_blood_drop(mut c, anchor_x, by, br, (by - anchor_y) * 0.92, env)
-        } else {
-            let ft = clamp01_fx((cycle_u - 0.73) / 0.27)
-            let recoil = clamp01_fx(1.0 - ft * 2.8)
-            draw_blood_drop(mut c, anchor_x, anchor_y + 0.8, 1.35 + recoil * 0.25, 0.0, env)
-            if !reduced_motion {
-                let dy = anchor_y + 25.5 + 148.0 * ft * ft
-                let fade = 1.0 - sub_progress(dy, 272.0, 330.0)
-                if dy < 334.0 && fade > 0.01 {
-                    draw_blood_drop(mut c, anchor_x, dy, max_r * (0.94 - 0.14 * ft), max_r * (2.0 + ft * 1.9), env * fade)
-                }
+    if cycle_u < 0.70 {
+        let norm_m = clamp01_fx((acc_mass - 0.10) / 1.01)
+        let swell = clamp01_fx(norm_m + merge_pulse)
+        let br = 1.45 + 3.45 * (swell * 0.55 + ease_crisp(swell) * 0.45)
+        let by = anchor_y + 0.7 + norm_m * 7.6
+        draw_blood_drop(mut c, anchor_x, by, br, if norm_m > 0.12 { by - anchor_y } else { 0.0 }, env)
+    } else if cycle_u < 0.80 {
+        let t = clamp01_fx((cycle_u - 0.70) / 0.10)
+        let by = anchor_y + 8.3 + 17.5 * t * t
+        let br = 4.9 * (1.0 - 0.07 * t)
+        draw_blood_drop(mut c, anchor_x, by, br, (by - anchor_y) * 0.92, env)
+    } else {
+        let ft = clamp01_fx((cycle_u - 0.80) / 0.20)
+        let recoil = clamp01_fx(1.0 - ft * 3.0)
+        draw_blood_drop(mut c, anchor_x, anchor_y + 0.7, 1.4 + recoil * 0.35, 0.0, env)
+        if !reduced_motion {
+            let dy = anchor_y + 25.8 + 148.0 * ft * ft
+            let fade = 1.0 - sub_progress(dy, 274.0, 332.0)
+            if dy < 335.0 && fade > 0.01 {
+                draw_blood_drop(mut c, anchor_x, dy, 4.55 * (1.0 - 0.14 * ft), 4.55 * (2.1 + ft * 1.8), env * fade)
             }
         }
     }
