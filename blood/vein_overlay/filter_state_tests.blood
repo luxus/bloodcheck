@@ -450,3 +450,91 @@ test "unstripped Magic item omits query.item_type while keeping category filter"
     let .Some(cat) = tf.filters.category else { assert false; return }
     assert cat.option == "map.tablet"
 }
+
+test "normalizes mod fingerprints and detects extra listing mods" {
+    assert normalize_mod_fingerprint("Gain 60(55-60)% of Damage as Extra Fire Damage")
+        == "gain #% of damage as extra fire damage"
+    assert normalize_mod_fingerprint("Physical Spell Hits inflict Bleeding — Unscalable Value")
+        == "physical spell hits inflict bleeding"
+    assert normalize_mod_fingerprint("+22% to Fire Resistance (rune)")
+        == "#% to fire resistance"
+
+    let item = vein_core.ParsedItem {
+        modifiers: [
+            vein_core.ParsedModifier { origin: .Rune, text: "+22% to Fire Resistance (rune)" }
+            vein_core.ParsedModifier { origin: .Prefix, text: "+112(100-119) to maximum Life" }
+            vein_core.ParsedModifier { origin: .Suffix, text: "+38(36-40)% to Cold Resistance" }
+        ]
+    }
+    let (rune_fps, other_fps) = collect_item_mod_fingerprints(item)
+    assert rune_fps.len() == 1
+    assert other_fps.len() == 2
+
+    // Same mod with different roll matches in the same bucket.
+    assert !listing_mod_is_extra("+18% to Fire Resistance", true, rune_fps.view_of(), other_fps.view_of())
+    assert !listing_mod_is_extra("+99 to maximum Life", false, rune_fps.view_of(), other_fps.view_of())
+    assert !listing_mod_is_extra("+41% to Cold Resistance", false, rune_fps.view_of(), other_fps.view_of())
+
+    // Rune-only mod is treated as extra when compared against non-rune bucket.
+    assert listing_mod_is_extra("+18% to Fire Resistance", false, rune_fps.view_of(), other_fps.view_of())
+    // Completely new mod is extra.
+    assert listing_mod_is_extra("+25 to Intelligence", false, rune_fps.view_of(), other_fps.view_of())
+    assert listing_mod_is_extra("Bonded: 30% increased Ignite Magnitude", true, rune_fps.view_of(), other_fps.view_of())
+}
+
+test "toggles elemental pseudo count-1 group for Fire Cold Lightning stats" {
+    let cold_crafted = vein_core.ParsedModifier {
+        origin: .Crafted
+        affix_slot: .Some(.Suffix)
+        stat_id: .Some("crafted.stat_1158842087")
+        text: "Gain 11(11-16)% of Elemental Damage as Extra Cold Damage"
+        values: [vein_core.ModValue { value: 11.0, min: .Some(11.0), max: .Some(16.0) }]
+    }
+    let fire_desc = vein_core.ParsedModifier {
+        origin: .Desecrated
+        affix_slot: .Some(.Prefix)
+        stat_id: .Some("desecrated.stat_3015669065")
+        text: "Gain 60(55-60)% of Damage as Extra Fire Damage"
+        values: [vein_core.ModValue { value: 60.0, min: .Some(55.0), max: .Some(60.0) }]
+    }
+    let row_cold = ModFilterRow.from_parsed(cold_crafted, ModFilterBuildOptions {}, .None, .None)
+    assert row_cold.has_pseudo_group()
+    assert row_cold.display_text() == "Gain 11(11-16)% of Elemental Damage as Extra Cold Damage"
+    assert row_cold.mode is .Off
+    assert row_cold.toggle_pseudo_group()
+    assert row_cold.use_pseudo_group
+    assert row_cold.mode is .Include
+    assert !row_cold.match_exact_origin
+    assert row_cold.display_text() == "Gain 11(11-16)% of Elemental Damage as Extra Any Ele Damage"
+
+    let row_fire = ModFilterRow.from_parsed(fire_desc, ModFilterBuildOptions {}, .None, .None)
+    assert row_fire.has_pseudo_group()
+    assert row_fire.toggle_pseudo_group()
+    assert row_fire.display_text() == "Gain 60(55-60)% of Damage as Extra Any Ele Damage"
+
+    let chk = ActiveCheck {
+        item: vein_core.ParsedItem { item_class: "Staves", category: .Some(.Staff), rarity: .Some(.Rare) }
+        raw_text: ""
+        league: "Standard"
+        copy_ms: 0
+        item_filters: ItemFilterToggles {}
+        mods: [row_cold]
+        outcome: .ManualReady { browser_url: "" }
+    }
+    let req = chk.build_request()
+    let found_count = false
+    for i in 0..req.query.stats.len() {
+        let g = req.query.stats[i]
+        if g.group_type == "count" && !g.disabled {
+            found_count = true
+            let .Some(val) = g.value else { assert false; return }
+            let .Some(min_v) = val.min else { assert false; return }
+            assert std.f64.abs(min_v - 1.0) < std.f64.EPSILON
+            assert g.filters.len() == 3
+            assert g.filters[0].id == "explicit.stat_701564564"
+            assert g.filters[1].id == "explicit.stat_1158842087"
+            assert g.filters[2].id == "explicit.stat_3550887155"
+        }
+    }
+    assert found_count
+}

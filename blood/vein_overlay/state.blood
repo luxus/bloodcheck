@@ -221,6 +221,13 @@ pub fn ActiveCheck.apply_mod_origin_toggle(mut a: ActiveCheck, index: u64) {
     }
 }
 
+/// Toggles `count: 1` elemental pseudo-group matching on modifier `index`.
+pub fn ActiveCheck.apply_mod_pseudo_group_toggle(mut a: ActiveCheck, index: u64) {
+    if index < a.mods.len() {
+        let _ = a.mods[index].toggle_pseudo_group()
+    }
+}
+
 /// Toggles exact-origin matching across all fractured modifier rows simultaneously.
 pub fn ActiveCheck.toggle_all_fractured(mut a: ActiveCheck) {
     let any_on = false

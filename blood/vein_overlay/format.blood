@@ -205,3 +205,180 @@ pub fn origin_badge_label(
         (.Explicit | .Mutated, _) => ("EXP", "muted")
     }
 }
+
+priv fn is_ascii_digit_byte(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn is_range_paren_byte(b: u8) -> bool {
+    is_ascii_digit_byte(b) || b == 46 || b == 45 || b == 43 || b == 32
+}
+
+priv fn strip_paren_roll_ranges(raw: str) -> str {
+    let n = raw.len()
+    let out = ""
+    let i: u64 = 0
+    while i < n {
+        if raw.byte(i) == 40 {
+            let close: Option<u64> = .None
+            let all_range = true
+            let j: u64 = i + 1
+            while j < n {
+                let b = raw.byte(j)
+                if b == 41 {
+                    close = .Some(j)
+                    break
+                }
+                if !is_range_paren_byte(b) {
+                    all_range = false
+                    break
+                }
+                j += 1
+            }
+            if close is .Some(end_idx) && all_range && end_idx > i + 1 {
+                i = end_idx + 1
+                continue
+            }
+        }
+        let seg_start = i
+        i += 1
+        while i < n && raw.byte(i) != 40 {
+            i += 1
+        }
+        out.push(raw[seg_start..i])
+    }
+    out
+}
+
+priv fn strip_trailing_mod_tag(raw: str) -> str {
+    let cur = raw.trim().clone()
+    let changed = true
+    while changed {
+        changed = false
+        let tags = [
+            " (rune)",
+            " (implicit)",
+            " (enchant)",
+            " (crafted)",
+            " (fractured)",
+            " (desecrated)",
+            " (augmented)",
+            " (local)",
+            " — unscalable value",
+            " - unscalable value",
+        ]
+        for ti in 0..tags.len() {
+            let tag = tags[ti]
+            if cur.ends_with(tag) {
+                cur = cur[0..cur.len() - tag.len()].trim().clone()
+                changed = true
+            }
+        }
+    }
+    cur
+}
+
+priv fn replace_numbers_and_spaces(raw: str) -> str {
+    let n = raw.len()
+    let out = ""
+    let i: u64 = 0
+    let prev_space = true
+    while i < n {
+        let b = raw.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            if !prev_space {
+                out.push(" ")
+                prev_space = true
+            }
+            i += 1
+            continue
+        }
+        let is_signed_num = (b == 43 || b == 45) && i + 1 < n && is_ascii_digit_byte(raw.byte(i + 1))
+        if is_ascii_digit_byte(b) || is_signed_num {
+            if is_signed_num {
+                i += 1
+            }
+            while i < n && is_ascii_digit_byte(raw.byte(i)) {
+                i += 1
+            }
+            if i + 1 < n && raw.byte(i) == 46 && is_ascii_digit_byte(raw.byte(i + 1)) {
+                i += 1
+                while i < n && is_ascii_digit_byte(raw.byte(i)) {
+                    i += 1
+                }
+            }
+            out.push("#")
+            prev_space = false
+            continue
+        }
+        let seg_start = i
+        i += 1
+        while i < n {
+            let nb = raw.byte(i)
+            let next_signed = (nb == 43 || nb == 45) && i + 1 < n && is_ascii_digit_byte(raw.byte(i + 1))
+            if nb == 32 || nb == 9 || nb == 10 || nb == 13 || is_ascii_digit_byte(nb) || next_signed {
+                break
+            }
+            i += 1
+        }
+        out.push(raw[seg_start..i])
+        prev_space = false
+    }
+    out.trim().clone()
+}
+
+/// Normalizes a PoE 2 modifier line into a value-independent comparison fingerprint.
+pub fn normalize_mod_fingerprint(raw: str) -> str {
+    let no_ranges = strip_paren_roll_ranges(raw)
+    let lower = vein_core.ascii_lower_str(no_ranges)
+    let stripped = strip_trailing_mod_tag(lower)
+    replace_numbers_and_spaces(stripped)
+}
+
+/// Collects deduplicated modifier fingerprints for a parsed item split into `(rune_fps, other_fps)`.
+pub fn collect_item_mod_fingerprints(item: vein_core.ParsedItem) -> (Vec<str>, Vec<str>) {
+    let rune_fps: Vec<str> = []
+    let other_fps: Vec<str> = []
+    for i in 0..item.modifiers.len() {
+        let m = item.modifiers[i]
+        let fp = normalize_mod_fingerprint(m.text)
+        if fp.is_empty() {
+            continue
+        }
+        if m.origin is .Rune {
+            if !rune_fps.contains(fp) {
+                rune_fps.push(move fp)
+            }
+        } else if !other_fps.contains(fp) {
+            other_fps.push(move fp)
+        }
+    }
+    (rune_fps, other_fps)
+}
+
+/// Returns `true` when `mod_text` is not present on the user's own item (matching rune vs non-rune buckets).
+pub fn listing_mod_is_extra(
+    mod_text: str,
+    is_rune: bool,
+    rune_fps: [str],
+    other_fps: [str],
+) -> bool {
+    let fp = normalize_mod_fingerprint(mod_text)
+    if fp.is_empty() {
+        return false
+    }
+    if is_rune {
+        for i in 0..rune_fps.len() {
+            if rune_fps[i] == fp {
+                return false
+            }
+        }
+        return true
+    }
+    for i in 0..other_fps.len() {
+        if other_fps[i] == fp {
+            return false
+        }
+    }
+    true
+}

@@ -24,6 +24,9 @@ pub struct ModFilterRow {
     pub roll_max: Option<f64> = .None
     pub min_text: str = ""
     pub max_text: str = ""
+    pub pseudo_group_label: Option<str> = .None
+    pub pseudo_group_ids: Vec<str> = []
+    pub use_pseudo_group: bool = false
 }
 
 /// Builds a filter row from a synthetic pseudo modifier candidate.
@@ -135,6 +138,13 @@ pub fn ModFilterRow.from_parsed(
             }
         }
     }
+    let (pseudo_group_label, pseudo_group_ids): (Option<str>, Vec<str>) = match modifier.stat_id {
+        .Some(sid) => match elemental_pseudo_group_for_stat(sid, modifier.text) {
+            .Some((lbl, ids)) => (.Some(lbl), ids)
+            .None => (.None, [])
+        }
+        .None => (.None, [])
+    }
     ModFilterRow {
         stat_id: modifier.stat_id.clone()
         alt_stat_ids: modifier.alt_stat_ids.clone()
@@ -156,6 +166,9 @@ pub fn ModFilterRow.from_parsed(
         roll_max: roll_max
         min_text: min_text
         max_text: max_text
+        pseudo_group_label: pseudo_group_label
+        pseudo_group_ids: pseudo_group_ids
+        use_pseudo_group: false
     }
 }
 
@@ -316,8 +329,54 @@ pub fn ModFilterRow.apply_tolerance(mut row: ModFilterRow, tolerance: f64) {
     row.min_text = format_amount(suggested)
 }
 
+/// Returns `true` when this row supports toggling a `count: 1` elemental pseudo group.
+pub fn ModFilterRow.has_pseudo_group(row: ModFilterRow) -> bool {
+    row.pseudo_group_ids.len() >= 2
+}
+
+/// Returns the display text for this row (`Any Ele` label when pseudo-group mode is active).
+pub fn ModFilterRow.display_text(row: ModFilterRow) -> str {
+    if row.use_pseudo_group {
+        if row.pseudo_group_label is .Some(lbl) {
+            return lbl.clone()
+        }
+    }
+    row.text.clone()
+}
+
+/// Toggles `count: 1` elemental pseudo-group matching on this row.
+pub fn ModFilterRow.toggle_pseudo_group(mut row: ModFilterRow) -> bool {
+    if !row.has_pseudo_group() {
+        return false
+    }
+    row.use_pseudo_group = !row.use_pseudo_group
+    if row.use_pseudo_group {
+        row.match_exact_origin = false
+        if row.mode is .Off {
+            row.mode = .Include
+        }
+    }
+    true
+}
+
 /// Converts this interactive modifier row into a `ModFilterSpec` for `query_builder`.
 pub fn ModFilterRow.to_mod_filter_spec(row: ModFilterRow) -> Option<ModFilterSpec> {
+    let min: Option<f64> = if row.has_value { parse_optional_f64(row.min_text) } else { .None }
+    let max: Option<f64> = if row.has_value { parse_optional_f64(row.max_text) } else { .None }
+    if row.use_pseudo_group && row.pseudo_group_ids.len() >= 2 {
+        let alts: Vec<str> = []
+        for i in 1..row.pseudo_group_ids.len() {
+            alts.push(row.pseudo_group_ids[i].clone())
+        }
+        return .Some(ModFilterSpec {
+            stat_id: row.pseudo_group_ids[0].clone()
+            alt_stat_ids: alts
+            mode: row.mode
+            min: min
+            max: max
+            match_exact_origin: false
+        })
+    }
     let .Some(id) = row.effective_stat_id() else { return .None }
     let alt_stat_ids: Vec<str> = []
     for i in 0..row.alt_stat_ids.len() {
@@ -326,8 +385,6 @@ pub fn ModFilterRow.to_mod_filter_spec(row: ModFilterRow) -> Option<ModFilterSpe
             alt_stat_ids.push(norm)
         }
     }
-    let min: Option<f64> = if row.has_value { parse_optional_f64(row.min_text) } else { .None }
-    let max: Option<f64> = if row.has_value { parse_optional_f64(row.max_text) } else { .None }
     .Some(ModFilterSpec {
         stat_id: id
         alt_stat_ids: alt_stat_ids

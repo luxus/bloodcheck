@@ -1,7 +1,5 @@
 namespace vein_app
 
-priv const PREVIEW_MAX_MOD_LINES: u64 = 10
-
 /// Resolves which listing index should display the floating PoE 2 item preview card.
 /// Pointer hover takes precedence over keyboard cursor; returns `.None` when inactive or out of range.
 pub fn active_listing_preview_index(model: Model, listings_len: u64) -> Option<u64> {
@@ -44,6 +42,21 @@ priv fn preview_mod_ink(base_ink: ui.Color, text: str, p: Palette) -> ui.Color {
     base_ink
 }
 
+priv fn count_extra_mods_in_list(
+    mods: [str],
+    is_rune: bool,
+    rune_fps: [str],
+    other_fps: [str],
+) -> u64 {
+    let n: u64 = 0
+    for i in 0..mods.len() {
+        if vein_overlay.listing_mod_is_extra(mods[i], is_rune, rune_fps, other_fps) {
+            n += 1
+        }
+    }
+    n
+}
+
 priv fn append_preview_mod_group(
     mut v: ui.View<Msg>,
     group_key: str,
@@ -51,28 +64,54 @@ priv fn append_preview_mod_group(
     badge_col: ui.Color,
     base_ink: ui.Color,
     mods: [str],
-    mut shown: u64,
-    mut hidden: u64,
+    is_rune: bool,
+    rune_fps: [str],
+    other_fps: [str],
+    compact: bool,
     p: Palette,
 ) {
     if mods.is_empty() {
         return
     }
-    let badge_st = text_style(mut v, font_tag(), badge_col)
+    let card_bg = ui.Color.from_rgb(0x0B0709u32, 1.0)
+    let extra_accent = ui.Color.from_rgb(0xF0B24Au32, 1.0)
+    let extra_bar_st = v.style(ui.Style { bg: .Some(extra_accent), corners: .Capsule })
+    let extra_row_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(card_bg, ui.Color.from_rgb(0xE8A642u32, 1.0), 0.11))
+        radius: 4.0
+        corners: .Squircle
+        pad: ui.Insets.xy(5.0, if compact { 1.5 } else { 2.0 })
+    })
+    let shared_row_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        pad: ui.Insets.xy(5.0, if compact { 0.5 } else { 1.0 })
+    })
+    let mod_font = if compact { font_ui(11.0, ui.FACE_REGULAR, .Left) } else { font_meta() }
+    let dimmed_badge_col = ui.Color.over_srgb(card_bg, badge_col, 0.56)
+    let badge_extra_st = text_style(mut v, font_tag(), badge_col)
+    let badge_shared_st = text_style(mut v, font_tag(), dimmed_badge_col)
+    let plus_st = text_style(mut v, font_tag(), extra_accent)
     for i in 0..mods.len() {
-        if shown >= PREVIEW_MAX_MOD_LINES {
-            hidden += 1
-            continue
-        }
-        let line = vein_overlay.clip_line(mods[i], 54)
-        let ink = preview_mod_ink(base_ink, mods[i], p)
-        v.row("${group_key}_$i", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-            v.row("b", ui.Box { w: .Fixed { pt: 36.0 }, align: .Center }) { mut v =>
+        let mod_text = mods[i]
+        let is_extra = vein_overlay.listing_mod_is_extra(mod_text, is_rune, rune_fps, other_fps)
+        let raw_ink = preview_mod_ink(base_ink, mod_text, p)
+        let ink = if is_extra { raw_ink } else { ui.Color.over_srgb(card_bg, raw_ink, 0.56) }
+        let row_st = if is_extra { extra_row_st } else { shared_row_st }
+        let badge_st = if is_extra { badge_extra_st } else { badge_shared_st }
+        v.row("${group_key}_$i", ui.Box { w: .Fill, gap: 5.0, align: .Center, style: row_st }) { mut v =>
+            if is_extra {
+                v.rect("bar", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 12.0 }, style: extra_bar_st })
+            } else {
+                v.spacer("bar_sp", .Fixed { pt: 2.0 }, .Fixed { pt: 12.0 })
+            }
+            v.row("b", ui.Box { w: .Fixed { pt: 34.0 }, align: .Center }) { mut v =>
                 v.text("bt", badge, badge_st)
             }
-            v.text_box("mt", line, .Fill, .Hug, text_style(mut v, font_meta(), ink))
+            v.text_box("mt", mod_text, .Fill, .Hug, text_style(mut v, mod_font, ink))
+            if is_extra {
+                v.text("ex", "+", plus_st)
+            }
         }
-        shown += 1
     }
 }
 
@@ -91,7 +130,7 @@ priv fn append_stat_chip(mut v: ui.View<Msg>, key: str, label: str, val: str, p:
     }
 }
 
-/// Anchor position for the floating listing preview card relative to the modifier pane.
+/// Anchor position for the floating listing preview card relative to the listings pane.
 @derive(Copy, Eq)
 pub enum PreviewAnchor {
     Right
@@ -99,9 +138,10 @@ pub enum PreviewAnchor {
     Bottom
 }
 
-/// Renders a non-blocking PoE-2-style floating item preview card overlaid on the modifier pane.
+/// Renders a non-blocking PoE-2-style floating item preview card over the full popup height.
 pub fn render_listing_item_preview(
     model: Model,
+    own_item: vein_core.ParsedItem,
     listing: vein_trade.TradeListing,
     item: vein_trade.ListingItemPreview,
     anchor: PreviewAnchor,
@@ -111,13 +151,14 @@ pub fn render_listing_item_preview(
     let rarity_opt = preview_rarity_enum(item.rarity.clone())
     let title_col = p.rarity_color(rarity_opt)
     let rim_col = p.rarity_edge(rarity_opt)
+    let card_bg = ui.Color.from_rgb(0x0B0709u32, 1.0)
     let slot_st = v.style(ui.Style {
         overlay: true
         blocks_input: false
         bg: .Some(ui.Color.clear())
     })
     let card_st = v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(0x0B0709u32, 1.0))
+        bg: .Some(card_bg)
         border: .Some(rim_col)
         border_w: 1.0
         radius: R_CARD
@@ -129,27 +170,58 @@ pub fn render_listing_item_preview(
         shadow_alpha: 0.72
     })
     let head_bg = v.style(ui.Style {
-        bg: .Some(ui.Color.over_srgb(ui.Color.from_rgb(0x0B0709u32, 1.0), title_col, 0.14))
+        bg: .Some(ui.Color.over_srgb(card_bg, title_col, 0.14))
         pad: ui.Insets.xy(12.0, 8.0)
     })
+    let foot_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x120B0Fu32, 1.0))
+        pad: ui.Insets { left: 12.0, top: 7.0, right: 12.0, bottom: 10.0 }
+    })
     let title_text = if !item.name.is_empty() {
-        vein_overlay.clip_line(item.name, 38)
+        vein_overlay.clip_line(item.name, 42)
     } else if !item.base_type.is_empty() {
-        vein_overlay.clip_line(item.base_type, 38)
+        vein_overlay.clip_line(item.base_type, 42)
     } else {
         item.rarity.clone()
     }
     let show_base = !item.name.is_empty() && !item.base_type.is_empty() && item.name != item.base_type
     let has_def = item.ar > 0 || item.ev > 0 || item.es > 0 || item.dps > 0.0
-    let has_mods = !item.enchant_mods.is_empty()
-        || !item.rune_mods.is_empty()
-        || !item.implicit_mods.is_empty()
-        || !item.fractured_mods.is_empty()
-        || !item.desecrated_mods.is_empty()
-        || !item.explicit_mods.is_empty()
-        || !item.crafted_mods.is_empty()
-    let justify_mode: ui.Justify = if anchor == .Left { .Start } else { .End }
-    let align_mode: ui.Align = if anchor == .Bottom { .End } else { .Start }
+    let total_mods = item.enchant_mods.len()
+        + item.rune_mods.len()
+        + item.implicit_mods.len()
+        + item.fractured_mods.len()
+        + item.desecrated_mods.len()
+        + item.explicit_mods.len()
+        + item.crafted_mods.len()
+    let has_mods = total_mods > 0
+    let compact = total_mods > 10
+
+    let (rune_fps, other_fps) = vein_overlay.collect_item_mod_fingerprints(own_item)
+    let extra_count = count_extra_mods_in_list(item.enchant_mods.view_of(), false, rune_fps.view_of(), other_fps.view_of())
+        + count_extra_mods_in_list(item.rune_mods.view_of(), true, rune_fps.view_of(), other_fps.view_of())
+        + count_extra_mods_in_list(item.implicit_mods.view_of(), false, rune_fps.view_of(), other_fps.view_of())
+        + count_extra_mods_in_list(item.fractured_mods.view_of(), false, rune_fps.view_of(), other_fps.view_of())
+        + count_extra_mods_in_list(item.desecrated_mods.view_of(), false, rune_fps.view_of(), other_fps.view_of())
+        + count_extra_mods_in_list(item.explicit_mods.view_of(), false, rune_fps.view_of(), other_fps.view_of())
+        + count_extra_mods_in_list(item.crafted_mods.view_of(), false, rune_fps.view_of(), other_fps.view_of())
+
+    let (justify_mode, align_mode, layer_pad): (ui.Justify, ui.Align, ui.Insets) = match anchor {
+        .Left => (
+            .Start,
+            .Center,
+            ui.Insets { left: 382.0, top: 10.0, right: 14.0, bottom: 10.0 },
+        )
+        .Bottom => (
+            .End,
+            .End,
+            ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 312.0 },
+        )
+        .Right => (
+            .End,
+            .Center,
+            ui.Insets { left: 14.0, top: 10.0, right: 382.0, bottom: 10.0 },
+        )
+    }
 
     v.row(
         "listing_preview_layer",
@@ -158,11 +230,11 @@ pub fn render_listing_item_preview(
             h: .Fill
             align: align_mode
             justify: justify_mode
-            pad: ui.Insets.all(10.0)
+            pad: layer_pad
             style: slot_st
         },
     ) { mut v =>
-        v.col("listing_preview_card", ui.Box { w: .Fixed { pt: 332.0 }, max_w: 360.0, h: .Hug, gap: 0.0, style: card_st }) { mut v =>
+        v.col("listing_preview_card", ui.Box { w: .Fixed { pt: 420.0 }, max_w: 452.0, h: .Hug, gap: 0.0, style: card_st }) { mut v =>
             glint_bar(mut v, "lp_glint", title_col)
             v.col("lp_head", ui.Box { w: .Fill, gap: 2.0, style: head_bg }) { mut v =>
                 v.row("lp_title_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
@@ -178,6 +250,9 @@ pub fn render_listing_item_preview(
                         v.text("lp_rar", item.rarity, text_style(mut v, font_meta(), p.text_muted))
                     }
                     v.spacer("lp_sp", .Fill, .Fixed { pt: 1.0 })
+                    if extra_count > 0 {
+                        status_pill(mut v, "lp_extra", "+$extra_count new", .Warning, p)
+                    }
                     if item.corrupted {
                         status_pill(mut v, "lp_corr", "Corrupted", .Danger, p)
                     }
@@ -208,23 +283,25 @@ pub fn render_listing_item_preview(
             }
             if has_mods {
                 divider_h(mut v, "lp_mod_div", p)
-                let shown: u64 = 0
-                let hidden: u64 = 0
-                v.col("lp_mods", ui.Box { w: .Fill, gap: 3.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
-                    append_preview_mod_group(mut v, "en", "ENCH", ui.Color.from_rgb(0x7DA7F2u32, 1.0), ui.Color.from_rgb(0xB8CEFFu32, 1.0), item.enchant_mods.view_of(), mut shown, mut hidden, p)
-                    append_preview_mod_group(mut v, "rn", "RUNE", ui.Color.from_rgb(0x52D1E0u32, 1.0), ui.Color.from_rgb(0x9AE8F0u32, 1.0), item.rune_mods.view_of(), mut shown, mut hidden, p)
-                    append_preview_mod_group(mut v, "im", "IMP", gold_ink(p), ui.Color.from_rgb(0xEED898u32, 1.0), item.implicit_mods.view_of(), mut shown, mut hidden, p)
-                    append_preview_mod_group(mut v, "fr", "FRAC", ui.Color.from_rgb(0xE8A642u32, 1.0), ui.Color.from_rgb(0xF5D08Eu32, 1.0), item.fractured_mods.view_of(), mut shown, mut hidden, p)
-                    append_preview_mod_group(mut v, "de", "DESC", p.success, ui.Color.from_rgb(0xA4F0C8u32, 1.0), item.desecrated_mods.view_of(), mut shown, mut hidden, p)
-                    append_preview_mod_group(mut v, "ex", "EXP", p.text_faint, p.text_base, item.explicit_mods.view_of(), mut shown, mut hidden, p)
-                    append_preview_mod_group(mut v, "cr", "CRFT", ui.Color.from_rgb(0x7DA7F2u32, 1.0), ui.Color.from_rgb(0xC2D4FAu32, 1.0), item.crafted_mods.view_of(), mut shown, mut hidden, p)
-                    if hidden > 0 {
-                        v.text("lp_more", "+$hidden more modifier(s)…", text_style(mut v, font_meta(), p.text_faint))
-                    }
+                v.col(
+                    "lp_mods",
+                    ui.Box {
+                        w: .Fill
+                        gap: if compact { 2.0 } else { 3.0 }
+                        pad: ui.Insets.xy(10.0, if compact { 5.0 } else { 7.0 })
+                    },
+                ) { mut v =>
+                    append_preview_mod_group(mut v, "en", "ENCH", ui.Color.from_rgb(0x7DA7F2u32, 1.0), ui.Color.from_rgb(0xB8CEFFu32, 1.0), item.enchant_mods.view_of(), false, rune_fps.view_of(), other_fps.view_of(), compact, p)
+                    append_preview_mod_group(mut v, "rn", "RUNE", ui.Color.from_rgb(0x52D1E0u32, 1.0), ui.Color.from_rgb(0x9AE8F0u32, 1.0), item.rune_mods.view_of(), true, rune_fps.view_of(), other_fps.view_of(), compact, p)
+                    append_preview_mod_group(mut v, "im", "IMP", gold_ink(p), ui.Color.from_rgb(0xEED898u32, 1.0), item.implicit_mods.view_of(), false, rune_fps.view_of(), other_fps.view_of(), compact, p)
+                    append_preview_mod_group(mut v, "fr", "FRAC", ui.Color.from_rgb(0xE8A642u32, 1.0), ui.Color.from_rgb(0xF5D08Eu32, 1.0), item.fractured_mods.view_of(), false, rune_fps.view_of(), other_fps.view_of(), compact, p)
+                    append_preview_mod_group(mut v, "de", "DESC", p.success, ui.Color.from_rgb(0xA4F0C8u32, 1.0), item.desecrated_mods.view_of(), false, rune_fps.view_of(), other_fps.view_of(), compact, p)
+                    append_preview_mod_group(mut v, "ex", "EXP", p.text_faint, p.text_base, item.explicit_mods.view_of(), false, rune_fps.view_of(), other_fps.view_of(), compact, p)
+                    append_preview_mod_group(mut v, "cr", "CRFT", ui.Color.from_rgb(0x7DA7F2u32, 1.0), ui.Color.from_rgb(0xC2D4FAu32, 1.0), item.crafted_mods.view_of(), false, rune_fps.view_of(), other_fps.view_of(), compact, p)
                 }
             }
             divider_h(mut v, "lp_foot_div", p)
-            v.row("lp_foot", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
+            v.row("lp_foot", ui.Box { w: .Fill, min_h: 32.0, gap: 6.0, align: .Center, style: foot_st }) { mut v =>
                 currency_amount(
                     mut v,
                     "lp_price",
@@ -235,7 +312,7 @@ pub fn render_listing_item_preview(
                     font_tabular(12.0, .Left),
                     gold_ink(p),
                 )
-                v.text("lp_seller", vein_overlay.clip_line(listing.account_name, 16), text_style(mut v, font_meta(), p.text_muted))
+                v.text("lp_seller", vein_overlay.clip_line(listing.account_name, 18), text_style(mut v, font_meta(), p.text_muted))
                 v.spacer("lp_fsp", .Fill, .Fixed { pt: 1.0 })
                 v.text("lp_age", vein_trade.format_relative_age(listing.indexed, model.now_unix), text_style(mut v, font_meta(), p.text_faint))
             }

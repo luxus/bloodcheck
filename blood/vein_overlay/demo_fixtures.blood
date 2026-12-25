@@ -83,20 +83,28 @@ pub fn sample_demo_rare(
                     hideout_token: .Some("demo-1")
                     has_buyout: true
                     item: .Some(vein_trade.ListingItemPreview {
-                        name: "Brood Coat"
+                        name: "Entropy Vest"
                         base_type: "Slipstrike Vest"
                         rarity: "Rare"
                         ilvl: 81
                         ev: 486
                         es: 164
+                        rune_mods: [
+                            "+22% to Fire Resistance"
+                            "Bonded: Archon recovery period expires 30% faster"
+                        ]
                         implicit_mods: ["+18% to Fire Resistance"]
-                        rune_mods: ["+20 to maximum Life"]
+                        fractured_mods: ["+25 to Intelligence"]
+                        desecrated_mods: ["Gain 60% of Damage as Extra Fire Damage"]
                         explicit_mods: [
                             "+112 to maximum Life"
                             "+39% to Cold Resistance"
+                            "+86% increased Evasion and Energy Shield"
                             "+34% to Lightning Resistance"
+                            "16% chance for Spell Skills to fire 2 additional Projectiles"
                             "12% reduced Movement Speed"
                         ]
+                        crafted_mods: ["Gain 16% of Elemental Damage as Extra Cold Damage"]
                     })
                 }
                 vein_trade.TradeListing {

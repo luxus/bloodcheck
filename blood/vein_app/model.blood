@@ -194,6 +194,7 @@ pub enum Msg {
     CycleMod(u64)
     ExcludeMod(u64)
     ToggleModOrigin(u64)
+    ToggleModPseudoGroup(u64)
     SetModMin(u64, str)
     SetModMax(u64, str)
     TriggerSearch
@@ -526,6 +527,13 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
             if model.phase is .Active { check } {
                 let next = check.clone()
                 next.apply_mod_origin_toggle(index)
+                model.phase = .Active { check: next }
+            }
+        }
+        .ToggleModPseudoGroup(index) => {
+            if model.phase is .Active { check } {
+                let next = check.clone()
+                next.apply_mod_pseudo_group_toggle(index)
                 model.phase = .Active { check: next }
             }
         }

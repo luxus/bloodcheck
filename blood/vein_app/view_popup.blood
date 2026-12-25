@@ -172,49 +172,48 @@ priv fn render_active_popup(
 
     let expanded = is_results_expanded(check)
     let pos = vein_platform.normalize_results_position(model.settings.results_position.clone())
+    let preview_anchor: PreviewAnchor = if pos == "left" {
+        .Left
+    } else if pos == "bottom" {
+        .Bottom
+    } else {
+        .Right
+    }
 
     // Collapsed while nothing has been searched yet (`ManualReady`); expands Left / Right / Bottom on search.
-    v.col("popup_active", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0, style: root_st }) { mut v =>
-        render_header_bar(model, check, p, mut v)
-        if !expanded {
-            render_left_tray(mut model, check, p, mut v)
-        } else if pos == "left" {
-            v.row("popup_split", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0 }) { mut v =>
-                render_outcome_tray(mut model, check, false, false, p, mut v)
-                render_left_tray_with_preview(mut model, check, .Left, p, mut v)
+    v.stack("popup_active_stack", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }) { mut v =>
+        v.col("popup_active", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0, style: root_st }) { mut v =>
+            render_header_bar(model, check, p, mut v)
+            if !expanded {
+                render_left_tray(mut model, check, p, mut v)
+            } else if pos == "left" {
+                v.row("popup_split", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0 }) { mut v =>
+                    render_outcome_tray(mut model, check, false, false, p, mut v)
+                    render_left_tray(mut model, check, p, mut v)
+                }
+            } else if pos == "bottom" {
+                v.col("popup_split", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0 }) { mut v =>
+                    render_left_tray(mut model, check, p, mut v)
+                    render_outcome_tray(mut model, check, false, true, p, mut v)
+                }
+            } else {
+                v.row("popup_split", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0 }) { mut v =>
+                    render_left_tray(mut model, check, p, mut v)
+                    render_outcome_tray(mut model, check, false, false, p, mut v)
+                }
             }
-        } else if pos == "bottom" {
-            v.col("popup_split", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0 }) { mut v =>
-                render_left_tray_with_preview(mut model, check, .Bottom, p, mut v)
-                render_outcome_tray(mut model, check, false, true, p, mut v)
+            if model.recent_whisper is .Some(whisper) {
+                render_whisper_strip(whisper, p, mut v)
             }
-        } else {
-            v.row("popup_split", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0 }) { mut v =>
-                render_left_tray_with_preview(mut model, check, .Right, p, mut v)
-                render_outcome_tray(mut model, check, false, false, p, mut v)
-            }
+            render_footer_bar(model, check, false, p, mut v)
         }
-        if model.recent_whisper is .Some(whisper) {
-            render_whisper_strip(whisper, p, mut v)
-        }
-        render_footer_bar(model, check, false, p, mut v)
-    }
-}
-
-priv fn render_left_tray_with_preview(
-    mut model: Model,
-    check: vein_overlay.ActiveCheck,
-    anchor: PreviewAnchor,
-    p: Palette,
-    mut v: ui.View<Msg>,
-) {
-    v.stack("pane_left_stack", ui.Box { w: .Fill, min_w: 0.0, h: .Fill, min_h: 0.0 }) { mut v =>
-        render_left_tray(mut model, check, p, mut v)
-        if check.outcome is .Results { result } {
-            if active_listing_preview_index(model, result.listings.len()) is .Some(idx) {
-                let listing = result.listings[idx]
-                if listing.item is .Some(item) {
-                    render_listing_item_preview(model, listing, item, anchor, p, mut v)
+        if expanded {
+            if check.outcome is .Results { result } {
+                if active_listing_preview_index(model, result.listings.len()) is .Some(idx) {
+                    let listing = result.listings[idx]
+                    if listing.item is .Some(item) {
+                        render_listing_item_preview(model, check.item, listing, item, preview_anchor, p, mut v)
+                    }
                 }
             }
         }
@@ -436,7 +435,7 @@ priv fn render_mod_row(
     mut v: ui.View<Msg>,
 ) {
     let can_toggle = m.stat_id is .Some(_)
-    let (glyph, check_tone, text_color) = if can_toggle {
+    let (glyph, check_tone, base_text_color) = if can_toggle {
         match m.mode {
             .Include => ("+", Tone.Success, p.text_base)
             .Exclude => ("−", Tone.Danger, p.danger)
@@ -445,9 +444,14 @@ priv fn render_mod_row(
     } else {
         ("?", Tone.Muted, p.text_faint)
     }
+    let text_color = if can_toggle && m.use_pseudo_group && m.mode is .Include {
+        ui.Color.from_rgb(0x9AE8F0u32, 1.0)
+    } else {
+        base_text_color
+    }
 
     let (badge_label, _) = vein_overlay.origin_badge_label(m.origin, m.affix_slot)
-    let max_chars: u64 = if m.tier is .Some(_) && m.danger_tag is .Some(_) {
+    let base_max_chars: u64 = if m.tier is .Some(_) && m.danger_tag is .Some(_) {
         38
     } else if m.danger_tag is .Some(_) {
         42
@@ -455,6 +459,11 @@ priv fn render_mod_row(
         48
     } else {
         54
+    }
+    let max_chars: u64 = if m.has_pseudo_group() && base_max_chars > 8 {
+        base_max_chars - 8
+    } else {
+        base_max_chars
     }
 
     let clip_st = v.style(ui.Style { clip_children: true })
@@ -524,11 +533,15 @@ priv fn render_mod_row(
             status_pill(mut v, "danger", d_label, d_tone, p)
         }
         v.col("txt", ui.Box { w: .Fill, min_w: 0.0, gap: 1.0, style: clip_st }) { mut v =>
-            let clipped = vein_overlay.clip_line(m.text, max_chars)
+            let clipped = vein_overlay.clip_line(m.display_text(), max_chars)
             v.text("line", clipped, text_style(mut v, font_desc(), text_color))
             if m.anoint_summary is .Some(anoint) {
                 v.text("anoint", "↳ $anoint", text_style(mut v, font_meta(), p.text_accent))
             }
+        }
+        if m.has_pseudo_group() {
+            let ele_label = if m.use_pseudo_group { "Any×3" } else { "Any Ele" }
+            filter_chip(mut v, "ele_any", ele_label, .Accent, !m.use_pseudo_group, p, .ToggleModPseudoGroup(idx))
         }
         if !m.has_value {
             let pill_label = match m.mode {
