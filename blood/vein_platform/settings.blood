@@ -74,6 +74,20 @@ pub struct AppSettings {
     pub results_position: str = "right"
     pub game_language: str = "auto"
     pub loot_filter_path: Option<str> = .None
+    pub right_click_exclude_mod: bool = false
+    pub stash_scroll_enabled: bool = true
+    pub stash_scroll_reverse: bool = false
+    pub hotkey_find_item: str = "ctrl+alt+f"
+    pub hotkey_open_wiki: str = ""
+    pub hotkey_open_coe: str = ""
+    pub waystone_regex: str = ""
+    pub compact_listings: bool = false
+    pub gamepad_enabled: bool = true
+    pub gamepad_deadzone: f32 = 0.28
+    pub gamepad_chord: str = "back+rb"
+    pub telemetry_hud_enabled: bool = true
+    pub whisper_hud_enabled: bool = true
+    pub zone_reminder_enabled: bool = true
     pub chat_commands: Vec<ChatCommand> = default_chat_commands()
     pub regex_hotkeys: Vec<RegexHotkey> = []
 }
@@ -128,6 +142,12 @@ pub fn AppSettings.sanitized(move settings: AppSettings) -> AppSettings {
         let trimmed = raw.trim()
         settings.loot_filter_path = if trimmed.is_empty() { .None } else { .Some(trimmed.clone()) }
     }
+    settings.hotkey_find_item = std.text.ascii_lower_str(settings.hotkey_find_item.trim())
+    settings.hotkey_open_wiki = std.text.ascii_lower_str(settings.hotkey_open_wiki.trim())
+    settings.hotkey_open_coe = std.text.ascii_lower_str(settings.hotkey_open_coe.trim())
+    settings.waystone_regex = sanitize_waystone_regex(settings.waystone_regex.clone())
+    settings.gamepad_deadzone = normalize_gamepad_deadzone(settings.gamepad_deadzone)
+    settings.gamepad_chord = normalize_gamepad_chord(settings.gamepad_chord.clone())
     settings.chat_commands = sanitize_chat_commands(settings.chat_commands.clone())
     settings.regex_hotkeys = sanitize_regex_hotkeys(settings.regex_hotkeys.clone())
     settings
@@ -282,6 +302,15 @@ priv fn sanitize_csv_keywords(raw: str) -> str {
     let trimmed = cleaned.trim()
     if trimmed.len() > 512 {
         return trimmed[0..512].clone()
+    }
+    trimmed.clone()
+}
+
+priv fn sanitize_waystone_regex(raw: str) -> str {
+    let cleaned = raw.replace("\r", "").replace("\n", "").replace("\0", "")
+    let trimmed = cleaned.trim()
+    if trimmed.len() > 256 {
+        return trimmed[0..256].clone()
     }
     trimmed.clone()
 }

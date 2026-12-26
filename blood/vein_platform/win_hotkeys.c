@@ -20,6 +20,12 @@
 #define HOOK_SCOPE_POE2_OR_SELF 1
 #define HOOK_SCOPE_GLOBAL       2
 
+#define WIN_HOTKEY_ID_FIND_ITEM          10001
+#define WIN_HOTKEY_ID_OPEN_WIKI          10002
+#define WIN_HOTKEY_ID_OPEN_COE           10003
+#define WIN_HOTKEY_ID_STASH_SCROLL_LEFT  10004
+#define WIN_HOTKEY_ID_STASH_SCROLL_RIGHT 10005
+
 #if defined(_MSC_VER)
 #define VEIN_TLS __declspec(thread)
 #else
@@ -47,6 +53,7 @@ typedef struct {
     DWORD ui_tid;
     DWORD self_pid;
     HHOOK hook;
+    HHOOK mouse_hook;
     CRITICAL_SECTION cs;
     HookBinding bindings[MAX_HOOK_BINDINGS];
     size_t binding_count;
@@ -54,6 +61,8 @@ typedef struct {
     size_t head;
     size_t tail;
     int paused;
+    int stash_scroll_enabled;
+    int stash_scroll_reverse;
     int started;
     uint8_t phys_mods;
     ULONGLONG mod_down_tick[8];
@@ -299,6 +308,49 @@ static LRESULT CALLBACK ll_keyboard_proc(int code, WPARAM wp, LPARAM lp) {
     return 1;
 }
 
+static LRESULT CALLBACK ll_mouse_proc(int code, WPARAM wp, LPARAM lp) {
+    WinHotkeyHook *hk = tl_hk;
+    if (code != HC_ACTION || lp == 0 || !hk || wp != WM_MOUSEWHEEL) {
+        return CallNextHookEx(NULL, code, wp, lp);
+    }
+    const MSLLHOOKSTRUCT *ms = (const MSLLHOOKSTRUCT *)lp;
+    if (ms->dwExtraInfo == VEIN_SENDINPUT_TAG) {
+        return CallNextHookEx(NULL, code, wp, lp);
+    }
+    int enabled = 0;
+    int reverse = 0;
+    int paused = 0;
+    EnterCriticalSection(&hk->cs);
+    enabled = hk->stash_scroll_enabled;
+    reverse = hk->stash_scroll_reverse;
+    paused = hk->paused;
+    LeaveCriticalSection(&hk->cs);
+    if (!enabled || paused) {
+        return CallNextHookEx(NULL, code, wp, lp);
+    }
+    uint8_t eff_phys = reconcile_phys_mods(hk, GetTickCount64());
+    uint8_t eff_logical = logical_mods_from_phys(eff_phys);
+    if (eff_logical != 1u) {
+        return CallNextHookEx(NULL, code, wp, lp);
+    }
+    if (query_fg_kind(hk) != 1) {
+        return CallNextHookEx(NULL, code, wp, lp);
+    }
+    short delta = (short)HIWORD(ms->mouseData);
+    if (delta == 0) {
+        return CallNextHookEx(NULL, code, wp, lp);
+    }
+    bool scroll_up = delta > 0;
+    bool go_left = reverse ? !scroll_up : scroll_up;
+    enqueue_event(
+        hk,
+        go_left ? WIN_HOTKEY_ID_STASH_SCROLL_LEFT : WIN_HOTKEY_ID_STASH_SCROLL_RIGHT,
+        (int32_t)eff_phys
+    );
+    // Suppress PoE 2 camera zoom while Ctrl+MWheel switches stash tabs.
+    return 1;
+}
+
 static DWORD WINAPI win_hotkey_thread(LPVOID param) {
     WinHotkeyHook *hk = (WinHotkeyHook *)param;
     MSG msg;
@@ -312,6 +364,7 @@ static DWORD WINAPI win_hotkey_thread(LPVOID param) {
         SetEvent(hk->ready_ev);
         return 1;
     }
+    hk->mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, ll_mouse_proc, NULL, 0);
     hk->started = 1;
     SetEvent(hk->ready_ev);
 
@@ -320,6 +373,10 @@ static DWORD WINAPI win_hotkey_thread(LPVOID param) {
         DispatchMessageW(&msg);
     }
 
+    if (hk->mouse_hook) {
+        UnhookWindowsHookEx(hk->mouse_hook);
+        hk->mouse_hook = NULL;
+    }
     if (hk->hook) {
         UnhookWindowsHookEx(hk->hook);
         hk->hook = NULL;
@@ -398,6 +455,17 @@ void vein_platform_win_hotkey_set_paused(int64_t handle, int32_t paused) {
     WinHotkeyHook *hk = (WinHotkeyHook *)(intptr_t)handle;
     EnterCriticalSection(&hk->cs);
     hk->paused = paused != 0 ? 1 : 0;
+    LeaveCriticalSection(&hk->cs);
+}
+
+void vein_platform_win_hotkey_set_stash_scroll(int64_t handle, int32_t enabled, int32_t reverse) {
+    if (handle == 0) {
+        return;
+    }
+    WinHotkeyHook *hk = (WinHotkeyHook *)(intptr_t)handle;
+    EnterCriticalSection(&hk->cs);
+    hk->stash_scroll_enabled = enabled != 0 ? 1 : 0;
+    hk->stash_scroll_reverse = reverse != 0 ? 1 : 0;
     LeaveCriticalSection(&hk->cs);
 }
 

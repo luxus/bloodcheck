@@ -115,6 +115,9 @@ pub struct HotkeyConfig {
     pub price_check_locked: Option<HotkeyBinding> = .None
     pub open_settings: Option<HotkeyBinding> = .None
     pub item_search: Option<HotkeyBinding> = .None
+    pub find_item: Option<HotkeyBinding> = .None
+    pub open_wiki: Option<HotkeyBinding> = .None
+    pub open_coe: Option<HotkeyBinding> = .None
     pub macros: Vec<(HotkeyBinding, MacroAction)> = []
 }
 
@@ -126,6 +129,9 @@ pub enum HotkeyEvent {
     PriceCheckLocked { held_modifiers: Vec<ModifierKey> }
     OpenSettings
     ItemSearch
+    FindItem { held_modifiers: Vec<ModifierKey> }
+    OpenWiki
+    OpenCoe
     ChatCommand(str)
     RegexHotkey(str)
 }
@@ -333,6 +339,11 @@ pub fn HotkeyMatcher.is_hold_active(matcher: HotkeyMatcher) -> bool {
     matcher.hold_active
 }
 
+/// Whether either `LeftCtrl` or `RightCtrl` is currently held down.
+pub fn HotkeyMatcher.is_ctrl_held(matcher: HotkeyMatcher) -> bool {
+    matcher.held_mods[0] || matcher.held_mods[1]
+}
+
 /// Currently held physical modifier keys in deterministic order.
 pub fn HotkeyMatcher.held_modifiers(matcher: HotkeyMatcher) -> Vec<ModifierKey> {
     let out: Vec<ModifierKey> = []
@@ -399,6 +410,21 @@ pub fn HotkeyMatcher.handle_input(mut matcher: HotkeyMatcher, input: HotkeyInput
                     return .Some(.ItemSearch)
                 }
             }
+            if matcher.config.find_item is .Some(binding) {
+                if key == binding.key && modifiers_match(matcher, binding) {
+                    return .Some(.FindItem { held_modifiers: matcher.held_modifiers() })
+                }
+            }
+            if matcher.config.open_wiki is .Some(binding) {
+                if key == binding.key && modifiers_match(matcher, binding) {
+                    return .Some(.OpenWiki)
+                }
+            }
+            if matcher.config.open_coe is .Some(binding) {
+                if key == binding.key && modifiers_match(matcher, binding) {
+                    return .Some(.OpenCoe)
+                }
+            }
             for i in 0..matcher.config.macros.len() {
                 let (binding, action) = matcher.config.macros[i]
                 if key == binding.key && modifiers_match(matcher, binding) {
@@ -444,6 +470,9 @@ pub fn HotkeyConfig.from_settings(settings: AppSettings) -> HotkeyConfig {
         price_check_locked: optional_binding(settings.hotkey_locked.clone())
         open_settings: optional_binding(settings.hotkey_settings.clone())
         item_search: optional_binding(settings.hotkey_item_search.clone())
+        find_item: parse_hotkey_spec(settings.hotkey_find_item.clone())
+        open_wiki: parse_hotkey_spec(settings.hotkey_open_wiki.clone())
+        open_coe: parse_hotkey_spec(settings.hotkey_open_coe.clone())
         macros: macros
     }
 }

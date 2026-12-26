@@ -5,6 +5,7 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -193,6 +194,27 @@ int vein_platform_evdev_poll(const int32_t *fds, size_t count, int32_t *out_code
     return 0;
 }
 void vein_platform_evdev_close_all(const int32_t *fds, size_t count) { (void)fds; (void)count; }
+int vein_platform_evdev_open_mice(int32_t *fds_out, size_t max_fds) { (void)fds_out; (void)max_fds; return 0; }
+int vein_platform_evdev_poll_wheel(const int32_t *fds, size_t count, int32_t *out_delta) {
+    (void)fds; (void)count; (void)out_delta;
+    return 0;
+}
+int vein_platform_evdev_open_gamepads(int32_t *fds_out, size_t max_fds) { (void)fds_out; (void)max_fds; return 0; }
+int vein_platform_evdev_gamepad_abs_info(int32_t fd, int32_t axis_code, int32_t *out_min, int32_t *out_max) {
+    (void)fd; (void)axis_code; (void)out_min; (void)out_max;
+    return -1;
+}
+int vein_platform_evdev_gamepad_poll(
+    const int32_t *fds,
+    size_t count,
+    int32_t *out_dev_idx,
+    int32_t *out_type,
+    int32_t *out_code,
+    int32_t *out_value
+) {
+    (void)fds; (void)count; (void)out_dev_idx; (void)out_type; (void)out_code; (void)out_value;
+    return 0;
+}
 
 // --- WindowsNative ---
 
@@ -1199,6 +1221,166 @@ int32_t vein_platform_linux_open_url(const char *url) {
 int32_t vein_platform_linux_prefers_reduced_motion(void) { return 0; }
 int32_t vein_platform_linux_apply_update_and_restart(const char *staged_path, const char *target_path) {
     (void)staged_path; (void)target_path; return -1;
+}
+
+// --- Dynamic XInput gamepad polling (no xinput link-time dependency) ---
+
+typedef struct {
+    uint16_t wButtons;
+    uint8_t  bLeftTrigger;
+    uint8_t  bRightTrigger;
+    int16_t  sThumbLX;
+    int16_t  sThumbLY;
+    int16_t  sThumbRX;
+    int16_t  sThumbRY;
+} VeinXInputGamepad;
+
+typedef struct {
+    uint32_t          dwPacketNumber;
+    VeinXInputGamepad Gamepad;
+} VeinXInputState;
+
+typedef DWORD (WINAPI *VeinXInputGetStateFn)(DWORD dwUserIndex, VeinXInputState *pState);
+
+typedef struct {
+    int                  loaded;
+    VeinXInputGetStateFn get_state;
+    uint32_t             last_packet[4];
+    uint8_t              connected[4];
+    uint64_t             last_probe_ms[4];
+} VeinXInputCtx;
+
+static VeinXInputCtx g_xinput = { 0 };
+
+static VeinXInputGetStateFn vein_load_xinput(void) {
+    if (g_xinput.loaded) {
+        return g_xinput.get_state;
+    }
+    g_xinput.loaded = 1;
+    HMODULE mod = LoadLibraryW(L"xinput1_4.dll");
+    if (!mod) {
+        mod = LoadLibraryW(L"xinput9_1_0.dll");
+    }
+    if (!mod) {
+        return NULL;
+    }
+    g_xinput.get_state = (VeinXInputGetStateFn)(void *)GetProcAddress(mod, "XInputGetState");
+    return g_xinput.get_state;
+}
+
+// Polls XInput slots 0..3 with dwPacketNumber skip and 1000ms absent-slot throttle.
+// Returns 1 when a slot reported a new state, 0 otherwise.
+int32_t vein_platform_win_gamepad_poll(
+    uint64_t now_ms,
+    int32_t *out_slot,
+    int32_t *out_buttons,
+    int32_t *out_lt,
+    int32_t *out_rt,
+    int32_t *out_lx,
+    int32_t *out_ly,
+    int32_t *out_rx,
+    int32_t *out_ry
+) {
+    if (!out_slot || !out_buttons || !out_lt || !out_rt || !out_lx || !out_ly || !out_rx || !out_ry) {
+        return 0;
+    }
+    VeinXInputGetStateFn get_state = vein_load_xinput();
+    if (!get_state) {
+        return 0;
+    }
+    uint64_t tick = now_ms > 0uLL ? now_ms : (uint64_t)GetTickCount64();
+    for (DWORD slot = 0; slot < 4; slot++) {
+        if (!g_xinput.connected[slot] && g_xinput.last_probe_ms[slot] != 0uLL &&
+            tick >= g_xinput.last_probe_ms[slot] && (tick - g_xinput.last_probe_ms[slot]) < 1000uLL) {
+            continue;
+        }
+        g_xinput.last_probe_ms[slot] = tick;
+        VeinXInputState st;
+        memset(&st, 0, sizeof(st));
+        DWORD res = get_state(slot, &st);
+        if (res != ERROR_SUCCESS) {
+            if (g_xinput.connected[slot]) {
+                g_xinput.connected[slot] = 0u;
+                g_xinput.last_packet[slot] = 0u;
+                *out_slot = (int32_t)slot;
+                *out_buttons = 0;
+                *out_lt = 0;
+                *out_rt = 0;
+                *out_lx = 0;
+                *out_ly = 0;
+                *out_rx = 0;
+                *out_ry = 0;
+                return 1;
+            }
+            continue;
+        }
+        if (g_xinput.connected[slot] && st.dwPacketNumber == g_xinput.last_packet[slot]) {
+            continue;
+        }
+        g_xinput.connected[slot] = 1u;
+        g_xinput.last_packet[slot] = st.dwPacketNumber;
+        *out_slot = (int32_t)slot;
+        *out_buttons = (int32_t)st.Gamepad.wButtons;
+        *out_lt = (int32_t)st.Gamepad.bLeftTrigger;
+        *out_rt = (int32_t)st.Gamepad.bRightTrigger;
+        *out_lx = (int32_t)st.Gamepad.sThumbLX;
+        *out_ly = (int32_t)st.Gamepad.sThumbLY;
+        *out_rx = (int32_t)st.Gamepad.sThumbRX;
+        *out_ry = (int32_t)st.Gamepad.sThumbRY;
+        return 1;
+    }
+    return 0;
+}
+
+// Finds the executable directory of a live Path of Exile 2 process on Windows.
+int32_t vein_platform_win_poe2_exe_dir(uint8_t *out_buf, size_t out_cap) {
+    if (!out_buf || out_cap == 0) {
+        return -1;
+    }
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) {
+        return -1;
+    }
+    PROCESSENTRY32W pe;
+    memset(&pe, 0, sizeof(pe));
+    pe.dwSize = sizeof(pe);
+    int32_t found = -1;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            char name[512];
+            int nlen = WideCharToMultiByte(CP_UTF8, 0, pe.szExeFile, -1, name, sizeof(name), NULL, NULL);
+            if (nlen <= 0 || !ascii_contains_icase(name, "pathofexile")) {
+                continue;
+            }
+            HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+            if (!proc) {
+                continue;
+            }
+            wchar_t wpath[4096];
+            DWORD sz = 4096;
+            if (QueryFullProcessImageNameW(proc, 0, wpath, &sz) && sz > 0) {
+                wchar_t *last_sep = NULL;
+                for (DWORD i = 0; i < sz; i++) {
+                    if (wpath[i] == L'\\' || wpath[i] == L'/') {
+                        last_sep = &wpath[i];
+                    }
+                }
+                if (last_sep) {
+                    *last_sep = L'\0';
+                    int utf8_len = WideCharToMultiByte(CP_UTF8, 0, wpath, -1, (char *)out_buf, (int)out_cap, NULL, NULL);
+                    if (utf8_len > 1) {
+                        found = (int32_t)(utf8_len - 1);
+                    }
+                }
+            }
+            CloseHandle(proc);
+            if (found > 0) {
+                break;
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return found;
 }
 
 #endif

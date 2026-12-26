@@ -154,6 +154,12 @@ pub const WIN_HOTKEY_SCOPE_POE2_ONLY: i32 = 0
 pub const WIN_HOTKEY_SCOPE_POE2_OR_SELF: i32 = 1
 pub const WIN_HOTKEY_SCOPE_GLOBAL: i32 = 2
 
+pub const WIN_HOTKEY_ID_FIND_ITEM: u32 = 10001u32
+pub const WIN_HOTKEY_ID_OPEN_WIKI: u32 = 10002u32
+pub const WIN_HOTKEY_ID_OPEN_COE: u32 = 10003u32
+pub const WIN_HOTKEY_ID_STASH_SCROLL_LEFT: u32 = 10004u32
+pub const WIN_HOTKEY_ID_STASH_SCROLL_RIGHT: u32 = 10005u32
+
 /// Encodes a `HotkeyBinding`'s logical modifiers into the `win_hotkeys.c` bitmask (`1=Ctrl, 2=Alt, 4=Shift, 8=Super`).
 pub fn win_binding_mods_mask(binding: HotkeyBinding) -> i32 {
     let mask: i32 = 0
@@ -219,6 +225,32 @@ pub fn WindowsHotkeyListener.set_paused(listener: WindowsHotkeyListener, paused:
     }
 }
 
+/// Configures `WH_MOUSE_LL` `Ctrl+MWheel` stash tab scrolling (suppresses PoE 2 zoom when enabled).
+pub fn WindowsHotkeyListener.set_stash_scroll(listener: WindowsHotkeyListener, enabled: bool, reverse: bool) needs { WindowsNative } {
+    if listener.handle != 0 {
+        WindowsNative.hotkey_set_stash_scroll(
+            listener.handle,
+            if enabled { 1 } else { 0 },
+            if reverse { 1 } else { 0 },
+        )
+    }
+}
+
+/// Registers the `FindItem`, `OpenWiki`, and `OpenCoe` bindings with `WIN_HOTKEY_SCOPE_POE2_ONLY`.
+pub fn WindowsHotkeyListener.add_extra_bindings(listener: WindowsHotkeyListener, settings: AppSettings) needs { WindowsNative } {
+    if listener.handle == 0 { return }
+    if !settings.hotkey_find_item.trim().is_empty() {
+        let _ = listener.add_binding(WIN_HOTKEY_ID_FIND_ITEM, .Some(settings.hotkey_find_item.clone()), WIN_HOTKEY_SCOPE_POE2_ONLY)
+    }
+    if !settings.hotkey_open_wiki.trim().is_empty() {
+        let _ = listener.add_binding(WIN_HOTKEY_ID_OPEN_WIKI, .Some(settings.hotkey_open_wiki.clone()), WIN_HOTKEY_SCOPE_POE2_ONLY)
+    }
+    if !settings.hotkey_open_coe.trim().is_empty() {
+        let _ = listener.add_binding(WIN_HOTKEY_ID_OPEN_COE, .Some(settings.hotkey_open_coe.clone()), WIN_HOTKEY_SCOPE_POE2_ONLY)
+    }
+    listener.set_stash_scroll(settings.stash_scroll_enabled, settings.stash_scroll_reverse)
+}
+
 pub fn WindowsHotkeyListener.poll_event(listener: WindowsHotkeyListener) -> Option<WindowsHotkeyEvent> needs { WindowsNative } {
     if listener.handle == 0 { return .None }
     let out_id = NativeI32 {}
@@ -250,6 +282,20 @@ pub fn win_open_url(url: str) -> bool needs { WindowsNative } {
         WindowsNative.open_url(curl) == 0
     }
     ok
+}
+
+/// Returns the executable directory of a live Path of Exile 2 process on Windows, if running.
+pub fn win_poe2_exe_dir() -> Option<str> needs { WindowsNative } {
+    let buf: Vec<u8> = Vec.with_capacity(4096)
+    for _ in 0..4096 {
+        buf.push(0u8)
+    }
+    let n = WindowsNative.poe2_exe_dir(mut buf.items.slice_mut(0, 4096))
+    if n <= 0 {
+        return .None
+    }
+    let raw = std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()])
+    .Some(normalize_windows_verbatim_path(raw))
 }
 
 /// Returns the current executable path on Windows (normalized without `\\?\`).
@@ -388,6 +434,23 @@ pub fn WindowsInputInjector.send_chat_command(
     emit_win_actions(actions.view_of(), release.len(), ctrl, timing)
 }
 
+pub fn WindowsInputInjector.send_arrow(
+    go_left: bool,
+    timing: CopyTiming,
+) -> Result<(), PlatformError> needs { WindowsNative, std.sys.Clock } {
+    let actions = build_stash_scroll_actions(go_left)
+    emit_win_actions(actions.view_of(), 0, .RightCtrl, timing)
+}
+
+pub fn WindowsInputInjector.send_find_sequence(
+    held_modifiers: [ModifierKey],
+    timing: CopyTiming,
+) -> Result<(), PlatformError> needs { WindowsNative, std.sys.Clock } {
+    let (release, ctrl) = plan_win_injection(held_modifiers)
+    let actions = build_find_sequence_with_ctrl(release.view_of(), ctrl)
+    emit_win_actions(actions.view_of(), release.len(), ctrl, timing)
+}
+
 priv fn current_down_win_modifiers() -> Vec<ModifierKey> needs { WindowsNative } {
     let out: Vec<ModifierKey> = []
     let all: [ModifierKey; 8] = [
@@ -425,8 +488,8 @@ priv fn emit_win_actions(
 ) -> Result<(), PlatformError> needs { WindowsNative, std.sys.Clock } {
     for idx in 0..actions.len() {
         let action = actions[idx]
-        let is_primary = action.key == .C || action.key == .V || action.key == .Enter
-        if (action.key == .C || action.key == .V) && action.pressed && timing.modifier_settle_ms > 0 {
+        let is_primary = action.key == .A || action.key == .C || action.key == .F || action.key == .V || action.key == .Enter || action.key == .Left || action.key == .Right
+        if (action.key == .A || action.key == .C || action.key == .F || action.key == .V) && action.pressed && timing.modifier_settle_ms > 0 {
             std.time.sleep(std.time.millis(timing.modifier_settle_ms.to_i64()))
         }
         let (vk, ext) = input_key_to_win_vk(action.key)
@@ -457,9 +520,13 @@ priv fn input_key_to_win_vk(key: InputKey) -> (i32, i32) {
         .Modifier(.RightAlt) => (0xA5, 1)
         .Modifier(.LeftMeta) => (0x5B, 1)
         .Modifier(.RightMeta) => (0x5C, 1)
+        .A => (0x41, 0)
         .C => (0x43, 0)
+        .F => (0x46, 0)
         .V => (0x56, 0)
         .Enter => (0x0D, 0)
+        .Left => (0x25, 1)
+        .Right => (0x27, 1)
     }
 }
 

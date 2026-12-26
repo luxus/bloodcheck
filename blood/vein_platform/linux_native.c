@@ -311,9 +311,13 @@ int vein_platform_uinput_open(void) {
         KEY_RIGHTALT,
         KEY_LEFTMETA,
         KEY_RIGHTMETA,
+        KEY_A,
         KEY_C,
+        KEY_F,
         KEY_V,
         KEY_ENTER,
+        KEY_LEFT,
+        KEY_RIGHT,
     };
     for (size_t i = 0; i < sizeof(keycodes) / sizeof(keycodes[0]); i++) {
         if (ioctl(fd, UI_SET_KEYBIT, keycodes[i]) < 0) {
@@ -534,6 +538,192 @@ void vein_platform_evdev_close_all(const int32_t *fds, size_t count) {
     }
 }
 
+static int is_evdev_mouse_wheel(int fd) {
+    char name[256];
+    memset(name, 0, sizeof(name));
+    if (ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name) >= 0) {
+        if (contains_icase(name, "vein")) {
+            return 0;
+        }
+    }
+    uint8_t evbits[(EV_MAX / 8) + 1];
+    memset(evbits, 0, sizeof(evbits));
+    if (ioctl(fd, EVIOCGBIT(0, sizeof(evbits)), evbits) < 0) {
+        return 0;
+    }
+    if (!test_bit(evbits, sizeof(evbits), EV_REL)) {
+        return 0;
+    }
+    uint8_t relbits[(REL_MAX / 8) + 1];
+    memset(relbits, 0, sizeof(relbits));
+    if (ioctl(fd, EVIOCGBIT(EV_REL, sizeof(relbits)), relbits) < 0) {
+        return 0;
+    }
+    return test_bit(relbits, sizeof(relbits), REL_WHEEL);
+}
+
+static int is_evdev_gamepad(int fd) {
+    char name[256];
+    memset(name, 0, sizeof(name));
+    if (ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name) >= 0) {
+        if (contains_icase(name, "vein")) {
+            return 0;
+        }
+    }
+    uint8_t keybits[(KEY_MAX / 8) + 1];
+    memset(keybits, 0, sizeof(keybits));
+    if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybits)), keybits) < 0) {
+        return 0;
+    }
+    return test_bit(keybits, sizeof(keybits), BTN_GAMEPAD) || test_bit(keybits, sizeof(keybits), BTN_SOUTH);
+}
+
+static int open_evdev_matching(int32_t *fds_out, size_t max_fds, int (*predicate)(int)) {
+    if (!fds_out || max_fds == 0) {
+        return 0;
+    }
+    DIR *dir = opendir("/dev/input");
+    if (!dir) {
+        return 0;
+    }
+    size_t opened = 0;
+    struct dirent *ent;
+    while (opened < max_fds && (ent = readdir(dir)) != NULL) {
+        if (strncmp(ent->d_name, "event", 5) != 0) {
+            continue;
+        }
+        char path[320];
+        int written = snprintf(path, sizeof(path), "/dev/input/%s", ent->d_name);
+        if (written <= 0 || (size_t)written >= sizeof(path)) {
+            continue;
+        }
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) {
+            continue;
+        }
+        if (predicate(fd)) {
+            fds_out[opened++] = (int32_t)fd;
+        } else {
+            close(fd);
+        }
+    }
+    closedir(dir);
+    return (int)opened;
+}
+
+int vein_platform_evdev_open_mice(int32_t *fds_out, size_t max_fds) {
+    return open_evdev_matching(fds_out, max_fds, is_evdev_mouse_wheel);
+}
+
+// Polls open mouse fds for one EV_REL + REL_WHEEL event (ignoring REL_WHEEL_HI_RES).
+// Returns 1 on event, 0 when none ready, -1 on invalid args, or -(index + 2) on disconnect.
+int vein_platform_evdev_poll_wheel(const int32_t *fds, size_t count, int32_t *out_delta) {
+    if (!out_delta || (count > 0 && !fds)) {
+        return -1;
+    }
+    for (size_t i = 0; i < count; i++) {
+        int fd = fds[i];
+        if (fd < 0) {
+            continue;
+        }
+        for (;;) {
+            struct input_event ev;
+            ssize_t n = read(fd, &ev, sizeof(ev));
+            if (n < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    break;
+                }
+                return -(int)(i + 2);
+            }
+            if ((size_t)n < sizeof(ev)) {
+                break;
+            }
+            if (ev.type == EV_REL && ev.code == REL_WHEEL && ev.value != 0) {
+                *out_delta = (int32_t)ev.value;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+int vein_platform_evdev_open_gamepads(int32_t *fds_out, size_t max_fds) {
+    return open_evdev_matching(fds_out, max_fds, is_evdev_gamepad);
+}
+
+int vein_platform_evdev_gamepad_abs_info(int32_t fd, int32_t axis_code, int32_t *out_min, int32_t *out_max) {
+    if (fd < 0 || axis_code < 0 || axis_code > ABS_MAX || !out_min || !out_max) {
+        return -1;
+    }
+    struct input_absinfo info;
+    memset(&info, 0, sizeof(info));
+    if (ioctl(fd, EVIOCGABS((unsigned int)axis_code), &info) < 0) {
+        return -1;
+    }
+    *out_min = (int32_t)info.minimum;
+    *out_max = (int32_t)info.maximum;
+    return 0;
+}
+
+// Polls open gamepad fds for one EV_KEY (value != 2) or EV_ABS (sticks/triggers/hat0) event.
+// Returns 1 on event, 0 when none ready, -1 on invalid args, or -(index + 2) on disconnect.
+int vein_platform_evdev_gamepad_poll(
+    const int32_t *fds,
+    size_t count,
+    int32_t *out_dev_idx,
+    int32_t *out_type,
+    int32_t *out_code,
+    int32_t *out_value
+) {
+    if (!out_dev_idx || !out_type || !out_code || !out_value || (count > 0 && !fds)) {
+        return -1;
+    }
+    for (size_t i = 0; i < count; i++) {
+        int fd = fds[i];
+        if (fd < 0) {
+            continue;
+        }
+        for (;;) {
+            struct input_event ev;
+            ssize_t n = read(fd, &ev, sizeof(ev));
+            if (n < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    break;
+                }
+                return -(int)(i + 2);
+            }
+            if ((size_t)n < sizeof(ev)) {
+                break;
+            }
+            if (ev.type == EV_KEY && ev.value != 2) {
+                *out_dev_idx = (int32_t)i;
+                *out_type = (int32_t)EV_KEY;
+                *out_code = (int32_t)ev.code;
+                *out_value = (int32_t)ev.value;
+                return 1;
+            }
+            if (ev.type == EV_ABS) {
+                uint16_t c = ev.code;
+                if (c == ABS_X || c == ABS_Y || c == ABS_RX || c == ABS_RY ||
+                    c == ABS_Z || c == ABS_RZ || c == ABS_HAT0X || c == ABS_HAT0Y) {
+                    *out_dev_idx = (int32_t)i;
+                    *out_type = (int32_t)EV_ABS;
+                    *out_code = (int32_t)c;
+                    *out_value = (int32_t)ev.value;
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 // --- WindowsNative stubs on Linux ---
 
 int32_t vein_platform_win_cursor_pos(int32_t *out_x, int32_t *out_y) {
@@ -588,11 +778,33 @@ int32_t vein_platform_win_hotkey_add(int64_t handle, int32_t id, int32_t vk, int
 void vein_platform_win_hotkey_set_paused(int64_t handle, int32_t paused) {
     (void)handle; (void)paused;
 }
+void vein_platform_win_hotkey_set_stash_scroll(int64_t handle, int32_t enabled, int32_t reverse) {
+    (void)handle; (void)enabled; (void)reverse;
+}
 int32_t vein_platform_win_hotkey_poll(int64_t handle, int32_t *out_id, int32_t *out_mods_mask) {
     (void)handle; (void)out_id; (void)out_mods_mask;
     return 0;
 }
 void vein_platform_win_hotkey_stop(int64_t handle) { (void)handle; }
+int32_t vein_platform_win_gamepad_poll(
+    uint64_t now_ms,
+    int32_t *out_slot,
+    int32_t *out_buttons,
+    int32_t *out_lt,
+    int32_t *out_rt,
+    int32_t *out_lx,
+    int32_t *out_ly,
+    int32_t *out_rx,
+    int32_t *out_ry
+) {
+    (void)now_ms; (void)out_slot; (void)out_buttons;
+    (void)out_lt; (void)out_rt; (void)out_lx; (void)out_ly; (void)out_rx; (void)out_ry;
+    return 0;
+}
+int32_t vein_platform_win_poe2_exe_dir(uint8_t *out_buf, size_t out_cap) {
+    (void)out_buf; (void)out_cap;
+    return -1;
+}
 
 // --- Hidden-window Wayland / X11 clipboard helpers (wl-copy / wl-paste / xclip) ---
 

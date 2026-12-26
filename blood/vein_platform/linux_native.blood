@@ -20,6 +20,17 @@ pub shareable extern service LinuxNative {
     fn evdev_open_all(mut fds_out: [i32]) -> i32 = "vein_platform_evdev_open_all"
     fn evdev_poll(fds: [i32], mut out_code: NativeI32, mut out_value: NativeI32) -> i32 = "vein_platform_evdev_poll"
     fn evdev_close_all(fds: [i32]) = "vein_platform_evdev_close_all"
+    fn evdev_open_mice(mut fds_out: [i32]) -> i32 = "vein_platform_evdev_open_mice"
+    fn evdev_poll_wheel(fds: [i32], mut out_delta: NativeI32) -> i32 = "vein_platform_evdev_poll_wheel"
+    fn evdev_open_gamepads(mut fds_out: [i32]) -> i32 = "vein_platform_evdev_open_gamepads"
+    fn evdev_gamepad_abs_info(fd: i32, axis_code: i32, mut out_min: NativeI32, mut out_max: NativeI32) -> i32 = "vein_platform_evdev_gamepad_abs_info"
+    fn evdev_gamepad_poll(
+        fds: [i32],
+        mut out_dev_idx: NativeI32,
+        mut out_type: NativeI32,
+        mut out_code: NativeI32,
+        mut out_value: NativeI32,
+    ) -> i32 = "vein_platform_evdev_gamepad_poll"
     fn tray_start(league: std.ffi.CStr, tooltip: std.ffi.CStr) -> i64 = "vein_platform_linux_tray_start"
     fn tray_fd(handle: i64) -> i32 = "vein_platform_linux_tray_fd"
     fn tray_poll(handle: i64) -> i32 = "vein_platform_linux_tray_poll"
