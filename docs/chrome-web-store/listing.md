@@ -4,9 +4,10 @@ Copy-paste reference for the Chrome Web Store Developer Console.
 
 ## Store Listing
 
-- **Extension ID:** `lcnekehdhkmfnioohbhekggfigppkkej`
+- **Extension ID:** `lcnekehdhkmfnioohbhekggfigppkkej` (pinned via `extensions/chrome-sync/manifest.json` `"key"` for unpacked dev installs; stripped by `just chrome-store-zip` for store upload)
 - **Store URL (once approved):** `https://chromewebstore.google.com/detail/vein-sync/lcnekehdhkmfnioohbhekggfigppkkej`
 - **Name:** `Vein Sync`
+- **Extension Version:** `0.1.0` (`extensions/chrome-sync/manifest.json`, companion to desktop `vein v0.8.0`)
 - **Summary (131 / 132 chars):**
   `Syncs Path of Exile 2 session cookies locally to the Vein desktop price checker via Chrome Native Messaging. 100% local, zero servers.`
 - **Category:** `Tools` (or `Workflow & Planning`)
@@ -23,7 +24,7 @@ Vein Sync is the official companion extension for vein — a fast, native, open-
 Instead of manually copying cURL headers from DevTools every time your session expires, Vein Sync automatically forwards your Path of Exile 2 session cookies directly to your local vein desktop app using Chrome Native Messaging (io.vein.sync).
 
 Features:
-- Automatic sync whenever POESESSID or cf_clearance changes
+- Automatic sync whenever POESESSID or cf_clearance changes (serialized to prevent races)
 - One-click manual sync and quick link to Path of Exile 2 Trade
 - Live status indicators for POESESSID, cf_clearance, and the local vein host
 - Deduplicates unchanged cookies in memory using a SHA-256 fingerprint
@@ -43,7 +44,7 @@ https://github.com/luxus/vein/releases
 
 Generated locally under `dist/` (24-bit RGB PNG, no alpha channel):
 
-- `dist/vein-sync-chrome-web-store.zip` (built via `just chrome-store-zip`, `"key"` stripped)
+- `dist/vein-sync-chrome-web-store.zip` (built via `just chrome-store-zip`, `"key"` and `README.md` stripped)
 - `dist/cws-screenshot-1280x800.png` (`1280×800`, RGB PNG)
 - `dist/cws-promo-440x280.png` (`440×280`, RGB PNG)
 - Store icon: `extensions/chrome-sync/icons/icon128.png` (`128×128`)
