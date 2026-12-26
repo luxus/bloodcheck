@@ -32,7 +32,7 @@ pub fn render_onboarding_content(model: Model, p: Palette, mut v: ui.View<Msg>) 
     let subtitle = onboarding_stage_subtitle(model.onboarding_stage)
 
     v.stack("onboarding_dialog", ui.Box { w: .Fill, h: .Fixed { pt: ONBOARDING_CARD_H } }) { mut v =>
-        // Subtle atmospheric arterial vessels framing the ritual card
+        // Calm obsidian ambient glow framing the ritual card
         render_onboarding_backdrop(mut v, "ob_backdrop", ONBOARDING_CARD_W, ONBOARDING_CARD_H, progress, pulse, reduced, p)
 
         v.col("ob_chrome", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
@@ -68,7 +68,7 @@ pub fn render_onboarding_content(model: Model, p: Palette, mut v: ui.View<Msg>) 
                 }
             }
 
-            // Canvas-drawn arterial blood vessel progress bar (0% -> 33% -> 66% -> 100%)
+            // Sleek obsidian progress track with circular milestone dots (25% -> 50% -> 75% -> 100%)
             v.row("ob_vessel_wrap", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, pad: ui.Insets.xy(22.0, 0.0), align: .Center }) { mut v =>
                 render_onboarding_progress_vessel(
                     mut v,
@@ -108,19 +108,25 @@ pub fn render_onboarding_content(model: Model, p: Palette, mut v: ui.View<Msg>) 
 
 priv fn render_awakening_view(icons: IconGpuStore, elapsed_ms: u64, reduced_motion: bool, p: Palette, mut v: ui.View<Msg>) {
     let e = elapsed_ms.to_f32()
+    let env_t = if e <= 0.0 { 0.0 } else if e >= 420.0 { 1.0 } else { e / 420.0 }
+    let env = if reduced_motion { 1.0 } else { motion.ease_at(motion.Ease.crisp(), env_t) }
     let title_alpha = if reduced_motion { 1.0 } else { ob_fade(e, 260.0, 760.0) }
     let sub_alpha = if reduced_motion { 1.0 } else { ob_fade(e, 520.0, 1080.0) }
     let status_alpha = if reduced_motion { 1.0 } else { ob_fade(e, 740.0, 1220.0) }
     let hint_alpha = if reduced_motion { 0.8 } else { ob_fade(e, 920.0, 1460.0) * 0.85 }
-    let pulse = if reduced_motion { 0.45 } else { cardiac_pulse_intensity(elapsed_ms) }
+    let beat = if reduced_motion { 0.30 } else { cardiac_pulse_intensity(elapsed_ms) }
+    let slow_breath = splash_slow_breath(elapsed_ms, reduced_motion)
     let status_line = awakening_status_line(elapsed_ms)
+    let scale_t = if e <= 0.0 { 0.0 } else if e >= 480.0 { 1.0 } else { e / 480.0 }
+    let entry_scale = if reduced_motion { 1.0 } else { 0.90 + 0.10 * motion.ease_at(motion.Ease.crisp(), scale_t) }
 
     let bg_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x070506u32, 1.0)) })
+    let ov_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
     v.stack("ob_awakening", ui.Box { w: .Fill, h: .Fixed { pt: ONBOARDING_CARD_H }, style: bg_st }) { mut v =>
         v.on_click(.SkipAwakening)
         render_awakening_canvas(mut v, "aw_canvas", ONBOARDING_CARD_W, ONBOARDING_CARD_H, elapsed_ms, reduced_motion, p)
 
-        // Centered real fractured-obsidian `vein.png` stone emblem over the volcanic fissure glow
+        // Centered obsidian `vein.png` emblem matching startup splash (quiet dark rim + inner V-fissure pulse)
         let emblem_top = (ONBOARDING_CARD_H * 0.36) - 56.0
         v.col("aw_emblem_wrap", ui.Box {
             w: .Fill
@@ -129,46 +135,52 @@ priv fn render_awakening_view(icons: IconGpuStore, elapsed_ms: u64, reduced_moti
             justify: .Start
             pad: ui.Insets { left: 0.0, top: emblem_top, right: 0.0, bottom: 0.0 }
         }) { mut v =>
-            let glow_frame = v.style(ui.Style {
-                bg: .Some(ui.Color.from_rgb(0x0B0809u32, 1.0))
-                border: .Some(ui.Color.from_rgb(0xB81D26u32, 0.45 + pulse * 0.40))
-                border_w: 1.0
+            let rim_col = ui.Color.from_rgb(0x1C1012u32, env * 0.36)
+            let logo_st = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(0x0B0608u32, env))
+                border: .Some(rim_col)
+                border_w: 0.75
                 radius: 22.0
                 corners: .Squircle
                 clip_children: true
-                scale: 1.0 + (if reduced_motion { 0.0 } else { pulse * 0.022 })
-                shadow_blur: 28.0
-                shadow_dy: 8.0
-                shadow_alpha: 0.65
+                scale: entry_scale
+                opacity: env
             })
-            let sh_ov = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
-            v.stack("aw_emblem", ui.Box { w: .Fixed { pt: 112.0 }, h: .Fixed { pt: 112.0 }, style: glow_frame }) { mut v =>
+            v.stack("aw_emblem", ui.Box { w: .Fixed { pt: 112.0 }, h: .Fixed { pt: 112.0 }, style: logo_st }) { mut v =>
                 if icons.get("brand:vein") is .Some(img_id) {
                     v.image("aw_logo_img", ui.Size { w: 112.0, h: 112.0 }, img_id)
                 } else {
-                    draw_vein_logo(mut v, "aw_logo_fb", 96.0, p)
+                    draw_vein_logo(mut v, "aw_logo_fb", 112.0, p)
                 }
-                v.canvas_styled("aw_shimmer", ui.Size { w: 112.0, h: 112.0 }, sh_ov) { mut c, _t =>
-                    let sweep_u = if reduced_motion {
-                        0.48
-                    } else {
-                        let raw = (elapsed_ms.to_f32() / 1600.0)
-                        raw - raw.to_i64().to_f32()
+                if icons.get("brand:vein_glow") is .Some(glow_id) {
+                    let v_pulse_alpha = logo_v_pulse_alpha(elapsed_ms, env, reduced_motion)
+                    let glow_ov_st = v.style(ui.Style {
+                        overlay: true
+                        blocks_input: false
+                        bg: .Some(ui.Color.clear())
+                        opacity: v_pulse_alpha
+                    })
+                    v.row("aw_v_glow_wrap", ui.Box { w: .Fixed { pt: 112.0 }, h: .Fixed { pt: 112.0 }, style: glow_ov_st }) { mut v =>
+                        v.image("aw_v_glow", ui.Size { w: 112.0, h: 112.0 }, glow_id)
                     }
-                    draw_logo_shimmer_sheen(mut c, 112.0, sweep_u, pulse, 1.0)
                 }
             }
+        }
+
+        // 18 tumbling gold/black volcanic ash flakes matching startup splash z-order
+        v.canvas_styled("aw_ash", ui.Size { w: ONBOARDING_CARD_W, h: ONBOARDING_CARD_H }, ov_st) { mut c, _t =>
+            draw_volcanic_ash_flakes(mut c, ONBOARDING_CARD_W * 0.5, ONBOARDING_CARD_H * 0.36 + 68.0, 165.0, 66.0, elapsed_ms, beat, env, reduced_motion)
         }
 
         // Subtle smoldering crimson top glint
         let glint_st = v.style(ui.Style {
             overlay: true
             blocks_input: false
-            bg: .Some(ui.Color.from_rgb(0xD6141Fu32, 0.38 + pulse * 0.30))
+            bg: .Some(ui.Color.from_rgb(0xB81420u32, 0.24 + slow_breath * 0.16))
         })
         v.rect("aw_glint", ui.Box { w: .Fill, h: .Fixed { pt: 1.5 }, style: glint_st })
 
-        // Staggered typography reveal anchored beneath the crystallizing V-fissure sigil
+        // Staggered typography reveal anchored beneath the obsidian emblem
         v.col("aw_copy", ui.Box {
             w: .Fill
             h: .Fill
@@ -189,7 +201,7 @@ priv fn render_awakening_view(icons: IconGpuStore, elapsed_ms: u64, reduced_moti
             )
             v.row("aw_status_row", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, gap: 7.0, align: .Center, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 let dot_st = v.style(ui.Style {
-                    bg: .Some(ui.Color.from_rgb(CRIMSON_BRIGHT, status_alpha * (0.45 + pulse * 0.55)))
+                    bg: .Some(ui.Color.from_rgb(CRIMSON_BRIGHT, status_alpha * (0.45 + beat * 0.55)))
                     corners: .Circle
                 })
                 v.rect("aw_dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot_st })

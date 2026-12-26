@@ -327,3 +327,151 @@ test "economy cache rejects corrupt JSON and honors TTL boundaries" {
     // Clock skew (now < updated_at) saturates to 0 (fresh, never underflows).
     assert !snap.is_stale(5_000, 60)
 }
+
+test "mock-http: legacy cookie get-characters excludes PoE 1 chars and flags OAuth" {
+    let body = "[{\"name\":\"OldWitch\",\"class\":\"Necromancer\",\"level\":95,\"league\":\"Standard\",\"realm\":\"pc\"},{\"name\":\"OldMarauder\",\"class\":\"Juggernaut\",\"level\":92,\"league\":\"Standard\"}]"
+    let cfg = make_stub_client([
+        http.StubRoute.text(
+            .Get,
+            .Exact { path: "/character-window/get-characters" },
+            200,
+            body,
+        ),
+    ])
+    provide { std.sys.Clock.Test, http.Client.Stub(move cfg) } {
+        let creds = TradeCredentials { poesessid: .Some("test_sess") }
+        let .Ok(client) = make_loopback_trade_client(false) else { assert false; return }
+        let .Ok(res) = fetch_poe2_characters_detailed(mut client, creds, .None) else {
+            assert false
+            return
+        }
+        assert res.characters.len() == 0
+        assert res.excluded_non_poe2 == 2
+        assert res.needs_oauth_for_poe2
+        assert res.source_label == "Session Cookie (filtered to poe2)"
+
+        let .Ok(compat) = fetch_poe2_characters(mut client, creds) else {
+            assert false
+            return
+        }
+        assert compat.len() == 0
+
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 2
+        assert reqs[0].url.contains("realm=poe2")
+    }
+}
+
+test "mock-http: legacy cookie get-characters keeps only explicit poe2 characters" {
+    let body = "[{\"name\":\"OldWitch\",\"class\":\"Necromancer\",\"level\":95,\"league\":\"Standard\",\"realm\":\"pc\"},{\"name\":\"VeinMonk\",\"class\":\"Invoker\",\"level\":87,\"league\":\"Standard\",\"realm\":\"poe2\"},{\"name\":\"NoRealm\",\"class\":\"Slayer\",\"level\":90,\"league\":\"Standard\"}]"
+    let cfg = make_stub_client([
+        http.StubRoute.text(
+            .Get,
+            .Exact { path: "/character-window/get-characters" },
+            200,
+            body,
+        ),
+    ])
+    provide { std.sys.Clock.Test, http.Client.Stub(move cfg) } {
+        let creds = TradeCredentials { poesessid: .Some("test_sess") }
+        let .Ok(client) = make_loopback_trade_client(false) else { assert false; return }
+        let .Ok(res) = fetch_poe2_characters_detailed(mut client, creds, .Some("   ")) else {
+            assert false
+            return
+        }
+        assert res.characters.len() == 1
+        assert res.characters[0].name == "VeinMonk"
+        assert res.excluded_non_poe2 == 2
+        assert res.needs_oauth_for_poe2
+        assert res.source_label == "Session Cookie (filtered to poe2)"
+    }
+}
+
+test "mock-http: OAuth /character/poe2 sends Bearer header and keeps PoE 2 chars" {
+    let body = "{\"characters\":[{\"name\":\"OAuthMonk\",\"class\":\"Invoker\",\"level\":88,\"league\":\"Dawn of the Hunt\"},{\"name\":\"OAuthRanger\",\"class\":\"Deadeye\",\"level\":91,\"league\":\"Standard\",\"realm\":\"POE2\"},{\"name\":\"StrayPoe1\",\"class\":\"Occultist\",\"level\":99,\"league\":\"Standard\",\"realm\":\"pc\"}]}"
+    let cfg = make_stub_client([
+        http.StubRoute.text(
+            .Get,
+            .Exact { path: "/character/poe2" },
+            200,
+            body,
+        ),
+    ])
+    provide { std.sys.Clock.Test, http.Client.Stub(move cfg) } {
+        let empty_creds = TradeCredentials {}
+        let .Ok(client) = TradeClient.with_base_url_for_loopback("http://127.0.0.1:18080", empty_creds.clone()) else {
+            assert false
+            return
+        }
+        assert fetch_poe2_characters_detailed(mut client, empty_creds, .None) is .Err(.SessionExpired)
+        assert fetch_poe2_characters_detailed(mut client, empty_creds, .Some("  ")) is .Err(.SessionExpired)
+
+        let .Ok(res) = fetch_poe2_characters_detailed(mut client, empty_creds, .Some("  oauth_tok_123  ")) else {
+            assert false
+            return
+        }
+        assert res.characters.len() == 2
+        assert res.characters[0].name == "OAuthMonk"
+        assert res.characters[0].realm is .Some("poe2")
+        assert res.characters[1].name == "OAuthRanger"
+        assert res.excluded_non_poe2 == 1
+        assert !res.needs_oauth_for_poe2
+        assert res.source_label == "OAuth 2.1 (/character/poe2)"
+
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1
+        assert reqs[0].url.ends_with("/character/poe2")
+        assert reqs[0].headers.get("Authorization") is .Some("Bearer oauth_tok_123")
+    }
+}
+
+test "mock-http: account filters exclude pc and omitted realm and keep poe2" {
+    let body = "{\"filters\":[{\"id\":\"f1\",\"name\":\"PoE1 PC\",\"realm\":\"pc\"},{\"id\":\"f2\",\"name\":\"Omitted Realm\"},{\"id\":\"f3\",\"name\":\"PoE2 Strict\",\"realm\":\"poe2\"},{\"id\":\"f4\",\"name\":\"PoE2 Upper\",\"realm\":\" PoE2 \"}]}"
+    let cfg = make_stub_client([
+        http.StubRoute.text(
+            .Get,
+            .Exact { path: "/api/item-filter" },
+            200,
+            body,
+        ),
+        http.StubRoute.text(
+            .Get,
+            .Exact { path: "/item-filter" },
+            200,
+            body,
+        ),
+    ])
+    provide { std.sys.Clock.Test, http.Client.Stub(move cfg) } {
+        let creds = TradeCredentials { poesessid: .Some("test_sess") }
+        let .Ok(client) = make_loopback_trade_client(false) else { assert false; return }
+        let .Ok(res) = fetch_account_filters_detailed(mut client, creds, .None) else {
+            assert false
+            return
+        }
+        assert res.filters.len() == 2
+        assert res.filters[0].id == "f3"
+        assert res.filters[1].id == "f4"
+        assert res.excluded_non_poe2 == 2
+
+        let .Ok(compat) = fetch_account_filters(mut client, creds) else {
+            assert false
+            return
+        }
+        assert compat.len() == 2
+
+        let empty_creds = TradeCredentials {}
+        let .Ok(oauth_client) = TradeClient.with_base_url_for_loopback("http://127.0.0.1:18080", empty_creds.clone()) else {
+            assert false
+            return
+        }
+        let .Ok(oauth_res) = fetch_account_filters_with_oauth(mut oauth_client, empty_creds, .Some("tok_filter")) else {
+            assert false
+            return
+        }
+        assert oauth_res.len() == 2
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 3
+        assert reqs[2].url.ends_with("/item-filter")
+        assert reqs[2].headers.get("Authorization") is .Some("Bearer tok_filter")
+    }
+}

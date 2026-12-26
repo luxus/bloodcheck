@@ -2,6 +2,8 @@ namespace vein_trade
 
 pub const POE_WEB_HOST: str = "www.pathofexile.com"
 pub const POE_API_HOST: str = "api.pathofexile.com"
+pub const POE2_CHARACTERS_API_PATH: str = "/character/poe2"
+pub const POE2_OAUTH_DOCS_HINT: str = "GGG's legacy /character-window/get-characters endpoint ignores ?realm=poe2 with POESESSID and returns PoE 1 characters. Register a GGG OAuth 2.1 app (scope: account:characters) to fetch real PoE 2 characters from api.pathofexile.com/character/poe2."
 pub const DEFAULT_OAUTH_AUTH_URL: str = "https://www.pathofexile.com/oauth/authorize"
 pub const DEFAULT_OAUTH_TOKEN_URL: str = "https://www.pathofexile.com/oauth/token"
 priv const ACCOUNT_MAX_BODY_BYTES: u64 = 2 * 1024 * 1024
@@ -26,7 +28,7 @@ pub fn AuthMode.label(mode: AuthMode) -> str {
     }
 }
 
-/// Summary of a Path of Exile 2 character returned by `get-characters?realm=poe2`.
+/// Summary of a Path of Exile character returned by GGG character APIs.
 @derive(std.Json, Eq)
 pub struct CharacterSummary {
     pub name: str
@@ -41,8 +43,22 @@ pub struct CharacterSummary {
 pub struct OnlineFilterSummary {
     pub id: str
     @std.Json(alias: "name") pub filter_name: str = ""
-    pub realm: str = "poe2"
+    pub realm: str = ""
     @std.Json(omit_empty: true) pub description: Option<str> = .None
+}
+
+/// Detailed result of fetching PoE 2 characters, including non-PoE-2 exclusion counts.
+pub struct AccountCharactersResult {
+    pub characters: Vec<CharacterSummary> = []
+    pub excluded_non_poe2: u64 = 0
+    pub needs_oauth_for_poe2: bool = false
+    pub source_label: str = ""
+}
+
+/// Detailed result of fetching online item filters, including non-PoE-2 exclusion counts.
+pub struct AccountFiltersResult {
+    pub filters: Vec<OnlineFilterSummary> = []
+    pub excluded_non_poe2: u64 = 0
 }
 
 /// Snapshot of the user's PoE 2 account connection and synced metadata.
@@ -98,12 +114,115 @@ priv fn has_session_cookie(creds: TradeCredentials) -> bool {
     }
 }
 
-/// Fetches the user's live PoE 2 character list using `POESESSID`.
-/// Hits `GET https://www.pathofexile.com/character-window/get-characters?realm=poe2`.
-pub fn fetch_poe2_characters(
+priv fn normalize_oauth_token(oauth_access_token: Option<str>) -> Option<str> {
+    match oauth_access_token {
+        .Some(t) => {
+            let trimmed = t.trim()
+            if trimmed.is_empty() { .None } else { .Some(trimmed.clone()) }
+        }
+        .None => .None
+    }
+}
+
+/// Returns `true` when `realm` matches `"poe2"` after trimming (case-insensitive).
+pub fn is_poe2_realm(realm: str) -> bool {
+    realm.trim().eq_ignore_ascii_case("poe2")
+}
+
+/// Keeps only character summaries whose `realm` is explicitly `"poe2"`.
+/// Returns `(poe2_characters, excluded_count)`.
+pub fn filter_poe2_characters(chars: Vec<CharacterSummary>) -> (Vec<CharacterSummary>, u64) {
+    let kept: Vec<CharacterSummary> = []
+    let excluded: u64 = 0
+    for i in 0..chars.len() {
+        let ch = chars[i]
+        let keep = if ch.realm is .Some(r) { is_poe2_realm(r) } else { false }
+        if keep {
+            kept.push(ch.clone())
+        } else {
+            excluded += 1
+        }
+    }
+    (kept, excluded)
+}
+
+/// Keeps only online item filters whose `realm` matches `"poe2"`.
+/// Returns `(poe2_filters, excluded_count)`.
+pub fn filter_poe2_online_filters(filters: Vec<OnlineFilterSummary>) -> (Vec<OnlineFilterSummary>, u64) {
+    let kept: Vec<OnlineFilterSummary> = []
+    let excluded: u64 = 0
+    for i in 0..filters.len() {
+        let f = filters[i]
+        if is_poe2_realm(f.realm) {
+            kept.push(f.clone())
+        } else {
+            excluded += 1
+        }
+    }
+    (kept, excluded)
+}
+
+@derive(std.Json)
+priv struct CharactersEnvelope {
+    @std.Json(omit_empty: true) pub characters: Vec<CharacterSummary> = []
+}
+
+priv fn decode_characters_json(body: str) -> Result<Vec<CharacterSummary>, TradeError> {
+    let trimmed = body.trim()
+    if trimmed.starts_with("[") {
+        return decode_text<Vec<CharacterSummary>>(trimmed, 200)
+    }
+    let env = decode_text<CharactersEnvelope>(trimmed, 200)?
+    .Ok(env.characters)
+}
+
+/// Fetches PoE 2 characters using OAuth 2.1 (`api.pathofexile.com/character/poe2`) when a
+/// non-empty bearer token is supplied, or falls back to the legacy cookie endpoint
+/// (`/character-window/get-characters?realm=poe2`) strictly filtered to `realm == "poe2"`.
+pub fn fetch_poe2_characters_detailed(
     mut client: TradeClient,
     creds: TradeCredentials,
-) -> Result<Vec<CharacterSummary>, TradeError> needs { http.Client, std.sys.Clock } {
+    oauth_access_token: Option<str>,
+) -> Result<AccountCharactersResult, TradeError> needs { http.Client, std.sys.Clock } {
+    if normalize_oauth_token(oauth_access_token) is .Some(token) {
+        validate_header_value("Authorization", token)?
+        let api_base = if client.allow_loopback_http {
+            client.base_url.clone()
+        } else {
+            "https://$POE_API_HOST"
+        }
+        let api_url = "$api_base$POE2_CHARACTERS_API_PATH"
+        let api_headers: Vec<(str, str)> = [
+            ("Accept", "application/json"),
+            ("Authorization", "Bearer $token"),
+        ]
+        let body = send_text_with_hosts(
+            mut client,
+            "GET",
+            api_url,
+            "account-characters-oauth",
+            .None,
+            ACCOUNT_MAX_BODY_BYTES,
+            .None,
+            api_headers.view_of(),
+            allowed_poe_account_hosts(),
+        )?
+        let decoded = decode_characters_json(body)?
+        // Official /character/poe2 guarantees PoE 2 realm even when `realm` is omitted.
+        for i in 0..decoded.len() {
+            if decoded[i].realm.is_none() {
+                decoded[i].realm = .Some("poe2")
+            }
+        }
+        let (poe2_chars, excluded) = filter_poe2_characters(decoded)
+        return .Ok(AccountCharactersResult {
+            characters: poe2_chars
+            excluded_non_poe2: excluded
+            needs_oauth_for_poe2: false
+            source_label: "OAuth 2.1 (/character/poe2)"
+        })
+    }
+
     if !has_session_cookie(creds) {
         return .Err(.SessionExpired)
     }
@@ -120,7 +239,23 @@ pub fn fetch_poe2_characters(
         extra.view_of(),
         allowed_poe_account_hosts(),
     )?
-    decode_text<Vec<CharacterSummary>>(body, 200)
+    let decoded = decode_characters_json(body)?
+    let (poe2_chars, excluded) = filter_poe2_characters(decoded)
+    .Ok(AccountCharactersResult {
+        characters: poe2_chars
+        excluded_non_poe2: excluded
+        needs_oauth_for_poe2: excluded > 0 || poe2_chars.is_empty()
+        source_label: "Session Cookie (filtered to poe2)"
+    })
+}
+
+/// Fetches the user's live PoE 2 character list using `POESESSID`, filtered strictly to `poe2`.
+pub fn fetch_poe2_characters(
+    mut client: TradeClient,
+    creds: TradeCredentials,
+) -> Result<Vec<CharacterSummary>, TradeError> needs { http.Client, std.sys.Clock } {
+    let res = fetch_poe2_characters_detailed(mut client, creds, .None)?
+    .Ok(res.characters)
 }
 
 @derive(std.Json)
@@ -137,7 +272,7 @@ priv fn decode_account_filters_json(body: str) -> Result<Vec<OnlineFilterSummary
     .Ok(env.filters)
 }
 
-/// Fetches the user's online item filters using `POESESSID` (`www.pathofexile.com/api/item-filter`).
+/// Fetches the user's online PoE 2 item filters using `POESESSID` (`www.pathofexile.com/api/item-filter`).
 pub fn fetch_account_filters(
     mut client: TradeClient,
     creds: TradeCredentials,
@@ -145,20 +280,25 @@ pub fn fetch_account_filters(
     fetch_account_filters_with_oauth(mut client, creds, .None)
 }
 
-/// Fetches the user's online item filters via session cookie, falling back to
+/// Fetches the user's online PoE 2 item filters via session cookie, falling back to
 /// `https://api.pathofexile.com/item-filter` when an OAuth bearer token is provided.
 pub fn fetch_account_filters_with_oauth(
     mut client: TradeClient,
     creds: TradeCredentials,
     oauth_access_token: Option<str>,
 ) -> Result<Vec<OnlineFilterSummary>, TradeError> needs { http.Client, std.sys.Clock } {
-    let token_opt: Option<str> = match oauth_access_token {
-        .Some(t) => {
-            let trimmed = t.trim()
-            if trimmed.is_empty() { .None } else { .Some(trimmed.clone()) }
-        }
-        .None => .None
-    }
+    let res = fetch_account_filters_detailed(mut client, creds, oauth_access_token)?
+    .Ok(res.filters)
+}
+
+/// Fetches the user's online item filters via session cookie (falling back to OAuth when
+/// provided) and filters strictly to entries with `realm == "poe2"`.
+pub fn fetch_account_filters_detailed(
+    mut client: TradeClient,
+    creds: TradeCredentials,
+    oauth_access_token: Option<str>,
+) -> Result<AccountFiltersResult, TradeError> needs { http.Client, std.sys.Clock } {
+    let token_opt = normalize_oauth_token(oauth_access_token)
     let has_cookie = has_session_cookie(creds)
     if !has_cookie && token_opt.is_none() {
         return .Err(.SessionExpired)
@@ -178,7 +318,14 @@ pub fn fetch_account_filters_with_oauth(
             web_headers.view_of(),
             allowed_poe_account_hosts(),
         ) {
-            .Ok(body) => return decode_account_filters_json(body)
+            .Ok(body) => {
+                let decoded = decode_account_filters_json(body)?
+                let (filters, excluded) = filter_poe2_online_filters(decoded)
+                return .Ok(AccountFiltersResult {
+                    filters: filters
+                    excluded_non_poe2: excluded
+                })
+            }
             .Err(err) => {
                 if token_opt.is_none() {
                     return .Err(err)
@@ -210,7 +357,12 @@ pub fn fetch_account_filters_with_oauth(
         api_headers.view_of(),
         allowed_poe_account_hosts(),
     )?
-    decode_account_filters_json(body)
+    let decoded = decode_account_filters_json(body)?
+    let (filters, excluded) = filter_poe2_online_filters(decoded)
+    .Ok(AccountFiltersResult {
+        filters: filters
+        excluded_non_poe2: excluded
+    })
 }
 
 /// Configuration for GGG OAuth 2.1 + PKCE authorization flows.

@@ -137,18 +137,30 @@ test "account auth modes, RFC 7636 PKCE S256 vector, authorize url, and callback
 }
 
 test "decodes poe2 characters and account item filters json" {
+    assert POE2_CHARACTERS_API_PATH == "/character/poe2"
+    assert POE2_OAUTH_DOCS_HINT.contains("account:characters")
+    assert POE2_OAUTH_DOCS_HINT.contains("/character/poe2")
+
     let chars_json = """
         [
             {"name":"VeinRanger","class":"Deadeye","level":92,"league":"Dawn of the Hunt","realm":"poe2"},
             {"name":"VeinMonk","class":"Invoker","level":87,"league":"Standard","realm":"poe2"}
         ]
         """
-    let .Ok(chars) = decode_text<Vec<CharacterSummary>>(chars_json, 200) else { assert false }
+    let .Ok(chars) = decode_characters_json(chars_json) else { assert false }
     assert chars.len() == 2
     assert chars[0].name == "VeinRanger"
     assert chars[0].class_name == "Deadeye"
     assert chars[0].level == 92
     assert chars[1].league == "Standard"
+
+    let chars_env = """
+        {"characters":[{"name":"EnvMonk","class":"Invoker","level":75,"league":"Standard"}]}
+        """
+    let .Ok(env_chars) = decode_characters_json(chars_env) else { assert false }
+    assert env_chars.len() == 1
+    assert env_chars[0].name == "EnvMonk"
+    assert env_chars[0].realm.is_none()
 
     let filters_env = """
         {"filters":[{"id":"f1","filter_name":"Strict Endgame","realm":"poe2","description":"High tier"}]}
@@ -160,11 +172,48 @@ test "decodes poe2 characters and account item filters json" {
     assert filters[0].description is .Some("High tier")
 
     let filters_arr = """
-        [{"id":"f2","name":"Levelling","realm":"poe2"}]
+        [{"id":"f2","name":"Levelling","realm":"poe2"},{"id":"f3","name":"NoRealm"}]
         """
     let .Ok(arr_filters) = decode_account_filters_json(filters_arr) else { assert false }
-    assert arr_filters.len() == 1
+    assert arr_filters.len() == 2
     assert arr_filters[0].filter_name == "Levelling"
+    assert arr_filters[1].realm == ""
+}
+
+test "poe2 realm helpers strictly exclude non-poe2 and omitted realms" {
+    assert is_poe2_realm("poe2")
+    assert is_poe2_realm("POE2")
+    assert is_poe2_realm("  PoE2 \t")
+    assert !is_poe2_realm("")
+    assert !is_poe2_realm("   ")
+    assert !is_poe2_realm("pc")
+    assert !is_poe2_realm("sony")
+    assert !is_poe2_realm("xbox")
+    assert !is_poe2_realm("poe1")
+
+    let mixed_chars: Vec<CharacterSummary> = [
+        CharacterSummary { name: "Poe1Pc", class_name: "Witch", level: 95, league: "Standard", realm: .Some("pc") },
+        CharacterSummary { name: "Poe1None", class_name: "Slayer", level: 90, league: "Standard", realm: .None },
+        CharacterSummary { name: "Poe2Lower", class_name: "Monk", level: 88, league: "Standard", realm: .Some("poe2") },
+        CharacterSummary { name: "Poe2Trim", class_name: "Deadeye", level: 91, league: "Standard", realm: .Some(" PoE2 ") },
+    ]
+    let (kept_chars, excluded_chars) = filter_poe2_characters(mixed_chars)
+    assert kept_chars.len() == 2
+    assert excluded_chars == 2
+    assert kept_chars[0].name == "Poe2Lower"
+    assert kept_chars[1].name == "Poe2Trim"
+
+    let mixed_filters: Vec<OnlineFilterSummary> = [
+        OnlineFilterSummary { id: "f1", filter_name: "PoE1", realm: "pc" },
+        OnlineFilterSummary { id: "f2", filter_name: "Omitted", realm: "" },
+        OnlineFilterSummary { id: "f3", filter_name: "PoE2", realm: "poe2" },
+        OnlineFilterSummary { id: "f4", filter_name: "PoE2Case", realm: " POE2 " },
+    ]
+    let (kept_filters, excluded_filters) = filter_poe2_online_filters(mixed_filters)
+    assert kept_filters.len() == 2
+    assert excluded_filters == 2
+    assert kept_filters[0].id == "f3"
+    assert kept_filters[1].id == "f4"
 }
 
 test "icon magic bytes and negative TTL memory cache" {

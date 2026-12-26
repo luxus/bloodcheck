@@ -1,0 +1,464 @@
+namespace vein_overlay
+
+/// Maximum character/byte length enforced by the Path of Exile 2 stash search box.
+pub const MAX_POE2_REGEX_BYTES: u64 = 250
+
+/// Prebuilt PoE 2 stash/vendor search regex preset.
+@derive(Eq)
+pub struct RegexPreset {
+    pub id: str
+    pub category: str
+    pub label: str
+    pub pattern: str
+    pub description: str
+}
+
+/// Interactive state for the PoE 2 stash/vendor regex builder widget.
+@derive(Eq)
+pub struct RegexBuilderState {
+    pub category: str = "waystone"
+    pub include_terms: Vec<str> = []
+    pub exclude_terms: Vec<str> = []
+    pub min_rarity: str = ""
+    pub min_quant: str = ""
+    pub min_pack: str = ""
+    pub min_ms: str = ""
+}
+
+/// Single key/value reference entry inside a PoE 2 cheat sheet.
+@derive(Eq)
+pub struct CheatSheetRow {
+    pub key: str
+    pub value: str
+    pub note: str = ""
+}
+
+/// Structured, asset-free PoE 2 reference cheat sheet.
+@derive(Eq)
+pub struct CheatSheet {
+    pub id: str
+    pub title: str
+    pub subtitle: str
+    pub rows: Vec<CheatSheetRow>
+}
+
+/// Returns built-in PoE 2 stash and vendor regex presets grouped across
+/// `"waystone"`, `"tablet"`, `"gear"`, `"vendor"`, and `"currency"`.
+pub fn default_poe2_regex_presets() -> Vec<RegexPreset> {
+    [
+        // Waystones
+        RegexPreset {
+            id: "ws_high_juice"
+            category: "waystone"
+            label: "High Juice"
+            pattern: "\"rarity|quantity|pack size\""
+            description: "Waystones rolling item rarity, item quantity, or pack size."
+        }
+        RegexPreset {
+            id: "ws_safe_mods"
+            category: "waystone"
+            label: "Safe Mods"
+            pattern: "!\"chilled ground|temporal chains|elemental weakness|minus.*max|burning ground\""
+            description: "Excludes chill, temp chains, ele weakness, -max res, and burning ground."
+        }
+        RegexPreset {
+            id: "ws_boss_currency"
+            category: "waystone"
+            label: "Boss & Currency"
+            pattern: "\"currency|additional boss|map boss|rarity of items\""
+            description: "Waystones boosting currency drops or extra map bosses."
+        }
+        // Precursor Tablets
+        RegexPreset {
+            id: "tab_breach"
+            category: "tablet"
+            label: "Breach Juice"
+            pattern: "\"breach|splinter|clasped\""
+            description: "Breach tablets with extra breaches, splinters, or clasped hands."
+        }
+        RegexPreset {
+            id: "tab_delirium"
+            category: "tablet"
+            label: "Delirium"
+            pattern: "\"delirium|mirror|simulacrum\""
+            description: "Delirium tablets with mirrors, rewards, or simulacrum splinters."
+        }
+        RegexPreset {
+            id: "tab_ritual_exp"
+            category: "tablet"
+            label: "Ritual & Expedition"
+            pattern: "\"ritual|tribute|expedition|logbook|remnant\""
+            description: "Ritual and Expedition tablets adding tribute, logbooks, or remnants."
+        }
+        RegexPreset {
+            id: "tab_quant"
+            category: "tablet"
+            label: "Quant & Rarity"
+            pattern: "\"quantity|rarity|pack size\""
+            description: "Tablets granting global quantity, rarity, or pack size."
+        }
+        // Gear
+        RegexPreset {
+            id: "gear_boots_ms"
+            category: "gear"
+            label: "Boots Move Speed"
+            pattern: "\"(25|30|35)%.*movement speed\""
+            description: "Boots with 25%, 30%, or 35% increased movement speed."
+        }
+        RegexPreset {
+            id: "gear_life_res"
+            category: "gear"
+            label: "High Life + Res"
+            pattern: "\"to maximum life\" \"resistance\""
+            description: "Gear rolling both maximum life and an elemental/chaos resistance."
+        }
+        RegexPreset {
+            id: "gear_spirit"
+            category: "gear"
+            label: "Spirit Gear"
+            pattern: "\"to spirit|increased spirit\""
+            description: "Sceptres, amulets, or body armours with Spirit."
+        }
+        RegexPreset {
+            id: "gear_skill_levels"
+            category: "gear"
+            label: "+Skill Levels"
+            pattern: "\"level of all .*skills\""
+            description: "Weapons, foci, or amulets rolling +levels to skills."
+        }
+        // Vendor / Salvage
+        RegexPreset {
+            id: "ven_salvage"
+            category: "vendor"
+            label: "Sockets & Quality"
+            pattern: "\"sockets|quality\""
+            description: "Finds socketed or quality gear for the Salvage Bench."
+        }
+        RegexPreset {
+            id: "ven_rare_link"
+            category: "vendor"
+            label: "Rare / 3-Link Check"
+            pattern: "\"rarity: rare|sockets|quality: \\+(1\\d|20)%\""
+            description: "Quick scan for rares, linked sockets, or 10%+ quality items."
+        }
+        // Currency / Gems
+        RegexPreset {
+            id: "cur_runes_ess"
+            category: "currency"
+            label: "Runes & Essences"
+            pattern: "\"greater|perfect|essence of|iron rune|soul core\""
+            description: "Greater/perfect currency, essences, iron runes, and soul cores."
+        }
+        RegexPreset {
+            id: "cur_uncut_gems"
+            category: "currency"
+            label: "High Uncut Gems"
+            pattern: "\"uncut .* gem\" \"level (1[5-9]|20)\""
+            description: "Uncut skill, spirit, or support gems level 15-20."
+        }
+    ]
+}
+
+/// Returns `(suggested_includes, suggested_excludes)` pill terms for the given category.
+pub fn regex_builder_term_options(category: str) -> (Vec<str>, Vec<str>) {
+    match vein_core.ascii_lower_str(category.trim()) {
+        "tablet" => (
+            ["breach", "delirium", "ritual", "expedition", "quantity", "rarity", "pack size", "splinter", "logbook"],
+            ["less", "reduced", "no extra"],
+        )
+        "gear" => (
+            ["to maximum life", "resistance", "movement speed", "to spirit", "level of all", "critical", "attack speed", "cast speed"],
+            ["corrupted", "mirrored", "reduced"],
+        )
+        "vendor" => (
+            ["sockets", "quality", "rarity: rare", "rarity: magic", "iron rune", "superior"],
+            ["corrupted", "unique"],
+        )
+        "currency" => (
+            ["greater", "perfect", "essence of", "soul core", "rune", "uncut", "distilled", "catalyst"],
+            ["lesser", "shard", "scroll"],
+        )
+        _ => (
+            ["rarity", "quantity", "pack size", "rare monsters", "currency", "additional boss", "breach", "delirium"],
+            ["chilled ground", "temporal chains", "elemental weakness", "minus.*max", "burning ground", "no regen", "reflect"],
+        )
+    }
+}
+
+/// Builds a deduplicated PoE 2 stash search string from `state`, safely capped at
+/// `MAX_POE2_REGEX_BYTES` (250 bytes) on a UTF-8 codepoint boundary with balanced quotes.
+pub fn build_poe2_stash_regex(state: RegexBuilderState) -> str {
+    let parts: Vec<str> = Vec.with_capacity(6)
+
+    let includes = collect_dedup_terms(state.include_terms)
+    if !includes.is_empty() {
+        parts.push("\"${join_pipe(includes)}\"")
+    }
+
+    let excludes = collect_dedup_terms(state.exclude_terms)
+    if !excludes.is_empty() {
+        parts.push("!\"${join_pipe(excludes)}\"")
+    }
+
+    if numeric_min_regex(state.min_rarity, 999u32) is .Some(rx) {
+        parts.push("\"${rx}%.*rarity\"")
+    }
+    if numeric_min_regex(state.min_quant, 999u32) is .Some(rx) {
+        parts.push("\"${rx}%.*quantity\"")
+    }
+    if numeric_min_regex(state.min_pack, 999u32) is .Some(rx) {
+        parts.push("\"${rx}%.*pack\"")
+    }
+    if numeric_min_regex(state.min_ms, 99u32) is .Some(rx) {
+        parts.push("\"${rx}%.*movement speed\"")
+    }
+
+    if parts.is_empty() {
+        return ""
+    }
+
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 {
+            out.push_byte(32u8)
+        }
+        out.push(parts[i])
+    }
+    cap_regex_utf8(move out, MAX_POE2_REGEX_BYTES)
+}
+
+priv fn collect_dedup_terms(terms: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(terms.len())
+    let seen: Vec<str> = Vec.with_capacity(terms.len())
+    for i in 0..terms.len() {
+        let cleaned = sanitize_regex_term(terms[i])
+        if cleaned.is_empty() {
+            continue
+        }
+        let key = vein_core.ascii_lower_str(cleaned)
+        if !seen.contains(key) {
+            seen.push(key)
+            out.push(cleaned)
+        }
+    }
+    out
+}
+
+priv fn sanitize_regex_term(raw: str) -> str {
+    let cleaned = raw.replace("\r", "").replace("\n", "").replace("\0", "").replace("\"", "")
+    cleaned.trim().clone()
+}
+
+priv fn join_pipe(items: Vec<str>) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push_byte(124u8)
+        }
+        out.push(items[i])
+    }
+    out
+}
+
+priv fn numeric_min_regex(raw: str, max_val: u32) -> Option<str> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let bytes: [u8] = trimmed
+    let acc: u32 = 0
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b < 48u8 || b > 57u8 {
+            return .None
+        }
+        if acc <= max_val {
+            acc = acc * 10u32 + (b - 48u8).to_u32()
+        }
+    }
+    if acc == 0u32 {
+        return .None
+    }
+    let clamped = if acc > max_val { max_val } else { acc }
+    .Some(digits_at_least_regex(clamped))
+}
+
+priv fn digits_at_least_regex(min: u32) -> str {
+    if min < 10u32 {
+        if min == 9u32 {
+            return "(9|[1-9]\\d+)"
+        }
+        return "([${min}-9]|[1-9]\\d+)"
+    }
+    if min < 100u32 {
+        let t = min / 10u32
+        let o = min % 10u32
+        if o == 0u32 {
+            if t == 9u32 {
+                return "(9\\d|\\d{3,})"
+            }
+            return "([${t}-9]\\d|\\d{3,})"
+        }
+        let digit_tail = if o == 9u32 { "9" } else { "[${o}-9]" }
+        if t == 9u32 {
+            return "(9${digit_tail}|\\d{3,})"
+        }
+        if t == 8u32 {
+            return "(8${digit_tail}|9\\d|\\d{3,})"
+        }
+        return "(${t}${digit_tail}|[${t + 1u32}-9]\\d|\\d{3,})"
+    }
+    let h = min / 100u32
+    let rem = min % 100u32
+    let t = rem / 10u32
+    let o = rem % 10u32
+    if rem == 0u32 {
+        if h == 1u32 {
+            return "\\d{3,}"
+        }
+        if h == 9u32 {
+            return "(9\\d\\d|\\d{4,})"
+        }
+        return "([${h}-9]\\d\\d|\\d{4,})"
+    }
+    let ones_tail = if o == 9u32 { "9" } else { "[${o}-9]" }
+    let tens_part = if o == 0u32 {
+        if t == 9u32 { "9\\d" } else { "[${t}-9]\\d" }
+    } else if t == 9u32 {
+        "9${ones_tail}"
+    } else if t == 8u32 {
+        "8${ones_tail}|9\\d"
+    } else {
+        "${t}${ones_tail}|[${t + 1u32}-9]\\d"
+    }
+    if h == 9u32 {
+        return "(9(${tens_part})|\\d{4,})"
+    }
+    if h == 8u32 {
+        return "(8(${tens_part})|9\\d\\d|\\d{4,})"
+    }
+    "(${h}(${tens_part})|[${h + 1u32}-9]\\d\\d|\\d{4,})"
+}
+
+priv fn utf8_truncate_bytes(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes {
+        return s.clone()
+    }
+    let b: [u8] = s
+    let end = max_bytes
+    while end > 0 && (b[end] & 0xC0u8) == 0x80u8 {
+        end -= 1
+    }
+    s[0..end].clone()
+}
+
+priv fn cap_regex_utf8(move raw: str, max_bytes: u64) -> str {
+    if raw.len() <= max_bytes {
+        return raw
+    }
+    let capped = utf8_truncate_bytes(raw, max_bytes)
+    let b: [u8] = capped
+    let quotes: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == 34u8 {
+            quotes += 1
+        }
+    }
+    if (quotes & 1u64) == 0u64 {
+        return capped
+    }
+    let limit = if max_bytes > 0u64 { max_bytes - 1u64 } else { 0u64 }
+    let inner = utf8_truncate_bytes(capped, limit)
+    let ib: [u8] = inner
+    let end = ib.len()
+    // Avoid escaping the closing quote if truncation landed on a trailing backslash.
+    let backslashes: u64 = 0
+    let j = end
+    while j > 0u64 && ib[j - 1u64] == 92u8 {
+        backslashes += 1u64
+        j -= 1u64
+    }
+    let trimmed = if (backslashes & 1u64) == 1u64 && end > 0u64 {
+        inner[0..end - 1u64].clone()
+    } else {
+        inner
+    }
+    "${trimmed}\""
+}
+
+/// Returns 5 concise, asset-free PoE 2 reference cheat sheets.
+pub fn default_poe2_cheat_sheets() -> Vec<CheatSheet> {
+    [
+        CheatSheet {
+            id: "crafting"
+            title: "Crafting & Omens"
+            subtitle: "PoE 2 currency tiers, Ritual Omens, Catalysts & Essences"
+            rows: [
+                CheatSheetRow { key: "Greater / Perfect Orbs", value: "Higher mod floor tiers", note: "Transmute, Augment, Regal, Exalt; save Perfects for strong bases" }
+                CheatSheetRow { key: "Omen of Whittling", value: "Chaos removes lowest-ilvl mod", note: "Safest targeted reroll; double-check mod level requirement first" }
+                CheatSheetRow { key: "Omen of Sinistral Erasure", value: "Chaos removes a Prefix only", note: "Pairs with Dextral Erasure (Suffix) to isolate one side" }
+                CheatSheetRow { key: "Omen of Annulment", value: "Sinistral: Prefix | Dextral: Suffix", note: "Targets Annulment Orb before finishing with an Exalt" }
+                CheatSheetRow { key: "Omen of Exaltation", value: "Sinistral: Prefix | Dextral: Suffix", note: "Forces Greater/Exalted Orb onto the open side you need" }
+                CheatSheetRow { key: "Omen of Coronation", value: "Regal adds a Suffix / Prefix variant", note: "Locks the side of your 3rd mod on a 2-mod Magic base" }
+                CheatSheetRow { key: "Omen of Homogenising", value: "Matches existing mod tag family", note: "Use when current mods share the tag you want to roll" }
+                CheatSheetRow { key: "Catalysts (Breach)", value: "Quality for Rings & Amulets", note: "Neural/Esh/Uul-Netol/Xoph/Tul boost matching stat tags up to 20%" }
+                CheatSheetRow { key: "Essences & Desecration", value: "Guaranteed mod family / Abyss mod", note: "Essence upgrades Magic→Rare; Greater/Perfect Essence guarantees higher tier" }
+            ]
+        }
+        CheatSheet {
+            id: "sekhemas"
+            title: "Trial of the Sekhemas"
+            subtitle: "Relic caps, priority Boons, dangerous Afflictions & Zarokh"
+            rows: [
+                CheatSheetRow { key: "Honour Resistance", value: "Cap at 75% (Relics)", note: "Top priority before any other relic mod; cuts all Honour loss by 4x" }
+                CheatSheetRow { key: "Best Relic Mods", value: "Max Honour, Boss Dmg, Merchant", note: "Extra Merchant choices & reduced prices snowball long 4-floor runs" }
+                CheatSheetRow { key: "S-Tier Boons", value: "Hare Foot, Silver Tongue, Moment of Peace", note: "+40% MS, 50% Merchant discount, immunity to next room damage" }
+                CheatSheetRow { key: "Avoid Afflictions", value: "No Honour Recovery, Deceptive Mirror", note: "Deceptive Mirror sends you to random rooms; +50% Monster Dmg/Speed kills" }
+                CheatSheetRow { key: "Room Priority", value: "Merchant > Sacred Water > Boon", note: "Skip Unknown Affliction rooms whenever pathing permits" }
+                CheatSheetRow { key: "Zarokh (Floor 4)", value: "Test of Time Barya", note: "Collect all hourglasses in phase transition; high MS (35%+) trivializes it" }
+                CheatSheetRow { key: "Against the Darkness", value: "Desperate Alliance Relic", note: "Unique relic run drops valuable Time-Lost jewels if you kill Zarokh" }
+            ]
+        }
+        CheatSheet {
+            id: "chaos"
+            title: "Trial of Chaos"
+            subtitle: "Ultimatum room mods to skip, Soul Cores & Trialmaster keys"
+            rows: [
+                CheatSheetRow { key: "Avoid at All Costs", value: "Ruin (Stalking/Volatile), Impending Doom", note: "7 stacks of Ruin ends the run instantly regardless of EHP" }
+                CheatSheetRow { key: "High-Danger Mods", value: "Petrifying Statues, Escalating Dmg, No Regen", note: "Stacking turret/hazard mods quickly overlaps in small arenas" }
+                CheatSheetRow { key: "Safe / Free Mods", value: "Extra Monster Life, Lightning/Frost Storm", note: "Pick mods you can outrun or ignore; keep room clear speed steady" }
+                CheatSheetRow { key: "Soul Core Drops", value: "Rounds 4, 7 & 10 rewards", note: "Soul Core of Azcapa (Rarity/Spirit) & Zalatl (Mana) are top hits" }
+                CheatSheetRow { key: "Trialmaster Fragments", value: "Deadly, Cowardly & Victorious Fate", note: "Combine all three Fate fragments at the locked door after Round 10" }
+                CheatSheetRow { key: "Adorned / Boss Loot", value: "Trialmaster (3 Fate fragments)", note: "Strong single-target & chaos/crit mitigation strongly recommended" }
+            ]
+        }
+        CheatSheet {
+            id: "atlas"
+            title: "Atlas, Waystones & Tablets"
+            subtitle: "Tower overlap, sustain mods, league priority & Citadels"
+            rows: [
+                CheatSheetRow { key: "Tower Radius", value: "Stack 2–3 overlapping Towers", note: "Clear bad filler nodes first; run juiced waystones only in overlap zones" }
+                CheatSheetRow { key: "Waystone Sustain", value: "Boss + Waystone Drop Chance", note: "Corrupted high-tier maps & boss nodes refill T15 waystone pool fast" }
+                CheatSheetRow { key: "Best Juice Mods", value: "Item Rarity, Pack Size, Rare Monsters", note: "Prefixes give rewards; Suffixes add danger and waystone drop chance" }
+                CheatSheetRow { key: "Breach Priority", value: "Extra Breaches + Monster Density", note: "Best raw currency/splinter loop; pair with open layouts" }
+                CheatSheetRow { key: "Delirium Priority", value: "Distilled Emotions + Mirror", note: "Anoint your T15 waystones with Distilled Emotions for steady profit" }
+                CheatSheetRow { key: "Ritual & Expedition", value: "Extra Rerolls / Logbooks", note: "Ritual chases Omens & Audience with the King; Expedition drops Logbooks" }
+                CheatSheetRow { key: "Pinnacle Citadels", value: "Iron, Copper & Stone Citadels", note: "Drop Crisis Fragments (Faded, Ancient, Weathered) for the Arbiter" }
+            ]
+        }
+        CheatSheet {
+            id: "regex"
+            title: "PoE 2 Stash Search Syntax"
+            subtitle: "Case-insensitive regex rules for stash tabs & vendors"
+            rows: [
+                CheatSheetRow { key: "\"exact phrase\"", value: "Matches spaces inside quotes", note: "Example: \"pack size\" matches the full phrase" }
+                CheatSheetRow { key: "a|b", value: "Logical OR alternation", note: "Example: \"rarity|quantity|pack\" matches any of the three" }
+                CheatSheetRow { key: "term1 term2", value: "Logical AND (space-separated)", note: "Example: \"maximum life\" \"resistance\" requires both" }
+                CheatSheetRow { key: "!\"term\"", value: "Logical NOT exclusion", note: "Example: !\"reflect|temporal chains\" hides unwanted mods" }
+                CheatSheetRow { key: "\\d  [0-9]", value: "Digit & character classes", note: "Example: \"(25|30|35)%.*movement\" finds fast boots" }
+                CheatSheetRow { key: "^  $", value: "Line start / end anchors", note: "Escaping literal + requires \\+ (e.g. \\+20%)" }
+                CheatSheetRow { key: "Case & Length", value: "Case-insensitive · 250-char limit", note: "Longer strings are ignored or truncated by the client" }
+            ]
+        }
+    ]
+}

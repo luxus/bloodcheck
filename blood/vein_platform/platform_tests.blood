@@ -915,3 +915,107 @@ test "steam filter_existing_client_txt_by_mtime skips missing files" {
         assert filtered[0] == exists
     }
 }
+
+test "wave1 widget, stopwatch, cheat-sheet, and char_level_override settings sanitize with defaults" {
+    let defaults = AppSettings {}
+    assert defaults.hotkey_widgets == "shift+space"
+    assert defaults.hotkey_stopwatch_toggle == ""
+    assert defaults.hotkey_stopwatch_reset == ""
+    assert defaults.stopwatch_auto_split
+    assert defaults.active_cheat_sheet == "crafting"
+    assert defaults.pinned_cheat_sheet_images.is_empty()
+    assert defaults.char_level_override == 0u32
+
+    assert HOTKEY_ID_PRICE_CHECK_HOLD == 1u32
+    assert HOTKEY_ID_PRICE_CHECK_LOCKED == 2u32
+    assert HOTKEY_ID_ITEM_SEARCH == 3u32
+    assert HOTKEY_ID_OPEN_SETTINGS == 4u32
+    assert HOTKEY_ID_WIDGETS_MENU == 5u32
+    assert HOTKEY_ID_STOPWATCH_TOGGLE == 6u32
+    assert HOTKEY_ID_STOPWATCH_RESET == 7u32
+
+    let legacy = std.json.decode<AppSettings>("{\"league\":\"Standard\"}")?
+    let san_legacy = legacy.sanitized()
+    assert san_legacy.hotkey_widgets == "shift+space"
+    assert san_legacy.stopwatch_auto_split
+    assert san_legacy.active_cheat_sheet == "crafting"
+    assert san_legacy.pinned_cheat_sheet_images.is_empty()
+    assert san_legacy.char_level_override == 0u32
+
+    let too_long = ""
+    for _ in 0..52 {
+        too_long.push("0123456789")
+    }
+    let dirty = AppSettings {
+        hotkey_widgets: "  SHIFT+SPACE\r\n "
+        hotkey_stopwatch_toggle: "  F9  "
+        hotkey_stopwatch_reset: "  ALT+F9\n"
+        stopwatch_auto_split: false
+        active_cheat_sheet: "  SEKHEMAS "
+        pinned_cheat_sheet_images: [
+            "",
+            "   ",
+            " /tmp/sheet1.png\r\n",
+            "/tmp/sheet1.png",
+            too_long,
+            "/tmp/s2.png",
+            "/tmp/s3.png",
+            "/tmp/s4.png",
+            "/tmp/s5.png",
+            "/tmp/s6.png",
+            "/tmp/s7.png",
+            "/tmp/s8.png",
+            "/tmp/s9.png",
+        ]
+        char_level_override: 150u32
+        ..AppSettings {}
+    }.sanitized()
+    assert dirty.hotkey_widgets == "shift+space"
+    assert dirty.hotkey_stopwatch_toggle == "f9"
+    assert dirty.hotkey_stopwatch_reset == "alt+f9"
+    assert !dirty.stopwatch_auto_split
+    assert dirty.active_cheat_sheet == "sekhemas"
+    assert dirty.pinned_cheat_sheet_images.len() == 8
+    assert dirty.pinned_cheat_sheet_images[0] == "/tmp/sheet1.png"
+    assert dirty.pinned_cheat_sheet_images[7] == "/tmp/s8.png"
+    assert dirty.char_level_override == 100u32
+
+    assert normalize_cheat_sheet_id("ATLAS") == "atlas"
+    assert normalize_cheat_sheet_id("unknown") == "crafting"
+    assert normalize_cheat_sheet_id("  ") == "crafting"
+}
+
+test "NotesStore round-trips privately, returns empty on missing, and enforces 32 KiB UTF-8 cap" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, NativeFs } {
+        let dir = std.test.TempDir.with_prefix("vein-notes")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "notes.txt")
+
+        // Missing file returns empty string.
+        assert NotesStore.load_from(path)? == ""
+
+        // Basic round-trip.
+        let sample = "T15 farm plan:\n- Breach + Delirium\n- Note: café"
+        NotesStore.save_to(path, sample)?
+        assert NotesStore.load_from(path)? == sample
+
+        // Multi-byte payload exceeding MAX_NOTES_BYTES truncates safely on a UTF-8 boundary.
+        let big = "a"
+        for _ in 0..17000 {
+            big.push("é")
+        }
+        assert big.len() > MAX_NOTES_BYTES
+        NotesStore.save_to(path, big)?
+        let reloaded = NotesStore.load_from(path)?
+        assert reloaded.len() <= MAX_NOTES_BYTES
+        assert reloaded.len() == MAX_NOTES_BYTES - 1
+        let rb: Vec<u8> = []
+        rb.push_bytes(reloaded)
+        assert std.text.from_utf8(rb)? == reloaded
+
+        // Externally bloated file > MAX_NOTES_BYTES is rejected on load.
+        let bloated = Vec.filled(MAX_NOTES_BYTES + 1, 65u8)
+        std.sys.Fs.write(path, bloated)?
+        assert NotesStore.load_from(path) is .Err(.SettingsIo(_))
+    }
+}
