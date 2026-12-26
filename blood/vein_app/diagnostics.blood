@@ -1,0 +1,115 @@
+namespace vein_app
+
+/// Maximum number of redacted entries retained in the in-app diagnostic log ring buffer.
+pub const DIAG_LOG_CAP: u64 = 80
+
+/// Bounded in-memory diagnostic ring buffer safe for clipboard export (redacts session secrets).
+pub struct DiagnosticLog {
+    pub entries: Vec<str> = []
+}
+
+/// Returns an empty diagnostic log ring buffer.
+pub fn DiagnosticLog.new() -> DiagnosticLog {
+    DiagnosticLog { entries: [] }
+}
+
+/// Appends a redacted diagnostic message, evicting the oldest entry past `DIAG_LOG_CAP`.
+pub fn DiagnosticLog.push(mut log: DiagnosticLog, raw: str) {
+    let clean = redact_secrets(raw)
+    if clean.trim().is_empty() {
+        return
+    }
+    if log.entries.len() >= DIAG_LOG_CAP {
+        let kept: Vec<str> = []
+        let start = log.entries.len() + 1 - DIAG_LOG_CAP
+        for i in start..log.entries.len() {
+            kept.push(log.entries[i].clone())
+        }
+        log.entries = kept
+    }
+    log.entries.push(clean)
+}
+
+/// Clears all entries from the diagnostic buffer.
+pub fn DiagnosticLog.clear(mut log: DiagnosticLog) {
+    log.entries.clear()
+}
+
+/// Formats buffered entries as newline-separated text with app version header for clipboard copy.
+pub fn DiagnosticLog.format_text(log: DiagnosticLog) -> str {
+    let out = "Vein v${vein_trade.APP_VERSION} diagnostics (${log.entries.len()} entries)\n"
+    for i in 0..log.entries.len() {
+        out.push(log.entries[i])
+        out.push("\n")
+    }
+    out
+}
+
+priv fn is_secret_delim(b: u8) -> bool {
+    b == ';' || b == '&' || b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '"' || b == '\'' || b == ',' || b == '}'
+}
+
+priv fn redact_key_value(input: str, key: str) -> str {
+    let low = vein_core.ascii_lower_str(input)
+    let key_low = vein_core.ascii_lower_str(key)
+    let n = input.len()
+    let klen = key_low.len()
+    if klen == 0 || n < klen {
+        return input.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        if i + klen <= n && low[i..i + klen] == key_low {
+            out.push_str(input[i..i + klen])
+            i += klen
+            // Skip optional spaces and separator (`=` or `:`)
+            while i < n && (input.byte(i) == ' ' || input.byte(i) == '\t') {
+                out.push_byte(input.byte(i))
+                i += 1
+            }
+            if i < n && (input.byte(i) == '=' || input.byte(i) == ':') {
+                out.push_byte(input.byte(i))
+                i += 1
+                while i < n && (input.byte(i) == ' ' || input.byte(i) == '\t' || input.byte(i) == '"' || input.byte(i) == '\'') {
+                    out.push_byte(input.byte(i))
+                    i += 1
+                }
+                let val_start = i
+                while i < n && !is_secret_delim(input.byte(i)) {
+                    i += 1
+                }
+                if i > val_start {
+                    out.push_str("[REDACTED]")
+                }
+                continue
+            }
+            continue
+        }
+        out.push_byte(input.byte(i))
+        i += 1
+    }
+    (try out.to_str()).ok() ?? input.clone()
+}
+
+/// Redacts `POESESSID`, `cf_clearance`, `Authorization`, and `Cookie` secret values.
+pub fn redact_secrets(raw: str) -> str {
+    let s = redact_key_value(raw, "POESESSID")
+    let s = redact_key_value(s, "cf_clearance")
+    let s = redact_key_value(s, "poesessid")
+    let s = redact_key_value(s, "Authorization")
+    let s = redact_key_value(s, "Cookie")
+    s
+}
+
+/// Escapes a string safely for inclusion inside a JSON quoted string literal.
+pub fn json_escape_str(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str_with(mut out, value, std.json.PutStrOptions {})
+    let full = (try out.to_str()).ok() ?? "\"\""
+    if full.len() >= 2 && full.byte(0) == '"' && full.byte(full.len() - 1) == '"' {
+        full[1..full.len() - 1].clone()
+    } else {
+        full
+    }
+}

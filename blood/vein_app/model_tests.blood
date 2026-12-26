@@ -86,7 +86,11 @@ test "controller and keyboard navigation switches screens, tabs, and panes" {
     assert m.settings_tab is .Appearance
 
     let m = apply(m, .NavNextScreen)
+    assert m.screen is .Wealth
+    let m = apply(m, .NavNextScreen)
     assert m.screen is .Popup
+    let m = apply(m, .NavPrevScreen)
+    assert m.screen is .Wealth
     let m = apply(m, .NavPrevScreen)
     assert m.screen is .Settings
     let m = apply(m, .NavRight)
@@ -763,4 +767,93 @@ test "vein-logo.png resolves via data_search_roots and decodes cleanly" {
         }
         assert found
     }
+}
+
+test "diagnostics ring buffer redacts secrets and caps at 80" {
+    let log = DiagnosticLog.new()
+    log.push("POESESSID=supersecret123; cf_clearance=cfsecret456; ok=true")
+    assert log.entries.len() == 1
+    assert !log.entries[0].contains("supersecret123")
+    assert !log.entries[0].contains("cfsecret456")
+    assert log.entries[0].contains("[REDACTED]")
+    for i in 0..95u64 {
+        log.push("entry-$i")
+    }
+    assert log.entries.len() == DIAG_LOG_CAP
+    assert log.entries[log.entries.len() - 1] == "entry-94"
+}
+
+test "has_ambient_ui_animation is false when idle and true only on active hover" {
+    let m = Model { screen: .Popup }
+    assert !has_ambient_ui_animation(m, true)
+    m.hovered_fx_active = true
+    assert has_ambient_ui_animation(m, true)
+    assert !has_ambient_ui_animation(m, false)
+    m.settings.reduced_motion = true
+    assert !has_ambient_ui_animation(m, true)
+}
+
+test "whisper_hud_templates cleans guild tag and includes Thanks and Busy" {
+    let tpls = whisper_hud_templates("<GUILD> SomeTrader")
+    assert tpls.len() >= 5
+    let has_thanks = false
+    let has_busy = false
+    for i in 0..tpls.len() {
+        let (lbl, body) = tpls[i]
+        assert !body.contains("<GUILD>")
+        if lbl == "Thanks" { has_thanks = true }
+        if lbl == "Busy" { has_busy = true }
+    }
+    assert has_thanks
+    assert has_busy
+    assert format_duration_mmss(125) == "2:05"
+    assert format_duration_mmss(3665) == "1:01:05"
+}
+
+test "NavUp and NavDown skip hidden modifiers and search clamps at 60" {
+    let chk = vein_overlay.ActiveCheck.new(
+        vein_core.ParsedItem { item_class: "Rings", rarity: .Some(.Rare) },
+        "", "Standard", 0, 0.9, "securable", "exalted", .Smart, vein_core.PreselectOverrides {}, .None, .None,
+    )
+    chk.mods = [
+        vein_overlay.ModFilterRow { text: "m0", stat_id: .Some("s0"), hidden: false },
+        vein_overlay.ModFilterRow { text: "m1", stat_id: .Some("s1"), hidden: true },
+        vein_overlay.ModFilterRow { text: "m2", stat_id: .Some("s2"), hidden: false },
+    ]
+    let m = Model { screen: .Popup, popup_focus_pane: 0u8, popup_mod_cursor: 0, phase: .Active { check: chk } }
+    let m = apply(m, .NavDown)
+    assert m.popup_mod_cursor == 2
+    let m = apply(m, .NavUp)
+    assert m.popup_mod_cursor == 0
+
+    let entries: Vec<vein_trade.EconomyEntry> = []
+    for i in 0..75u64 {
+        entries.push(vein_trade.EconomyEntry {
+            name: "Orb $i"
+            category: "Currency"
+            source: .PoeNinja
+            chaos_value: 1.0
+            exalted_value: 1.0
+            divine_value: 0.01
+        })
+    }
+    let snap = vein_trade.EconomySnapshot {
+        league: "Standard"
+        updated_at_unix: 100
+        divine_to_exalted: 100.0
+        divine_to_chaos: 100.0
+        ninja_count: 75
+        scout_count: 0
+        entries: entries
+    }
+    let sm = Model { screen: .Search, economy_snapshot: .Some(snap), economy_rev: 1, search_row_cursor: 59 }
+    let sm = apply(sm, .NavDown)
+    assert sm.search_row_cursor == 59
+}
+
+test "SetAutoSearch delay_500 sets delay mode and json_escape_str escapes quotes" {
+    let m = apply(Model {}, .SetAutoSearch("delay_500"))
+    assert m.settings.auto_search_mode == "delay"
+    assert m.settings.auto_search_delay_ms == 500
+    assert json_escape_str("/a/\"b\"\\c") == "/a/\\\"b\\\"\\\\c"
 }

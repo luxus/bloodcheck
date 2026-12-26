@@ -1,31 +1,26 @@
 namespace vein_app
 
-/// Command sent from the UI loop to the background worker task.
+/// Command sent from the UI loop to the interactive worker task (clipboard, search, hideout, hotkeys, injection).
 pub enum WorkerCmd {
     CheckText { text: str, settings: vein_platform.AppSettings, seq: u64 }
     CopyAndCheckItem { settings: vein_platform.AppSettings, held_modifiers: Vec<vein_platform.ModifierKey>, seq: u64 }
+    CopyAndCheckItemWithFallback { settings: vein_platform.AppSettings, held_modifiers: Vec<vein_platform.ModifierKey>, seq: u64 }
     PriceSearch { request: vein_trade.TradeSearchRequest, league: str, max_fetch: u64, currency: str, seq: u64 }
     TravelHideout { listing_id: str, token: str, referer: Option<str> }
-    FetchLeagues
-    RefreshEconomy { league: str, force: bool }
-    FetchIcons { urls: Vec<str> }
-    SaveSettings { settings: vein_platform.AppSettings }
-    SaveCredentials { creds: vein_trade.TradeCredentials }
-    PasteCurl { raw: str }
-    CheckUpdates { auto_download: bool }
-    DownloadUpdate { version: str, asset: vein_trade.ReleaseAssetInfo, notes_url: str }
-    InstallUpdate { staged_path: str, asset_name: str }
-    RegisterChromeHost
-    AutoRegisterChromeHost
-    OpenUrl { url: str }
-    ReloadCredentials
+    FindAndSearchItem { settings: vein_platform.AppSettings, held_modifiers: Vec<vein_platform.ModifierKey> }
+    StashScroll { go_left: bool }
+    HoverOpenExternal { kind: u8, held_modifiers: Vec<vein_platform.ModifierKey>, restore_clipboard: bool }
     InjectChat { text: str, label: str, submit: bool }
     InjectPaste { text: str, label: str }
     ReloadLootFilter { path: Option<str> }
+    UpdateCreds { creds: vein_trade.TradeCredentials }
+    UpdateEconomy { snapshot: vein_trade.EconomySnapshot }
+    UpdateStatDb { db: vein_core.StatDatabase }
+    UpdateRules { rules: vein_core.SmartRuleSet }
     Shutdown
 }
 
-/// Event emitted from the background worker task back to the UI event loop.
+/// Event emitted from worker tasks back to the UI event loop.
 pub enum WorkerEvent {
     ItemChecked { check: vein_overlay.ActiveCheck, seq: u64 }
     CopiedItemReady { check: vein_overlay.ActiveCheck, seq: u64 }
@@ -35,15 +30,21 @@ pub enum WorkerEvent {
     LeaguesLoaded { leagues: Vec<str>, error: str }
     EconomyLoaded { snapshot: vein_trade.EconomySnapshot, status: str }
     EconomyStatus { status: str }
+    StatDbUpdated { db: vein_core.StatDatabase }
+    RulesUpdated { rules: vein_core.SmartRuleSet }
     IconDecoded { url: str, rgba: Vec<u8>, w: u64, h: u64 }
+    ItemHistoryLoaded { item_name: str, prices: Vec<f64>, volumes: Vec<f64> }
     CredentialsUpdated { has_poesessid: bool, from_chrome_sync: bool, poesessid: str, cf: str, ua: str, status: str, toast: str }
     SettingsSaved { ok: bool, toast: str }
     UpdateChecked { status: vein_overlay.UpdateStatus }
     UpdateRestarting
     ChromeHostUpdated { registered: bool, status: str, toast: str }
+    AccountSynced { state: vein_trade.AccountState, status: str, toast: str }
+    WealthLoaded { history: vein_trade.WealthHistory, status: str }
     LogEvent { event: vein_core.ClientLogEvent }
     TriggerReceived { command: vein_platform.TriggerCommand }
     LootFilterLoaded { summary: str, ok: bool, toast: str }
+    DiagLog { line: str }
     Toast { text: str }
 }
 
@@ -111,7 +112,7 @@ priv fn load_local_aliases_and_polarity() -> Option<(std.bytes.Bytes, std.bytes.
     .Some((move aliases, move lb_bytes))
 }
 
-priv fn refresh_stats_cache_if_stale(
+pub fn refresh_stats_cache_if_stale(
     creds: vein_trade.TradeCredentials,
     now_unix: u64,
     force: bool,
@@ -367,12 +368,13 @@ pub fn build_active_check_with_locale(
     ))
 }
 
-/// Formats an honest `SearchOutcome` from a `TradeError`.
+/// Formats an honest `SearchOutcome` from a `TradeError` (explicitly matching `IntegrityFailed`).
 pub fn trade_error_to_outcome(err: vein_trade.TradeError, browser_url: str) -> vein_overlay.SearchOutcome {
     match err {
         .CloudflareChallenge { search_url } => .CloudflareChallenge { search_url: (search_url ?? browser_url).clone() }
         .RateLimited { retry_after_secs, .. } => .RateLimited { retry_after_secs, browser_url: browser_url.clone() }
         .SessionExpired => .SessionExpired { browser_url: browser_url.clone() }
+        .IntegrityFailed(reason) => .Failed { message: "Integrity check failed: $reason", browser_url: browser_url.clone() }
         other => .Failed { message: std.text.show(other), browser_url: browser_url.clone() }
     }
 }
@@ -380,9 +382,7 @@ pub fn trade_error_to_outcome(err: vein_trade.TradeError, browser_url: str) -> v
 priv fn is_base_type_api_error(err: vein_trade.TradeError) -> bool {
     match err {
         .ApiError { status, message, .. } => {
-            if status != 400 {
-                return false
-            }
+            if status != 400 { return false }
             let low = vein_core.ascii_lower_str(message)
             low.contains("base type") || low.contains("unknown item")
         }
@@ -398,8 +398,6 @@ priv fn request_has_category(request: vein_trade.TradeSearchRequest) -> bool {
 }
 
 /// Executes one `trade2` search + fetch using real credentials and rate limiter.
-/// Retries once without `item_type` when GGG returns HTTP 400 for an unknown base type
-/// and the query remains scoped to an explicit category.
 pub fn execute_trade_search(
     creds: vein_trade.TradeCredentials,
     league: str,
@@ -456,27 +454,21 @@ pub fn chrome_allowed_origins_json(extension_id: Option<str>) -> str {
     }
     let out = "["
     for i in 0..ids.len() {
-        if i > 0 {
-            out.push(", ")
-        }
+        if i > 0 { out.push(", ") }
         out.push("\"chrome-extension://${ids[i]}/\"")
     }
     out.push("]")
     out
 }
 
-priv fn win_normalize_slashes(s: str) -> str {
-    s.replace("/", "\\")
-}
+priv fn win_normalize_slashes(s: str) -> str { s.replace("/", "\\") }
 
 priv fn win_parent_dir(path: str) -> Option<str> {
     let norm = win_normalize_slashes(path)
     let bytes: [u8] = norm
     let last: Option<u64> = .None
     for i in 0..bytes.len() {
-        if bytes[i] == '\\' {
-            last = .Some(i)
-        }
+        if bytes[i] == '\\' { last = .Some(i) }
     }
     let .Some(idx) = last else { return .None }
     if idx == 0 { return .None }
@@ -485,11 +477,7 @@ priv fn win_parent_dir(path: str) -> Option<str> {
 
 priv fn win_join(dir: str, leaf: str) -> str {
     let clean_dir = win_normalize_slashes(dir)
-    if clean_dir.ends_with("\\") {
-        "${clean_dir}${leaf}"
-    } else {
-        "${clean_dir}\\${leaf}"
-    }
+    if clean_dir.ends_with("\\") { "${clean_dir}${leaf}" } else { "${clean_dir}\\${leaf}" }
 }
 
 priv fn resolve_chrome_sync_binary(override_opt: Option<str>, is_windows: bool) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, vein_platform.WindowsNative } {
@@ -510,15 +498,7 @@ priv fn resolve_chrome_sync_binary(override_opt: Option<str>, is_windows: bool) 
         if !exe.is_empty() {
             if win_parent_dir(exe) is .Some(dir) {
                 let sibling = win_join(dir, "vein-chrome-sync.exe")
-                let exists = try {
-                    let st = std.sys.Fs.stat(sibling.clone())?
-                    st.kind is .File
-                } catch {
-                    _ => false
-                }
-                if exists {
-                    return .Ok(sibling)
-                }
+                if is_regular_file(sibling.clone()) { return .Ok(sibling) }
             }
         }
         return .Err("vein-chrome-sync.exe not found next to vein.exe")
@@ -564,7 +544,7 @@ priv fn is_existing_dir(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-/// Installs the Chrome Native Messaging host manifest (`io.vein.sync.json`).
+/// Installs the Chrome Native Messaging host manifest (`io.vein.sync.json`) with proper JSON path escaping.
 pub fn install_chrome_host_manifest(extension_id: Option<str>, binary_override: Option<str>) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, vein_platform.WindowsNative } {
     let origins = chrome_allowed_origins_json(extension_id)
     if std.os.target() is .Windows {
@@ -577,7 +557,7 @@ pub fn install_chrome_host_manifest(extension_id: Option<str>, binary_override: 
         }
         let base = win_normalize_slashes(vein_platform.normalize_windows_verbatim_path(base_raw))
         let exe_path = resolve_chrome_sync_binary(binary_override, true)?
-        let exe_json = exe_path.replace("\\", "\\\\")
+        let exe_json = json_escape_str(exe_path)
         let body = "{\n  \"name\": \"io.vein.sync\",\n  \"description\": \"vein Chrome session sync host\",\n  \"path\": \"${exe_json}\",\n  \"type\": \"stdio\",\n  \"allowed_origins\": ${origins}\n}\n"
         let dir = win_join(base, "vein")
         let manifest_path = win_join(dir, "io.vein.sync.json")
@@ -588,9 +568,7 @@ pub fn install_chrome_host_manifest(extension_id: Option<str>, binary_override: 
         } catch {
             _ => false
         }
-        if !wrote {
-            return .Err("Could not write NativeMessagingHosts manifest")
-        }
+        if !wrote { return .Err("Could not write NativeMessagingHosts manifest") }
         return match vein_platform.win_register_chrome_host("io.vein.sync", manifest_path) {
             .Ok(count) => .Ok("Registered ${count} Windows browser key(s) -> $manifest_path")
             .Err(err) => .Err("Registry write failed: ${std.text.show(err)}")
@@ -598,7 +576,8 @@ pub fn install_chrome_host_manifest(extension_id: Option<str>, binary_override: 
     }
     let home = std.sys.Env.var("HOME") ?? return .Err("HOME is not set")
     let exe = resolve_chrome_sync_binary(binary_override, false)?
-    let body = "{\n  \"name\": \"io.vein.sync\",\n  \"description\": \"vein Chrome session sync host\",\n  \"path\": \"${exe}\",\n  \"type\": \"stdio\",\n  \"allowed_origins\": ${origins}\n}\n"
+    let exe_json = json_escape_str(exe.clone())
+    let body = "{\n  \"name\": \"io.vein.sync\",\n  \"description\": \"vein Chrome session sync host\",\n  \"path\": \"${exe_json}\",\n  \"type\": \"stdio\",\n  \"allowed_origins\": ${origins}\n}\n"
     let dirs: Vec<str> = [
         std.path.join(home.clone(), ".config/google-chrome/NativeMessagingHosts"),
         std.path.join(home.clone(), ".config/chromium/NativeMessagingHosts"),
@@ -638,12 +617,8 @@ pub fn install_chrome_host_manifest(extension_id: Option<str>, binary_override: 
 
 /// Opens an HTTPS URL only when it passes the browser host allowlist.
 pub fn safe_open_external_url(url: str) -> bool needs { vein_platform.LinuxNative, vein_platform.WindowsNative } {
-    if !vein_overlay.is_allowed_browser_url(url) {
-        return false
-    }
-    if std.os.target() is .Windows {
-        return vein_platform.win_open_url(url)
-    }
+    if !vein_overlay.is_allowed_browser_url(url) { return false }
+    if std.os.target() is .Windows { return vein_platform.win_open_url(url) }
     vein_platform.linux_open_url(url)
 }
 
@@ -653,430 +628,13 @@ pub fn format_economy_status(snap: vein_trade.EconomySnapshot, now_unix: u64) ->
     "${snap.ninja_count} economy · ${snap.scout_count} uniques · updated ${age}"
 }
 
-/// Background worker body: processes `WorkerCmd`s off the UI event loop using real HTTP/TLS,
-/// credentials, economy cache, icon cache, and private settings storage.
-pub fn run_worker_loop(
-    cmd_rx: std.sync.Channel<WorkerCmd>,
-    ev_tx: std.sync.Sink<WorkerEvent>,
-    hotkey_tx: std.sync.Sink<vein_platform.AppSettings>,
-    initial_creds: vein_trade.TradeCredentials,
-    initial_economy: Option<vein_trade.EconomySnapshot>,
-    initial_filter_path: Option<str>,
-    initial_rules_preset: str,
-) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, http.Client, vein_platform.NativeFs, vein_platform.LinuxNative, vein_platform.WindowsNative, vein_trade.NativeFs } {
-    let creds = initial_creds.clone()
-    let economy = initial_economy.clone()
-    let stat_db: Option<vein_core.StatDatabase> = match load_stat_database() {
-        .Some(d) => .Some(d)
-        .None => empty_stat_database()
-    }
-    let item_db = load_item_database()
-    let locale_cache: Map<str, vein_core.LocaleDb> = Map.new()
-    let active_preset = vein_platform.normalize_rules_preset(initial_rules_preset)
-    let (smart_rules, _rules_status) = load_smart_rules_for_preset(active_preset.clone())
-    let (loot_filter, _filter_status) = load_loot_filter(initial_filter_path)
-    let anoint_db = load_anointment_database()
-    let uinput_inj: Option<vein_platform.UinputInjector> = if std.os.target() is .Linux {
-        vein_platform.UinputInjector.open().ok()
-    } else {
-        .None
-    }
-    defer {
-        if std.mem.replace(mut uinput_inj, .None) is .Some(inj) {
-            inj.close()
-        }
-    }
-
-    loop {
-        let cmd = match (try cmd_rx.recv()) {
-            .Ok(c) => move c
-            .Err(_) => break
-        }
-        match move cmd {
-            .Shutdown => break
-            .CheckText { text, settings, seq } => {
-                if stat_db is .Some(db) {
-                    let loc_db = resolve_locale_db(text, settings.game_language.clone(), mut locale_cache)
-                    match build_active_check_with_locale(text, settings, db, item_db, loc_db, anoint_db, smart_rules, loot_filter, economy, 0) {
-                        .Ok(check) => { let _ = ev_tx.try_send(.ItemChecked { check, seq }) }
-                        .Err(msg) => { let _ = ev_tx.try_send(.Toast { text: msg }) }
-                    }
-                } else {
-                    let _ = ev_tx.try_send(.Toast { text: "Stat database unavailable" })
-                }
-            }
-            .CopyAndCheckItem { settings, held_modifiers, seq } => {
-                let copy_res: Result<vein_platform.CopyOutcome, vein_platform.PlatformError> = if std.os.target() is .Windows {
-                    vein_platform.copy_poe2_item_windows(held_modifiers.view_of(), settings.restore_clipboard)
-                } else {
-                    if uinput_inj is .None {
-                        uinput_inj = vein_platform.UinputInjector.open().ok()
-                    }
-                    match std.mem.replace(mut uinput_inj, .None) {
-                        .Some(inj) => {
-                            let gs_disp: Option<str> = match vein_platform.find_running_gamescope_poe2() {
-                                .Some(gs) => gs.inner_display
-                                .None => .None
-                            }
-                            let res = vein_platform.copy_poe2_item_linux(inj, held_modifiers.view_of(), gs_disp, settings.restore_clipboard)
-                            uinput_inj = .Some(inj)
-                            res
-                        }
-                        .None => .Err(.UinputPermissionDenied)
-                    }
-                }
-                match copy_res {
-                    .Ok(out) => {
-                        if stat_db is .Some(db) {
-                            let loc_db = resolve_locale_db(out.text, settings.game_language.clone(), mut locale_cache)
-                            match build_active_check_with_locale(out.text, settings, db, item_db, loc_db, anoint_db, smart_rules, loot_filter, economy, out.elapsed_ms) {
-                                .Ok(check) => { let _ = ev_tx.try_send(.CopiedItemReady { check, seq }) }
-                                .Err(msg) => { let _ = ev_tx.try_send(.CopyFailed { detail: msg }) }
-                            }
-                        } else {
-                            let _ = ev_tx.try_send(.CopyFailed { detail: "Stat database unavailable" })
-                        }
-                    }
-                    .Err(.NoItemCopied) | .Err(.Timeout) => {
-                        let _ = ev_tx.try_send(.CopyFailed { detail: "No item under cursor" })
-                    }
-                    .Err(.UinputPermissionDenied) => {
-                        let _ = ev_tx.try_send(.CopyFailed { detail: "No /dev/uinput access" })
-                    }
-                    .Err(_) => {
-                        let _ = ev_tx.try_send(.CopyFailed { detail: "Item copy failed" })
-                    }
-                }
-            }
-            .ReloadLootFilter { path } => {
-                let (next_profile, summary) = load_loot_filter(path)
-                let ok = next_profile is .Some(_) || path is .None
-                loot_filter = next_profile
-                let toast = if path is .None {
-                    "Loot filter cleared"
-                } else if ok {
-                    "Loaded filter"
-                } else {
-                    "Failed to read filter"
-                }
-                let _ = ev_tx.try_send(.LootFilterLoaded { summary, ok, toast })
-            }
-            .PriceSearch { request, league, max_fetch, currency, seq } => {
-                let (outcome, search_ms) = execute_trade_search(creds.clone(), league, request, max_fetch, currency)
-                let _ = ev_tx.try_send(.SearchCompleted { seq, outcome, search_ms })
-            }
-            .TravelHideout { listing_id, token, referer } => {
-                let has_session = if creds.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
-                if !has_session {
-                    let _ = ev_tx.try_send(.TravelUpdated {
-                        status: .NeedsAuth
-                        toast: "Hideout travel needs POESESSID"
-                    })
-                } else {
-                    match vein_trade.TradeClient.new(creds.clone()) {
-                        .Ok(client) => {
-                            match client.travel_to_hideout(token, referer) {
-                                .Ok(_) => {
-                                    let _ = ev_tx.try_send(.TravelUpdated {
-                                        status: .Sent { listing_id }
-                                        toast: "Hideout request sent"
-                                    })
-                                }
-                                .Err(.SessionExpired) => {
-                                    let _ = ev_tx.try_send(.TravelUpdated {
-                                        status: .NeedsAuth
-                                        toast: "Session expired — paste fresh cURL"
-                                    })
-                                }
-                                .Err(err) => {
-                                    let _ = ev_tx.try_send(.TravelUpdated {
-                                        status: .Failed { listing_id, message: std.text.show(err) }
-                                        toast: "Hideout request failed"
-                                    })
-                                }
-                            }
-                        }
-                        .Err(err) => {
-                            let _ = ev_tx.try_send(.TravelUpdated {
-                                status: .Failed { listing_id, message: std.text.show(err) }
-                                toast: "Trade client error"
-                            })
-                        }
-                    }
-                }
-            }
-            .FetchLeagues => {
-                match vein_trade.TradeClient.new(creds.clone()) {
-                    .Ok(client) => {
-                        match client.fetch_leagues() {
-                            .Ok(infos) => {
-                                let names: Vec<str> = []
-                                for i in 0..infos.len() {
-                                    names.push(infos[i].id.clone())
-                                }
-                                let _ = ev_tx.try_send(.LeaguesLoaded { leagues: names, error: "" })
-                            }
-                            .Err(err) => {
-                                let _ = ev_tx.try_send(.LeaguesLoaded { leagues: [], error: std.text.show(err) })
-                            }
-                        }
-                    }
-                    .Err(err) => {
-                        let _ = ev_tx.try_send(.LeaguesLoaded { leagues: [], error: std.text.show(err) })
-                    }
-                }
-            }
-            .RefreshEconomy { league, force } => {
-                let now = vein_trade.now_unix_secs()
-                if refresh_stats_cache_if_stale(creds.clone(), now, force) is .Some(fresh_db) {
-                    stat_db = .Some(fresh_db)
-                }
-                if !force {
-                    if vein_trade.EconomyCacheStore.load_for_league(league.clone()) is .Ok(.Some(cached)) {
-                        if !cached.is_stale(now, vein_trade.DEFAULT_ECONOMY_TTL_SECS) {
-                            let status = format_economy_status(cached, now)
-                            economy = .Some(cached.clone())
-                            let _ = ev_tx.try_send(.EconomyLoaded { snapshot: cached, status })
-                            continue
-                        }
-                    }
-                }
-                let _ = ev_tx.try_send(.EconomyStatus { status: "Fetching poe.ninja & poe2scout..." })
-                let client = vein_trade.EconomyClient.new()
-                match client.fetch_league_snapshot(league.clone()) {
-                    .Ok(snap) => {
-                        let _ = vein_trade.EconomyCacheStore.save(snap.clone())
-                        let status = format_economy_status(snap, now)
-                        economy = .Some(snap.clone())
-                        let _ = ev_tx.try_send(.EconomyLoaded { snapshot: snap, status })
-                    }
-                    .Err(err) => {
-                        let _ = ev_tx.try_send(.EconomyStatus { status: "Economy sync failed: ${std.text.show(err)}" })
-                    }
-                }
-            }
-            .FetchIcons { urls } => {
-                let debug_icons = std.sys.Env.var("VEIN_DEBUG_ICONS") is .Some("1")
-                let limit = if urls.len() > 128 { 128u64 } else { urls.len() }
-                for i in 0..limit {
-                    let url = urls[i]
-                    let bytes_opt: Option<Vec<u8>> = match vein_trade.IconCacheStore.load_cached(url.clone()) {
-                        .Some(cached) => .Some(move cached)
-                        .None => match vein_trade.fetch_icon_bytes(url.clone()) {
-                            .Ok(fetched) => {
-                                let _ = vein_trade.IconCacheStore.save_cached(url.clone(), fetched.view_of())
-                                .Some(move fetched)
-                            }
-                            .Err(err) => {
-                                if debug_icons {
-                                    std.sys.Stdio.eprintln("vein: icon fetch failed ($url): ${std.text.show(err)}")
-                                }
-                                .None
-                            }
-                        }
-                    }
-                    if bytes_opt is .Some(bytes) {
-                        if decode_icon_rgba(bytes.view_of()) is .Some((rgba, w, h)) {
-                            let ev_item = WorkerEvent.IconDecoded { url: url.clone(), rgba, w, h }
-                            let pending = ev_item
-                            for attempt in 0..20 {
-                                match ev_tx.try_send(pending.clone()) {
-                                    .Ok(()) => break
-                                    .Err(_) => {
-                                        if attempt < 19 {
-                                            std.time.sleep(std.time.millis(5))
-                                        }
-                                    }
-                                }
-                            }
-                        } else if debug_icons {
-                            std.sys.Stdio.eprintln("vein: icon decode failed ($url)")
-                        }
-                    }
-                }
-            }
-            .SaveSettings { settings } => {
-                let saved = vein_platform.SettingsStore.save_default(settings.clone())
-                let ok = saved is .Ok(_)
-                let next_preset = vein_platform.normalize_rules_preset(settings.rules_preset.clone())
-                if next_preset != active_preset {
-                    active_preset = next_preset.clone()
-                    let (reloaded, _st) = load_smart_rules_for_preset(next_preset)
-                    smart_rules = reloaded
-                }
-                if ok {
-                    let _ = hotkey_tx.try_send(settings)
-                }
-                let _ = ev_tx.try_send(.SettingsSaved {
-                    ok
-                    toast: if ok { "Settings saved" } else { "Settings save failed" }
-                })
-            }
-            .SaveCredentials { creds: next } => {
-                next.source = .Some("manual")
-                match vein_trade.save_default(next.clone()) {
-                    .Ok(_) => {
-                        creds = next.clone()
-                        let has = if next.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
-                        let _ = ev_tx.try_send(.CredentialsUpdated {
-                            has_poesessid: has
-                            from_chrome_sync: false
-                            poesessid: next.poesessid ?? ""
-                            cf: next.cf_clearance ?? ""
-                            ua: next.user_agent
-                            status: "Credentials saved (mode 0600)"
-                            toast: "Credentials saved"
-                        })
-                    }
-                    .Err(err) => {
-                        let _ = ev_tx.try_send(.Toast { text: "Save credentials failed: ${std.text.show(err)}" })
-                    }
-                }
-            }
-            .PasteCurl { raw } => {
-                match vein_trade.parse_curl_credentials(raw) {
-                    .Ok(parsed) => {
-                        parsed.source = .Some("manual")
-                        let _ = vein_trade.save_default(parsed.clone())
-                        creds = parsed.clone()
-                        let has = if parsed.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
-                        let _ = ev_tx.try_send(.CredentialsUpdated {
-                            has_poesessid: has
-                            from_chrome_sync: false
-                            poesessid: parsed.poesessid ?? ""
-                            cf: parsed.cf_clearance ?? ""
-                            ua: parsed.user_agent
-                            status: "Imported from cURL (mode 0600)"
-                            toast: "Session imported from cURL"
-                        })
-                    }
-                    .Err(err) => {
-                        let _ = ev_tx.try_send(.Toast { text: "cURL import failed: ${std.text.show(err)}" })
-                    }
-                }
-            }
-            .CheckUpdates { auto_download } => {
-                let status = run_check_updates()
-                if auto_download {
-                    if status is .Available { version, notes_url, can_install, asset_name, download_url, sha256_url, sig_url } {
-                        if can_install {
-                            let v = version.clone()
-                            let asset = vein_trade.ReleaseAssetInfo {
-                                name: asset_name.clone()
-                                download_url: download_url.clone()
-                                sha256_url: sha256_url.clone()
-                                sig_url: sig_url.clone()
-                            }
-                            let _ = ev_tx.try_send(.UpdateChecked { status: .Downloading { version: v.clone() } })
-                            let dl_status = run_download_update(v, asset, notes_url.clone())
-                            let _ = ev_tx.try_send(.UpdateChecked { status: dl_status })
-                            continue
-                        }
-                    }
-                }
-                let _ = ev_tx.try_send(.UpdateChecked { status })
-            }
-            .DownloadUpdate { version, asset, notes_url } => {
-                let _ = ev_tx.try_send(.UpdateChecked { status: .Downloading { version: version.clone() } })
-                let dl_status = run_download_update(version, asset, notes_url)
-                let _ = ev_tx.try_send(.UpdateChecked { status: dl_status })
-            }
-            .InstallUpdate { staged_path, asset_name } => {
-                match run_apply_update(staged_path, asset_name) {
-                    .Ok(()) => {
-                        let _ = ev_tx.try_send(.Toast { text: "Restarting to install update…" })
-                        let _ = ev_tx.try_send(.UpdateRestarting)
-                    }
-                    .Err(msg) => {
-                        let _ = ev_tx.try_send(.UpdateChecked { status: .Error { message: msg } })
-                    }
-                }
-            }
-            .RegisterChromeHost => {
-                match install_chrome_host_manifest(.None, .None) {
-                    .Ok(msg) => { let _ = ev_tx.try_send(.ChromeHostUpdated { registered: true, status: msg.clone(), toast: msg }) }
-                    .Err(msg) => { let _ = ev_tx.try_send(.ChromeHostUpdated { registered: false, status: msg.clone(), toast: msg }) }
-                }
-            }
-            .AutoRegisterChromeHost => {
-                if install_chrome_host_manifest(.None, .None) is .Ok(msg) {
-                    let _ = ev_tx.try_send(.ChromeHostUpdated { registered: true, status: msg, toast: "" })
-                }
-            }
-            .OpenUrl { url } => {
-                if !safe_open_external_url(url) {
-                    let _ = ev_tx.try_send(.Toast { text: "Refused disallowed URL" })
-                }
-            }
-            .ReloadCredentials => {
-                let next = load_credentials_or_default()
-                creds = next.clone()
-                let has = if next.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
-                let from_chrome = has && (next.source is .Some("chrome_sync"))
-                let _ = ev_tx.try_send(.CredentialsUpdated {
-                    has_poesessid: has
-                    from_chrome_sync: from_chrome
-                    poesessid: next.poesessid ?? ""
-                    cf: next.cf_clearance ?? ""
-                    ua: next.user_agent
-                    status: if has { "Session reloaded (mode 0600)" } else { "No POESESSID stored" }
-                    toast: if has { "Credentials reloaded" } else { "No credentials found" }
-                })
-            }
-            .InjectChat { text, label, submit } => {
-                if std.os.target() is .Windows {
-                    let _ = vein_platform.windows_clipboard_write(text)
-                    std.time.sleep(std.time.millis(20))
-                    let ok = vein_platform.WindowsInputInjector.send_chat_command([], submit, vein_platform.CopyTiming {}) is .Ok(_)
-                    let msg = if ok { "Sent chat macro: $label" } else { "Copied to clipboard: $label" }
-                    let _ = ev_tx.try_send(.Toast { text: msg })
-                } else {
-                    let _ = vein_platform.linux_clipboard_write(text, .None)
-                    if uinput_inj is .None {
-                        uinput_inj = vein_platform.UinputInjector.open().ok()
-                    }
-                    match std.mem.replace(mut uinput_inj, .None) {
-                        .Some(inj) => {
-                            std.time.sleep(std.time.millis(20))
-                            let ok = inj.send_chat_command([], submit, vein_platform.CopyTiming {}) is .Ok(_)
-                            uinput_inj = .Some(inj)
-                            let msg = if ok { "Sent chat macro: $label" } else { "Copied to clipboard: $label" }
-                            let _ = ev_tx.try_send(.Toast { text: msg })
-                        }
-                        .None => {
-                            let _ = ev_tx.try_send(.Toast { text: "Copied to clipboard: $label" })
-                        }
-                    }
-                }
-            }
-            .InjectPaste { text, label } => {
-                if std.os.target() is .Windows {
-                    let _ = vein_platform.windows_clipboard_write(text)
-                    std.time.sleep(std.time.millis(20))
-                    let ok = vein_platform.WindowsInputInjector.send_paste([], vein_platform.CopyTiming {}) is .Ok(_)
-                    let msg = if ok { "Pasted regex: $label" } else { "Copied to clipboard: $label" }
-                    let _ = ev_tx.try_send(.Toast { text: msg })
-                } else {
-                    let _ = vein_platform.linux_clipboard_write(text, .None)
-                    if uinput_inj is .None {
-                        uinput_inj = vein_platform.UinputInjector.open().ok()
-                    }
-                    match std.mem.replace(mut uinput_inj, .None) {
-                        .Some(inj) => {
-                            std.time.sleep(std.time.millis(20))
-                            let ok = inj.send_paste([], vein_platform.CopyTiming {}) is .Ok(_)
-                            uinput_inj = .Some(inj)
-                            let msg = if ok { "Pasted regex: $label" } else { "Copied to clipboard: $label" }
-                            let _ = ev_tx.try_send(.Toast { text: msg })
-                        }
-                        .None => {
-                            let _ = ev_tx.try_send(.Toast { text: "Copied to clipboard: $label" })
-                        }
-                    }
-                }
-            }
-        }
-    }
+/// Preloaded databases passed once from `main.blood` into `run_worker_loop` (avoids double startup load).
+pub struct StartupDbs {
+    pub stat_db: Option<vein_core.StatDatabase> = .None
+    pub item_db: Option<vein_core.ItemDatabase> = .None
+    pub anoint_db: Option<vein_core.AnointmentDb> = .None
+    pub smart_rules: vein_core.SmartRuleSet = vein_core.SmartRuleSet.default_rules()
+    pub loot_filter: Option<vein_core.LootFilterProfile> = .None
 }
 
 /// Collects real HTTPS icon URLs from an economy snapshot for background prefetching.
@@ -1114,89 +672,270 @@ pub fn collect_economy_icon_urls(snap: vein_trade.EconomySnapshot) -> Vec<str> {
     urls
 }
 
-/// Background watcher loop: manages Hyprland hotkey binds, Windows Named Pipe IPC, and `Client.txt` tailing.
-/// (On Linux, `TriggerServer` and `EvdevHotkeyListener` descriptors are watched directly via `Window.watch_fd`.)
-pub fn run_watcher_loop(
-    stop: std.sync.Channel<bool>,
-    hotkey_rx: std.sync.Channel<vein_platform.AppSettings>,
-    ev_tx: std.sync.Sink<WorkerEvent>,
-    settings: vein_platform.AppSettings,
-) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, vein_platform.LinuxNative, vein_platform.WindowsNative } {
-    let win_server: Option<vein_platform.WindowsTriggerServer> = if std.os.target() is .Windows {
-        vein_platform.WindowsTriggerServer.bind().ok()
-    } else {
-        .None
+priv fn do_copy_item(
+    mut uinput_inj: Option<vein_platform.UinputInjector>,
+    held_modifiers: [vein_platform.ModifierKey],
+    restore_clipboard: bool,
+) -> Result<vein_platform.CopyOutcome, vein_platform.PlatformError> needs { std.sys.Clock, std.sys.Fs, vein_platform.LinuxNative, vein_platform.WindowsNative } {
+    if std.os.target() is .Windows {
+        return vein_platform.copy_poe2_item_windows(held_modifiers, restore_clipboard)
     }
-    defer {
-        if std.mem.replace(mut win_server, .None) is .Some(srv) {
-            srv.close()
-        }
+    if uinput_inj is .None {
+        uinput_inj = vein_platform.UinputInjector.open().ok()
     }
-    let log_path_opt: Option<str> = match settings.client_txt_path.clone() {
-        .Some(p) if !p.trim().is_empty() => .Some(p)
-        _ => {
-            let paths = vein_platform.discover_poe2_client_txt()
-            if paths.is_empty() { .None } else { .Some(paths[0].clone()) }
-        }
-    }
-    let tailer: Option<vein_platform.ClientLogTailer> = if log_path_opt is .Some(lp) {
-        vein_platform.ClientLogTailer.open_at_end(lp).ok()
-    } else {
-        .None
-    }
-    let hypr_mgr: Option<vein_platform.HyprlandHotkeyManager> = .None
-    if !(std.os.target() is .Windows) && settings.hotkey_backend != "manual" {
-        if vein_platform.detect_compositor() is .Hyprland {
-            if vein_platform.HyprlandClient.from_env() is .Ok(client) {
-                let exe = (try std.sys.Fs.read_link("/proc/self/exe")).ok() ?? "vein"
-                if vein_platform.HyprlandHotkeyManager.new(client, exe) is .Ok(mgr) {
-                    let _ = mgr.apply_settings(settings.clone())
-                    hypr_mgr = .Some(mgr)
-                }
+    match std.mem.replace(mut uinput_inj, .None) {
+        .Some(inj) => {
+            let gs_disp: Option<str> = match vein_platform.find_running_gamescope_poe2() {
+                .Some(gs) => gs.inner_display
+                .None => .None
             }
+            let res = vein_platform.copy_poe2_item_linux(inj, held_modifiers, gs_disp, restore_clipboard)
+            uinput_inj = .Some(inj)
+            res
         }
+        .None => .Err(.UinputPermissionDenied)
+    }
+}
+
+/// Interactive worker loop: handles clipboard price checks, trade searches, hideout travel,
+/// `Ctrl+Alt+F` find-in-stash, `Ctrl+MWheel` arrows, hover wiki/CoE hotkeys, and chat/regex injection.
+pub fn run_worker_loop(
+    cmd_rx: std.sync.Channel<WorkerCmd>,
+    ev_tx: std.sync.Sink<WorkerEvent>,
+    initial_creds: vein_trade.TradeCredentials,
+    initial_economy: Option<vein_trade.EconomySnapshot>,
+    dbs: StartupDbs,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, http.Client, vein_platform.NativeFs, vein_platform.LinuxNative, vein_platform.WindowsNative, vein_trade.NativeFs } {
+    let creds = initial_creds.clone()
+    let economy = initial_economy.clone()
+    let stat_db = dbs.stat_db.clone()
+    let item_db = dbs.item_db.clone()
+    let anoint_db = dbs.anoint_db.clone()
+    let smart_rules = dbs.smart_rules.clone()
+    let loot_filter = dbs.loot_filter.clone()
+    let locale_cache: Map<str, vein_core.LocaleDb> = Map.new()
+    let uinput_inj: Option<vein_platform.UinputInjector> = if std.os.target() is .Linux {
+        vein_platform.UinputInjector.open().ok()
+    } else {
+        .None
     }
     defer {
-        if std.mem.replace(mut hypr_mgr, .None) is .Some(mgr) {
-            mgr.unbind_all()
+        if std.mem.replace(mut uinput_inj, .None) is .Some(inj) {
+            inj.close()
         }
     }
 
-    let ticks: u64 = 0
     loop {
-        match stop.try_recv() {
-            .Ok(_) | .Err(.Closed) => break
-            .Err(.Empty) => {}
+        let cmd = match (try cmd_rx.recv()) {
+            .Ok(c) => move c
+            .Err(_) => break
         }
-        if hotkey_rx.try_recv() is .Ok(next_settings) {
-            if std.mem.replace(mut hypr_mgr, .None) is .Some(mgr) {
-                if next_settings.hotkey_backend != "manual" {
-                    let _ = mgr.apply_settings(next_settings)
+        match move cmd {
+            .Shutdown => break
+            .UpdateCreds { creds: next } => creds = next
+            .UpdateEconomy { snapshot } => economy = .Some(snapshot)
+            .UpdateStatDb { db } => stat_db = .Some(db)
+            .UpdateRules { rules } => smart_rules = rules
+            .CheckText { text, settings, seq } => {
+                if stat_db is .Some(db) {
+                    let loc_db = resolve_locale_db(text, settings.game_language.clone(), mut locale_cache)
+                    match build_active_check_with_locale(text, settings, db, item_db, loc_db, anoint_db, smart_rules, loot_filter, economy, 0) {
+                        .Ok(check) => { let _ = ev_tx.try_send(.ItemChecked { check, seq }) }
+                        .Err(msg) => { let _ = ev_tx.try_send(.Toast { text: msg }) }
+                    }
                 } else {
-                    mgr.unbind_all()
+                    let _ = ev_tx.try_send(.Toast { text: "Stat database unavailable" })
                 }
-                hypr_mgr = .Some(mgr)
             }
-        }
-        if std.mem.replace(mut win_server, .None) is .Some(srv) {
-            if srv.poll_command() is .Ok(.Some(cmd)) {
-                let _ = ev_tx.try_send(.TriggerReceived { command: cmd })
+            .CopyAndCheckItem { settings, held_modifiers, seq } => {
+                let copy_res = do_copy_item(mut uinput_inj, held_modifiers.view_of(), settings.restore_clipboard)
+                match copy_res {
+                    .Ok(out) => {
+                        if stat_db is .Some(db) {
+                            let loc_db = resolve_locale_db(out.text, settings.game_language.clone(), mut locale_cache)
+                            match build_active_check_with_locale(out.text, settings, db, item_db, loc_db, anoint_db, smart_rules, loot_filter, economy, out.elapsed_ms) {
+                                .Ok(check) => { let _ = ev_tx.try_send(.CopiedItemReady { check, seq }) }
+                                .Err(msg) => { let _ = ev_tx.try_send(.CopyFailed { detail: msg }) }
+                            }
+                        } else {
+                            let _ = ev_tx.try_send(.CopyFailed { detail: "Stat database unavailable" })
+                        }
+                    }
+                    .Err(.NoItemCopied) | .Err(.Timeout) => {
+                        let _ = ev_tx.try_send(.CopyFailed { detail: "No item under cursor" })
+                    }
+                    .Err(.UinputPermissionDenied) => {
+                        let _ = ev_tx.try_send(.CopyFailed { detail: "No /dev/uinput access" })
+                    }
+                    .Err(_) => {
+                        let _ = ev_tx.try_send(.CopyFailed { detail: "Item copy failed" })
+                    }
+                }
             }
-            win_server = .Some(srv)
-        }
-        if ticks % 10 == 0 {
-            if std.mem.replace(mut tailer, .None) is .Some(t) {
-                if t.poll_lines() is .Ok(lines) {
-                    for i in 0..lines.len() {
-                        if vein_core.parse_client_log_line(lines[i]) is .Some(ev) {
-                            let _ = ev_tx.try_send(.LogEvent { event: ev })
+            .CopyAndCheckItemWithFallback { settings, held_modifiers, seq } => {
+                let copy_res = do_copy_item(mut uinput_inj, held_modifiers.view_of(), settings.restore_clipboard)
+                match copy_res {
+                    .Ok(out) => {
+                        if stat_db is .Some(db) {
+                            let loc_db = resolve_locale_db(out.text, settings.game_language.clone(), mut locale_cache)
+                            match build_active_check_with_locale(out.text, settings, db, item_db, loc_db, anoint_db, smart_rules, loot_filter, economy, out.elapsed_ms) {
+                                .Ok(check) => { let _ = ev_tx.try_send(.CopiedItemReady { check, seq }) }
+                                .Err(msg) => { let _ = ev_tx.try_send(.CopyFailed { detail: msg }) }
+                            }
+                        } else {
+                            let _ = ev_tx.try_send(.CopyFailed { detail: "Stat database unavailable" })
+                        }
+                    }
+                    .Err(_) => {
+                        let _ = ev_tx.try_send(.CopyFailed { detail: "Select an item in inventory first" })
+                    }
+                }
+            }
+            .FindAndSearchItem { settings, held_modifiers } => {
+                let prev_clip: Option<str> = if settings.restore_clipboard {
+                    if std.os.target() is .Windows {
+                        vein_platform.windows_clipboard_read().ok() ?? .None
+                    } else {
+                        vein_platform.linux_clipboard_read(.None).ok() ?? .None
+                    }
+                } else {
+                    .None
+                }
+                let copy_res = do_copy_item(mut uinput_inj, held_modifiers.view_of(), false)
+                let .Ok(out) = copy_res else { continue }
+                let .Some(db) = stat_db else { continue }
+                let loc_db = resolve_locale_db(out.text, settings.game_language.clone(), mut locale_cache)
+                let .Ok(item) = vein_core.parse_item_with_locale(out.text, db, item_db, loc_db, settings.game_language.clone()) else { continue }
+                let .Some(term) = vein_overlay.extract_find_term(item, anoint_db) else { continue }
+                if std.os.target() is .Windows {
+                    let _ = vein_platform.windows_clipboard_write(term.clone())
+                    std.time.sleep(std.time.millis(15))
+                    let _ = vein_platform.WindowsInputInjector.send_find_sequence(held_modifiers.view_of(), vein_platform.CopyTiming {})
+                    if settings.restore_clipboard {
+                        std.time.sleep(std.time.millis(90))
+                        if prev_clip is .Some(old) {
+                            let _ = vein_platform.windows_clipboard_write(old)
+                        }
+                    }
+                } else {
+                    let _ = vein_platform.linux_clipboard_write(term.clone(), .None)
+                    if uinput_inj is .None {
+                        uinput_inj = vein_platform.UinputInjector.open().ok()
+                    }
+                    if std.mem.replace(mut uinput_inj, .None) is .Some(inj) {
+                        std.time.sleep(std.time.millis(15))
+                        let _ = inj.send_find_sequence(held_modifiers.view_of(), vein_platform.CopyTiming {})
+                        uinput_inj = .Some(inj)
+                    }
+                    if settings.restore_clipboard {
+                        std.time.sleep(std.time.millis(90))
+                        if prev_clip is .Some(old) {
+                            let _ = vein_platform.linux_clipboard_write(old, .None)
                         }
                     }
                 }
-                tailer = .Some(t)
+                let _ = ev_tx.try_send(.Toast { text: "Find: $term" })
+            }
+            .StashScroll { go_left } => {
+                if std.os.target() is .Windows {
+                    let _ = vein_platform.WindowsInputInjector.send_arrow(go_left, vein_platform.CopyTiming {})
+                } else {
+                    if uinput_inj is .None {
+                        uinput_inj = vein_platform.UinputInjector.open().ok()
+                    }
+                    if std.mem.replace(mut uinput_inj, .None) is .Some(inj) {
+                        let _ = inj.send_arrow(go_left, vein_platform.CopyTiming {})
+                        uinput_inj = .Some(inj)
+                    }
+                }
+            }
+            .HoverOpenExternal { kind, held_modifiers, restore_clipboard } => {
+                let copy_res = do_copy_item(mut uinput_inj, held_modifiers.view_of(), restore_clipboard)
+                let .Ok(out) = copy_res else { continue }
+                if kind == 1u8 {
+                    let url = vein_trade.craft_of_exile_poe2_url(out.text.clone())
+                    let _ = safe_open_external_url(url)
+                } else if stat_db is .Some(db) {
+                    let loc_db = resolve_locale_db(out.text, "auto", mut locale_cache)
+                    if vein_core.parse_item_with_locale(out.text, db, item_db, loc_db, "auto") is .Ok(item) {
+                        if vein_overlay.item_wiki_db_query(item) is .Some(name) {
+                            let _ = safe_open_external_url(vein_trade.poe2wiki_url(name))
+                        }
+                    }
+                }
+            }
+            .ReloadLootFilter { path } => {
+                let (next_profile, summary) = load_loot_filter(path)
+                let ok = next_profile is .Some(_) || path is .None
+                loot_filter = next_profile
+                let toast = if path is .None { "Loot filter cleared" } else if ok { "Loaded filter" } else { "Failed to read filter" }
+                let _ = ev_tx.try_send(.LootFilterLoaded { summary, ok, toast })
+            }
+            .PriceSearch { request, league, max_fetch, currency, seq } => {
+                let (outcome, search_ms) = execute_trade_search(creds.clone(), league, request, max_fetch, currency)
+                let _ = ev_tx.try_send(.SearchCompleted { seq, outcome, search_ms })
+            }
+            .TravelHideout { listing_id, token, referer } => {
+                let has_session = if creds.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
+                if !has_session {
+                    let _ = ev_tx.try_send(.TravelUpdated { status: .NeedsAuth, toast: "Hideout travel needs POESESSID" })
+                } else {
+                    match vein_trade.TradeClient.new(creds.clone()) {
+                        .Ok(client) => {
+                            match client.travel_to_hideout(token, referer) {
+                                .Ok(_) => { let _ = ev_tx.try_send(.TravelUpdated { status: .Sent { listing_id }, toast: "Hideout request sent" }) }
+                                .Err(.SessionExpired) => { let _ = ev_tx.try_send(.TravelUpdated { status: .NeedsAuth, toast: "Session expired — paste fresh cURL" }) }
+                                .Err(err) => {
+                                    let _ = ev_tx.try_send(.TravelUpdated { status: .Failed { listing_id, message: std.text.show(err) }, toast: "Hideout request failed" })
+                                }
+                            }
+                        }
+                        .Err(err) => {
+                            let _ = ev_tx.try_send(.TravelUpdated { status: .Failed { listing_id, message: std.text.show(err) }, toast: "Trade client error" })
+                        }
+                    }
+                }
+            }
+            .InjectChat { text, label, submit } => {
+                if std.os.target() is .Windows {
+                    let _ = vein_platform.windows_clipboard_write(text)
+                    std.time.sleep(std.time.millis(20))
+                    let ok = vein_platform.WindowsInputInjector.send_chat_command([], submit, vein_platform.CopyTiming {}) is .Ok(_)
+                    let _ = ev_tx.try_send(.Toast { text: if ok { "Sent: $label" } else { "Copied: $label" } })
+                } else {
+                    let _ = vein_platform.linux_clipboard_write(text, .None)
+                    if uinput_inj is .None { uinput_inj = vein_platform.UinputInjector.open().ok() }
+                    match std.mem.replace(mut uinput_inj, .None) {
+                        .Some(inj) => {
+                            std.time.sleep(std.time.millis(20))
+                            let ok = inj.send_chat_command([], submit, vein_platform.CopyTiming {}) is .Ok(_)
+                            uinput_inj = .Some(inj)
+                            let _ = ev_tx.try_send(.Toast { text: if ok { "Sent: $label" } else { "Copied: $label" } })
+                        }
+                        .None => { let _ = ev_tx.try_send(.Toast { text: "Copied: $label" }) }
+                    }
+                }
+            }
+            .InjectPaste { text, label } => {
+                if std.os.target() is .Windows {
+                    let _ = vein_platform.windows_clipboard_write(text)
+                    std.time.sleep(std.time.millis(20))
+                    let ok = vein_platform.WindowsInputInjector.send_paste([], vein_platform.CopyTiming {}) is .Ok(_)
+                    let _ = ev_tx.try_send(.Toast { text: if ok { "Pasted regex: $label" } else { "Copied: $label" } })
+                } else {
+                    let _ = vein_platform.linux_clipboard_write(text, .None)
+                    if uinput_inj is .None { uinput_inj = vein_platform.UinputInjector.open().ok() }
+                    match std.mem.replace(mut uinput_inj, .None) {
+                        .Some(inj) => {
+                            std.time.sleep(std.time.millis(20))
+                            let ok = inj.send_paste([], vein_platform.CopyTiming {}) is .Ok(_)
+                            uinput_inj = .Some(inj)
+                            let _ = ev_tx.try_send(.Toast { text: if ok { "Pasted regex: $label" } else { "Copied: $label" } })
+                        }
+                        .None => { let _ = ev_tx.try_send(.Toast { text: "Copied: $label" }) }
+                    }
+                }
             }
         }
-        ticks += 1
-        std.time.sleep(std.time.millis(50))
     }
 }

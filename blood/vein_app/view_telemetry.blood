@@ -1,0 +1,188 @@
+namespace vein_app
+
+/// Formats an elapsed duration in seconds as `MM:SS` (or `H:MM:SS` once >= 1 hour).
+pub fn format_duration_mmss(secs: u64) -> str {
+    let h = secs / 3600
+    let m = (secs % 3600) / 60
+    let s = secs % 60
+    let ss = if s < 10 { "0$s" } else { "$s" }
+    if h > 0 {
+        let mm = if m < 10 { "0$m" } else { "$m" }
+        "${h}:${mm}:${ss}"
+    } else {
+        "${m}:${ss}"
+    }
+}
+
+/// Returns quick-action reply templates (Invite, 1 min, Sold, Thanks, Busy) for a whisper sender.
+pub fn whisper_hud_templates(raw_sender: str) -> Vec<(str, str)> {
+    let clean = vein_core.clean_whisper_sender(raw_sender)
+    if clean.trim().is_empty() {
+        return []
+    }
+    let out = vein_core.whisper_reply_templates(clean.clone())
+    if out.is_empty() {
+        return out
+    }
+    out.push(("Busy", "@$clean Busy right now, message later."))
+    out
+}
+
+/// Renders the compact live `SessionTelemetry` strip and optional zone/waystone reminder bar.
+pub fn render_telemetry_strip(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    if !model.settings.telemetry_hud_enabled {
+        return
+    }
+    let t = model.telemetry
+    let has_data = t.session_active_secs > 0 || !t.current_area_name.is_empty() || model.current_zone.is_some()
+    if !has_data {
+        return
+    }
+    let zone = if !t.current_area_name.is_empty() {
+        t.current_area_name.clone()
+    } else {
+        model.current_zone.clone() ?? "—"
+    }
+    let run_timer = format_duration_mmss(if t.active_map_secs > 0 { t.active_map_secs } else { t.active_zone_secs })
+    let runs_hr = format_fixed1_ui(t.maps_per_hour())
+    let lv_hr = format_fixed1_ui(t.levels_per_hour())
+    let div_hr = format_fixed1_ui(t.div_per_hour())
+    let deaths = t.map_deaths + t.trials.sekhemas_deaths + t.trials.chaos_deaths
+
+    let strip_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(p.bg_deep, p.well_canvas, 0.72))
+        border: .Some(p.hair)
+        border_w: 1.0
+        radius: R_WELL
+        corners: .Squircle
+        pad: ui.Insets.xy(10.0, 5.0)
+    })
+
+    v.col("telemetry_wrap", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+        v.row("telemetry_strip", ui.Box { w: .Fill, gap: 10.0, align: .Center, style: strip_st }) { mut v =>
+            v.text("tel_zone", vein_overlay.clip_line(zone, 20), text_style(mut v, font_ui(11.0, ui.FACE_SEMIBOLD, .Left), p.text_base))
+            v.text("tel_t", run_timer, text_style(mut v, font_tabular(11.0, .Left), p.text_accent))
+            v.text("tel_runs", "${runs_hr}/hr", text_style(mut v, font_meta(), p.text_muted))
+            if t.levels_gained > 0 || t.campaign_act > 0 {
+                v.text("tel_lv", "Lv ${lv_hr}/hr", text_style(mut v, font_meta(), p.text_muted))
+            }
+            if t.total_earnings_div() > 0.0 {
+                v.text("tel_div", "${div_hr} div/hr", text_style(mut v, font_tabular(10.5, .Left), gold_ink(p)))
+            }
+            if deaths > 0 {
+                status_pill(mut v, "tel_deaths", "${deaths}d", .Danger, p)
+            }
+            v.spacer("tel_sp", .Fill, .Fixed { pt: 1.0 })
+            if t.afk {
+                status_pill(mut v, "tel_afk", "AFK", .Warning, p)
+            } else if t.paused {
+                status_pill(mut v, "tel_paused", "Paused", .Muted, p)
+            }
+            if model.gamepad_connected {
+                gamepad_cap(mut v, "tel_gp_w", "LB/RB", "Tabs", p)
+            }
+        }
+        if model.settings.zone_reminder_enabled && !t.reminder_strip_text.trim().is_empty() {
+            let rem_st = v.style(ui.Style {
+                bg: .Some(ui.Color.over_srgb(p.bg_base, p.warning, 0.10))
+                border: .Some(ui.Color.over_srgb(p.tray_edge, p.warning, 0.35))
+                border_w: 1.0
+                radius: 5.0
+                pad: ui.Insets.xy(8.0, 3.0)
+            })
+            v.row("zone_reminder", ui.Box { w: .Fill, gap: 6.0, align: .Center, style: rem_st }) { mut v =>
+                draw_icon(mut v, "zr_ic", .Warning, 11.5, p.warning)
+                v.text("zr_txt", vein_overlay.clip_line(t.reminder_strip_text.clone(), 78), text_style(mut v, font_meta(), p.warning))
+            }
+        }
+    }
+}
+
+/// Renders the newest-first Whisper Quick-Action Mini-HUD (cap 16, routes through `.InjectChat`).
+pub fn render_whisper_mini_hud(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    if !model.settings.whisper_hud_enabled {
+        return
+    }
+    let count = model.telemetry.whispers.len()
+    if count == 0 {
+        return
+    }
+    let newest = model.telemetry.whispers[0]
+    let clean_sender = vein_core.clean_whisper_sender(newest.from.clone())
+    let display_sender = if clean_sender.is_empty() { newest.from.clone() } else { clean_sender.clone() }
+    let templates = whisper_hud_templates(clean_sender)
+    let strip_st = v.style(ui.Style {
+        bg: .Some(p.bg_base)
+        border: .Some(p.crimson_edge())
+        border_w: 1.0
+        radius: R_WELL
+        corners: .Squircle
+        pad: ui.Insets.xy(10.0, 7.0)
+    })
+    v.col("whisper_hud", ui.Box { w: .Fill, gap: 4.0, style: strip_st }) { mut v =>
+        v.row("wh_head", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            status_pill(mut v, "wh_tag", "Whisper", .Accent, p)
+            if count > 1 {
+                v.text("wh_cnt", "1/$count", text_style(mut v, font_meta(), p.text_faint))
+            }
+            v.text("wh_from", vein_overlay.clip_line(display_sender, 24), text_style(mut v, font_strong(), p.text_base))
+            if newest.is_trade && newest.price_qty > 0.0 {
+                let p_lbl = "${vein_overlay.format_amount(newest.price_qty)} ${vein_overlay.short_currency(newest.price_currency.clone())}"
+                status_pill(mut v, "wh_price", p_lbl, .Warning, p)
+            }
+            v.spacer("wh_sp", .Fill, .Fixed { pt: 1.0 })
+            btn_ghost(mut v, "wh_clear", "×", p, .DismissWhisper)
+        }
+        v.text("wh_msg", vein_overlay.clip_line(newest.message.clone(), 80), text_style(mut v, font_desc(), p.text_muted))
+        if !templates.is_empty() {
+            v.row("wh_acts", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+                for i in 0..templates.len() {
+                    let (lbl, reply) = templates[i]
+                    btn_small(mut v, "wh_t_$i", lbl, p, .InjectWhisperReply(lbl.clone(), reply.clone()))
+                }
+            }
+        }
+    }
+}
+
+/// Renders a compact contextual controller glyph cap (`[A] Confirm`) when a gamepad is connected.
+pub fn gamepad_cap(mut v: ui.View<Msg>, key: str, btn: str, label: str, p: Palette) {
+    let cap_st = v.style(ui.Style {
+        bg: .Some(p.key)
+        border: .Some(p.key_edge)
+        border_w: 1.0
+        radius: 4.0
+        pad: ui.Insets.xy(4.5, 1.0)
+    })
+    v.row(key, ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        v.row("b", ui.Box { w: .Hug, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: cap_st }) { mut v =>
+            v.text("bt", btn, text_style(mut v, font_ui(9.5, ui.FACE_BOLD, .Center), p.text_accent))
+        }
+        if !label.is_empty() {
+            v.text("l", label, text_style(mut v, font_ui(10.0, ui.FACE_MEDIUM, .Left), p.text_faint))
+        }
+    }
+}
+
+/// Renders the contextual gamepad footer bar only when `model.gamepad_connected == true`.
+pub fn render_gamepad_hints(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    if !model.gamepad_connected {
+        return
+    }
+    v.row("gp_hints", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        gamepad_cap(mut v, "gp_a", "A", "Select", p)
+        gamepad_cap(mut v, "gp_b", "B", "Close", p)
+        gamepad_cap(mut v, "gp_x", "X", "Search", p)
+        gamepad_cap(mut v, "gp_lr", "LB/RB", "Screen", p)
+    }
+}
+
+priv fn format_fixed1_ui(value: f64) -> str {
+    if !std.f64.is_finite(value) || value <= 0.0 {
+        return "0.0"
+    }
+    let scaled = std.f64.round(value * 10.0).to_u64()
+    let whole = scaled / 10
+    let frac = scaled % 10
+    "${whole}.${frac}"
+}

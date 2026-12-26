@@ -80,9 +80,12 @@ pub fn refresh_vein_progress(start_ms: u64, now_ms: u64) -> Option<f32> {
     .Some(elapsed.to_f32() / REFRESH_VEIN_DURATION_MS.to_f32())
 }
 
-/// Returns `true` when visible Popup buttons may animate hover blood FX.
+/// Returns `true` ONLY when an active hover/fissure/drip/onboarding animation is actually running.
 pub fn has_ambient_ui_animation(model: Model, is_visible: bool) -> bool {
-    is_visible && !effective_reduced_motion(model) && model.screen is .Popup && (model.phase is .Active { .. })
+    if !is_visible || effective_reduced_motion(model) {
+        return false
+    }
+    model.hovered_fx_active
 }
 
 /// Returns `true` when the UI loop should schedule animated frames (~60fps).

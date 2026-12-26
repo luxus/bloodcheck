@@ -158,13 +158,12 @@ priv fn render_active_popup(
     if pure_currency {
         v.col("popup_active", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0, style: root_st }) { mut v =>
             render_header_bar(model, check, p, mut v)
+            render_telemetry_strip(model, p, mut v)
             if check.economy is .Some(entry) {
                 render_currency_economy_card(model, entry, check.primary_currency, p, mut v)
             }
             render_outcome_tray(mut model, check, true, false, p, mut v)
-            if model.recent_whisper is .Some(whisper) {
-                render_whisper_strip(whisper, p, mut v)
-            }
+            render_whisper_mini_hud(model, p, mut v)
             render_check_history_strip(model, p, mut v)
             render_footer_bar(model, check, true, p, mut v)
         }
@@ -185,6 +184,7 @@ priv fn render_active_popup(
     v.stack("popup_active_stack", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }) { mut v =>
         v.col("popup_active", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0, style: root_st }) { mut v =>
             render_header_bar(model, check, p, mut v)
+            render_telemetry_strip(model, p, mut v)
             if !expanded {
                 render_left_tray(mut model, check, p, mut v)
             } else if pos == "left" {
@@ -203,9 +203,7 @@ priv fn render_active_popup(
                     render_outcome_tray(mut model, check, false, false, p, mut v)
                 }
             }
-            if model.recent_whisper is .Some(whisper) {
-                render_whisper_strip(whisper, p, mut v)
-            }
+            render_whisper_mini_hud(model, p, mut v)
             render_check_history_strip(model, p, mut v)
             render_footer_bar(model, check, false, p, mut v)
         }
@@ -254,8 +252,14 @@ priv fn render_left_tray(
         if pane_active {
             glint_bar(mut v, "left_glint", p.crimson_glint())
         }
-        render_item_filters_block(check, p, mut v)
+        render_item_filters_block(check, model.settings.waystone_regex.clone(), p, mut v)
         divider_h(mut v, "left_div_top", p)
+
+        let waystone_verdict = if check.item.waystone.tier is .Some(_) && !model.settings.waystone_regex.trim().is_empty() {
+            vein_overlay.evaluate_waystone_regex(check.item, model.settings.waystone_regex.clone())
+        } else {
+            vein_overlay.WaystoneRegexVerdict {}
+        }
 
         if total_count > 0 {
             v.row("mod_header", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 4.0 } }) { mut v =>
@@ -276,13 +280,15 @@ priv fn render_left_tray(
                 }
                 quiet_toggle(mut v, "toggle_exact", fill_label, check.item_filters.exact_values, p, .ToggleExactValues)
             }
+            let rclick_excl = model.settings.right_click_exclude_mod
             model.scroll_key_mods = scroll_box(mut v, "mods_scroll", model.scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 2.0, pad: ui.Insets { left: 6.0, top: 2.0, right: 2.0, bottom: 6.0 } }, p) { mut v =>
                 for i in 0..total_count {
                     if check.mods[i].hidden && !check.show_hidden_mods {
                         continue
                     }
                     let focused = pane_active && i == model.popup_mod_cursor
-                    render_mod_row(i, check.mods[i], focused, p, mut v)
+                    let regex_offend = waystone_verdict.offending_mod_indices.contains(i)
+                    render_mod_row(i, check.mods[i], focused, regex_offend, rclick_excl, p, mut v)
                 }
             }
         } else {
@@ -297,6 +303,10 @@ priv fn render_left_tray(
         v.row("mod_actions", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 9.0) }) { mut v =>
             let sh_ms = model.anim_now_ms
             let sh_reduced = effective_reduced_motion(model)
+            let ma_scope = v.scope_id()
+            if v.is_hovered(ma_scope.child("mod_search")) || v.is_hovered(ma_scope.child("mod_browser")) {
+                model.hovered_fx_active = true
+            }
             btn_with_kbd_shimmer(mut v, "mod_search", "Search", "S", .Primary, sh_ms, sh_reduced, p, .TriggerSearch)
             btn_with_kbd_shimmer(mut v, "mod_browser", "Open in Browser", "B", .Secondary, sh_ms, sh_reduced, p, .OpenBrowser)
             v.spacer("ma_sp", .Fill, .Fixed { pt: 1.0 })
@@ -367,8 +377,17 @@ priv fn render_currency_economy_card(
         }
         v.spacer("econ_sp", .Fill, .Fixed { pt: 1.0 })
         v.row("econ_right", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
-            if entry.sparkline.len() >= 2 {
-                draw_sparkline(mut v, "spark", entry.sparkline.view_of(), 108.0, 26.0, trend_positive, p)
+            let hist_opt = model.item_history.get_cloned(entry.name.clone())
+            let prices_view: Vec<f64> = match hist_opt.clone() {
+                .Some((pr, _)) if pr.len() >= 2 => pr
+                _ => entry.sparkline.clone()
+            }
+            let vols_view: Vec<f64> = match hist_opt {
+                .Some((_, vl)) => vl
+                .None => []
+            }
+            if prices_view.len() >= 2 {
+                render_sparkline_with_volume(mut v, "spark", prices_view.view_of(), vols_view.view_of(), 108.0, 22.0, trend_positive, p)
             }
             if entry.change_pct is .Some(pct) {
                 let days = entry.sparkline_days ?? 7u16
@@ -442,6 +461,8 @@ priv fn render_mod_row(
     idx: u64,
     m: vein_overlay.ModFilterRow,
     focused: bool,
+    regex_offend: bool,
+    right_click_exclude: bool,
     p: Palette,
     mut v: ui.View<Msg>,
 ) {
@@ -476,7 +497,7 @@ priv fn render_mod_row(
     let max_chars: u64 = base_max_chars - pseudo_trim - roll_trim
 
     let clip_st = v.style(ui.Style { clip_children: true })
-    let has_high_danger = match m.danger_tag {
+    let has_high_danger = regex_offend || match m.danger_tag {
         .Some((_, .High)) => true
         _ => false
     }
@@ -585,6 +606,14 @@ priv fn render_mod_row(
                     ui.FieldSpec { w: .Fixed { pt: if max_empty { 28.0 } else { 44.0 } }, h: .Fixed { pt: 22.0 }, style: max_st },
                     |move text| .SetModMax(idx, move text),
                 )
+            }
+        }
+    }
+    if right_click_exclude && can_toggle {
+        v.on_input { move ev =>
+            match ev.kind {
+                .Down { button, .. } => if button is .Right { .Send(.ExcludeMod(idx)) } else { .Pass }
+                _ => .Pass
             }
         }
     }
@@ -737,7 +766,13 @@ priv fn render_results_panel(
 ) {
     let collapse = check.item_filters.collapse_sellers
     let indexed = check.item_filters.indexed_age
-    let analysis = vein_overlay.analyze_market(result, model.economy_snapshot, model.now_unix, model.market_rules)
+    let analysis = model.market_cache.get_or_compute_with_rev(
+        result,
+        model.economy_snapshot,
+        model.economy_rev,
+        model.now_unix,
+        model.market_rules,
+    )
     let has_any_hideout = false
     for i in 0..result.listings.len() {
         let l = result.listings[i]
@@ -896,14 +931,28 @@ priv fn render_listing_row(
     mut v: ui.View<Msg>,
 ) {
     let hovered = model.popup_hovered_listing == .Some(idx)
-    let row_st = interactive_row_style(mut v, p, focused || hovered)
+    let compact = model.settings.compact_listings
+    let row_st = if compact {
+        v.style(ui.Style {
+            bg: .Some(if focused || hovered { p.crimson_wash() } else { ui.Color.clear() })
+            hover_bg: .Some(if focused || hovered { p.crimson_wash() } else { p.hover })
+            border: .Some(if focused || hovered { p.crimson_edge() } else { ui.Color.clear() })
+            border_w: if focused || hovered { 1.0 } else { 0.0 }
+            radius: 4.0
+            pad: ui.Insets.xy(5.0, 1.5)
+            transition: detent_spring()
+        })
+    } else {
+        interactive_row_style(mut v, p, focused || hovered)
+    }
     let age_str = vein_trade.format_relative_age(listing.indexed, model.now_unix)
     let is_fresh = age_str == "just now" || age_str.contains("s ago") || age_str.contains("m ago")
     let show_hideout = listing.hideout_token is .Some(_) || listing.has_buyout
     let price_ink = if row_analysis.is_price_fixer { p.text_muted } else { p.text_base }
+    let row_min_h: f32 = if compact { 22.0 } else { 28.0 }
 
-    // Keep min_h: 28.0 (+ 2pt gap) to match scroll_follow.blood PopupListing stride (30pt).
-    v.row("listing_$idx", ui.Box { w: .Fill, min_h: 28.0, gap: 6.0, align: .Center, style: row_st }) { mut v =>
+    // Keep min_h: 28.0 (+ 2pt gap) in standard mode to match scroll_follow.blood PopupListing stride (30pt).
+    v.row("listing_$idx", ui.Box { w: .Fill, min_h: row_min_h, gap: if compact { 5.0 } else { 6.0 }, align: .Center, style: row_st }) { mut v =>
         v.on_click(.SelectPopupListing(idx))
         if is_fresh {
             let fresh_st = v.style(ui.Style { bg: .Some(p.warning), corners: .Circle })
@@ -973,30 +1022,6 @@ priv fn render_listing_row(
     }
 }
 
-priv fn render_whisper_strip(
-    whisper: vein_overlay.WhisperNotice,
-    p: Palette,
-    mut v: ui.View<Msg>,
-) {
-    let templates = vein_core.whisper_reply_templates(whisper.from)
-    let strip_st = card_style(mut v, p, 8.0, 12.0)
-    v.col("whisper_strip", ui.Box { w: .Fill, gap: 4.0, style: strip_st }) { mut v =>
-        v.row("wh_head", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-            v.text("wh_badge", "Whisper", text_style(mut v, font_tag(), p.text_accent))
-            v.text("sender", vein_overlay.clip_line(whisper.from, 22), text_style(mut v, font_strong(), p.text_base))
-            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-            btn_ghost(mut v, "wh_dismiss", "×", p, .DismissWhisper)
-        }
-        v.text("wh_msg", vein_overlay.clip_line(whisper.message, 74), text_style(mut v, font_desc(), p.text_muted))
-        v.row("wh_tpls", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
-            for i in 0..templates.len() {
-                let (label, reply) = templates[i]
-                btn_small(mut v, "wtpl_$i", label, p, .CopyWhisperReply(reply.clone()))
-            }
-        }
-    }
-}
-
 priv fn render_footer_bar(
     model: Model,
     check: vein_overlay.ActiveCheck,
@@ -1035,6 +1060,7 @@ priv fn render_footer_bar(
         }
         v.text("dot", "·", text_style(mut v, font_meta(), p.text_faint))
         v.text("timing", ms_text, text_style(mut v, font_meta(), p.text_faint))
+        render_gamepad_hints(model, p, mut v)
         kbd_btn(mut v, "esc_cap", "Esc", p, .DismissPopup)
     }
 }

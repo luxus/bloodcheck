@@ -1,0 +1,114 @@
+namespace vein_app
+
+priv const CLIENT_TXT_RETRY_TICKS: u64 = 100 // 100 * 50ms = 5s
+
+priv fn resolve_client_txt_path(settings: vein_platform.AppSettings) -> Option<str> needs { std.sys.Env, std.sys.Fs, vein_platform.WindowsNative } {
+    match settings.client_txt_path.clone() {
+        .Some(p) if !p.trim().is_empty() => .Some(p.trim().clone())
+        _ => {
+            let paths = vein_platform.discover_poe2_client_txt_live()
+            if paths.is_empty() { .None } else { .Some(paths[0].clone()) }
+        }
+    }
+}
+
+/// Background watcher loop: manages Hyprland hotkey binds, Windows Named Pipe IPC, and `Client.txt` tailing.
+/// Auto-reloads the tailer when `settings.client_txt_path` changes and retries live discovery every 5s while `.None`.
+/// (On Linux, `TriggerServer`, `EvdevHotkeyListener`, `EvdevWheelListener`, and `LinuxGamepadListener` descriptors are watched via `Window.watch_fd`.)
+pub fn run_watcher_loop(
+    stop: std.sync.Channel<bool>,
+    hotkey_rx: std.sync.Channel<vein_platform.AppSettings>,
+    ev_tx: std.sync.Sink<WorkerEvent>,
+    settings: vein_platform.AppSettings,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, vein_platform.LinuxNative, vein_platform.WindowsNative } {
+    let win_server: Option<vein_platform.WindowsTriggerServer> = if std.os.target() is .Windows {
+        vein_platform.WindowsTriggerServer.bind().ok()
+    } else {
+        .None
+    }
+    defer {
+        if std.mem.replace(mut win_server, .None) is .Some(srv) {
+            srv.close()
+        }
+    }
+    let active_override: Option<str> = settings.client_txt_path.clone()
+    let active_log_path: Option<str> = resolve_client_txt_path(settings.clone())
+    let tailer: Option<vein_platform.ClientLogTailer> = if active_log_path is .Some(lp) {
+        vein_platform.ClientLogTailer.open_at_end(lp).ok()
+    } else {
+        .None
+    }
+    let hypr_mgr: Option<vein_platform.HyprlandHotkeyManager> = .None
+    if !(std.os.target() is .Windows) && settings.hotkey_backend != "manual" {
+        if vein_platform.detect_compositor() is .Hyprland {
+            if vein_platform.HyprlandClient.from_env() is .Ok(client) {
+                let exe = (try std.sys.Fs.read_link("/proc/self/exe")).ok() ?? "vein"
+                if vein_platform.HyprlandHotkeyManager.new(client, exe) is .Ok(mgr) {
+                    let _ = mgr.apply_settings(settings.clone())
+                    hypr_mgr = .Some(mgr)
+                }
+            }
+        }
+    }
+    defer {
+        if std.mem.replace(mut hypr_mgr, .None) is .Some(mgr) {
+            mgr.unbind_all()
+        }
+    }
+
+    let ticks: u64 = 0
+    loop {
+        match stop.try_recv() {
+            .Ok(_) | .Err(.Closed) => break
+            .Err(.Empty) => {}
+        }
+        if hotkey_rx.try_recv() is .Ok(next_settings) {
+            if std.mem.replace(mut hypr_mgr, .None) is .Some(mgr) {
+                if next_settings.hotkey_backend != "manual" {
+                    let _ = mgr.apply_settings(next_settings.clone())
+                } else {
+                    mgr.unbind_all()
+                }
+                hypr_mgr = .Some(mgr)
+            }
+            if next_settings.client_txt_path != active_override {
+                active_override = next_settings.client_txt_path.clone()
+                active_log_path = resolve_client_txt_path(next_settings.clone())
+                tailer = if active_log_path is .Some(lp) {
+                    vein_platform.ClientLogTailer.open_at_end(lp).ok()
+                } else {
+                    .None
+                }
+            }
+        }
+        if std.mem.replace(mut win_server, .None) is .Some(srv) {
+            if srv.poll_command() is .Ok(.Some(cmd)) {
+                let _ = ev_tx.try_send(.TriggerReceived { command: cmd })
+            }
+            win_server = .Some(srv)
+        }
+        if ticks % 10 == 0 {
+            if std.mem.replace(mut tailer, .None) is .Some(t) {
+                if t.poll_lines() is .Ok(lines) {
+                    for i in 0..lines.len() {
+                        if vein_core.parse_client_log_line(lines[i]) is .Some(ev) {
+                            let _ = ev_tx.try_send(.LogEvent { event: ev })
+                        }
+                    }
+                }
+                tailer = .Some(t)
+            } else if ticks % CLIENT_TXT_RETRY_TICKS == 0 {
+                let probe_settings = vein_platform.AppSettings { client_txt_path: active_override.clone() }
+                if resolve_client_txt_path(probe_settings) is .Some(lp) {
+                    active_log_path = .Some(lp.clone())
+                    tailer = vein_platform.ClientLogTailer.open_at_end(lp.clone()).ok()
+                    if tailer.is_some() {
+                        let _ = ev_tx.try_send(.DiagLog { line: "Client.txt attached: $lp" })
+                    }
+                }
+            }
+        }
+        ticks += 1
+        std.time.sleep(std.time.millis(50))
+    }
+}

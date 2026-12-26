@@ -1,0 +1,162 @@
+namespace vein_app
+
+/// Renders the `Screen.Wealth` account & wealth tracker view with honest PoE 2 Stash API status.
+pub fn render_wealth(mut model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let history = model.wealth_history
+    let snaps = history.snapshots
+    let has_snap = !snaps.is_empty()
+    let latest_div: f64 = if has_snap { snaps[snaps.len() - 1].total_divine_value } else { 0.0 }
+    let latest_ex: f64 = if has_snap { snaps[snaps.len() - 1].total_exalted_value } else { 0.0 }
+    let delta_div = history.delta_divine()
+
+    v.col("wealth_root", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        // Header bar
+        v.row("wealth_head", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            v.row("wealth_drag", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                attach_window_drag(mut v)
+                draw_icon(mut v, "wh_ic", .UserShield, 16.0, gold_ink(p))
+                v.text("wh_title", "Account & Wealth", text_style(mut v, font_headline(), p.text_base))
+                status_pill(mut v, "wh_league", model.settings.league.clone(), .Neutral, p)
+                v.spacer("wh_sp", .Fill, .Fixed { pt: 1.0 })
+            }
+            nav_switcher(mut v, model.screen, p)
+        }
+
+        // Honest PoE 2 Stash API status banner
+        callout_box(
+            mut v,
+            "wealth_api_banner",
+            .Warning,
+            .UserShield,
+            "PoE 2 Stash API Pending",
+            "${vein_trade.POE2_STASH_API_PENDING_REASON} Use manual snapshots and live character/filter sync today.",
+            p,
+        )
+
+        // Top summary row: Net Worth + Sparkline + Actions
+        let card_st = card_style(mut v, p, 12.0, 14.0)
+        v.row("wealth_summary", ui.Box { w: .Fill, gap: 14.0, align: .Center, style: card_st }) { mut v =>
+            v.col("ws_left", ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+                v.text("ws_lbl", "Tracked Net Worth", text_style(mut v, font_meta(), p.text_faint))
+                v.row("ws_vals", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    currency_amount(mut v, "ws_div", model.icons, "divine", vein_overlay.format_amount(latest_div), 22.0, font_ui(22.0, ui.FACE_SEMIBOLD, .Left), gold_ink(p))
+                    v.text("ws_sep", "·", text_style(mut v, font_meta(), p.text_faint))
+                    currency_amount(mut v, "ws_ex", model.icons, "exalted", vein_overlay.format_amount(latest_ex), 16.0, font_desc(), p.text_muted)
+                }
+                let snap_lbl = if snaps.len() == 1 { "1 snapshot" } else { "${snaps.len()} snapshots" }
+                let delta_lbl = if snaps.len() >= 2 {
+                    let sign = if delta_div >= 0.0 { "+" } else { "" }
+                    "$snap_lbl · ${sign}${vein_overlay.format_amount(delta_div)} div"
+                } else {
+                    snap_lbl
+                }
+                v.text("ws_meta", delta_lbl, text_style(mut v, font_meta(), if delta_div > 0.0 { p.success } else if delta_div < 0.0 { p.danger } else { p.text_faint }))
+            }
+            v.spacer("ws_sp", .Fill, .Fixed { pt: 1.0 })
+            if snaps.len() >= 2 {
+                let pts: Vec<f64> = []
+                for i in 0..snaps.len() {
+                    pts.push(snaps[i].total_divine_value)
+                }
+                draw_sparkline(mut v, "wealth_spark", pts.view_of(), 132.0, 32.0, delta_div >= 0.0, p)
+            }
+            v.col("ws_acts", ui.Box { w: .Hug, gap: 6.0, align: .End }) { mut v =>
+                btn_primary(mut v, "ws_log_active", "Log Active Item", p, .LogActiveWealthItem)
+                v.row("ws_sub_acts", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    btn_neutral(mut v, "ws_save_snap", "Save Snapshot", p, .SaveWealthSnapshot)
+                    let sync_lbl = if model.account_syncing { "Syncing…" } else { "Sync Account" }
+                    btn_neutral(mut v, "ws_sync_acc", sync_lbl, p, .SyncAccountData)
+                }
+            }
+        }
+
+        // Scrollable Characters + Top Valued Items split
+        let scroll_metrics = model.scroll_metrics.clone()
+        model.scroll_key_wealth = scroll_box(mut v, "wealth_scroll", scroll_metrics.view_of(), ui.Box { w: .Fill, h: .Fill, gap: 10.0 }, p) { mut v =>
+            // Live PoE 2 characters & online filters summary
+            let chars = model.account_state.characters
+            v.col("wealth_chars_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_style(mut v, p, 12.0, 14.0) }) { mut v =>
+                v.row("wc_head", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    v.text("wc_t", "Characters (${chars.len()})", text_style(mut v, font_section(), p.text_base))
+                    v.spacer("wc_sp", .Fill, .Fixed { pt: 1.0 })
+                    v.text("wc_st", vein_overlay.clip_line(model.account_status.clone(), 44), text_style(mut v, font_meta(), p.text_faint))
+                }
+                if chars.is_empty() {
+                    v.text("wc_empty", "No characters synced yet. Connect POESESSID and click Sync Account.", text_style(mut v, font_desc(), p.text_muted))
+                } else {
+                    let lim: u64 = if chars.len() > 8 { 8 } else { chars.len() }
+                    for ci in 0..lim {
+                        let ch = chars[ci]
+                        v.row("wch_$ci", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                            v.text("name", vein_overlay.clip_line(ch.name.clone(), 24), text_style(mut v, font_strong(), p.text_base))
+                            status_pill(mut v, "lvl", "Lv ${ch.level}", .Accent, p)
+                            v.text("cls", ch.class_name.clone(), text_style(mut v, font_desc(), p.text_muted))
+                            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                            v.text("lg", ch.league.clone(), text_style(mut v, font_meta(), p.text_faint))
+                        }
+                    }
+                }
+            }
+
+            // Top Valued Items table from latest snapshot
+            let top_items: Vec<vein_trade.WealthItemEntry> = []
+            if has_snap {
+                let latest = snaps[snaps.len() - 1]
+                for ti in 0..latest.tabs.len() {
+                    let tab = latest.tabs[ti]
+                    for ii in 0..tab.items.len() {
+                        top_items.push(tab.items[ii].clone())
+                    }
+                }
+                top_items.sort_by { a, b =>
+                    let af = std.f64.is_finite(a.total_divine_value)
+                    let bf = std.f64.is_finite(b.total_divine_value)
+                    if af && bf {
+                        b.total_divine_value.cmp(a.total_divine_value)
+                    } else if af {
+                        .Less
+                    } else if bf {
+                        .Greater
+                    } else {
+                        .Equal
+                    }
+                }
+            }
+            v.col("wealth_items_card", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card_style(mut v, p, 12.0, 14.0) }) { mut v =>
+                v.row("wi_head", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    v.text("wi_t", "Top Valued Items (${top_items.len()})", text_style(mut v, font_section(), p.text_base))
+                    v.spacer("wi_sp", .Fill, .Fixed { pt: 1.0 })
+                    v.text("wi_h", "Local snapshot history · max ${vein_trade.MAX_WEALTH_SNAPSHOTS}", text_style(mut v, font_meta(), p.text_faint))
+                }
+                if top_items.is_empty() {
+                    v.text("wi_empty", "Price-check an item and click \"Log Active Item\" to start tracking league wealth.", text_style(mut v, font_desc(), p.text_muted))
+                } else {
+                    let lim: u64 = if top_items.len() > 25 { 25 } else { top_items.len() }
+                    for ii in 0..lim {
+                        let it = top_items[ii]
+                        v.row("wit_$ii", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                            v.text("qty", "${it.quantity}×", text_style(mut v, font_tabular(11.5, .Right), p.text_muted))
+                            v.text("nm", vein_overlay.clip_line(it.name.clone(), 34), text_style(mut v, font_desc(), p.text_base))
+                            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                            if it.total_divine_value >= 0.1 {
+                                currency_amount(mut v, "dv", model.icons, "divine", vein_overlay.format_amount(it.total_divine_value), 14.0, font_tabular(11.5, .Right), gold_ink(p))
+                            } else {
+                                currency_amount(mut v, "ex", model.icons, "exalted", vein_overlay.format_amount(it.total_exalted_value), 14.0, font_tabular(11.5, .Right), p.text_muted)
+                            }
+                        }
+                        if ii + 1 < lim {
+                            divider_h(mut v, "wid_$ii", p)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Footer
+        v.row("wealth_foot", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            render_gamepad_hints(model, p, mut v)
+            v.spacer("wf_sp", .Fill, .Fixed { pt: 1.0 })
+            kbd_btn(mut v, "wf_esc", "Esc", p, .DismissPopup)
+        }
+    }
+}

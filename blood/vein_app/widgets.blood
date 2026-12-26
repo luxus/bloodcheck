@@ -560,6 +560,7 @@ pub fn mod_style_toggle(
 /// Clickable footer league link shared across popup, empty popup, and economy search.
 /// First click arms `"Press again to change"`; second click jumps to Settings → General (league focused).
 pub fn footer_league_btn(mut v: ui.View<Msg>, key: str, league: str, armed: bool, p: Palette) {
+    let id = v.scope_id().child(key)
     let lbl = if armed { "Press again to change" } else { league }
     let tc = p.tone(.Accent)
     let st = v.style(ui.Style {
@@ -573,6 +574,7 @@ pub fn footer_league_btn(mut v: ui.View<Msg>, key: str, league: str, armed: bool
         radius: 5.0
         pad: ui.Insets.xy(7.0, 2.0)
         transition: detent_spring()
+        focus_for: id
     })
     v.button_box(key, lbl, .Hug, .Fixed { pt: 21.0 }, st, .ClickFooterLeague)
 }
@@ -580,6 +582,7 @@ pub fn footer_league_btn(mut v: ui.View<Msg>, key: str, league: str, armed: bool
 /// Two-step Refresh button mirroring `footer_league_btn`:
 /// first click arms `"Press again to refresh"`; second click refreshes and plays the spreading vein burst.
 pub fn footer_refresh_btn(mut v: ui.View<Msg>, key: str, armed: bool, p: Palette) {
+    let id = v.scope_id().child(key)
     let lbl = if armed { "Press again to refresh" } else { "Refresh" }
     let tc = p.tone(.Accent)
     let st = v.style(ui.Style {
@@ -593,6 +596,7 @@ pub fn footer_refresh_btn(mut v: ui.View<Msg>, key: str, armed: bool, p: Palette
         radius: 5.0
         pad: ui.Insets.xy(7.0, 2.0)
         transition: detent_spring()
+        focus_for: id
     })
     v.button_box(key, lbl, .Hug, .Fixed { pt: 21.0 }, st, .ClickSearchRefresh)
 }
@@ -897,6 +901,7 @@ pub fn nav_switcher(mut v: ui.View<Msg>, active_screen: Screen, p: Palette) {
     v.row("nav_switch", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: well_st }) { mut v =>
         nav_switch_btn(mut v, "ns_price", .Scale, "Price Check (F1)", active_screen is .Popup, gold_ink(p), p, .Go(.Popup))
         nav_switch_btn(mut v, "ns_search", .Search, "Economy Search (F2)", active_screen is .Search, p.text_accent, p, .Go(.Search))
+        nav_switch_btn(mut v, "ns_wealth", .UserShield, "Account & Wealth (F4)", active_screen is .Wealth, gold_ink(p), p, .Go(.Wealth))
         nav_switch_btn(mut v, "ns_settings", .Settings, "Settings (F3)", active_screen is .Settings, p.text_base, p, .Go(.Settings))
     }
 }

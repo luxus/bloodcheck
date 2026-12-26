@@ -79,6 +79,7 @@ priv fn initial_screen() -> Screen needs { std.sys.Env } {
         match arg {
             "--settings" => return .Settings
             "--search" => return .Search
+            "--wealth" => return .Wealth
             "--guide" => return .Guide
             "--themes" => return .Themes
             _ => {}
@@ -262,12 +263,12 @@ priv fn run_app() -> u8 needs {
         .None
     }
     let init_card_w: f32 = match screen {
-        .Settings | .Guide | .Themes => 880.0
+        .Settings | .Guide | .Themes | .Wealth => 880.0
         .Search => vein_overlay.ITEM_SEARCH_WIDTH
         .Popup => 540.0
     }
     let init_card_h: f32 = match screen {
-        .Settings | .Guide | .Themes => 640.0
+        .Settings | .Guide | .Themes | .Wealth => 640.0
         .Search => vein_overlay.ITEM_SEARCH_HEIGHT
         .Popup => 330.0
     }
@@ -400,6 +401,9 @@ priv fn run_app() -> u8 needs {
     let linux_evdev: Option<vein_platform.EvdevHotkeyListener> = if std.os.target() is .Linux && settings.hotkey_backend != "manual" && !(vein_platform.detect_compositor() is .Hyprland) {
         let cfg = vein_platform.HotkeyConfig.from_settings(settings.clone())
         vein_platform.EvdevHotkeyListener.open(cfg).ok()
+    } else if std.os.target() is .Linux && settings.stash_scroll_enabled {
+        // Passive Ctrl-state listener on Hyprland so Ctrl+MWheel stash scroll works without duplicate binds.
+        vein_platform.EvdevHotkeyListener.open(vein_platform.HotkeyConfig {}).ok()
     } else {
         .None
     }
@@ -414,6 +418,47 @@ priv fn run_app() -> u8 needs {
             }
         }
     }
+    let linux_wheel: Option<vein_platform.EvdevWheelListener> = if std.os.target() is .Linux && settings.stash_scroll_enabled {
+        vein_platform.EvdevWheelListener.open().ok()
+    } else {
+        .None
+    }
+    let wheel_wakes: Vec<ui.FdWake> = []
+    if linux_wheel is .Some(wl) {
+        let wfds = wl.raw_fds()
+        for fi in 0..wfds.len() {
+            if wfds[fi] >= 0 {
+                if sh.watch_fd(wfds[fi], 0u32) is .Some(w) {
+                    wheel_wakes.push(move w)
+                }
+            }
+        }
+    }
+    let linux_gamepad: Option<vein_platform.LinuxGamepadListener> = if std.os.target() is .Linux && settings.gamepad_enabled {
+        vein_platform.LinuxGamepadListener.open(settings.gamepad_deadzone, settings.gamepad_chord.clone()).ok()
+    } else {
+        .None
+    }
+    let gamepad_wakes: Vec<ui.FdWake> = []
+    if linux_gamepad is .Some(gp) {
+        let gfds = gp.raw_fds()
+        for fi in 0..gfds.len() {
+            if gfds[fi] >= 0 {
+                if sh.watch_fd(gfds[fi], 0u32) is .Some(w) {
+                    gamepad_wakes.push(move w)
+                }
+            }
+        }
+    }
+    let win_gamepad: Option<vein_platform.WindowsGamepadListener> = if std.os.target() is .Windows && settings.gamepad_enabled {
+        .Some(vein_platform.WindowsGamepadListener.new(settings.gamepad_deadzone, settings.gamepad_chord.clone()))
+    } else {
+        .None
+    }
+    let init_gp_connected = match linux_gamepad {
+        .Some(gp) => gp.device_count() > 0
+        .None => false
+    }
     defer {
         if std.mem.replace(mut win_hotkeys, .None) is .Some(wh) {
             wh.stop()
@@ -425,9 +470,11 @@ priv fn run_app() -> u8 needs {
             w.close()
         }
         let wakes = std.mem.replace(mut evdev_wakes, [])
-        for w in move wakes {
-            w.close()
-        }
+        for w in move wakes { w.close() }
+        let wwakes = std.mem.replace(mut wheel_wakes, [])
+        for w in move wwakes { w.close() }
+        let gwakes = std.mem.replace(mut gamepad_wakes, [])
+        for w in move gwakes { w.close() }
         if std.mem.replace(mut system_tray, .None) is .Some(tr) {
             tr.close()
         }
@@ -436,6 +483,12 @@ priv fn run_app() -> u8 needs {
         }
         if std.mem.replace(mut linux_evdev, .None) is .Some(ev) {
             ev.close()
+        }
+        if std.mem.replace(mut linux_wheel, .None) is .Some(wl) {
+            wl.close()
+        }
+        if std.mem.replace(mut linux_gamepad, .None) is .Some(gp) {
+            gp.close()
         }
     }
 
@@ -487,7 +540,7 @@ priv fn run_app() -> u8 needs {
         creds_status: if has_poesessid { "Session loaded (mode 0600)" } else { "Not connected — paste cURL or enter POESESSID" }
         hotkey_backend_label: comp_label
         detected_client_txt: {
-            let paths = vein_platform.discover_poe2_client_txt()
+            let paths = vein_platform.discover_poe2_client_txt_live()
             if paths.is_empty() { .None } else { .Some(paths[0].clone()) }
         }
         detected_loot_filter: first_filter
@@ -499,6 +552,8 @@ priv fn run_app() -> u8 needs {
         os_reduced_motion: os_reduced
         anim_now_ms: init_now_ms
         now_unix: now
+        gamepad_connected: init_gp_connected
+        wealth_history: vein_trade.WealthHistory { league: settings.league.clone() }
         focus_search_field: screen is .Search
     }
     cleanup_stale_update_binary()
@@ -529,23 +584,35 @@ priv fn run_app() -> u8 needs {
             .None
         }
     }
+    // Load Stat/Item/Anointment/Rules/Filter DBs ONCE at startup and pass into the interactive worker.
+    let init_stat_db: Option<vein_core.StatDatabase> = match load_stat_database() {
+        .Some(d) => .Some(d)
+        .None => empty_stat_database()
+    }
+    let init_item_db = load_item_database()
+    let init_anoint = load_anointment_database()
     let (init_rules, init_rules_status) = load_smart_rules_for_preset(settings.rules_preset.clone())
     model.smart_rules_status = init_rules_status
     model.market_rules = init_rules.market_analysis.clone()
     let (init_filter, init_filter_status) = load_loot_filter(settings.loot_filter_path.clone())
     model.loot_filter_status = init_filter_status
     if initial_text_opt is .Some(initial_text) {
-        if load_stat_database() is .Some(db) {
-            let anoint = load_anointment_database()
-            let item_db = load_item_database()
+        if init_stat_db is .Some(db) {
             let init_loc_cache: Map<str, vein_core.LocaleDb> = Map.new()
             let init_loc_db = resolve_locale_db(initial_text, settings.game_language.clone(), mut init_loc_cache)
-            if build_active_check_with_locale(initial_text, settings.clone(), db, item_db, init_loc_db, anoint, init_rules, init_filter, cached_economy.clone(), 0) is .Ok(chk) {
+            if build_active_check_with_locale(initial_text, settings.clone(), db, init_item_db, init_loc_db, init_anoint, init_rules, init_filter, cached_economy.clone(), 0) is .Ok(chk) {
                 let hist_chk = chk.clone()
                 model.phase = .Active { check: chk }
                 record_check_history(mut model, hist_chk)
             }
         }
+    }
+    let startup_dbs = StartupDbs {
+        stat_db: init_stat_db
+        item_db: init_item_db
+        anoint_db: init_anoint
+        smart_rules: init_rules
+        loot_filter: init_filter
     }
     let (init_w, init_h) = desired_window_size(model)
     model.canvas_overlay = use_canvas
@@ -580,8 +647,11 @@ priv fn run_app() -> u8 needs {
 
     let cmd_ch: std.sync.Channel<WorkerCmd> = std.sync.Channel.new(64)
     let cmd_tx = cmd_ch.sink()
+    let bg_ch: std.sync.Channel<BgWorkerCmd> = std.sync.Channel.new(64)
+    let bg_tx = bg_ch.sink()
     let ev_ch: std.sync.Channel<WorkerEvent> = std.sync.Channel.new(256)
     let ev_tx = ev_ch.sink()
+    let bg_ev_tx = ev_tx.share()
     let watcher_ev_tx = ev_tx.share()
     let hotkey_ch: std.sync.Channel<vein_platform.AppSettings> = std.sync.Channel.new(16)
     let hotkey_tx = hotkey_ch.sink()
@@ -589,25 +659,28 @@ priv fn run_app() -> u8 needs {
     let stop_tx = stop_ch.sink()
     let watcher_settings = settings.clone()
     let init_league = settings.league.clone()
-    let init_filter_path = settings.loot_filter_path.clone()
+    let init_preset = settings.rules_preset.clone()
 
     provide { std.sys.Env.Snapshot } {
         scope {
-            let init_preset = settings.rules_preset.clone()
             let worker_task = fork {
-                run_worker_loop(cmd_ch, ev_tx, hotkey_tx, creds, cached_economy, init_filter_path, init_preset)
+                run_worker_loop(cmd_ch, ev_tx, creds.clone(), cached_economy, startup_dbs)
+            }
+            let bg_worker_task = fork {
+                run_bg_worker_loop(bg_ch, bg_ev_tx, hotkey_tx, creds, init_preset)
             }
             let watcher_task = fork {
                 run_watcher_loop(stop_ch, hotkey_ch, watcher_ev_tx, watcher_settings)
             }
 
-        let _ = cmd_tx.try_send(.RefreshEconomy { league: init_league, force: false })
-        let _ = cmd_tx.try_send(.AutoRegisterChromeHost)
+        let _ = bg_tx.try_send(.RefreshEconomy { league: init_league.clone(), force: false })
+        let _ = bg_tx.try_send(.AutoRegisterChromeHost)
+        let _ = bg_tx.try_send(.LoadWealth { league: init_league })
         if !missing_startup_urls.is_empty() {
-            let _ = cmd_tx.try_send(.FetchIcons { urls: missing_startup_urls })
+            let _ = bg_tx.try_send(.FetchIcons { urls: missing_startup_urls })
         }
         if init_update_mode != "off" {
-            let _ = cmd_tx.try_send(.CheckUpdates { auto_download: init_update_mode == "auto" })
+            let _ = bg_tx.try_send(.CheckUpdates { auto_download: init_update_mode == "auto" })
         }
 
         let scene = ui.Scene.open<Msg>(1024u64, canvas_w, canvas_h)
@@ -619,6 +692,9 @@ priv fn run_app() -> u8 needs {
         let mini_toast_deadline_ms: Option<u64> = .None
         let copy_in_flight = false
         let win_hk_paused = false
+        let last_gp_rescan_ms: u64 = 0
+        let last_telemetry_sec: u64 = 0
+        let gamepad_held = false
         let running = true
         while running {
             let was_visible = is_visible
@@ -689,7 +765,7 @@ priv fn run_app() -> u8 needs {
                 }
             }
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 32u64)
-            let wait_ms: u64 = if active || copy_in_flight || pending_deadline_ms is .Some(_) || mini_toast_deadline_ms is .Some(_) || startup_hud_until_ms > 0 { 16u64 } else { 100u64 }
+            let wait_ms: u64 = if active || copy_in_flight || pending_deadline_ms is .Some(_) || mini_toast_deadline_ms is .Some(_) || startup_hud_until_ms > 0 || gamepad_held { 16u64 } else { 100u64 }
             let cur_peek = std.hot.try_box_take<Model>(handle) ?? Model {}
             let ambient_shimmer = has_ambient_ui_animation(cur_peek, is_visible)
             let want_anim_tick = has_active_vein_animation(cur_peek, std.sys.Clock.now() / 1_000_000) || cur_peek.refresh_confirm_armed || cur_peek.pending_start_refresh_vein || ambient_shimmer
@@ -708,10 +784,12 @@ priv fn run_app() -> u8 needs {
             }
             let cur = std.hot.try_box_take<Model>(handle) ?? Model {}
             let typing_now = field_has_keys(scene)
-            let focus_changed = typing_now != cur.typing_field
+            let has_focus_now = !scene.eph.focus.is_none()
+            let focus_changed = typing_now != cur.typing_field || has_focus_now != cur.has_focus
             cur.typing_field = typing_now
+            cur.has_focus = has_focus_now
             let settings_reloaded = false
-            let (worker_changed, worker_quit) = apply_worker_events(mut cur, ev_ch, mut sh, cmd_tx, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight, mut settings_reloaded, is_resident, mut is_visible)
+            let (worker_changed, worker_quit) = apply_worker_events(mut cur, ev_ch, mut sh, cmd_tx, bg_tx, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight, mut settings_reloaded, is_resident, mut is_visible)
             let fd_changed = false
             let fd_quit = false
             if std.mem.replace(mut win_hotkeys, .None) is .Some(wh) {
@@ -721,7 +799,7 @@ priv fn run_app() -> u8 needs {
                         .Some(ev) => {
                             if hotkey_id_to_trigger(ev.id, cur.settings.clone()) is .Some(cmd) {
                                 fd_changed = true
-                                if dispatch_trigger_command(cmd, ev.held_modifiers, mut cur, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
+                                if dispatch_trigger_command(cmd, ev.held_modifiers, mut cur, cmd_tx, bg_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
                                     fd_quit = true
                                 }
                             }
@@ -743,7 +821,7 @@ priv fn run_app() -> u8 needs {
                     match srv.poll_command() {
                         .Ok(.Some(cmd)) => {
                             fd_changed = true
-                            if dispatch_trigger_command(cmd, [], mut cur, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
+                            if dispatch_trigger_command(cmd, [], mut cur, cmd_tx, bg_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
                                 fd_quit = true
                             }
                         }
@@ -761,7 +839,7 @@ priv fn run_app() -> u8 needs {
                         .None => break
                         .Some(.Activate) | .Some(.ToggleOverlay) => {
                             fd_changed = true
-                            if dispatch_trigger_command(.ToggleOverlay, [], mut cur, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
+                            if dispatch_trigger_command(.ToggleOverlay, [], mut cur, cmd_tx, bg_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
                                 fd_quit = true
                             }
                         }
@@ -809,21 +887,26 @@ priv fn run_app() -> u8 needs {
             if tray_wake is .Some(w) {
                 let _ = w.rearm()
             }
+            let ctrl_held_now = false
             if std.mem.replace(mut linux_evdev, .None) is .Some(ev) {
                 let events = ev.poll_events()
+                ctrl_held_now = ev.is_ctrl_held()
                 for ev_item in move events {
-                    let mapped: Option<vein_platform.TriggerCommand> = match move ev_item {
-                        .PriceCheckHoldPressed { .. } => .Some(.PriceCheckHold)
-                        .PriceCheckHoldReleased => .Some(.PriceCheckHoldRelease)
-                        .PriceCheckLocked { .. } => .Some(.PriceCheckLocked)
-                        .OpenSettings => .Some(.Settings)
-                        .ItemSearch => .Some(.ItemSearch)
-                        .ChatCommand(id) => .Some(.ChatCommand(id))
-                        .RegexHotkey(id) => .Some(.RegexHotkey(id))
+                    let (mapped, ev_mods): (Option<vein_platform.TriggerCommand>, Vec<vein_platform.ModifierKey>) = match move ev_item {
+                        .PriceCheckHoldPressed { held_modifiers } => (.Some(.PriceCheckHold), held_modifiers)
+                        .PriceCheckHoldReleased => (.Some(.PriceCheckHoldRelease), [])
+                        .PriceCheckLocked { held_modifiers } => (.Some(.PriceCheckLocked), held_modifiers)
+                        .OpenSettings => (.Some(.Settings), [])
+                        .ItemSearch => (.Some(.ItemSearch), [])
+                        .FindItem { held_modifiers } => (.Some(.FindItem), held_modifiers)
+                        .OpenWiki => (.Some(.OpenWiki), [])
+                        .OpenCoe => (.Some(.OpenCoe), [])
+                        .ChatCommand(id) => (.Some(.ChatCommand(id)), [])
+                        .RegexHotkey(id) => (.Some(.RegexHotkey(id)), [])
                     }
                     if mapped is .Some(cmd) {
                         fd_changed = true
-                        if dispatch_trigger_command(cmd, [], mut cur, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
+                        if dispatch_trigger_command(cmd, ev_mods, mut cur, cmd_tx, bg_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
                             fd_quit = true
                         }
                     }
@@ -833,8 +916,118 @@ priv fn run_app() -> u8 needs {
             for wi in 0..evdev_wakes.len() {
                 let _ = evdev_wakes[wi].rearm()
             }
-            let (quit_req, scroll_dragged) = drain_effects(mut cur, cmd_tx, mut sh, mut scene, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight, hypr_client.clone(), .None, mut win_x, mut win_y)
+            if std.mem.replace(mut linux_wheel, .None) is .Some(wl) {
+                let deltas = wl.poll_deltas()
+                if !deltas.is_empty() && cur.settings.stash_scroll_enabled && ctrl_held_now {
+                    let poe2_focused = if hypr_client is .Some(hc) {
+                        match hc.active_window() {
+                            .Ok(.Some(win)) => vein_platform.is_poe2_window(win)
+                            _ => false
+                        }
+                    } else {
+                        true
+                    }
+                    if poe2_focused {
+                        for di in 0..deltas.len() {
+                            let d = deltas[di]
+                            if d != 0 {
+                                let cmd: vein_platform.TriggerCommand = if d > 0 { .StashScrollLeft } else { .StashScrollRight }
+                                let _ = dispatch_trigger_command(cmd, [], mut cur, cmd_tx, bg_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight)
+                            }
+                        }
+                    }
+                }
+                linux_wheel = .Some(wl)
+            }
+            for wi in 0..wheel_wakes.len() {
+                let _ = wheel_wakes[wi].rearm()
+            }
             let now_ms_tick = std.sys.Clock.now() / 1_000_000
+            if cur.settings.gamepad_enabled {
+                if std.os.target() is .Linux {
+                    if std.mem.replace(mut linux_gamepad, .None) is .Some(gp) {
+                        if settings_reloaded {
+                            gp.set_config(cur.settings.gamepad_deadzone, cur.settings.gamepad_chord.clone())
+                        }
+                        let acts = gp.poll_actions(now_ms_tick)
+                        gamepad_held = !acts.is_empty()
+                        cur.gamepad_connected = gp.device_count() > 0
+                        for ai in 0..acts.len() {
+                            if dispatch_gamepad_action(acts[ai], mut cur, cmd_tx, mut sh, mut is_visible, mut copy_in_flight) {
+                                fd_changed = true
+                            }
+                        }
+                        linux_gamepad = .Some(gp)
+                    } else if now_ms_tick >= last_gp_rescan_ms + 2000 {
+                        last_gp_rescan_ms = now_ms_tick
+                        if vein_platform.LinuxGamepadListener.open(cur.settings.gamepad_deadzone, cur.settings.gamepad_chord.clone()) is .Ok(gp) {
+                            let gfds = gp.raw_fds()
+                            for fi in 0..gfds.len() {
+                                if gfds[fi] >= 0 {
+                                    if sh.watch_fd(gfds[fi], 0u32) is .Some(w) {
+                                        gamepad_wakes.push(move w)
+                                    }
+                                }
+                            }
+                            cur.gamepad_connected = gp.device_count() > 0
+                            linux_gamepad = .Some(gp)
+                            fd_changed = true
+                        } else {
+                            cur.gamepad_connected = false
+                        }
+                    }
+                    for wi in 0..gamepad_wakes.len() {
+                        let _ = gamepad_wakes[wi].rearm()
+                    }
+                } else if std.mem.replace(mut win_gamepad, .None) is .Some(wgp) {
+                    if settings_reloaded {
+                        wgp.set_config(cur.settings.gamepad_deadzone, cur.settings.gamepad_chord.clone())
+                    }
+                    let acts = wgp.poll_actions(now_ms_tick)
+                    gamepad_held = !acts.is_empty()
+                    if !acts.is_empty() {
+                        cur.gamepad_connected = true
+                    }
+                    for ai in 0..acts.len() {
+                        if dispatch_gamepad_action(acts[ai], mut cur, cmd_tx, mut sh, mut is_visible, mut copy_in_flight) {
+                            fd_changed = true
+                        }
+                    }
+                    win_gamepad = .Some(wgp)
+                }
+            } else {
+                cur.gamepad_connected = false
+                gamepad_held = false
+            }
+            // Intercept Escape while a text field is focused: blur the field first before dismissing overlay.
+            if cur.typing_field && cur.pending_effects.len() > 0 {
+                let blurred = false
+                let kept_eff: Vec<Effect> = []
+                let prev_effs = std.mem.replace(mut cur.pending_effects, [])
+                for ef in move prev_effs {
+                    if !blurred && ef is .CloseApp {
+                        let _ = scene.eph.focus_to(ui.Id.none())
+                        cur.typing_field = false
+                        cur.has_focus = false
+                        blurred = true
+                        fd_changed = true
+                    } else {
+                        kept_eff.push(move ef)
+                    }
+                }
+                cur.pending_effects = kept_eff
+            }
+            let (quit_req, scroll_dragged) = drain_effects(mut cur, cmd_tx, bg_tx, mut sh, mut scene, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight, hypr_client.clone(), .None, mut win_x, mut win_y)
+            let now_unix_tick = vein_trade.now_unix_secs()
+            if now_unix_tick > last_telemetry_sec {
+                last_telemetry_sec = now_unix_tick
+                cur.now_unix = now_unix_tick
+                let prev_secs = cur.telemetry.session_active_secs
+                cur.telemetry.tick(now_unix_tick)
+                if cur.telemetry.session_active_secs != prev_secs && is_visible && cur.settings.telemetry_hud_enabled {
+                    fd_changed = true
+                }
+            }
             if use_canvas {
                 let vw = scene.slab.v.vw
                 let vh = scene.slab.v.vh
@@ -902,7 +1095,7 @@ priv fn run_app() -> u8 needs {
             if worker_changed || cur.screen != last_screen || search_key != last_search_key {
                 last_screen = cur.screen
                 last_search_key = search_key
-                queue_visible_search_icons(cur, mut requested_icon_urls, cmd_tx)
+                queue_visible_search_icons(cur, mut requested_icon_urls, bg_tx)
             }
             let next_scrolls = collect_scroll_metrics(scene)
             let scrolls_changed = scroll_dragged || scroll_metrics_differ(cur.scroll_metrics.view_of(), next_scrolls.view_of())
@@ -917,10 +1110,14 @@ priv fn run_app() -> u8 needs {
             let toast_changed = false
             if cur.toast.is_empty() {
                 cur.toast_until_ms = 0
-            } else if cur.toast_until_ms == 0 {
+                cur.last_toast_text = ""
+            } else if cur.toast != cur.last_toast_text || cur.toast_until_ms == 0 {
+                cur.last_toast_text = cur.toast.clone()
                 cur.toast_until_ms = now_ms_tick + 2200
+                toast_changed = true
             } else if now_ms_tick >= cur.toast_until_ms {
                 cur.toast = ""
+                cur.last_toast_text = ""
                 cur.toast_until_ms = 0
                 toast_changed = true
             }
@@ -974,14 +1171,19 @@ priv fn run_app() -> u8 needs {
         let _ = watcher_task.join()
         std.sync.Sink.release(move watcher_ev_tx)
         std.sync.Channel.release(move stop_ch)
+        let _ = bg_tx.try_send(.Shutdown)
+        std.sync.Sink.release(move bg_tx)
+        let _ = bg_worker_task.join()
+        std.sync.Sink.release(move bg_ev_tx)
+        std.sync.Channel.release(move bg_ch)
         let _ = cmd_tx.try_send(.Shutdown)
         std.sync.Sink.release(move cmd_tx)
         let _ = worker_task.join()
         std.sync.Sink.release(move ev_tx)
         std.sync.Sink.release(move hotkey_tx)
-            std.sync.Channel.release(move hotkey_ch)
-            std.sync.Channel.release(move cmd_ch)
-            std.sync.Channel.release(move ev_ch)
+        std.sync.Channel.release(move hotkey_ch)
+        std.sync.Channel.release(move cmd_ch)
+        std.sync.Channel.release(move ev_ch)
         }
     }
     0u8

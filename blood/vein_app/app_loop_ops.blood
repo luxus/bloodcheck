@@ -5,6 +5,7 @@ priv fn dispatch_trigger_command(
     held_override: Vec<vein_platform.ModifierKey>,
     mut model: Model,
     cmd_tx: std.sync.Sink<WorkerCmd>,
+    bg_tx: std.sync.Sink<BgWorkerCmd>,
     mut sh: ui.Window,
     is_resident: bool,
     mut is_visible: bool,
@@ -29,7 +30,6 @@ priv fn dispatch_trigger_command(
                 if std.os.target() is .Windows && is_hotkey && is_visible && !vein_platform.win_is_poe2_foreground() {
                     return false
                 }
-                // Keep PoE 2 focused while the worker injects Ctrl+Alt+C and reads the clipboard.
                 let held = if !held_override.is_empty() {
                     held_override
                 } else {
@@ -50,6 +50,53 @@ priv fn dispatch_trigger_command(
             }
         }
         .PriceCheckHoldRelease => {}
+        .FindItem => {
+            let held = if !held_override.is_empty() {
+                held_override
+            } else {
+                held_modifiers_for_spec(.Some(model.settings.hotkey_find_item.clone()))
+            }
+            let _ = cmd_tx.try_send(.FindAndSearchItem {
+                settings: model.settings.clone()
+                held_modifiers: held
+            })
+        }
+        .OpenWiki => {
+            let held = if !held_override.is_empty() {
+                held_override
+            } else {
+                held_modifiers_for_spec(.Some(model.settings.hotkey_open_wiki.clone()))
+            }
+            let _ = cmd_tx.try_send(.HoverOpenExternal {
+                kind: 0u8
+                held_modifiers: held
+                restore_clipboard: model.settings.restore_clipboard
+            })
+        }
+        .OpenCoe => {
+            let held = if !held_override.is_empty() {
+                held_override
+            } else {
+                held_modifiers_for_spec(.Some(model.settings.hotkey_open_coe.clone()))
+            }
+            let _ = cmd_tx.try_send(.HoverOpenExternal {
+                kind: 1u8
+                held_modifiers: held
+                restore_clipboard: model.settings.restore_clipboard
+            })
+        }
+        .StashScrollLeft => {
+            if model.settings.stash_scroll_enabled {
+                let go_left = !model.settings.stash_scroll_reverse
+                let _ = cmd_tx.try_send(.StashScroll { go_left })
+            }
+        }
+        .StashScrollRight => {
+            if model.settings.stash_scroll_enabled {
+                let go_left = model.settings.stash_scroll_reverse
+                let _ = cmd_tx.try_send(.StashScroll { go_left })
+            }
+        }
         .ToggleOverlay => {
             mini_toast_deadline_ms = .None
             pending_deadline_ms = .None
@@ -94,7 +141,7 @@ priv fn dispatch_trigger_command(
             }
         }
         .ReloadCredentials => {
-            let _ = cmd_tx.try_send(.ReloadCredentials)
+            let _ = bg_tx.try_send(.ReloadCredentials)
         }
         .Quit => should_quit = true
         .ChatCommand(id) => {
@@ -102,7 +149,8 @@ priv fn dispatch_trigger_command(
                 let entry = model.settings.chat_commands[i]
                 if entry.id == id {
                     let resolved = if model.recent_whisper is .Some(w) {
-                        entry.command.replace("@last", w.from.clone())
+                        let sender = vein_core.clean_whisper_sender(w.from.clone())
+                        entry.command.replace("@last", sender)
                     } else {
                         entry.command.clone()
                     }
@@ -130,10 +178,74 @@ priv fn dispatch_trigger_command(
     should_quit
 }
 
+priv fn dispatch_gamepad_action(
+    action: vein_platform.GamepadAction,
+    mut model: Model,
+    cmd_tx: std.sync.Sink<WorkerCmd>,
+    mut sh: ui.Window,
+    mut is_visible: bool,
+    mut copy_in_flight: bool,
+) -> bool needs { ui.WindowHost } {
+    match action {
+        .PriceCheckChord => {
+            // Background PoE 2 chord (default Back+RB): trigger PriceCheckLocked with fallback toast
+            model.active_request_seq += 1
+            copy_in_flight = true
+            let _ = cmd_tx.try_send(.CopyAndCheckItemWithFallback {
+                settings: model.settings.clone()
+                held_modifiers: []
+                seq: model.active_request_seq
+            })
+            return true
+        }
+        .OpenSearch => {
+            model.screen = .Search
+            model.focus_search_field = true
+            if !is_visible {
+                sh.set_visible(true)
+                is_visible = true
+            }
+            return true
+        }
+        .Start => {
+            model = apply(move model, .Go(.Settings))
+            if !is_visible {
+                sh.set_visible(true)
+                is_visible = true
+            }
+            return true
+        }
+        .Back => {
+            if !is_visible { return false }
+            model = apply(move model, .Go(.Wealth))
+            return true
+        }
+        .NavUp => { if is_visible { model = apply(move model, .NavUp); return true } }
+        .NavDown => { if is_visible { model = apply(move model, .NavDown); return true } }
+        .NavLeft => { if is_visible { model = apply(move model, .NavLeft); return true } }
+        .NavRight => { if is_visible { model = apply(move model, .NavRight); return true } }
+        .Confirm => { if is_visible { model = apply(move model, .NavConfirm); return true } }
+        .Cancel => { if is_visible { model = apply(move model, .DismissPopup); return true } }
+        .TogglePrimary => {
+            if is_visible {
+                model = if model.screen is .Popup { apply(move model, .TriggerSearch) } else { apply(move model, .OpenBrowser) }
+                return true
+            }
+        }
+        .PrevSection => { if is_visible { model = apply(move model, .NavPrevScreen); return true } }
+        .NextSection => { if is_visible { model = apply(move model, .NavNextScreen); return true } }
+        .ScrollUp => { if is_visible { model = apply(move model, .ScrollActivePane(-72.0)); return true } }
+        .ScrollDown => { if is_visible { model = apply(move model, .ScrollActivePane(72.0)); return true } }
+        .TriggerLeft => { if is_visible { model = apply(move model, .AdjustActiveModRoll(-0.05)); return true } }
+        .TriggerRight => { if is_visible { model = apply(move model, .AdjustActiveModRoll(0.05)); return true } }
+    }
+    false
+}
 
 priv fn drain_effects(
     mut model: Model,
     cmd_tx: std.sync.Sink<WorkerCmd>,
+    bg_tx: std.sync.Sink<BgWorkerCmd>,
     mut sh: ui.Window,
     mut scene: ui.Scene<Msg>,
     is_resident: bool,
@@ -163,7 +275,7 @@ priv fn drain_effects(
             }
             .DispatchHotkey(id) => {
                 if hotkey_id_to_trigger(id, model.settings.clone()) is .Some(cmd) {
-                    if dispatch_trigger_command(cmd, [], mut model, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
+                    if dispatch_trigger_command(cmd, [], mut model, cmd_tx, bg_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
                         should_quit = true
                     }
                 }
@@ -217,23 +329,26 @@ priv fn drain_effects(
                 let _ = cmd_tx.try_send(.TravelHideout { listing_id, token, referer })
             }
             .OpenUrl { url } => {
-                let _ = cmd_tx.try_send(.OpenUrl { url })
+                let _ = bg_tx.try_send(.OpenUrl { url })
             }
             .CopyText { text, toast } => {
                 let _ = sh.clipboard_write(text)
                 model.toast = toast
             }
             .SaveSettings => {
-                let _ = cmd_tx.try_send(.SaveSettings { settings: model.settings.clone() })
+                let _ = bg_tx.try_send(.SaveSettings { settings: model.settings.clone() })
             }
             .FetchLeagues => {
-                let _ = cmd_tx.try_send(.FetchLeagues)
+                let _ = bg_tx.try_send(.FetchLeagues)
             }
             .RefreshEconomy { league, force } => {
-                let _ = cmd_tx.try_send(.RefreshEconomy { league, force })
+                let _ = bg_tx.try_send(.RefreshEconomy { league, force })
             }
             .FetchIcons { urls } => {
-                let _ = cmd_tx.try_send(.FetchIcons { urls })
+                let _ = bg_tx.try_send(.FetchIcons { urls })
+            }
+            .FetchItemHistory { item_id, item_name, league, currency } => {
+                let _ = bg_tx.try_send(.FetchItemHistory { item_id, item_name, league, currency })
             }
             .SaveCredentials { poesessid, cf_clearance, user_agent } => {
                 let creds = vein_trade.TradeCredentials {
@@ -242,35 +357,54 @@ priv fn drain_effects(
                     user_agent: if user_agent.trim().is_empty() { vein_trade.DEFAULT_USER_AGENT } else { user_agent.trim().clone() }
                     source: .Some("manual")
                 }
-                let _ = cmd_tx.try_send(.SaveCredentials { creds })
+                let _ = bg_tx.try_send(.SaveCredentials { creds })
             }
             .PasteCurl => {
                 let raw = sh.clipboard_read() ?? ""
                 if raw.trim().is_empty() {
                     model.toast = "Clipboard is empty"
                 } else {
-                    let _ = cmd_tx.try_send(.PasteCurl { raw })
+                    let _ = bg_tx.try_send(.PasteCurl { raw })
                 }
             }
             .CheckUpdates { auto_download } => {
-                let _ = cmd_tx.try_send(.CheckUpdates { auto_download })
+                let _ = bg_tx.try_send(.CheckUpdates { auto_download })
             }
             .DownloadUpdate { version, asset, notes_url } => {
-                let _ = cmd_tx.try_send(.DownloadUpdate { version, asset, notes_url })
+                let _ = bg_tx.try_send(.DownloadUpdate { version, asset, notes_url })
             }
             .InstallUpdate { staged_path, asset_name } => {
-                let _ = cmd_tx.try_send(.InstallUpdate { staged_path, asset_name })
+                let _ = bg_tx.try_send(.InstallUpdate { staged_path, asset_name })
             }
             .RegisterChromeHost => {
-                let _ = cmd_tx.try_send(.RegisterChromeHost)
+                let _ = bg_tx.try_send(.RegisterChromeHost)
             }
             .ReloadLootFilter { path } => {
                 let _ = cmd_tx.try_send(.ReloadLootFilter { path })
+            }
+            .SyncAccount { league } => {
+                let _ = bg_tx.try_send(.SyncAccount { league })
+            }
+            .LoadWealth { league } => {
+                let _ = bg_tx.try_send(.LoadWealth { league })
+            }
+            .SaveWealthSnapshot { league, snapshot } => {
+                let _ = bg_tx.try_send(.SaveWealthSnapshot { league, snapshot })
+            }
+            .InjectChat { text, label, submit } => {
+                let _ = cmd_tx.try_send(.InjectChat { text, label, submit })
             }
             .SetScrollOffset { key, target_y, most } => {
                 let cur_y = scene.scroll_of(ui.Id { bits: key })
                 if scene.eph.scroll_by(ui.Id { bits: key }, target_y - cur_y, most, scene.now_ns) {
                     scroll_changed = true
+                }
+            }
+            .ScrollByDelta { key, delta_y } => {
+                if find_scroll_metric(model.scroll_metrics.view_of(), key) is .Some(m) {
+                    if scene.eph.scroll_by(ui.Id { bits: key }, delta_y, m.most, scene.now_ns) {
+                        scroll_changed = true
+                    }
                 }
             }
         }
@@ -281,7 +415,7 @@ priv fn drain_effects(
 /// Computes the target logical `(width, height)` for the current screen, collapse state, and results position.
 pub fn desired_window_size(model: Model) -> (f32, f32) {
     match model.screen {
-        .Settings | .Guide | .Themes => (880.0, 640.0)
+        .Settings | .Guide | .Themes | .Wealth => (880.0, 640.0)
         .Search => (vein_overlay.ITEM_SEARCH_WIDTH, vein_overlay.ITEM_SEARCH_HEIGHT)
         .Popup => match model.phase {
             .Hidden => (540.0, 330.0)
@@ -312,6 +446,7 @@ priv fn apply_worker_events(
     ev_rx: std.sync.Channel<WorkerEvent>,
     mut sh: ui.Window,
     cmd_tx: std.sync.Sink<WorkerCmd>,
+    bg_tx: std.sync.Sink<BgWorkerCmd>,
     mut pending_deadline_ms: Option<u64>,
     mut mini_toast_deadline_ms: Option<u64>,
     mut copy_in_flight: bool,
@@ -346,7 +481,14 @@ priv fn apply_worker_events(
                                 }
                             }
                             if !fetch_urls.is_empty() {
-                                let _ = cmd_tx.try_send(.FetchIcons { urls: fetch_urls })
+                                let _ = bg_tx.try_send(.FetchIcons { urls: fetch_urls })
+                            }
+                            if !check.waystone_dangers.is_empty() {
+                                let tags: Vec<str> = []
+                                for wi in 0..check.waystone_dangers.len() {
+                                    tags.push(check.waystone_dangers[wi].0.clone())
+                                }
+                                model.telemetry.record_waystone_danger_tags(tags)
                             }
                             let browser_url = check.browser_url()
                             let next_seq = model.active_request_seq + 1
@@ -385,6 +527,7 @@ priv fn apply_worker_events(
                     .CopyFailed { detail } => {
                         copy_in_flight = false
                         pending_deadline_ms = .None
+                        model.diag_log.push("CopyFailed: $detail")
                         model.screen = .Popup
                         model.phase = .NoItem { detail }
                         mini_toast_deadline_ms = .Some(now_ms + 1800)
@@ -396,6 +539,13 @@ priv fn apply_worker_events(
                     .SearchCompleted { seq, outcome, search_ms } => {
                         if seq == model.active_request_seq {
                             if model.phase is .Active { check } {
+                                match outcome {
+                                    .Failed { message, .. } => model.diag_log.push("Search failed: $message")
+                                    .RateLimited { retry_after_secs, .. } => model.diag_log.push("Rate limited (${retry_after_secs}s)")
+                                    .SessionExpired { .. } => model.diag_log.push("Trade session expired (401)")
+                                    .CloudflareChallenge { .. } => model.diag_log.push("Cloudflare challenge (403)")
+                                    _ => {}
+                                }
                                 let next = check.clone()
                                 next.outcome = outcome
                                 next.search_ms = .Some(search_ms)
@@ -421,6 +571,7 @@ priv fn apply_worker_events(
                             model.leagues = leagues
                             model.toast = "Loaded ${model.leagues.len()} leagues"
                         } else {
+                            model.diag_log.push("Leagues error: $error")
                             model.toast = "Failed to load leagues: $error"
                         }
                     }
@@ -433,32 +584,55 @@ priv fn apply_worker_events(
                             }
                         }
                         if !missing.is_empty() {
-                            let _ = cmd_tx.try_send(.FetchIcons { urls: missing })
+                            let _ = bg_tx.try_send(.FetchIcons { urls: missing })
                         }
                         alias_economy_currency_icons(mut model.icons, snapshot.clone())
+                        if snapshot.divine_to_exalted > 0.0 {
+                            model.telemetry.set_currency_rate("exalted", 1.0 / snapshot.divine_to_exalted)
+                        }
+                        if snapshot.divine_to_chaos > 0.0 {
+                            model.telemetry.set_currency_rate("chaos", 1.0 / snapshot.divine_to_chaos)
+                        }
+                        let _ = cmd_tx.try_send(.UpdateEconomy { snapshot: snapshot.clone() })
                         model.economy_snapshot = .Some(snapshot)
+                        model.economy_rev += 1
                         model.economy_status = status
                     }
                     .EconomyStatus { status } => {
                         model.economy_status = status
                     }
+                    .StatDbUpdated { db } => {
+                        let _ = cmd_tx.try_send(.UpdateStatDb { db })
+                    }
+                    .RulesUpdated { rules } => {
+                        model.market_rules = rules.market_analysis.clone()
+                        let _ = cmd_tx.try_send(.UpdateRules { rules })
+                    }
                     .IconDecoded { url, rgba, w, h } => {
                         upload_decoded_icon(mut model, mut sh, url, rgba.view_of(), w, h)
+                    }
+                    .ItemHistoryLoaded { item_name, prices, volumes } => {
+                        model.item_history.insert(item_name, (prices, volumes))
                     }
                     .CredentialsUpdated { has_poesessid, from_chrome_sync, poesessid, cf, ua, status, toast } => {
                         model.has_poesessid = has_poesessid
                         model.creds_from_chrome_sync = from_chrome_sync
-                        model.creds_poesessid = poesessid
-                        model.creds_cf = cf
-                        model.creds_ua = ua
+                        model.creds_poesessid = poesessid.clone()
+                        model.creds_cf = cf.clone()
+                        model.creds_ua = ua.clone()
                         model.creds_status = status
                         model.toast = toast
+                        let synced_creds = vein_trade.TradeCredentials {
+                            poesessid: if poesessid.trim().is_empty() { .None } else { .Some(poesessid.trim().clone()) }
+                            cf_clearance: if cf.trim().is_empty() { .None } else { .Some(cf.trim().clone()) }
+                            user_agent: ua
+                            source: .Some(if from_chrome_sync { "chrome_sync" } else { "manual" })
+                        }
+                        let _ = cmd_tx.try_send(.UpdateCreds { creds: synced_creds })
                     }
                     .SettingsSaved { ok, toast } => {
                         model.toast = toast
-                        if ok {
-                            settings_reloaded = true
-                        }
+                        if ok { settings_reloaded = true }
                     }
                     .UpdateChecked { status } => {
                         model.update_status = status
@@ -469,23 +643,47 @@ priv fn apply_worker_events(
                     .ChromeHostUpdated { registered, status, toast } => {
                         model.chrome_host_registered = registered
                         model.chrome_host_status = status
-                        if !toast.is_empty() {
-                            model.toast = toast
+                        if !toast.is_empty() { model.toast = toast }
+                    }
+                    .AccountSynced { state, status, toast } => {
+                        model.account_syncing = false
+                        model.account_state = state
+                        model.account_status = status
+                        if !toast.is_empty() { model.toast = toast }
+                    }
+                    .WealthLoaded { history, status } => {
+                        model.wealth_history = history
+                        if !status.is_empty() {
+                            model.diag_log.push(status)
                         }
                     }
                     .LogEvent { event } => {
+                        model.telemetry.apply_event(event.clone())
                         match move event {
                             .AreaEntered { area } => model.current_zone = .Some(area)
-                            .IncomingWhisper { from, message } => {
-                                let notice = vein_overlay.WhisperNotice { from, message }
-                                model.recent_whisper = .Some(notice.clone())
-                                model.recent_whispers.push(notice)
+                            .IncomingWhisper { .. } | .IncomingTradeWhisper { .. } => {
+                                if !model.telemetry.whispers.is_empty() {
+                                    let w0 = model.telemetry.whispers[0]
+                                    model.recent_whisper = .Some(vein_overlay.WhisperNotice {
+                                        from: vein_core.clean_whisper_sender(w0.from.clone())
+                                        message: w0.message.clone()
+                                    })
+                                    let capped: Vec<vein_overlay.WhisperNotice> = []
+                                    for wi in 0..model.telemetry.whispers.len() {
+                                        let rec = model.telemetry.whispers[wi]
+                                        capped.push(vein_overlay.WhisperNotice {
+                                            from: vein_core.clean_whisper_sender(rec.from.clone())
+                                            message: rec.message.clone()
+                                        })
+                                    }
+                                    model.recent_whispers = capped
+                                }
                             }
                             _ => {}
                         }
                     }
                     .TriggerReceived { command } => {
-                        if dispatch_trigger_command(command, [], mut model, cmd_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
+                        if dispatch_trigger_command(command, [], mut model, cmd_tx, bg_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
                             should_quit = true
                         }
                     }
@@ -493,6 +691,9 @@ priv fn apply_worker_events(
                         let _ = ok
                         model.loot_filter_status = summary
                         model.toast = toast
+                    }
+                    .DiagLog { line } => {
+                        model.diag_log.push(line)
                     }
                     .Toast { text } => model.toast = text
                 }
@@ -527,7 +728,6 @@ priv fn apply_worker_events(
 }
 
 /// Applies deferred one-shot text-field focus requests (e.g. Search input or League field).
-/// Returns `true` when focus moved and the caller should invalidate and restep before polling inputs.
 pub fn apply_pending_field_focus(mut m: Model, mut scene: ui.Scene<Msg>) -> bool {
     if m.focus_league_field && m.screen is .Settings && m.settings_tab is .General && !scene.slab.v.fields.is_empty() {
         let fid = scene.slab.v.fields[0].id
@@ -549,4 +749,3 @@ pub fn apply_pending_field_focus(mut m: Model, mut scene: ui.Scene<Msg>) -> bool
     }
     false
 }
-

@@ -3,6 +3,8 @@ namespace vein_app
 /// Top-level `ui.View<Msg>` entry point for the `vein` overlay shell.
 /// Navigation lives inside each screen's headline (`nav_switcher`) — no separate topbar.
 pub fn render(move model: Model, mut v: ui.View<Msg>) -> Model {
+    // Track active hover FX strictly per frame (prevents permanent 60 FPS idle redraw).
+    model.hovered_fx_active = false
     let p = active_palette(model.settings.theme.clone(), model.settings.dark_mode)
     let is_settings = model.screen is .Settings
     let is_modal_screen = model.screen is .Guide || model.screen is .Themes
@@ -22,81 +24,106 @@ pub fn render(move model: Model, mut v: ui.View<Msg>) -> Model {
         let clear_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
         v.col("overlay_canvas", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: clear_st }) { mut v =>
             v.rect("outside_top", ui.Box { w: .Fill, h: .Fixed { pt: cy }, style: clear_st })
-            v.on_click(.DismissPopup)
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Down { button, .. } => if button is .Left { .Send(.DismissPopup) } else { .Pass }
+                    _ => .Pass
+                }
+            }
             v.row("overlay_mid", ui.Box { w: .Fill, h: .Fixed { pt: ch }, gap: 0.0 }) { mut v =>
                 v.rect("outside_left", ui.Box { w: .Fixed { pt: cx }, h: .Fill, style: clear_st })
-                v.on_click(.DismissPopup)
+                v.on_input { move ev =>
+                    match ev.kind {
+                        .Down { button, .. } => if button is .Left { .Send(.DismissPopup) } else { .Pass }
+                        _ => .Pass
+                    }
+                }
                 v.col("floating_card_slot", ui.Box { w: .Fixed { pt: cw }, h: .Fixed { pt: ch }, gap: 0.0 }) { mut v =>
                     render_shell_card(mut model, p, is_settings, is_modal_screen, is_mini_toast, mut v)
                 }
                 v.rect("outside_right", ui.Box { w: .Fill, h: .Fill, style: clear_st })
-                v.on_click(.DismissPopup)
+                v.on_input { move ev =>
+                    match ev.kind {
+                        .Down { button, .. } => if button is .Left { .Send(.DismissPopup) } else { .Pass }
+                        _ => .Pass
+                    }
+                }
             }
             v.rect("outside_bottom", ui.Box { w: .Fill, h: .Fill, style: clear_st })
-            v.on_click(.DismissPopup)
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Down { button, .. } => if button is .Left { .Send(.DismissPopup) } else { .Pass }
+                    _ => .Pass
+                }
+            }
         }
     } else {
         render_shell_card(mut model, p, is_settings, is_modal_screen, is_mini_toast, mut v)
     }
 
-    // Global keyboard & future controller shortcuts (or capture keys while recording a hotkey)
+    // Global keyboard & controller shortcuts (only register the 490 capture keys while recording a hotkey).
     if model.recording_hotkey is .Some(_) {
         bind_hotkey_capture_keys(mut v)
     } else {
         v.key(ui.KeyIn.F { n: 1 }, ui.Mods {}, .Go(.Popup))
         v.key(ui.KeyIn.F { n: 2 }, ui.Mods {}, .Go(.Search))
         v.key(ui.KeyIn.F { n: 3 }, ui.Mods {}, .Go(.Settings))
-        v.key(ui.KeyIn.F { n: 5 }, ui.Mods {}, .Refresh)
+        v.key(ui.KeyIn.F { n: 4 }, ui.Mods {}, .Go(.Wealth))
         v.key(ui.KeyIn.F { n: 6 }, ui.Mods {}, .CopyUrl)
         v.key(ui.KeyIn.PageUp, ui.Mods {}, .NavPrevScreen)
         v.key(ui.KeyIn.PageDown, ui.Mods {}, .NavNextScreen)
-        if !model.typing_field || model.screen is .Search {
-            v.key(ui.KeyIn.Up, ui.Mods {}, .NavUp)
-            v.key(ui.KeyIn.Down, ui.Mods {}, .NavDown)
-        }
-        if !is_onboarding_visible(model) {
-            if !model.typing_field || (model.screen is .Search && model.item_search.query.is_empty()) {
-                v.key(ui.KeyIn.Left, ui.Mods {}, .NavLeft)
-                v.key(ui.KeyIn.Right, ui.Mods {}, .NavRight)
-            }
-            if model.screen is .Search {
-                v.key(ui.KeyIn.Left, ui.Mods { opt: true }, .NavLeft)
-                v.key(ui.KeyIn.Right, ui.Mods { opt: true }, .NavRight)
-            }
+        if model.pending_delete is .None {
             if !model.typing_field || model.screen is .Search {
-                v.key(ui.KeyIn.Enter, ui.Mods {}, .NavConfirm)
+                v.key(ui.KeyIn.Up, ui.Mods {}, .NavUp)
+                v.key(ui.KeyIn.Down, ui.Mods {}, .NavDown)
             }
-        }
-        if !model.typing_field {
-            if is_onboarding_visible(model) {
-                v.key(ui.KeyIn.Enter, ui.Mods {}, .OnboardingNext)
-                v.key(ui.KeyIn.Space, ui.Mods {}, .OnboardingNext)
-                v.key(ui.KeyIn.Right, ui.Mods {}, .OnboardingNext)
-                v.key(ui.KeyIn.Left, ui.Mods {}, .OnboardingPrev)
+            if !is_onboarding_visible(model) {
+                if !model.typing_field || (model.screen is .Search && model.item_search.query.is_empty()) {
+                    v.key(ui.KeyIn.Left, ui.Mods {}, .NavLeft)
+                    v.key(ui.KeyIn.Right, ui.Mods {}, .NavRight)
+                }
+                if model.screen is .Search {
+                    v.key(ui.KeyIn.Left, ui.Mods { opt: true }, .NavLeft)
+                    v.key(ui.KeyIn.Right, ui.Mods { opt: true }, .NavRight)
+                }
+                // Never hijack Enter when a button or inner control holds focus.
+                if (!model.typing_field && !model.has_focus) || (model.screen is .Search && model.typing_field) {
+                    v.key(ui.KeyIn.Enter, ui.Mods {}, .NavConfirm)
+                }
             }
-            v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { ctrl: true }, .PasteClipboard)
-            v.key(ui.KeyIn.Char { ch: 86u32 }, ui.Mods { ctrl: true }, .PasteClipboard)
-            v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true }, .PasteClipboard)
-            v.key(ui.KeyIn.Char { ch: 86u32 }, ui.Mods { cmd: true }, .PasteClipboard)
-            v.key(ui.KeyIn.Char { ch: 100u32 }, ui.Mods { ctrl: true }, .DismissPopup)
-            v.key(ui.KeyIn.Char { ch: 68u32 }, ui.Mods { ctrl: true }, .DismissPopup)
-            v.key(ui.KeyIn.Char { ch: 100u32 }, ui.Mods { cmd: true }, .DismissPopup)
-            v.key(ui.KeyIn.Char { ch: 68u32 }, ui.Mods { cmd: true }, .DismissPopup)
-            v.key(ui.KeyIn.Char { ch: 100u32 }, ui.Mods { ctrl: true, opt: true }, .DismissPopup)
-            v.key(ui.KeyIn.Char { ch: 68u32 }, ui.Mods { ctrl: true, opt: true }, .DismissPopup)
-            v.key(ui.KeyIn.Char { ch: 100u32 }, ui.Mods { cmd: true, opt: true }, .DismissPopup)
-            v.key(ui.KeyIn.Char { ch: 68u32 }, ui.Mods { cmd: true, opt: true }, .DismissPopup)
-            if model.screen is .Popup {
-                v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods {}, .TriggerSearch)
-                v.key(ui.KeyIn.Char { ch: 83u32 }, ui.Mods {}, .TriggerSearch)
-                v.key(ui.KeyIn.Char { ch: 83u32 }, ui.Mods { shift: true }, .TriggerSearch)
-                v.key(ui.KeyIn.Char { ch: 98u32 }, ui.Mods {}, .OpenBrowser)
-                v.key(ui.KeyIn.Char { ch: 66u32 }, ui.Mods {}, .OpenBrowser)
-                v.key(ui.KeyIn.Char { ch: 66u32 }, ui.Mods { shift: true }, .OpenBrowser)
-            } else if model.screen is .Search {
-                v.key(ui.KeyIn.Char { ch: 98u32 }, ui.Mods {}, .OpenBrowser)
-                v.key(ui.KeyIn.Char { ch: 66u32 }, ui.Mods {}, .OpenBrowser)
-                v.key(ui.KeyIn.Char { ch: 66u32 }, ui.Mods { shift: true }, .OpenBrowser)
+            if !model.typing_field {
+                if is_onboarding_visible(model) && !model.has_focus {
+                    v.key(ui.KeyIn.Enter, ui.Mods {}, .OnboardingNext)
+                    v.key(ui.KeyIn.Space, ui.Mods {}, .OnboardingNext)
+                    v.key(ui.KeyIn.Right, ui.Mods {}, .OnboardingNext)
+                    v.key(ui.KeyIn.Left, ui.Mods {}, .OnboardingPrev)
+                }
+                v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { ctrl: true }, .PasteClipboard)
+                v.key(ui.KeyIn.Char { ch: 86u32 }, ui.Mods { ctrl: true }, .PasteClipboard)
+                v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true }, .PasteClipboard)
+                v.key(ui.KeyIn.Char { ch: 86u32 }, ui.Mods { cmd: true }, .PasteClipboard)
+                v.key(ui.KeyIn.Char { ch: 100u32 }, ui.Mods { ctrl: true }, .DismissPopup)
+                v.key(ui.KeyIn.Char { ch: 68u32 }, ui.Mods { ctrl: true }, .DismissPopup)
+                v.key(ui.KeyIn.Char { ch: 100u32 }, ui.Mods { cmd: true }, .DismissPopup)
+                v.key(ui.KeyIn.Char { ch: 68u32 }, ui.Mods { cmd: true }, .DismissPopup)
+                v.key(ui.KeyIn.Char { ch: 100u32 }, ui.Mods { ctrl: true, opt: true }, .DismissPopup)
+                v.key(ui.KeyIn.Char { ch: 68u32 }, ui.Mods { ctrl: true, opt: true }, .DismissPopup)
+                v.key(ui.KeyIn.Char { ch: 100u32 }, ui.Mods { cmd: true, opt: true }, .DismissPopup)
+                v.key(ui.KeyIn.Char { ch: 68u32 }, ui.Mods { cmd: true, opt: true }, .DismissPopup)
+                if model.screen is .Popup {
+                    v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods {}, .TriggerSearch)
+                    v.key(ui.KeyIn.Char { ch: 83u32 }, ui.Mods {}, .TriggerSearch)
+                    v.key(ui.KeyIn.Char { ch: 83u32 }, ui.Mods { shift: true }, .TriggerSearch)
+                    v.key(ui.KeyIn.Char { ch: 98u32 }, ui.Mods {}, .OpenBrowser)
+                    v.key(ui.KeyIn.Char { ch: 66u32 }, ui.Mods {}, .OpenBrowser)
+                    v.key(ui.KeyIn.Char { ch: 66u32 }, ui.Mods { shift: true }, .OpenBrowser)
+                    v.key(ui.KeyIn.Char { ch: 101u32 }, ui.Mods {}, .NavSecondary)
+                    v.key(ui.KeyIn.Char { ch: 120u32 }, ui.Mods {}, .NavSecondary)
+                } else if model.screen is .Search {
+                    v.key(ui.KeyIn.Char { ch: 98u32 }, ui.Mods {}, .OpenBrowser)
+                    v.key(ui.KeyIn.Char { ch: 66u32 }, ui.Mods {}, .OpenBrowser)
+                    v.key(ui.KeyIn.Char { ch: 66u32 }, ui.Mods { shift: true }, .OpenBrowser)
+                }
             }
         }
         v.key(ui.KeyIn.Escape, ui.Mods {}, .DismissPopup)
@@ -166,7 +193,8 @@ priv fn render_shell_card(
                 match model.screen {
                     .Popup => render_popup(mut model, p, mut v)
                     .Search => render_item_search(mut model, p, mut v)
-                    .Settings => render_settings(model, p, mut v)
+                    .Settings => render_settings(mut model, p, mut v)
+                    .Wealth => render_wealth(mut model, p, mut v)
                     .Guide => {
                         v.col("guide_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(20.0) }) { mut v =>
                             let dialog_st = sheet_dialog_style(mut v, p)
@@ -222,7 +250,7 @@ priv fn render_shell_card(
             })
             v.stack("onboarding_modal_scrim", ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
                 v.key(ui.KeyIn.Escape, ui.Mods {}, .DismissPopup)
-                if !model.typing_field {
+                if !model.typing_field && !model.has_focus {
                     v.key(ui.KeyIn.Enter, ui.Mods {}, .OnboardingNext)
                     v.key(ui.KeyIn.Space, ui.Mods {}, .OnboardingNext)
                     v.key(ui.KeyIn.Right, ui.Mods {}, .OnboardingNext)
@@ -292,9 +320,14 @@ priv fn render_delete_confirm_modal(
         transition: detent_spring()
     })
     v.stack("delete_confirm_scrim", ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
-        v.on_click(.CancelPendingDelete)
+        v.on_input { move ev =>
+            match ev.kind {
+                .Down { button, .. } => if button is .Left { .Send(.CancelPendingDelete) } else { .Pass }
+                _ => .Pass
+            }
+        }
         v.key(ui.KeyIn.Escape, ui.Mods {}, .CancelPendingDelete)
-        v.key(ui.KeyIn.Enter, ui.Mods {}, .ConfirmPendingDelete)
+        // Do NOT bind global Enter -> ConfirmPendingDelete: Tab to Cancel + Enter MUST cancel!
         v.col("dc_center", ui.Box.fill()) { mut v =>
             v.spacer("dc_top", .Fixed { pt: 0.0 }, .Fill)
             v.row("dc_mid", ui.Box { w: .Fill, h: .Hug }) { mut v =>
