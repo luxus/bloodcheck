@@ -3,7 +3,7 @@
 //   DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, and
 //   CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1) feeding a 2048x2048 R8 shelf atlas
 //   with 4 quarter-pixel horizontal subbins (subbin * 0.25f).
-// - 1:1 logical pixel sizing: fontEmSize = (size_milli / 16.0f) * scale, pixelsPerDip = 1.0f
+// - 1:1 logical pixel sizing: fontEmSize = (size_milli / 64.0f) * scale, pixelsPerDip = 1.0f
 //   (never scaled by 96/72).
 // - UTF-16 IDWriteFontFallback::MapCharacters (Segoe UI / Cascadia Mono / Consolas + custom
 //   .ttf/.otf files via IDWriteFontSetBuilder1::AddFontFile + IDWriteFontFamily::GetFamilyNames
@@ -38,7 +38,6 @@
 #define FACE_ID_CAP           UI_FACE_SLOTS
 _Static_assert(FACE_ID_CAP >= UI_FACE_SLOTS && FACE_ID_CAP <= 0x3FFFu, "face_cache must hold every slot with non-zero 14-bit IDs");
 #define SHAPE_CAP             4096u
-#define MAX_LINES             64u
 #define GLYPH_MAX_PX          256u
 #define FAMILY_CAP            128u
 #define PATH_CAP              1024u
@@ -1308,7 +1307,6 @@ static void emit_wrapped(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *
     face_metrics_px(&slot->metrics, em_px, &asc, &desc, &line);
     float pitch = line;
     float base = tr->rect[1] * sc + pitch - desc;
-    uint32_t lines = 0u;
     uint32_t p0 = 0u;
     while (p0 <= utf8_len) {
         uint32_t p1 = p0;
@@ -1318,7 +1316,7 @@ static void emit_wrapped(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *
         uint32_t n = p1 > p0 ? shape_cached(t, fslot, utf8 + p0, p1 - p0, em_px, &glyphs, &pw) : 0u;
         uint32_t start = 0u;
         do {
-            if (base + desc > bottom + 0.5f || lines >= MAX_LINES) return;
+            if (base + desc > bottom + 0.5f) return;
             float w = 0.0f;
             uint32_t i = start, brk = UINT32_MAX;
             while (i < n) {
@@ -1336,7 +1334,6 @@ static void emit_wrapped(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *
             uint32_t end = i, next = i;
             if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1u; }
             emit_range(t, em, glyphs, start, end, box_x, base);
-            lines++;
             base += pitch;
             start = next;
         } while (start < n);
@@ -1482,7 +1479,7 @@ static uint32_t text_shape_impl(
             em.shift_x /= em.zoom;
             em.shift_y /= em.zoom_y;
         }
-        float size_pt = (float)tr->size_milli / 16.0f;
+        float size_pt = (float)tr->size_milli / 64.0f;
         if (!(size_pt > 0.0f) || !isfinite(size_pt)) continue;
         if (size_pt < 6.0f) size_pt = 6.0f;
         // 1:1 logical pixel sizing (pixelsPerDip = 1.0f, never * 96/72).
@@ -1580,11 +1577,11 @@ float ui_text_measure(
 bool ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]) {
     if (!t || !out || !(size_pt > 0.0f) || !isfinite(size_pt)) return false;
     uint16_t sm = 65535u;
-    if (size_pt < 4095.9375f) {
-        long long rounded = llround((double)size_pt * 16.0);
+    if (size_pt < 1023.984375f) {
+        long long rounded = llround((double)size_pt * 64.0);
         sm = (uint16_t)(rounded < 1 ? 1 : rounded);
     }
-    float pt = (float)sm / 16.0f;
+    float pt = (float)sm / 64.0f;
     if (pt < 6.0f) pt = 6.0f;
     face = ui_win_sanitize_caller_face(face);
     uint32_t fslot = (face < UI_FACE_SLOTS && t->slots[face].set) ? face : 0u;

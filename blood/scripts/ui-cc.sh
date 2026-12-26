@@ -32,7 +32,7 @@ for dir in /nix/store/*-libxcb-1.*/lib; do
     fi
 done
 for dir in /nix/store/*-mesa-*/lib; do
-    if [ -f "$dir/libvulkan_lvp.so" ] || ls "$dir"/libvulkan.so.1 >/dev/null 2>&1; then
+    if [ -f "$dir/libvulkan_lvp.so" ] || [ -f "$dir/libvulkan.so.1" ]; then
         libs="$libs -L$dir"
         break
     fi

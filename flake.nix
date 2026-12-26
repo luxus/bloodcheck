@@ -13,7 +13,7 @@
   };
 
   inputs = {
-    blood-nix.url = "github:grisetio/blood-nix/v0.4.0";
+    blood-nix.url = "github:grisetio/blood-nix";
     nixpkgs.follows = "blood-nix/nixpkgs";
   };
 

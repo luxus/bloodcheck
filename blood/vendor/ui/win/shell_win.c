@@ -68,7 +68,6 @@ _Static_assert(EV_QUIT == UI_INBOX_EV_QUIT, "EV_QUIT must match UI_INBOX_EV_QUIT
 _Static_assert((UI_BUTTON_MASK & (UI_MOD_CMD | UI_MOD_SHIFT | UI_MOD_OPT | UI_MOD_CTRL | UI_MOD_REPEAT)) == 0u, "UI_BUTTON_MASK/UI_MOD_* overlap");
 
 #define INBOX_CAP         256u
-#define MAX_HOTKEYS       16u
 #define BENCH_MAX         4096u
 #define TICK_NS                   8333333uLL // ~120 Hz fallback pacing while animating
 #define FRAME_LATENCY_POLL_CAP_MS 50u        // Bounds waitable-swapchain poll sleep if occluded
@@ -399,7 +398,8 @@ typedef struct WinShell {
     uint32_t          gpu_n;
 
     // Hotkeys
-    WinHotkeySlot     hotkeys[MAX_HOTKEYS];
+    WinHotkeySlot    *hotkeys;
+    size_t            hotkeys_cap;
 
     // Event inbox (coalescing ring)
     HostEvent         inbox[INBOX_CAP];
@@ -869,19 +869,6 @@ uint64_t ui_win_clipboard_get_utf8(uint64_t host, uint8_t *out, uint64_t out_cap
                         if (got > 0) {
                             result = (uint64_t)got;
                             if (result < out_cap) out[result] = 0u;
-                        }
-                    } else {
-                        // Truncate cleanly on a UTF-8 scalar boundary.
-                        char *tmp = malloc((size_t)need);
-                        if (tmp) {
-                            int got = WideCharToMultiByte(CP_UTF8, 0u, src, (int)wlen, tmp, need, NULL, NULL);
-                            if (got > 0) {
-                                size_t clamped = ui_utf8_clamp((const uint8_t *)tmp, (size_t)got, (size_t)out_cap);
-                                if (clamped > 0u) memcpy(out, tmp, clamped);
-                                if (clamped < (size_t)out_cap) out[clamped] = 0u;
-                                result = (uint64_t)clamped;
-                            }
-                            free(tmp);
                         }
                     }
                 }
@@ -2096,13 +2083,16 @@ static void destroy_shell(WinShell *s, bool save_png) {
     }
 
     if (s->hwnd) {
-        for (uint32_t i = 0u; i < MAX_HOTKEYS; i++) {
+        for (size_t i = 0u; i < s->hotkeys_cap; i++) {
             if (s->hotkeys[i].used) {
                 (void)UnregisterHotKey(s->hwnd, (int)s->hotkeys[i].id);
                 s->hotkeys[i].used = false;
             }
         }
     }
+    free(s->hotkeys);
+    s->hotkeys = NULL;
+    s->hotkeys_cap = 0u;
 
     AcquireSRWLockExclusive(&s->a11y_mu);
     UiWinA11y *old_a11y = s->a11y;
@@ -2478,13 +2468,16 @@ uint64_t blood_ui_adopt(uint64_t host) {
         return 0uLL;
     }
     if (ui_shell_core_live_active(&s->core)) return 0uLL;
-    for (uint32_t i = 0u; i < MAX_HOTKEYS; i++) {
+    for (size_t i = 0u; i < s->hotkeys_cap; i++) {
         if (s->hotkeys[i].used) {
             if (!s->headless && s->hwnd) (void)UnregisterHotKey(s->hwnd, (int)s->hotkeys[i].id);
             s->hotkeys[i].used = false;
             s->hotkeys[i].id = 0u;
         }
     }
+    free(s->hotkeys);
+    s->hotkeys = NULL;
+    s->hotkeys_cap = 0u;
     if (!s->headless && s->hwnd) {
         MSG hm;
         while (PeekMessageW(&hm, s->hwnd, WM_HOTKEY, WM_HOTKEY, PM_REMOVE)) {}
@@ -3074,8 +3067,8 @@ static const char *win_lookup_symbol(const uint8_t *name, uint32_t len, bool has
 
 static uint16_t win_pack_size_milli(float pt) {
     if (!(pt >= 1.0f)) pt = 1.0f;
-    if (pt > 4095.9375f) pt = 4095.9375f;
-    long sm = lroundf(pt * 16.0f);
+    if (pt > 1023.984375f) pt = 1023.984375f;
+    long sm = lroundf(pt * 64.0f);
     if (sm < 1L) sm = 1L;
     if (sm > (long)UINT16_MAX) sm = (long)UINT16_MAX;
     return (uint16_t)sm;
@@ -3309,7 +3302,7 @@ static void win_lower_icons(
         float pt;
         if (base_kind == UI_ICON_SYMBOL && ic->size_milli != 0u) {
             float cap_pt = fmaxf(side * 0.95f, 1.0f);
-            float req_pt = (float)ic->size_milli / 16.0f;
+            float req_pt = (float)ic->size_milli / 64.0f;
             pt = req_pt < cap_pt ? req_pt : cap_pt;
         } else {
             pt = side * ((base_kind == UI_ICON_EMOJI) ? 0.65f : 0.8f);
@@ -3317,7 +3310,7 @@ static void win_lower_icons(
         if (face == 0u && side > 1.0f) {
             const uint8_t *gb = glyph ? (const uint8_t *)glyph : name;
             uint64_t gl_m = glyph ? (uint64_t)strlen(glyph) : (uint64_t)ic->byte_len;
-            float fit_pt = pt < 1.0f ? 1.0f : (pt > 4095.9375f ? 4095.9375f : pt);
+            float fit_pt = pt < 1.0f ? 1.0f : (pt > 1023.984375f ? 1023.984375f : pt);
             float adv = ui_text_measure(ui_gpu_text(s->gpu), 0.0f, gb, gl_m, fit_pt, 0u, NULL, 0u);
             if (isfinite(adv) && adv > side) pt = fit_pt * (side * 0.96f) / adv;
         }
@@ -3532,10 +3525,12 @@ float blood_ui_measure_text(
     const uint8_t *family, uint64_t family_len
 ) {
     BORROW_SHELL(s, host);
-    if (!s || !s->gpu) return 0.0f;
+    if (!s || !s->gpu || weight > (uint64_t)UINT32_MAX) return 0.0f;
+    // Font.measure_key() packs feature bits (0x7ff00) above the 8-bit face slot.
+    _Static_assert(UI_FACE_SLOTS == 256u, "8-bit face slot mask requires 256 slots");
     return ui_text_measure(
         ui_gpu_text(s->gpu), effective_scale(s), text, text_len, size_pt,
-        (uint32_t)(weight < UI_FACE_SLOTS ? weight : 0u), family, family_len
+        (uint32_t)(weight & 255u), family, family_len
     );
 }
 
@@ -3633,7 +3628,7 @@ float blood_ui_ui_scale(uint64_t host) {
 
 // 23. blood_ui_register_hotkey
 static uint64_t unregister_hotkey_locked_slot(WinShell *s, uint32_t id) {
-    for (uint32_t i = 0u; i < MAX_HOTKEYS; i++) {
+    for (size_t i = 0u; i < s->hotkeys_cap; i++) {
         if (s->hotkeys[i].used && s->hotkeys[i].id == id) {
             if (!s->headless && s->hwnd) (void)UnregisterHotKey(s->hwnd, (int)id);
             s->hotkeys[i].used = false;
@@ -3644,14 +3639,25 @@ static uint64_t unregister_hotkey_locked_slot(WinShell *s, uint32_t id) {
     return 0uLL;
 }
 
+static ptrdiff_t reserve_hotkey_slot(WinShell *s) {
+    for (size_t i = 0u; i < s->hotkeys_cap; i++) {
+        if (!s->hotkeys[i].used) return (ptrdiff_t)i;
+    }
+    size_t old_cap = s->hotkeys_cap;
+    if (old_cap >= (size_t)PTRDIFF_MAX) return -1;
+    WinHotkeySlot *grown = (WinHotkeySlot *)win_ensure_buf(
+        s->hotkeys, &s->hotkeys_cap, old_cap + 1u, sizeof(WinHotkeySlot));
+    if (!grown) return -1;
+    s->hotkeys = grown;
+    memset(grown + old_cap, 0, (s->hotkeys_cap - old_cap) * sizeof(WinHotkeySlot));
+    return (ptrdiff_t)old_cap;
+}
+
 uint64_t blood_ui_register_hotkey(uint64_t host, uint64_t id, uint64_t key_code, uint64_t mods) {
     BORROW_SHELL(s, host);
     if (!s || id == 0uLL || id > 0xBFFFuLL || key_code > UINT32_MAX) return 0uLL;
     (void)unregister_hotkey_locked_slot(s, (uint32_t)id);
-    int free_i = -1;
-    for (int i = 0; i < (int)MAX_HOTKEYS && free_i < 0; i++) {
-        if (!s->hotkeys[i].used) free_i = i;
-    }
+    ptrdiff_t free_i = reserve_hotkey_slot(s);
     if (free_i < 0) return 0uLL;
     if (!s->headless && s->hwnd) {
         UINT fs = MOD_NOREPEAT;
