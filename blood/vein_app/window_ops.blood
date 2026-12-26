@@ -127,6 +127,9 @@ pub fn hotkey_id_to_trigger(id: u32, settings: vein_platform.AppSettings) -> Opt
     if id == 2u32 { return .Some(.PriceCheckLocked) }
     if id == 3u32 { return .Some(.ItemSearch) }
     if id == 4u32 { return .Some(.Settings) }
+    if id == vein_platform.HOTKEY_ID_WIDGETS_MENU { return .Some(.ToggleWidgets) }
+    if id == vein_platform.HOTKEY_ID_STOPWATCH_TOGGLE { return .Some(.StopwatchToggle) }
+    if id == vein_platform.HOTKEY_ID_STOPWATCH_RESET { return .Some(.StopwatchReset) }
     if id == vein_platform.WIN_HOTKEY_ID_FIND_ITEM { return .Some(.FindItem) }
     if id == vein_platform.WIN_HOTKEY_ID_OPEN_WIKI { return .Some(.OpenWiki) }
     if id == vein_platform.WIN_HOTKEY_ID_OPEN_COE { return .Some(.OpenCoe) }
@@ -167,6 +170,15 @@ pub fn register_windows_hotkeys(mut sh: ui.Window, settings: vein_platform.AppSe
     bind_windows_hotkey(mut sh, 2u32, settings.hotkey_locked)
     bind_windows_hotkey(mut sh, 3u32, settings.hotkey_item_search)
     bind_windows_hotkey(mut sh, 4u32, settings.hotkey_settings)
+    if !settings.hotkey_widgets.trim().is_empty() {
+        bind_windows_hotkey(mut sh, vein_platform.HOTKEY_ID_WIDGETS_MENU, .Some(settings.hotkey_widgets.clone()))
+    }
+    if !settings.hotkey_stopwatch_toggle.trim().is_empty() {
+        bind_windows_hotkey(mut sh, vein_platform.HOTKEY_ID_STOPWATCH_TOGGLE, .Some(settings.hotkey_stopwatch_toggle.clone()))
+    }
+    if !settings.hotkey_stopwatch_reset.trim().is_empty() {
+        bind_windows_hotkey(mut sh, vein_platform.HOTKEY_ID_STOPWATCH_RESET, .Some(settings.hotkey_stopwatch_reset.clone()))
+    }
     for i in 0..settings.chat_commands.len() {
         bind_windows_hotkey(mut sh, 100u32 + i.to_u32(), settings.chat_commands[i].hotkey.clone())
     }

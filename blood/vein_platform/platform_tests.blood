@@ -1019,3 +1019,32 @@ test "NotesStore round-trips privately, returns empty on missing, and enforces 3
         assert NotesStore.load_from(path) is .Err(.SettingsIo(_))
     }
 }
+
+test "widget and stopwatch hotkeys round-trip via TriggerCommand and HotkeyMatcher" {
+    assert TriggerCommand.parse("widgets") is .Some(.ToggleWidgets)
+    assert TriggerCommand.parse("stopwatch-toggle") is .Some(.StopwatchToggle)
+    assert TriggerCommand.parse("stopwatch-reset") is .Some(.StopwatchReset)
+    assert TriggerCommand.ToggleWidgets.as_wire() == "widgets"
+    assert TriggerCommand.StopwatchToggle.as_wire() == "stopwatch-toggle"
+    assert TriggerCommand.StopwatchReset.as_wire() == "stopwatch-reset"
+
+    let cfg = HotkeyConfig.from_settings(AppSettings {
+        hotkey_widgets: "shift+space"
+        hotkey_stopwatch_toggle: "f9"
+        hotkey_stopwatch_reset: "alt+f9"
+        ..AppSettings {}
+    })
+    let matcher = HotkeyMatcher.new(cfg)
+    assert matcher.handle_input(.Modifier(.LeftShift), true) is .None
+    assert matcher.handle_input(.Key(.Space), true) is .Some(.ToggleWidgets)
+    assert matcher.handle_input(.Key(.Space), false) is .None
+    assert matcher.handle_input(.Modifier(.LeftShift), false) is .None
+
+    assert matcher.handle_input(.Key(.F9), true) is .Some(.StopwatchToggle)
+    assert matcher.handle_input(.Key(.F9), false) is .None
+
+    assert matcher.handle_input(.Modifier(.LeftAlt), true) is .None
+    assert matcher.handle_input(.Key(.F9), true) is .Some(.StopwatchReset)
+    assert matcher.handle_input(.Key(.F9), false) is .None
+    assert matcher.handle_input(.Modifier(.LeftAlt), false) is .None
+}

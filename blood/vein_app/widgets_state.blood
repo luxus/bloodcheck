@@ -1,0 +1,402 @@
+namespace vein_app
+
+/// Tabs hosted inside the floating Widget Hub modal (`Shift+Space` / `F7`).
+@derive(Copy, Eq)
+pub enum WidgetTab {
+    Stopwatch
+    Regex
+    CheatSheet
+    Notepad
+    History
+    Telemetry
+}
+
+pub fn WidgetTab.label(tab: WidgetTab) -> str {
+    match tab {
+        .Stopwatch => "Timer"
+        .Regex => "Regex"
+        .CheatSheet => "Cheat Sheet"
+        .Notepad => "Notes"
+        .History => "History"
+        .Telemetry => "XP & Zone"
+    }
+}
+
+/// Metadata from the latest PoE 2 character/filter sync describing realm filtering & OAuth status.
+pub struct AccountSyncMeta {
+    pub excluded_non_poe2_chars: u64 = 0
+    pub excluded_non_poe2_filters: u64 = 0
+    pub needs_oauth_for_poe2: bool = false
+    pub source_label: str = ""
+}
+
+/// Interactive state for the Widget Hub tools (stopwatch, regex builder, notes, pinned images).
+pub struct WidgetsState {
+    pub active_tab: WidgetTab = .Stopwatch
+    pub regex_category: str = "waystone"
+    pub regex_builder: vein_overlay.RegexBuilderState = vein_overlay.RegexBuilderState {}
+    pub save_regex_label: str = ""
+    pub stopwatch: vein_core.StopwatchState = vein_core.StopwatchState.new()
+    pub notes_text: str = ""
+    pub notes_dirty: bool = false
+    pub notes_last_edit_ms: u64 = 0
+    pub notes_status: str = "Saved"
+    pub pin_image_input: str = ""
+    pub last_zone_seen: str = ""
+    pub last_zone_was_boss: bool = false
+    pub sheet_image_errors: Map<str, str> = Map.new()
+}
+
+/// Messages scoped to the Widget Hub tools.
+pub enum WidgetMsg {
+    ToggleModal
+    OpenModal(WidgetTab)
+    CloseModal
+    SetTab(WidgetTab)
+    StopwatchToggle
+    StopwatchSplit
+    StopwatchReset
+    ToggleAutoSplit
+    SetRegexCategory(str)
+    CopyPreset(str, str)
+    PastePreset(str, str)
+    CopySavedRegex(u64)
+    PasteSavedRegex(u64)
+    ToggleIncludeTerm(str)
+    ToggleExcludeTerm(str)
+    SetMinRarity(str)
+    SetMinQuant(str)
+    SetMinPack(str)
+    SetMinMs(str)
+    ClearBuilder
+    CopyBuiltRegex
+    PasteBuiltRegex
+    SetSaveRegexLabel(str)
+    SaveBuiltRegex
+    SelectCheatSheet(str)
+    SetPinImageInput(str)
+    AddPinnedImage
+    RemovePinnedImage(u64)
+    SetNotesText(str)
+    SaveNotesNow
+    ReopenHistory(u64)
+    SetCharLevelOverride(str)
+}
+
+/// Resolves the effective PoE 2 character level for XP penalty calculations.
+/// Uses `settings.char_level_override` when > 0, else the highest synced PoE 2 character level, else 0.
+pub fn effective_char_level(model: Model) -> u32 {
+    if model.settings.char_level_override > 0u32 {
+        return model.settings.char_level_override
+    }
+    let best: u32 = 0
+    let chars = model.account_state.characters
+    for i in 0..chars.len() {
+        if chars[i].level > best {
+            best = chars[i].level
+        }
+    }
+    best
+}
+
+/// Returns whether the effective character level came from manual override, synced account, or is unset.
+pub fn effective_char_level_source(model: Model) -> str {
+    if model.settings.char_level_override > 0u32 {
+        return "Manual override"
+    }
+    if effective_char_level(model) > 0u32 {
+        return "Synced PoE 2 character"
+    }
+    "Unset (sync account or enter override)"
+}
+
+/// Dispatches one `WidgetMsg` against `model`, queuing side effects without blocking the UI thread.
+pub fn apply_widget_msg(mut model: Model, move msg: WidgetMsg) {
+    match move msg {
+        .ToggleModal => {
+            model.widgets_open = !model.widgets_open
+            if model.widgets_open {
+                model.widgets.stopwatch.auto_split_on_zone = model.settings.stopwatch_auto_split
+                model.listing_dropdown_open = false
+            }
+        }
+        .OpenModal(tab) => {
+            model.widgets_open = true
+            model.widgets.active_tab = tab
+            model.widgets.stopwatch.auto_split_on_zone = model.settings.stopwatch_auto_split
+            model.listing_dropdown_open = false
+        }
+        .CloseModal => {
+            model.widgets_open = false
+        }
+        .SetTab(tab) => {
+            model.widgets.active_tab = tab
+        }
+        .StopwatchToggle => {
+            model.widgets.stopwatch.auto_split_on_zone = model.settings.stopwatch_auto_split
+            model.widgets.stopwatch.toggle(model.now_unix)
+            model.toast = if model.widgets.stopwatch.running {
+                "Stopwatch started"
+            } else {
+                "Stopwatch paused"
+            }
+        }
+        .StopwatchSplit => {
+            let label = if !model.telemetry.current_area_name.trim().is_empty() {
+                model.telemetry.current_area_name.trim().clone()
+            } else if model.current_zone is .Some(z) && !z.trim().is_empty() {
+                z.trim().clone()
+            } else {
+                "Split ${model.widgets.stopwatch.splits.len() + 1}"
+            }
+            let is_boss = model.telemetry.current_zone_kind is .BossEncounter
+            model.widgets.stopwatch.record_split(label, is_boss, model.now_unix)
+            model.toast = "Split recorded: $label"
+        }
+        .StopwatchReset => {
+            model.widgets.stopwatch.reset(model.now_unix)
+            model.toast = "Stopwatch reset"
+        }
+        .ToggleAutoSplit => {
+            let next = !model.settings.stopwatch_auto_split
+            model.settings.stopwatch_auto_split = next
+            model.widgets.stopwatch.auto_split_on_zone = next
+            model.toast = if next { "Zone auto-split enabled" } else { "Zone auto-split disabled" }
+            model.pending_effects.push(.SaveSettings)
+        }
+        .SetRegexCategory(cat) => {
+            let norm = normalize_regex_category(cat)
+            model.widgets.regex_category = norm.clone()
+            if model.widgets.regex_builder.category != norm {
+                model.widgets.regex_builder.category = norm
+                model.widgets.regex_builder.include_terms.clear()
+                model.widgets.regex_builder.exclude_terms.clear()
+            }
+        }
+        .CopyPreset(pattern, label) => {
+            model.pending_effects.push(.CopyText { text: pattern, toast: "Copied regex: $label" })
+        }
+        .PastePreset(pattern, label) => {
+            model.pending_effects.push(.InjectPaste { text: pattern, label })
+        }
+        .CopySavedRegex(idx) => {
+            if idx < model.settings.regex_hotkeys.len() {
+                let entry = model.settings.regex_hotkeys[idx]
+                model.pending_effects.push(.CopyText { text: entry.pattern.clone(), toast: "Copied: ${entry.label}" })
+            }
+        }
+        .PasteSavedRegex(idx) => {
+            if idx < model.settings.regex_hotkeys.len() {
+                let entry = model.settings.regex_hotkeys[idx]
+                model.pending_effects.push(.InjectPaste { text: entry.pattern.clone(), label: entry.label.clone() })
+            }
+        }
+        .ToggleIncludeTerm(term) => {
+            toggle_term_in_vec(mut model.widgets.regex_builder.include_terms, term)
+        }
+        .ToggleExcludeTerm(term) => {
+            toggle_term_in_vec(mut model.widgets.regex_builder.exclude_terms, term)
+        }
+        .SetMinRarity(text) => model.widgets.regex_builder.min_rarity = text
+        .SetMinQuant(text) => model.widgets.regex_builder.min_quant = text
+        .SetMinPack(text) => model.widgets.regex_builder.min_pack = text
+        .SetMinMs(text) => model.widgets.regex_builder.min_ms = text
+        .ClearBuilder => {
+            let cat = model.widgets.regex_builder.category.clone()
+            model.widgets.regex_builder = vein_overlay.RegexBuilderState { category: cat }
+            model.widgets.save_regex_label = ""
+        }
+        .CopyBuiltRegex => {
+            let built = vein_overlay.build_poe2_stash_regex(model.widgets.regex_builder)
+            if built.is_empty() {
+                model.toast = "Select at least one filter term first"
+            } else {
+                model.pending_effects.push(.CopyText { text: built, toast: "Built regex copied" })
+            }
+        }
+        .PasteBuiltRegex => {
+            let built = vein_overlay.build_poe2_stash_regex(model.widgets.regex_builder)
+            if built.is_empty() {
+                model.toast = "Select at least one filter term first"
+            } else {
+                model.pending_effects.push(.InjectPaste { text: built, label: "Builder regex" })
+            }
+        }
+        .SetSaveRegexLabel(text) => model.widgets.save_regex_label = text
+        .SaveBuiltRegex => {
+            let built = vein_overlay.build_poe2_stash_regex(model.widgets.regex_builder)
+            if built.is_empty() {
+                model.toast = "Build a regex before saving"
+            } else if model.settings.regex_hotkeys.len() >= vein_platform.MAX_MACRO_ENTRIES {
+                model.toast = "Regex hotkey limit reached (${vein_platform.MAX_MACRO_ENTRIES})"
+            } else {
+                let raw_lbl = model.widgets.save_regex_label.trim()
+                let label = if !raw_lbl.is_empty() {
+                    raw_lbl.clone()
+                } else {
+                    "Builder ${model.widgets.regex_builder.category} ${model.settings.regex_hotkeys.len() + 1}"
+                }
+                let seq = model.settings.regex_hotkeys.len() + 1
+                model.settings.regex_hotkeys.push(vein_platform.RegexHotkey {
+                    id: "rx_b_$seq"
+                    label: label.clone()
+                    pattern: built
+                    hotkey: .None
+                    paste: true
+                })
+                model.widgets.save_regex_label = ""
+                model.toast = "Saved regex: $label"
+                model.pending_effects.push(.SaveSettings)
+            }
+        }
+        .SelectCheatSheet(sheet_id) => {
+            model.settings.active_cheat_sheet = vein_platform.normalize_cheat_sheet_id(sheet_id)
+            model.pending_effects.push(.SaveSettings)
+        }
+        .SetPinImageInput(text) => model.widgets.pin_image_input = text
+        .AddPinnedImage => {
+            let clean = model.widgets.pin_image_input.replace("\r", "").replace("\n", "").replace("\0", "")
+            let trimmed = clean.trim().clone()
+            if trimmed.is_empty() {
+                model.toast = "Enter a local PNG/WebP image path"
+            } else if trimmed.len() > vein_platform.MAX_PINNED_IMAGE_PATH_BYTES {
+                model.toast = "Image path is too long"
+            } else if model.settings.pinned_cheat_sheet_images.len() >= vein_platform.MAX_PINNED_CHEAT_SHEET_IMAGES {
+                model.toast = "Maximum ${vein_platform.MAX_PINNED_CHEAT_SHEET_IMAGES} pinned images reached"
+            } else if model.settings.pinned_cheat_sheet_images.contains(trimmed) {
+                model.toast = "Image already pinned"
+            } else {
+                model.settings.pinned_cheat_sheet_images.push(trimmed.clone())
+                let _ = model.widgets.sheet_image_errors.remove(trimmed)
+                model.widgets.pin_image_input = ""
+                model.toast = "Pinned cheat-sheet image"
+                model.pending_effects.push(.SaveSettings)
+                model.pending_effects.push(.LoadCheatSheetImage { path: trimmed })
+            }
+        }
+        .RemovePinnedImage(idx) => {
+            if idx < model.settings.pinned_cheat_sheet_images.len() {
+                let removed = model.settings.pinned_cheat_sheet_images[idx].clone()
+                let kept: Vec<str> = []
+                for i in 0..model.settings.pinned_cheat_sheet_images.len() {
+                    if i != idx {
+                        kept.push(model.settings.pinned_cheat_sheet_images[i].clone())
+                    }
+                }
+                model.settings.pinned_cheat_sheet_images = kept
+                let _ = model.widgets.sheet_image_errors.remove(removed)
+                model.pending_effects.push(.SaveSettings)
+            }
+        }
+        .SetNotesText(text) => {
+            model.widgets.notes_text = text
+            model.widgets.notes_dirty = true
+            model.widgets.notes_last_edit_ms = model.anim_now_ms
+            model.widgets.notes_status = "Unsaved"
+        }
+        .SaveNotesNow => {
+            model.widgets.notes_dirty = false
+            model.widgets.notes_status = "Saving…"
+            model.pending_effects.push(.SaveNotes { text: model.widgets.notes_text.clone() })
+        }
+        .ReopenHistory(id) => {
+            for i in 0..model.check_history.len() {
+                if model.check_history[i].id == id {
+                    model.active_history_id = id
+                    model.popup_hovered_listing = .None
+                    model.popup_listing_cursor = 0
+                    model.popup_mod_cursor = 0
+                    model.screen = .Popup
+                    model.widgets_open = false
+                    model.phase = .Active { check: model.check_history[i].check.clone() }
+                    model.toast = "Reopened from history"
+                    break
+                }
+            }
+        }
+        .SetCharLevelOverride(text) => {
+            let trimmed = text.trim()
+            if trimmed.is_empty() || trimmed == "0" {
+                model.settings.char_level_override = 0u32
+                model.pending_effects.push(.SaveSettings)
+            } else if (try std.num.parse_u64(trimmed)).ok() is .Some(v) {
+                let clamped = if v > 100u64 { 100u64 } else { v }
+                model.settings.char_level_override = clamped.to_u32()
+                model.pending_effects.push(.SaveSettings)
+            }
+        }
+    }
+}
+
+/// Advances the stopwatch, triggers auto-split on `Client.txt` zone transitions, and flushes
+/// debounced notes saves (~1s after the last edit). Returns `true` when the UI should redraw.
+pub fn tick_widgets(mut model: Model, now_unix: u64, now_ms: u64) -> bool {
+    let changed = false
+    model.widgets.stopwatch.auto_split_on_zone = model.settings.stopwatch_auto_split
+
+    let cur_zone = model.telemetry.current_area_name.trim().clone()
+    if !cur_zone.is_empty() {
+        let cur_boss = model.telemetry.current_zone_kind is .BossEncounter
+        if model.widgets.last_zone_seen.is_empty() {
+            model.widgets.last_zone_seen = cur_zone
+            model.widgets.last_zone_was_boss = cur_boss
+        } else if cur_zone != model.widgets.last_zone_seen {
+            let prev_zone = model.widgets.last_zone_seen.clone()
+            let prev_boss = model.widgets.last_zone_was_boss
+            model.widgets.last_zone_seen = cur_zone
+            model.widgets.last_zone_was_boss = cur_boss
+            if model.widgets.stopwatch.on_zone_change(prev_zone, prev_boss, now_unix) {
+                changed = true
+            }
+        }
+    }
+
+    if model.widgets.stopwatch.tick(now_unix) {
+        if model.widgets_open {
+            changed = true
+        }
+    }
+
+    if model.widgets.notes_dirty && model.widgets.notes_last_edit_ms > 0 {
+        if now_ms >= model.widgets.notes_last_edit_ms + 1000u64 {
+            model.widgets.notes_dirty = false
+            model.widgets.notes_status = "Saving…"
+            model.pending_effects.push(.SaveNotes { text: model.widgets.notes_text.clone() })
+            if model.widgets_open {
+                changed = true
+            }
+        }
+    }
+
+    changed
+}
+
+priv fn normalize_regex_category(raw: str) -> str {
+    match vein_core.ascii_lower_str(raw.trim()) {
+        "tablet" => "tablet"
+        "gear" => "gear"
+        "vendor" => "vendor"
+        "currency" => "currency"
+        _ => "waystone"
+    }
+}
+
+priv fn toggle_term_in_vec(mut vec: Vec<str>, term: str) {
+    let target = vein_core.ascii_lower_str(term.trim())
+    if target.is_empty() {
+        return
+    }
+    for i in 0..vec.len() {
+        if vein_core.ascii_lower_str(vec[i].trim()) == target {
+            let kept: Vec<str> = []
+            for j in 0..vec.len() {
+                if j != i {
+                    kept.push(vec[j].clone())
+                }
+            }
+            vec = kept
+            return
+        }
+    }
+    vec.push(term.trim().clone())
+}

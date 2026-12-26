@@ -140,6 +140,23 @@ priv fn dispatch_trigger_command(
                 }
             }
         }
+        .ToggleWidgets => {
+            mini_toast_deadline_ms = .None
+            if !is_visible {
+                model.widgets_open = true
+                model.widgets.stopwatch.auto_split_on_zone = model.settings.stopwatch_auto_split
+                sh.set_visible(true)
+                is_visible = true
+            } else {
+                apply_widget_msg(mut model, .ToggleModal)
+            }
+        }
+        .StopwatchToggle => {
+            apply_widget_msg(mut model, .StopwatchToggle)
+        }
+        .StopwatchReset => {
+            apply_widget_msg(mut model, .StopwatchReset)
+        }
         .ReloadCredentials => {
             let _ = bg_tx.try_send(.ReloadCredentials)
         }
@@ -391,8 +408,17 @@ priv fn drain_effects(
             .SaveWealthSnapshot { league, snapshot } => {
                 let _ = bg_tx.try_send(.SaveWealthSnapshot { league, snapshot })
             }
+            .SaveNotes { text } => {
+                let _ = bg_tx.try_send(.SaveNotes { text })
+            }
+            .LoadCheatSheetImage { path } => {
+                let _ = bg_tx.try_send(.LoadCheatSheetImage { path })
+            }
             .InjectChat { text, label, submit } => {
                 let _ = cmd_tx.try_send(.InjectChat { text, label, submit })
+            }
+            .InjectPaste { text, label } => {
+                let _ = cmd_tx.try_send(.InjectPaste { text, label })
             }
             .SetScrollOffset { key, target_y, most } => {
                 let cur_y = scene.scroll_of(ui.Id { bits: key })
@@ -414,7 +440,7 @@ priv fn drain_effects(
 
 /// Computes the target logical `(width, height)` for the current screen, collapse state, and results position.
 pub fn desired_window_size(model: Model) -> (f32, f32) {
-    match model.screen {
+    let (w, h): (f32, f32) = match model.screen {
         .Settings | .Guide | .Themes | .Wealth => (880.0, 640.0)
         .Search => (vein_overlay.ITEM_SEARCH_WIDTH, vein_overlay.ITEM_SEARCH_HEIGHT)
         .Popup => match model.phase {
@@ -438,6 +464,13 @@ pub fn desired_window_size(model: Model) -> (f32, f32) {
             }
             _ => (520.0, 240.0)
         }
+    }
+    if model.widgets_open {
+        let mw = if w < 740.0 { 740.0 } else { w }
+        let mh = if h < 560.0 { 560.0 } else { h }
+        (mw, mh)
+    } else {
+        (w, h)
     }
 }
 
@@ -609,6 +642,9 @@ priv fn apply_worker_events(
                         let _ = cmd_tx.try_send(.UpdateRules { rules })
                     }
                     .IconDecoded { url, rgba, w, h } => {
+                        if url.starts_with("sheet:") && url.len() > 6 {
+                            let _ = model.widgets.sheet_image_errors.remove(url[6..])
+                        }
                         upload_decoded_icon(mut model, mut sh, url, rgba.view_of(), w, h)
                     }
                     .ItemHistoryLoaded { item_name, prices, volumes } => {
@@ -645,9 +681,10 @@ priv fn apply_worker_events(
                         model.chrome_host_status = status
                         if !toast.is_empty() { model.toast = toast }
                     }
-                    .AccountSynced { state, status, toast } => {
+                    .AccountSynced { state, meta, status, toast } => {
                         model.account_syncing = false
                         model.account_state = state
+                        model.account_meta = meta
                         model.account_status = status
                         if !toast.is_empty() { model.toast = toast }
                     }
@@ -656,6 +693,22 @@ priv fn apply_worker_events(
                         if !status.is_empty() {
                             model.diag_log.push(status)
                         }
+                    }
+                    .NotesLoaded { text, status } => {
+                        if !model.widgets.notes_dirty {
+                            model.widgets.notes_text = text
+                        }
+                        model.widgets.notes_status = status
+                    }
+                    .NotesSaved { ok, status } => {
+                        model.widgets.notes_status = status
+                        if !ok {
+                            model.toast = "Failed to save notes"
+                        }
+                    }
+                    .CheatSheetImageFailed { path, error } => {
+                        model.widgets.sheet_image_errors.insert(path.clone(), error.clone())
+                        model.diag_log.push("Cheat sheet image failed ($path): $error")
                     }
                     .LogEvent { event } => {
                         model.telemetry.apply_event(event.clone())

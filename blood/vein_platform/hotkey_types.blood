@@ -128,6 +128,9 @@ pub struct HotkeyConfig {
     pub find_item: Option<HotkeyBinding> = .None
     pub open_wiki: Option<HotkeyBinding> = .None
     pub open_coe: Option<HotkeyBinding> = .None
+    pub widgets_menu: Option<HotkeyBinding> = .None
+    pub stopwatch_toggle: Option<HotkeyBinding> = .None
+    pub stopwatch_reset: Option<HotkeyBinding> = .None
     pub macros: Vec<(HotkeyBinding, MacroAction)> = []
 }
 
@@ -142,6 +145,9 @@ pub enum HotkeyEvent {
     FindItem { held_modifiers: Vec<ModifierKey> }
     OpenWiki
     OpenCoe
+    ToggleWidgets
+    StopwatchToggle
+    StopwatchReset
     ChatCommand(str)
     RegexHotkey(str)
 }
@@ -435,6 +441,21 @@ pub fn HotkeyMatcher.handle_input(mut matcher: HotkeyMatcher, input: HotkeyInput
                     return .Some(.OpenCoe)
                 }
             }
+            if matcher.config.widgets_menu is .Some(binding) {
+                if key == binding.key && modifiers_match(matcher, binding) {
+                    return .Some(.ToggleWidgets)
+                }
+            }
+            if matcher.config.stopwatch_toggle is .Some(binding) {
+                if key == binding.key && modifiers_match(matcher, binding) {
+                    return .Some(.StopwatchToggle)
+                }
+            }
+            if matcher.config.stopwatch_reset is .Some(binding) {
+                if key == binding.key && modifiers_match(matcher, binding) {
+                    return .Some(.StopwatchReset)
+                }
+            }
             for i in 0..matcher.config.macros.len() {
                 let (binding, action) = matcher.config.macros[i]
                 if key == binding.key && modifiers_match(matcher, binding) {
@@ -483,6 +504,9 @@ pub fn HotkeyConfig.from_settings(settings: AppSettings) -> HotkeyConfig {
         find_item: parse_hotkey_spec(settings.hotkey_find_item)
         open_wiki: parse_hotkey_spec(settings.hotkey_open_wiki)
         open_coe: parse_hotkey_spec(settings.hotkey_open_coe)
+        widgets_menu: parse_hotkey_spec(settings.hotkey_widgets)
+        stopwatch_toggle: parse_hotkey_spec(settings.hotkey_stopwatch_toggle)
+        stopwatch_reset: parse_hotkey_spec(settings.hotkey_stopwatch_reset)
         macros: macros
     }
 }

@@ -236,7 +236,7 @@ priv fn WindowsHotkeyListener.set_stash_scroll(listener: WindowsHotkeyListener, 
     }
 }
 
-/// Registers the `FindItem`, `OpenWiki`, and `OpenCoe` bindings with `WIN_HOTKEY_SCOPE_POE2_ONLY`.
+/// Registers the `FindItem`, `OpenWiki`, `OpenCoe`, widgets, and stopwatch bindings.
 pub fn WindowsHotkeyListener.add_extra_bindings(listener: WindowsHotkeyListener, settings: AppSettings) needs { WindowsNative } {
     if listener.handle == 0 { return }
     if !settings.hotkey_find_item.trim().is_empty() {
@@ -247,6 +247,15 @@ pub fn WindowsHotkeyListener.add_extra_bindings(listener: WindowsHotkeyListener,
     }
     if !settings.hotkey_open_coe.trim().is_empty() {
         let _ = listener.add_binding(WIN_HOTKEY_ID_OPEN_COE, .Some(settings.hotkey_open_coe.clone()), WIN_HOTKEY_SCOPE_POE2_ONLY)
+    }
+    if !settings.hotkey_widgets.trim().is_empty() {
+        let _ = listener.add_binding(HOTKEY_ID_WIDGETS_MENU, .Some(settings.hotkey_widgets.clone()), WIN_HOTKEY_SCOPE_POE2_OR_SELF)
+    }
+    if !settings.hotkey_stopwatch_toggle.trim().is_empty() {
+        let _ = listener.add_binding(HOTKEY_ID_STOPWATCH_TOGGLE, .Some(settings.hotkey_stopwatch_toggle.clone()), WIN_HOTKEY_SCOPE_POE2_OR_SELF)
+    }
+    if !settings.hotkey_stopwatch_reset.trim().is_empty() {
+        let _ = listener.add_binding(HOTKEY_ID_STOPWATCH_RESET, .Some(settings.hotkey_stopwatch_reset.clone()), WIN_HOTKEY_SCOPE_POE2_OR_SELF)
     }
     listener.set_stash_scroll(settings.stash_scroll_enabled, settings.stash_scroll_reverse)
 }

@@ -40,7 +40,10 @@ pub enum Effect {
     SyncAccount { league: str }
     LoadWealth { league: str }
     SaveWealthSnapshot { league: str, snapshot: vein_trade.WealthSnapshot }
+    SaveNotes { text: str }
+    LoadCheatSheetImage { path: str }
     InjectChat { text: str, label: str, submit: bool }
+    InjectPaste { text: str, label: str }
     SetScrollOffset { key: u64, target_y: f32, most: f32 }
     ScrollByDelta { key: u64, delta_y: f32 }
     PasteClipboardItem
@@ -68,6 +71,9 @@ pub enum HotkeyTarget {
     FindItem
     OpenWiki
     OpenCoe
+    Widgets
+    StopwatchToggle
+    StopwatchReset
     Chat(u64)
     Regex(u64)
 }
@@ -147,6 +153,7 @@ pub struct Model {
     pub scroll_key_mods: u64 = 0
     pub scroll_key_settings: u64 = 0
     pub scroll_key_wealth: u64 = 0
+    pub scroll_key_widgets: u64 = 0
     pub pending_scroll_follow: Option<ScrollFollowTarget> = .None
     pub has_focus: bool = false
     pub hovered_fx_active: bool = false
@@ -159,8 +166,11 @@ pub struct Model {
     pub telemetry: vein_core.SessionTelemetry = vein_core.SessionTelemetry.new()
     pub diag_log: DiagnosticLog = DiagnosticLog.new()
     pub account_state: vein_trade.AccountState = vein_trade.AccountState {}
+    pub account_meta: AccountSyncMeta = AccountSyncMeta {}
     pub account_status: str = "Not synced yet"
     pub account_syncing: bool = false
+    pub widgets_open: bool = false
+    pub widgets: WidgetsState = WidgetsState {}
     pub wealth_history: vein_trade.WealthHistory = vein_trade.WealthHistory { league: "Standard" }
     pub settings_listing_dd_cursor: u64 = 0
     pub canvas_overlay: bool = false
@@ -391,6 +401,9 @@ pub enum Msg {
     SetThemeFilter(str)
     PickTheme(str)
     CancelThemePicker
+
+    // Widget Hub (Stopwatch, Regex Builder, Cheat Sheets, Notes, History, XP)
+    Widget(WidgetMsg)
 }
 
 /// Applies one UI message purely, returning the updated model with any queued `Effect`s.
@@ -446,6 +459,8 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
                 model.theme_selector.open = false
             } else if model.listing_dropdown_open {
                 model.listing_dropdown_open = false
+            } else if model.widgets_open {
+                model.widgets_open = false
             } else if model.onboarding_open || model.screen is .Guide {
                 dismiss_onboarding_state(mut model)
             } else {
@@ -881,12 +896,16 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
             }
         }
         .ScrollActivePane(delta_y) => {
-            let key: u64 = match model.screen {
-                .Popup => if model.popup_focus_pane == 1u8 { model.scroll_key_results } else { model.scroll_key_mods }
-                .Search => model.scroll_key_search
-                .Settings => model.scroll_key_settings
-                .Wealth => model.scroll_key_wealth
-                _ => 0u64
+            let key: u64 = if model.widgets_open {
+                model.scroll_key_widgets
+            } else {
+                match model.screen {
+                    .Popup => if model.popup_focus_pane == 1u8 { model.scroll_key_results } else { model.scroll_key_mods }
+                    .Search => model.scroll_key_search
+                    .Settings => model.scroll_key_settings
+                    .Wealth => model.scroll_key_wealth
+                    _ => 0u64
+                }
             }
             if key != 0u64 {
                 model.pending_effects.push(.ScrollByDelta { key, delta_y })
@@ -1174,6 +1193,8 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
         .OpenUpdateNotes(url) => {
             model.pending_effects.push(.OpenUrl { url })
         }
+
+        .Widget(wmsg) => apply_widget_msg(mut model, move wmsg)
 
         other => apply_settings_msg(mut model, move other)
     }

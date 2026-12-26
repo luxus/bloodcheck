@@ -89,6 +89,7 @@ priv fn render_search_top_bar(model: Model, p: Palette, mut v: ui.View<Msg>) {
             }
             v.rect("search_bar_line", ui.Box { w: .Fill, h: .Fixed { pt: 1.5 }, style: bar_line_st })
         }
+        render_widgets_button(model, p, mut v)
         nav_switcher(mut v, model.screen, p)
     }
 }

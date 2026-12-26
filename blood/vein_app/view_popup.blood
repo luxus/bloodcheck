@@ -64,6 +64,7 @@ priv fn render_empty_popup(model: Model, p: Palette, mut v: ui.View<Msg>) {
                 v.text("eh_title", "Price Check", text_style(mut v, font_headline(), p.text_base))
                 v.spacer("eh_sp", .Fill, .Fixed { pt: 1.0 })
             }
+            render_widgets_button(model, p, mut v)
             nav_switcher(mut v, model.screen, p)
         }
         v.col("empty_card", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, justify: .Center, style: card_st }) { mut v =>

@@ -19,6 +19,7 @@ pub fn render_wealth(mut model: Model, p: Palette, mut v: ui.View<Msg>) {
                 status_pill(mut v, "wh_league", model.settings.league.clone(), .Neutral, p)
                 v.spacer("wh_sp", .Fill, .Fixed { pt: 1.0 })
             }
+            render_widgets_button(model, p, mut v)
             nav_switcher(mut v, model.screen, p)
         }
 

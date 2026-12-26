@@ -17,6 +17,9 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
             model.settings.hotkey_locked = .Some("ctrl+alt+d")
             model.settings.hotkey_item_search = .Some("ctrl+space")
             model.settings.hotkey_settings = .Some("ctrl+alt+s")
+            model.settings.hotkey_widgets = "shift+space"
+            model.settings.hotkey_stopwatch_toggle = ""
+            model.settings.hotkey_stopwatch_reset = ""
             model.pending_effects.push(.SaveSettings)
             model.toast = "Shortcuts reset to defaults"
         }
@@ -728,6 +731,9 @@ priv fn apply_hotkey_target(mut model: Model, target: HotkeyTarget, move value: 
         .FindItem => model.settings.hotkey_find_item = value ?? ""
         .OpenWiki => model.settings.hotkey_open_wiki = value ?? ""
         .OpenCoe => model.settings.hotkey_open_coe = value ?? ""
+        .Widgets => model.settings.hotkey_widgets = value ?? ""
+        .StopwatchToggle => model.settings.hotkey_stopwatch_toggle = value ?? ""
+        .StopwatchReset => model.settings.hotkey_stopwatch_reset = value ?? ""
         .Chat(idx) => {
             if idx < model.settings.chat_commands.len() {
                 model.settings.chat_commands[idx].hotkey = value

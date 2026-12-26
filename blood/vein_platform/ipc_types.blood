@@ -17,6 +17,9 @@ pub enum TriggerCommand {
     StashScrollLeft
     StashScrollRight
     Settings
+    ToggleWidgets
+    StopwatchToggle
+    StopwatchReset
     ReloadCredentials
     Ping
     Quit
@@ -52,6 +55,9 @@ pub fn TriggerCommand.parse(raw: str) -> Option<TriggerCommand> {
         "stash-scroll-left" => .Some(.StashScrollLeft)
         "stash-scroll-right" => .Some(.StashScrollRight)
         "settings" => .Some(.Settings)
+        "widgets" => .Some(.ToggleWidgets)
+        "stopwatch-toggle" => .Some(.StopwatchToggle)
+        "stopwatch-reset" => .Some(.StopwatchReset)
         "reload-credentials" => .Some(.ReloadCredentials)
         "ping" => .Some(.Ping)
         "quit" => .Some(.Quit)
@@ -76,6 +82,9 @@ pub fn TriggerCommand.as_wire(command: TriggerCommand) -> str {
         .StashScrollLeft => "stash-scroll-left"
         .StashScrollRight => "stash-scroll-right"
         .Settings => "settings"
+        .ToggleWidgets => "widgets"
+        .StopwatchToggle => "stopwatch-toggle"
+        .StopwatchReset => "stopwatch-reset"
         .ReloadCredentials => "reload-credentials"
         .Ping => "ping"
         .Quit => "quit"

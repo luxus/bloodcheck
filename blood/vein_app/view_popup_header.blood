@@ -123,8 +123,9 @@ pub fn render_header_bar(
             }
             v.col("hdr_actions", ui.Box { w: .Hug, gap: 3.0, align: .End }) { mut v =>
                 nav_switcher(mut v, model.screen, p)
-                if has_ext_links {
-                    v.row("hdr_ext_links", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                v.row("hdr_ext_links", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                    render_widgets_link(model, p, mut v)
+                    if has_ext_links {
                         if show_wiki {
                             header_ext_link(mut v, "hdr_wiki", "Wiki", p, .OpenWiki)
                         }

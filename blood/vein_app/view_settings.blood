@@ -43,6 +43,7 @@ pub fn render_settings(mut model: Model, p: Palette, mut v: ui.View<Msg>) {
                                     v.text("tab_title", heading, text_style(mut v, font_title(), p.text_base))
                                     v.spacer("th_grow", .Fill, .Fixed { pt: 1.0 })
                                 }
+                                render_widgets_button(model, p, mut v)
                                 nav_switcher(mut v, model.screen, p)
                             }
 

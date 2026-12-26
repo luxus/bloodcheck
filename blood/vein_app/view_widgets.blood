@@ -1,0 +1,650 @@
+namespace vein_app
+
+priv const WIDGETS_MODAL_W: f32 = 700.0
+priv const WIDGETS_MODAL_H: f32 = 520.0
+
+/// Compact trigger pill placed in screen headers to toggle the Widget Hub (`Shift+Space` / `F7`).
+pub fn render_widgets_button(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let running = model.widgets.stopwatch.running
+    let active = model.widgets_open
+    let label = if running {
+        "Tools · ${vein_core.format_stopwatch_hms(model.widgets.stopwatch.elapsed_secs)}"
+    } else {
+        "Tools"
+    }
+    let st = v.style(ui.Style {
+        font: font_ui(10.5, if active || running { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center)
+        bg: .Some(if active { p.crimson_wash() } else if running { ui.Color.over_srgb(p.bg_base, p.text_accent, 0.12) } else { p.well_canvas })
+        hover_bg: .Some(p.hover)
+        pressed_bg: .Some(p.pressed)
+        border: .Some(if active || running { p.crimson_edge() } else { p.well_edge })
+        border_w: 1.0
+        color: .Some(if active || running { p.text_accent } else { p.text_muted })
+        hover_color: .Some(p.text_base)
+        radius: R_WELL
+        corners: .Squircle
+        pad: ui.Insets.xy(8.0, 0.0)
+        transition: detent_spring()
+    })
+    v.button_box("btn_widgets_hub", label, .Hug, .Fixed { pt: 26.0 }, st, .Widget(.ToggleModal))
+}
+
+/// Quiet compact trigger tucked beneath `nav_switcher` inside the narrow price-check header.
+pub fn render_widgets_link(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let running = model.widgets.stopwatch.running
+    let label = if running {
+        vein_core.format_stopwatch_hms(model.widgets.stopwatch.elapsed_secs)
+    } else {
+        "Tools"
+    }
+    let st = v.style(ui.Style {
+        font: font_ui(10.0, if running { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center)
+        bg: .Some(if running { p.crimson_wash() } else { ui.Color.clear() })
+        hover_bg: .Some(p.hover)
+        pressed_bg: .Some(p.pressed)
+        color: .Some(if running || model.widgets_open { p.text_accent } else { p.text_faint })
+        hover_color: .Some(p.text_base)
+        radius: 4.0
+        pad: ui.Insets.xy(4.0, 1.0)
+        transition: detent_spring()
+    })
+    v.button_box("hdr_widgets_link", label, .Hug, .Fixed { pt: 17.0 }, st, .Widget(.ToggleModal))
+}
+
+/// Renders the floating obsidian-crimson Widget Hub modal over the active screen.
+pub fn render_widgets_modal(mut model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let scrim_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(p.scrim)
+        transition: detent_spring()
+    })
+    let modal_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(p.sheet_bg)
+        border: .Some(p.crimson_edge())
+        border_w: 1.0
+        radius: R_SHEET
+        corners: .Squircle
+        clip_children: true
+        shadow_blur: 56.0
+        shadow_dy: 20.0
+        shadow_alpha: if p.dark { 0.58 } else { 0.18 }
+        color: .Some(p.text_base)
+    })
+    let tabs: [WidgetTab; 6] = [.Stopwatch, .Regex, .CheatSheet, .Notepad, .History, .Telemetry]
+
+    v.stack("widgets_modal_scrim", ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
+        v.on_input { move ev =>
+            match ev.kind {
+                .Down { button, .. } => if button is .Left { .Send(.Widget(.CloseModal)) } else { .Pass }
+                _ => .Pass
+            }
+        }
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .Widget(.CloseModal))
+        v.col("wm_center", ui.Box.fill()) { mut v =>
+            v.spacer("wm_top", .Fixed { pt: 0.0 }, .Fill)
+            v.row("wm_mid", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.spacer("wm_left", .Fill, .Fixed { pt: 0.0 })
+                v.col("widgets_modal_card", ui.Box { w: .Fixed { pt: WIDGETS_MODAL_W }, max_w: WIDGETS_MODAL_W, h: .Fixed { pt: WIDGETS_MODAL_H }, max_h: WIDGETS_MODAL_H, gap: 0.0, style: modal_st }) { mut v =>
+                    glint_bar(mut v, "wm_glint", p.crimson_edge())
+                    // Modal header
+                    v.row("wm_head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+                        draw_icon(mut v, "wm_ic", .Sparkle, 15.0, p.text_accent)
+                        v.text("wm_title", "Widgets Hub", text_style(mut v, font_headline(), p.text_base))
+                        if model.widgets.stopwatch.running {
+                            status_pill(mut v, "wm_run_pill", vein_core.format_stopwatch_hms(model.widgets.stopwatch.elapsed_secs), .Accent, p)
+                        }
+                        v.spacer("wm_hsp", .Fill, .Fixed { pt: 1.0 })
+                        kbd_cap(mut v, "wm_k1", "Shift+Space", p)
+                        kbd_cap(mut v, "wm_k2", "F7", p)
+                        btn_ghost(mut v, "wm_close", "×", p, .Widget(.CloseModal))
+                    }
+                    divider_h(mut v, "wm_div1", p)
+
+                    // Tab bar
+                    v.row("wm_tabs_wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(14.0, 8.0) }) { mut v =>
+                        v.row("wm_tabs", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center, style: seg_track_style(mut v, p) }) { mut v =>
+                            for ti in 0..tabs.len() {
+                                let tab = tabs[ti]
+                                segment_btn(mut v, "wtab_$ti", tab.label(), model.widgets.active_tab == tab, p, .Widget(.SetTab(tab)))
+                            }
+                        }
+                    }
+                    divider_h(mut v, "wm_div2", p)
+
+                    // Scrollable tab content
+                    let metrics = model.scroll_metrics.clone()
+                    model.scroll_key_widgets = scroll_box(mut v, "widgets_scroll", metrics.view_of(), ui.Box { w: .Fill, h: .Fill }, p) { mut v =>
+                        v.col("wm_body", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                            match model.widgets.active_tab {
+                                .Stopwatch => render_stopwatch_tab(model, p, mut v)
+                                .Regex => render_regex_tab(model, p, mut v)
+                                .CheatSheet => render_cheat_sheet_tab(model, p, mut v)
+                                .Notepad => render_notepad_tab(model, p, mut v)
+                                .History => render_history_tab(model, p, mut v)
+                                .Telemetry => render_telemetry_tab(model, p, mut v)
+                            }
+                        }
+                    }
+                }
+                v.spacer("wm_right", .Fill, .Fixed { pt: 0.0 })
+            }
+            v.spacer("wm_bot", .Fixed { pt: 0.0 }, .Fill)
+        }
+    }
+}
+
+priv fn render_stopwatch_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let sw = model.widgets.stopwatch
+    let clock_str = vein_core.format_stopwatch_hms(sw.elapsed_secs)
+    let lap_str = vein_core.format_stopwatch_hms(sw.current_lap_secs())
+    let last_str = vein_core.format_stopwatch_hms(sw.last_split_secs())
+    let avg_str = vein_core.format_stopwatch_hms(sw.avg_split_secs())
+
+    v.col("sw_hero", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: hero_card_style(mut v, p, 18.0, 18.0) }) { mut v =>
+        v.row("sw_status", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            status_pill(mut v, "sw_pill", if sw.running { "Running" } else { "Paused" }, if sw.running { .Accent } else { .Muted }, p)
+            if !model.telemetry.current_area_name.trim().is_empty() {
+                v.text("sw_zone", vein_overlay.clip_line(model.telemetry.current_area_name.clone(), 28), text_style(mut v, font_meta(), p.text_muted))
+            }
+        }
+        v.text("sw_clock", clock_str, text_style(mut v, font_tabular(36.0, .Center), if sw.running { p.text_accent } else { p.text_base }))
+        v.row("sw_btns", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            btn_primary(mut v, "sw_toggle", if sw.running { "Pause" } else { "Start" }, p, .Widget(.StopwatchToggle))
+            btn_neutral(mut v, "sw_split", "Split", p, .Widget(.StopwatchSplit))
+            btn_ghost(mut v, "sw_reset", "Reset", p, .Widget(.StopwatchReset))
+            filter_chip(
+                mut v,
+                "sw_auto",
+                if model.settings.stopwatch_auto_split { "✓ Auto-split on zone" } else { "Auto-split on zone" },
+                if model.settings.stopwatch_auto_split { Tone.Accent } else { Tone.Neutral },
+                !model.settings.stopwatch_auto_split,
+                p,
+                .Widget(.ToggleAutoSplit),
+            )
+        }
+        v.row("sw_metrics", ui.Box { w: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            sw_metric_pill(mut v, "m_lap", "Lap", lap_str, p)
+            sw_metric_pill(mut v, "m_last", "Last", last_str, p)
+            sw_metric_pill(mut v, "m_avg", "Avg", avg_str, p)
+        }
+    }
+
+    v.col("sw_splits_card", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card_style(mut v, p, 12.0, 14.0) }) { mut v =>
+        v.row("sw_sh", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.text("sw_st", "Splits (${sw.splits.len()} / ${vein_core.STOPWATCH_MAX_SPLITS})", text_style(mut v, font_section(), p.text_base))
+            v.spacer("sw_ssp", .Fill, .Fixed { pt: 1.0 })
+            v.text("sw_shnt", "Newest first · Auto-records departing zone", text_style(mut v, font_meta(), p.text_faint))
+        }
+        if sw.splits.is_empty() {
+            v.text("sw_empty", "No splits recorded yet. Start the timer and click Split or switch zones.", text_style(mut v, font_desc(), p.text_muted))
+        } else {
+            let n = sw.splits.len()
+            for i in 0..n {
+                let idx = n - 1 - i
+                let sp = sw.splits[idx]
+                v.row("ssp_$idx", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(4.0, 3.0) }) { mut v =>
+                    v.text("num", "#${idx + 1}", text_style(mut v, font_tabular(11.0, .Left), p.text_faint))
+                    v.text("lbl", vein_overlay.clip_line(sp.label.clone(), 42), text_style(mut v, font_desc(), p.text_base))
+                    if sp.is_boss {
+                        status_pill(mut v, "boss", "Boss", .Warning, p)
+                    }
+                    v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                    v.text("dur", vein_core.format_stopwatch_hms(sp.duration_secs), text_style(mut v, font_tabular(12.0, .Right), p.text_accent))
+                }
+                if i + 1 < n {
+                    divider_h(mut v, "sdiv_$idx", p)
+                }
+            }
+        }
+    }
+}
+
+priv fn sw_metric_pill(mut v: ui.View<Msg>, key: str, label: str, val: str, p: Palette) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.well_canvas)
+        border: .Some(p.well_edge)
+        border_w: 1.0
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 5.0)
+    })
+    v.row(key, ui.Box { w: .Hug, gap: 6.0, align: .Center, style: st }) { mut v =>
+        v.text("l", label, text_style(mut v, font_meta(), p.text_faint))
+        v.text("v", val, text_style(mut v, font_tabular(12.0, .Right), p.text_base))
+    }
+}
+
+priv fn render_regex_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let cat = model.widgets.regex_category.clone()
+    let cats: [str; 5] = ["waystone", "tablet", "gear", "vendor", "currency"]
+    let cat_labels: [str; 5] = ["Waystone", "Tablet", "Gear", "Vendor", "Currency"]
+
+    // User-saved regex hotkeys (1-click Copy / Paste)
+    if !model.settings.regex_hotkeys.is_empty() {
+        v.col("rx_saved_card", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card_style(mut v, p, 10.0, 12.0) }) { mut v =>
+            v.text("rx_saved_t", "Saved Regex Hotkeys (${model.settings.regex_hotkeys.len()})", text_style(mut v, font_section(), p.text_base))
+            for i in 0..model.settings.regex_hotkeys.len() {
+                let entry = model.settings.regex_hotkeys[i]
+                v.row("rxs_$i", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                    v.col("rxs_info", ui.Box { w: .Fill, min_w: 0.0, gap: 1.0 }) { mut v =>
+                        v.text("lbl", vein_overlay.clip_line(entry.label.clone(), 28), text_style(mut v, font_strong(), p.text_base))
+                        v.text("pat", vein_overlay.clip_line(entry.pattern.clone(), 62), text_style(mut v, font_mono(), p.text_faint))
+                    }
+                    btn_small(mut v, "cp", "Copy", p, .Widget(.CopySavedRegex(i)))
+                    btn_neutral(mut v, "ps", "Paste", p, .Widget(.PasteSavedRegex(i)))
+                }
+                if i + 1 < model.settings.regex_hotkeys.len() {
+                    divider_h(mut v, "rxsd_$i", p)
+                }
+            }
+        }
+    }
+
+    // Category filter strip
+    v.row("rx_cats", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+        for ci in 0..cats.len() {
+            let cid = cats[ci]
+            let active = cat == cid
+            filter_chip(mut v, "rcat_$ci", cat_labels[ci], if active { Tone.Accent } else { Tone.Neutral }, !active, p, .Widget(.SetRegexCategory(cid.clone())))
+        }
+    }
+
+    // Built-in category presets
+    let presets = vein_overlay.default_poe2_regex_presets()
+    v.col("rx_presets_card", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card_style(mut v, p, 10.0, 12.0) }) { mut v =>
+        v.text("rx_pr_t", "Built-in Presets", text_style(mut v, font_section(), p.text_base))
+        let shown = 0u64
+        for pi in 0..presets.len() {
+            let pr = presets[pi]
+            if pr.category != cat {
+                continue
+            }
+            if shown > 0 {
+                divider_h(mut v, "rxpd_$pi", p)
+            }
+            shown += 1
+            v.row("rxp_$pi", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                v.col("info", ui.Box { w: .Fill, min_w: 0.0, gap: 1.0 }) { mut v =>
+                    v.text("lbl", pr.label.clone(), text_style(mut v, font_strong(), p.text_base))
+                    v.text("desc", vein_overlay.clip_line(pr.description.clone(), 66), text_style(mut v, font_meta(), p.text_faint))
+                }
+                btn_small(mut v, "cp", "Copy", p, .Widget(.CopyPreset(pr.pattern.clone(), pr.label.clone())))
+                btn_neutral(mut v, "ps", "Paste", p, .Widget(.PastePreset(pr.pattern.clone(), pr.label.clone())))
+            }
+        }
+    }
+
+    // Interactive PoE 2 Regex Builder
+    let builder = model.widgets.regex_builder
+    let (inc_opts, exc_opts) = vein_overlay.regex_builder_term_options(cat)
+    let built = vein_overlay.build_poe2_stash_regex(builder)
+    let len_tone: Tone = if built.len() >= vein_overlay.MAX_POE2_REGEX_BYTES { .Danger } else if built.len() > 210 { .Warning } else { .Muted }
+
+    v.col("rx_builder_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_style(mut v, p, 12.0, 14.0) }) { mut v =>
+        v.row("rxb_head", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.text("t", "PoE 2 Regex Builder", text_style(mut v, font_section(), p.text_base))
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+            status_pill(mut v, "bytes", "${built.len()} / ${vein_overlay.MAX_POE2_REGEX_BYTES}", len_tone, p)
+            btn_ghost(mut v, "clr", "Clear", p, .Widget(.ClearBuilder))
+        }
+        v.text("inc_lbl", "Include (OR)", text_style(mut v, font_meta(), p.text_faint))
+        render_term_chip_rows(mut v, "inc", inc_opts.view_of(), builder.include_terms.view_of(), true, p)
+        v.text("exc_lbl", "Exclude (NOT)", text_style(mut v, font_meta(), p.text_faint))
+        render_term_chip_rows(mut v, "exc", exc_opts.view_of(), builder.exclude_terms.view_of(), false, p)
+
+        v.row("rxb_nums", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            builder_num_field(mut v, "mr", "Rarity %", builder.min_rarity, 0u8, p)
+            builder_num_field(mut v, "mq", "Quant %", builder.min_quant, 1u8, p)
+            builder_num_field(mut v, "mp", "Pack %", builder.min_pack, 2u8, p)
+            builder_num_field(mut v, "mm", "MS %", builder.min_ms, 3u8, p)
+        }
+
+        let prev_st = v.style(ui.Style {
+            bg: .Some(p.well_sheet)
+            border: .Some(p.well_edge)
+            border_w: 1.0
+            radius: 6.0
+            pad: ui.Insets.xy(10.0, 7.0)
+        })
+        v.row("rxb_preview", ui.Box { w: .Fill, h: .Hug, style: prev_st }) { mut v =>
+            let display = if built.is_empty() { "Pick terms or numeric minimums above…" } else { built.clone() }
+            v.text_box("prev_t", display, .Fill, .Hug, text_style(mut v, font_mono(), if built.is_empty() { p.text_faint } else { p.text_accent }))
+        }
+        v.row("rxb_actions", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            v.field(
+                "rxb_save_lbl",
+                "Label to save hotkey…",
+                model.widgets.save_regex_label,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, style: field_style(mut v, p) },
+                |move t| .Widget(.SetSaveRegexLabel(move t)),
+            )
+            btn_neutral(mut v, "rxb_save", "Save to Hotkeys", p, .Widget(.SaveBuiltRegex))
+            btn_small(mut v, "rxb_copy", "Copy", p, .Widget(.CopyBuiltRegex))
+            btn_primary(mut v, "rxb_paste", "Paste", p, .Widget(.PasteBuiltRegex))
+        }
+    }
+}
+
+priv fn render_term_chip_rows(
+    mut v: ui.View<Msg>,
+    prefix: str,
+    options: [str],
+    selected: [str],
+    is_include: bool,
+    p: Palette,
+) {
+    let per_row: u64 = 4
+    let i: u64 = 0
+    while i < options.len() {
+        let row_end = if i + per_row < options.len() { i + per_row } else { options.len() }
+        v.row("${prefix}_r_$i", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+            for j in i..row_end {
+                let term = options[j]
+                let active = contains_ascii_ci(selected, term)
+                let tone: Tone = if !active { Tone.Neutral } else if is_include { Tone.Success } else { Tone.Danger }
+                let chip_lbl = if active {
+                    if is_include { "+ $term" } else { "− $term" }
+                } else {
+                    term.clone()
+                }
+                let msg: Msg = if is_include {
+                    .Widget(.ToggleIncludeTerm(term.clone()))
+                } else {
+                    .Widget(.ToggleExcludeTerm(term.clone()))
+                }
+                filter_chip(mut v, "${prefix}_c_$j", chip_lbl, tone, !active, p, move msg)
+            }
+        }
+        i = row_end
+    }
+}
+
+priv fn builder_num_field(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    val: str,
+    kind: u8,
+    p: Palette,
+) {
+    v.row(key, ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        v.text("l", label, text_style(mut v, font_meta(), p.text_muted))
+        let spec = ui.FieldSpec { w: .Fixed { pt: 52.0 }, h: .Fixed { pt: 26.0 }, style: bound_field_style(mut v, p) }
+        match kind {
+            0u8 => v.field("f", "0", val, spec, |move t| .Widget(.SetMinRarity(move t)))
+            1u8 => v.field("f", "0", val, spec, |move t| .Widget(.SetMinQuant(move t)))
+            2u8 => v.field("f", "0", val, spec, |move t| .Widget(.SetMinPack(move t)))
+            _ => v.field("f", "0", val, spec, |move t| .Widget(.SetMinMs(move t)))
+        }
+    }
+}
+
+priv fn contains_ascii_ci(items: [str], target: str) -> bool {
+    let want = vein_core.ascii_lower_str(target.trim())
+    for i in 0..items.len() {
+        if vein_core.ascii_lower_str(items[i].trim()) == want {
+            return true
+        }
+    }
+    false
+}
+
+priv fn render_cheat_sheet_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let sheets = vein_overlay.default_poe2_cheat_sheets()
+    let active_id = vein_platform.normalize_cheat_sheet_id(model.settings.active_cheat_sheet)
+
+    v.row("cs_tabs", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+        for si in 0..sheets.len() {
+            let sh = sheets[si]
+            let is_active = sh.id == active_id
+            let short_lbl = match sh.id {
+                "crafting" => "Crafting"
+                "sekhemas" => "Sekhemas"
+                "chaos" => "Chaos"
+                "atlas" => "Atlas"
+                _ => "Regex"
+            }
+            filter_chip(mut v, "cst_$si", short_lbl, if is_active { Tone.Accent } else { Tone.Neutral }, !is_active, p, .Widget(.SelectCheatSheet(sh.id.clone())))
+        }
+    }
+
+    for si in 0..sheets.len() {
+        let sh = sheets[si]
+        if sh.id != active_id {
+            continue
+        }
+        v.col("cs_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_style(mut v, p, 12.0, 14.0) }) { mut v =>
+            v.col("cs_hdr", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                v.text("t", sh.title.clone(), text_style(mut v, font_section(), p.text_base))
+                v.text("s", sh.subtitle.clone(), text_style(mut v, font_meta(), p.text_faint))
+            }
+            divider_h(mut v, "cs_hd", p)
+            for ri in 0..sh.rows.len() {
+                let row = sh.rows[ri]
+                v.row("csr_$ri", ui.Box { w: .Fill, gap: 10.0, align: .Start }) { mut v =>
+                    v.col("k_col", ui.Box { w: .Fixed { pt: 170.0 } }) { mut v =>
+                        v.text_box("k", row.key.clone(), .Fill, .Hug, text_style(mut v, font_strong(), p.text_accent))
+                    }
+                    v.col("v_col", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                        v.text_box("val", row.value.clone(), .Fill, .Hug, text_style(mut v, font_desc(), p.text_base))
+                        if !row.note.is_empty() {
+                            v.text_box("note", row.note.clone(), .Fill, .Hug, text_style(mut v, font_meta(), p.text_faint))
+                        }
+                    }
+                }
+                if ri + 1 < sh.rows.len() {
+                    divider_h(mut v, "csrd_$ri", p)
+                }
+            }
+        }
+        break
+    }
+
+    // Pinned local images strip
+    let pinned = model.settings.pinned_cheat_sheet_images
+    v.col("cs_pins_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_style(mut v, p, 12.0, 14.0) }) { mut v =>
+        v.row("cp_head", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.text("t", "Pinned Local Images (${pinned.len()} / ${vein_platform.MAX_PINNED_CHEAT_SHEET_IMAGES})", text_style(mut v, font_section(), p.text_base))
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+            v.text("h", "PNG / WebP · max 8 MiB", text_style(mut v, font_meta(), p.text_faint))
+        }
+        v.row("cp_add", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            v.field(
+                "cp_path",
+                "Path to local cheat-sheet image (PNG or WebP)",
+                model.widgets.pin_image_input,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, style: field_style(mut v, p) },
+                |move t| .Widget(.SetPinImageInput(move t)),
+            )
+            btn_primary(mut v, "cp_btn", "Pin", p, .Widget(.AddPinnedImage))
+        }
+        if !pinned.is_empty() {
+            for pi in 0..pinned.len() {
+                let img_path = pinned[pi]
+                let store_key = "sheet:$img_path"
+                let img_opt = model.icons.get(store_key)
+                let err_opt = model.widgets.sheet_image_errors.get_cloned(img_path)
+                v.col("cp_item_$pi", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                    v.row("hdr", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("p", vein_overlay.clip_line(img_path.clone(), 58), text_style(mut v, font_mono(), p.text_muted))
+                        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                        if err_opt is .Some(e) {
+                            status_pill(mut v, "err", vein_overlay.clip_line(e, 24), .Danger, p)
+                        } else if img_opt is .None {
+                            status_pill(mut v, "ld", "Loading…", .Muted, p)
+                        }
+                        icon_btn_danger(mut v, "rm", .Trash, p, .Widget(.RemovePinnedImage(pi)))
+                    }
+                    if img_opt is .Some(img_id) {
+                        v.image("img", ui.Size { w: 620.0, h: 240.0 }, img_id)
+                    }
+                }
+                if pi + 1 < pinned.len() {
+                    divider_h(mut v, "cp_d_$pi", p)
+                }
+            }
+        }
+    }
+}
+
+priv fn render_notepad_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let notes = model.widgets.notes_text
+    let st_tone: Tone = if model.widgets.notes_dirty { .Warning } else if model.widgets.notes_status.starts_with("Save failed") { .Danger } else { .Success }
+    v.col("notes_card", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_style(mut v, p, 14.0, 14.0) }) { mut v =>
+        v.row("nt_head", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.text("t", "Session Scratchpad", text_style(mut v, font_section(), p.text_base))
+            status_pill(mut v, "st", model.widgets.notes_status.clone(), st_tone, p)
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+            v.text("len", "${notes.len()} / ${vein_platform.MAX_NOTES_BYTES} B", text_style(mut v, font_meta(), p.text_faint))
+            btn_primary(mut v, "nt_save", "Save Now", p, .Widget(.SaveNotesNow))
+        }
+        v.field(
+            "nt_field",
+            "Jot down craft goals, farming targets, or trade reminders… (auto-saves after 1s)",
+            notes,
+            ui.FieldSpec { w: .Fill, h: .Fixed { pt: 42.0 }, style: field_style(mut v, p) },
+            |move t| .Widget(.SetNotesText(move t)),
+        )
+        v.text_box(
+            "nt_hint",
+            "Stored locally in your private Vein config directory (mode 0600, atomic write, UTF-8 capped at 32 KiB).",
+            .Fill,
+            .Hug,
+            text_style(mut v, font_meta(), p.text_faint),
+        )
+    }
+}
+
+priv fn render_history_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let entries = model.check_history
+    v.col("hist_card", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card_style(mut v, p, 12.0, 14.0) }) { mut v =>
+        v.row("hh", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.text("t", "Recent Price Checks (${entries.len()})", text_style(mut v, font_section(), p.text_base))
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+            v.text("s", "Zero extra API calls on reopen", text_style(mut v, font_meta(), p.text_faint))
+        }
+        if entries.is_empty() {
+            v.text("h_empty", "Price-check an item to build your session history.", text_style(mut v, font_desc(), p.text_muted))
+        } else {
+            for i in 0..entries.len() {
+                let entry = entries[i]
+                let rarity_ink = p.rarity_color(entry.rarity)
+                let rarity_lbl = match entry.rarity {
+                    .Some(r) => vein_core.rarity_serde_name(r)
+                    .None => "item"
+                }
+                let base_lbl = entry.check.item.base_type.clone() ?? entry.check.item.item_class.clone()
+                let count_lbl = match entry.check.outcome {
+                    .Results { result } => "${result.total} listed"
+                    _ => "cached"
+                }
+                v.row("hi_$i", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
+                    v.col("info", ui.Box { w: .Fill, min_w: 0.0, gap: 1.0 }) { mut v =>
+                        v.row("tl", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                            v.text("nm", vein_overlay.clip_line(entry.title.clone(), 34), text_style(mut v, font_strong(), rarity_ink))
+                            status_pill(mut v, "rar", rarity_lbl, .Muted, p)
+                        }
+                        v.text("bt", vein_overlay.clip_line(base_lbl, 40), text_style(mut v, font_meta(), p.text_faint))
+                    }
+                    v.col("pr", ui.Box { w: .Hug, align: .End, gap: 1.0 }) { mut v =>
+                        if !entry.price_label.is_empty() {
+                            v.text("pl", entry.price_label.clone(), text_style(mut v, font_tabular(12.0, .Right), gold_ink(p)))
+                        }
+                        v.text("cnt", count_lbl, text_style(mut v, font_meta(), p.text_faint))
+                    }
+                    btn_neutral(mut v, "reopen", "Reopen", p, .Widget(.ReopenHistory(entry.id)))
+                }
+                if i + 1 < entries.len() {
+                    divider_h(mut v, "hid_$i", p)
+                }
+            }
+        }
+    }
+}
+
+priv fn render_telemetry_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let char_lvl = effective_char_level(model)
+    let area_lvl = model.telemetry.current_area_level
+    let lvl_src = effective_char_level_source(model)
+    let zone_name = if !model.telemetry.current_area_name.trim().is_empty() {
+        model.telemetry.current_area_name.clone()
+    } else {
+        model.current_zone.clone() ?? "No zone detected yet"
+    }
+    let override_str = if model.settings.char_level_override > 0u32 {
+        "${model.settings.char_level_override}"
+    } else {
+        ""
+    }
+
+    v.col("xp_card", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_style(mut v, p, 14.0, 14.0) }) { mut v =>
+        v.row("xp_hdr", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.text("t", "Zone & XP Level Penalty", text_style(mut v, font_section(), p.text_base))
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+            v.text("src", lvl_src, text_style(mut v, font_meta(), p.text_faint))
+        }
+        v.row("xp_zone", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            v.text("zn", vein_overlay.clip_line(zone_name, 36), text_style(mut v, font_strong(), p.text_base))
+            if area_lvl > 0u32 {
+                status_pill(mut v, "alvl", "Area Lv $area_lvl", .Neutral, p)
+            } else {
+                status_pill(mut v, "alvl", "Area Lv —", .Muted, p)
+            }
+            if char_lvl > 0u32 {
+                status_pill(mut v, "clvl", "Char Lv $char_lvl", .Accent, p)
+            }
+        }
+        if char_lvl > 0u32 && area_lvl > 0u32 {
+            let info = vein_core.compute_xp_penalty(char_lvl, area_lvl)
+            let tone: Tone = match info.status {
+                .Optimal => .Success
+                .SlightlyLow => .Neutral
+                .PenaltyLow => .Warning
+                .PenaltyHigh => .Danger
+            }
+            let mult_pct = format_fixed1_ui(info.multiplier * 100.0)
+            v.col("xp_readout", ui.Box { w: .Fill, gap: 6.0, style: hero_card_style(mut v, p, 12.0, 14.0) }) { mut v =>
+                v.row("r1", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                    v.text("pct", "${info.percent}% XP", text_style(mut v, font_tabular(24.0, .Left), p.tone(tone).ink))
+                    status_pill(mut v, "st", info.status.label(), tone, p)
+                    v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                    v.text("exact", "${mult_pct}% exact", text_style(mut v, font_meta(), p.text_muted))
+                }
+                v.text(
+                    "safe",
+                    "Safe zone: ±${info.safe_zone} levels around Area Lv $area_lvl (full 100% XP).",
+                    text_style(mut v, font_desc(), p.text_muted),
+                )
+            }
+        } else {
+            callout_box(
+                mut v,
+                "xp_waiting",
+                Tone.Neutral,
+                .UserShield,
+                "Waiting for character & area level",
+                "Enter a zone in PoE 2 (with Client.txt detected) and either sync your PoE 2 account or set a manual Char Level override below.",
+                p,
+            )
+        }
+        divider_h(mut v, "xp_div", p)
+        v.row("xp_override", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            settings_row_copy(
+                mut v,
+                "cp",
+                "Char Level override",
+                "0 = auto from synced PoE 2 characters (1–100 overrides).",
+                p,
+            )
+            v.field(
+                "fld_clvl",
+                "0",
+                override_str,
+                ui.FieldSpec { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 28.0 }, style: bound_field_style(mut v, p) },
+                |move t| .Widget(.SetCharLevelOverride(move t)),
+            )
+        }
+    }
+}

@@ -19,6 +19,9 @@ pub enum BgWorkerCmd {
     SyncAccount { league: str }
     LoadWealth { league: str }
     SaveWealthSnapshot { league: str, snapshot: vein_trade.WealthSnapshot }
+    LoadNotes
+    SaveNotes { text: str }
+    LoadCheatSheetImage { path: str }
     Shutdown
 }
 
@@ -301,6 +304,7 @@ pub fn run_bg_worker_loop(
                 if !state.is_connected() {
                     let _ = ev_tx.try_send(.AccountSynced {
                         state
+                        meta: AccountSyncMeta {}
                         status: "Connect POESESSID first"
                         toast: "Account sync needs POESESSID"
                     })
@@ -308,34 +312,102 @@ pub fn run_bg_worker_loop(
                 }
                 match vein_trade.TradeClient.new(creds.clone()) {
                     .Ok(client) => {
-                        let chars_res = vein_trade.fetch_poe2_characters(mut client, creds)
-                        let filters_res = vein_trade.fetch_account_filters(mut client, creds)
+                        let chars_res = vein_trade.fetch_poe2_characters_detailed(mut client, creds, .None)
+                        let filters_res = vein_trade.fetch_account_filters_detailed(mut client, creds, .None)
+                        let meta = AccountSyncMeta {}
                         let err_msg = ""
                         match chars_res {
-                            .Ok(chars) => state.characters = chars
+                            .Ok(cr) => {
+                                state.characters = cr.characters
+                                meta.excluded_non_poe2_chars = cr.excluded_non_poe2
+                                meta.needs_oauth_for_poe2 = cr.needs_oauth_for_poe2
+                                meta.source_label = cr.source_label
+                            }
                             .Err(err) => err_msg = "Characters: ${std.text.show(err)}"
                         }
                         match filters_res {
-                            .Ok(filters) => state.filters = filters
+                            .Ok(fr) => {
+                                state.filters = fr.filters
+                                meta.excluded_non_poe2_filters = fr.excluded_non_poe2
+                            }
                             .Err(err) => {
                                 let part = "Filters: ${std.text.show(err)}"
                                 err_msg = if err_msg.is_empty() { part } else { "$err_msg · $part" }
                             }
                         }
                         state.last_synced_unix = .Some(vein_trade.now_unix_secs())
+                        let excl_c = if meta.excluded_non_poe2_chars > 0 {
+                            " (${meta.excluded_non_poe2_chars} PoE 1 excluded)"
+                        } else {
+                            ""
+                        }
+                        let excl_f = if meta.excluded_non_poe2_filters > 0 {
+                            " (${meta.excluded_non_poe2_filters} non-PoE 2 excluded)"
+                        } else {
+                            ""
+                        }
+                        let base_status = "Synced ${state.characters.len()} PoE 2 char(s)${excl_c} · ${state.filters.len()} filter(s)${excl_f}"
                         let status = if err_msg.is_empty() {
-                            "Synced ${state.characters.len()} character(s) · ${state.filters.len()} filter(s)"
+                            base_status
                         } else {
                             let _ = ev_tx.try_send(.DiagLog { line: "Account sync warning: $err_msg" })
-                            "Synced ${state.characters.len()} char(s), ${state.filters.len()} filter(s) ($err_msg)"
+                            "$base_status ($err_msg)"
                         }
-                        let toast = if err_msg.is_empty() { "Account synced" } else { "Account synced with warnings" }
-                        let _ = ev_tx.try_send(.AccountSynced { state, status, toast })
+                        let toast = if err_msg.is_empty() && meta.excluded_non_poe2_chars == 0 {
+                            "Account synced"
+                        } else {
+                            "Account synced with warnings"
+                        }
+                        let _ = ev_tx.try_send(.AccountSynced { state, meta, status, toast })
                     }
                     .Err(err) => {
                         let msg = std.text.show(err)
                         let _ = ev_tx.try_send(.DiagLog { line: "Account sync client error: $msg" })
-                        let _ = ev_tx.try_send(.AccountSynced { state, status: msg.clone(), toast: "Account sync failed" })
+                        let _ = ev_tx.try_send(.AccountSynced { state, meta: AccountSyncMeta {}, status: msg.clone(), toast: "Account sync failed" })
+                    }
+                }
+            }
+            .LoadNotes => {
+                match vein_platform.NotesStore.load() {
+                    .Ok(text) => {
+                        let _ = ev_tx.try_send(.NotesLoaded { text, status: "Saved" })
+                    }
+                    .Err(err) => {
+                        let msg = std.text.show(err)
+                        let _ = ev_tx.try_send(.DiagLog { line: "Notes load failed: $msg" })
+                        let _ = ev_tx.try_send(.NotesLoaded { text: "", status: "Load failed" })
+                    }
+                }
+            }
+            .SaveNotes { text } => {
+                match vein_platform.NotesStore.save(text) {
+                    .Ok(()) => {
+                        let _ = ev_tx.try_send(.NotesSaved { ok: true, status: "Saved" })
+                    }
+                    .Err(err) => {
+                        let msg = std.text.show(err)
+                        let _ = ev_tx.try_send(.DiagLog { line: "Notes save failed: $msg" })
+                        let _ = ev_tx.try_send(.NotesSaved { ok: false, status: "Save failed" })
+                    }
+                }
+            }
+            .LoadCheatSheetImage { path } => {
+                let clean = path.replace("\r", "").replace("\n", "").replace("\0", "").trim().clone()
+                if clean.is_empty() || clean.len() > vein_platform.MAX_PINNED_IMAGE_PATH_BYTES {
+                    let _ = ev_tx.try_send(.CheatSheetImageFailed { path: clean, error: "Invalid path" })
+                    continue
+                }
+                let bytes_res: Result<std.bytes.Bytes, std.sys.IoError> = try std.sys.Fs.read_regular_bounded_nofollow(clean, 8 * 1024 * 1024)
+                match bytes_res {
+                    .Ok(bytes) => {
+                        if decode_cheat_sheet_rgba(bytes.view_of()) is .Some((rgba, w, h)) {
+                            push_icon_event(ev_tx, move "sheet:$clean", move rgba, w, h)
+                        } else {
+                            let _ = ev_tx.try_send(.CheatSheetImageFailed { path: clean, error: "Unsupported image" })
+                        }
+                    }
+                    .Err(_) => {
+                        let _ = ev_tx.try_send(.CheatSheetImageFailed { path: clean, error: "Unreadable or >8 MiB" })
                     }
                 }
             }

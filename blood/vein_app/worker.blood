@@ -39,8 +39,11 @@ pub enum WorkerEvent {
     UpdateChecked { status: vein_overlay.UpdateStatus }
     UpdateRestarting
     ChromeHostUpdated { registered: bool, status: str, toast: str }
-    AccountSynced { state: vein_trade.AccountState, status: str, toast: str }
+    AccountSynced { state: vein_trade.AccountState, meta: AccountSyncMeta, status: str, toast: str }
     WealthLoaded { history: vein_trade.WealthHistory, status: str }
+    NotesLoaded { text: str, status: str }
+    NotesSaved { ok: bool, status: str }
+    CheatSheetImageFailed { path: str, error: str }
     LogEvent { event: vein_core.ClientLogEvent }
     TriggerReceived { command: vein_platform.TriggerCommand }
     LootFilterLoaded { summary: str, ok: bool, toast: str }

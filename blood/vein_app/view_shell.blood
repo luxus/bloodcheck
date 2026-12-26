@@ -70,6 +70,7 @@ pub fn render(move model: Model, mut v: ui.View<Msg>) -> Model {
         v.key(ui.KeyIn.F { n: 3 }, ui.Mods {}, .Go(.Settings))
         v.key(ui.KeyIn.F { n: 4 }, ui.Mods {}, .Go(.Wealth))
         v.key(ui.KeyIn.F { n: 6 }, ui.Mods {}, .CopyUrl)
+        v.key(ui.KeyIn.F { n: 7 }, ui.Mods {}, .Widget(.ToggleModal))
         v.key(ui.KeyIn.PageUp, ui.Mods {}, .NavPrevScreen)
         v.key(ui.KeyIn.PageDown, ui.Mods {}, .NavNextScreen)
         if model.pending_delete is .None {
@@ -92,6 +93,7 @@ pub fn render(move model: Model, mut v: ui.View<Msg>) -> Model {
                 }
             }
             if !model.typing_field {
+                v.key(ui.KeyIn.Space, ui.Mods { shift: true }, .Widget(.ToggleModal))
                 if is_onboarding_visible(model) && !model.has_focus {
                     v.key(ui.KeyIn.Enter, ui.Mods {}, .OnboardingNext)
                     v.key(ui.KeyIn.Space, ui.Mods {}, .OnboardingNext)
@@ -131,6 +133,9 @@ pub fn render(move model: Model, mut v: ui.View<Msg>) -> Model {
         v.key(ui.KeyIn.Hotkey { id: 2u32 }, ui.Mods {}, .GlobalHotkey(2u32))
         v.key(ui.KeyIn.Hotkey { id: 3u32 }, ui.Mods {}, .GlobalHotkey(3u32))
         v.key(ui.KeyIn.Hotkey { id: 4u32 }, ui.Mods {}, .GlobalHotkey(4u32))
+        v.key(ui.KeyIn.Hotkey { id: 5u32 }, ui.Mods {}, .GlobalHotkey(5u32))
+        v.key(ui.KeyIn.Hotkey { id: 6u32 }, ui.Mods {}, .GlobalHotkey(6u32))
+        v.key(ui.KeyIn.Hotkey { id: 7u32 }, ui.Mods {}, .GlobalHotkey(7u32))
         for hi in 0..model.settings.chat_commands.len() {
             let hid = 100u32 + hi.to_u32()
             v.key(ui.KeyIn.Hotkey { id: hid }, ui.Mods {}, .GlobalHotkey(hid))
@@ -274,6 +279,11 @@ priv fn render_shell_card(
         // Delete confirmation modal dialog for Chat Commands & Regex Hotkeys
         if model.pending_delete is .Some(target) {
             render_delete_confirm_modal(model, target, p, mut v)
+        }
+
+        // Widget Hub modal overlay (Shift+Space / F7 / Tools pill)
+        if model.widgets_open {
+            render_widgets_modal(mut model, p, mut v)
         }
     }
 }

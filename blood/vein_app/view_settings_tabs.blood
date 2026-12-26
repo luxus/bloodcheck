@@ -42,6 +42,15 @@ pub fn render_shortcuts_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
             shortcut_row(mut v, model, ShortcutRowSpec { target: .OpenCoe, key: "r_open_coe", title: "Open Craft of Exile (Hovered)", desc: "Opens the hovered item in Craft of Exile PoE 2.", value: s.hotkey_open_coe.clone() }, p)
             divider_h(mut v, "d_sh8", p)
 
+            shortcut_row(mut v, model, ShortcutRowSpec { target: .Widgets, key: "r_widgets", title: "Widgets Hub", desc: "Toggle stopwatch, regex builder, cheat sheets, notes, history & XP.", value: s.hotkey_widgets.clone() }, p)
+            divider_h(mut v, "d_sh8a", p)
+
+            shortcut_row(mut v, model, ShortcutRowSpec { target: .StopwatchToggle, key: "r_sw_toggle", title: "Stopwatch Start / Pause", desc: "Start or pause the session stopwatch from anywhere.", value: s.hotkey_stopwatch_toggle.clone() }, p)
+            divider_h(mut v, "d_sh8b", p)
+
+            shortcut_row(mut v, model, ShortcutRowSpec { target: .StopwatchReset, key: "r_sw_reset", title: "Stopwatch Reset", desc: "Stop and clear elapsed time and recorded splits.", value: s.hotkey_stopwatch_reset.clone() }, p)
+            divider_h(mut v, "d_sh8c", p)
+
             v.row("r_stash_scroll", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
                 settings_row_copy(mut v, "rss_c", "Ctrl + Mouse Wheel stash scroll", "Scroll between stash tabs with Ctrl+Wheel while PoE 2 is focused.", p)
                 v.row("rss_ctrl", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
@@ -107,6 +116,18 @@ pub fn render_shortcuts_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
                     filter_chip(mut v, "tg_wh", if s.whisper_hud_enabled { "✓ Whispers" } else { "Whispers" }, if s.whisper_hud_enabled { Tone.Accent } else { Tone.Neutral }, !s.whisper_hud_enabled, p, .ToggleWhisperHud(!s.whisper_hud_enabled))
                     filter_chip(mut v, "tg_zr", if s.zone_reminder_enabled { "✓ Reminders" } else { "Reminders" }, if s.zone_reminder_enabled { Tone.Accent } else { Tone.Neutral }, !s.zone_reminder_enabled, p, .ToggleZoneReminder(!s.zone_reminder_enabled))
                 }
+            }
+            divider_h(mut v, "d_ov5", p)
+            v.row("r_clvl", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+                settings_row_copy(mut v, "clvl_c", "Char level override (XP penalty)", "0 = auto from synced PoE 2 characters (1–100 overrides).", p)
+                let clvl_val = if s.char_level_override > 0u32 { "${s.char_level_override}" } else { "" }
+                v.field(
+                    "fld_clvl_ov",
+                    "0",
+                    clvl_val,
+                    ui.FieldSpec { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 26.0 }, style: bound_field_style(mut v, p) },
+                    |move text| .Widget(.SetCharLevelOverride(move text)),
+                )
             }
         }
 
@@ -382,6 +403,35 @@ pub fn render_account_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
                         btn_primary(mut v, "btn_sync_acc", sync_lbl, p, .SyncAccountData)
                         btn_neutral(mut v, "btn_open_wealth", "Wealth (F4)", p, .Go(.Wealth))
                     }
+                }
+                if !model.account_meta.source_label.is_empty() || model.account_meta.excluded_non_poe2_chars > 0 || model.account_meta.excluded_non_poe2_filters > 0 {
+                    v.row("al_meta", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                        if !model.account_meta.source_label.is_empty() {
+                            status_pill(mut v, "al_src", model.account_meta.source_label.clone(), .Muted, p)
+                        }
+                        if model.account_meta.excluded_non_poe2_chars > 0 {
+                            status_pill(mut v, "al_exc_c", "${model.account_meta.excluded_non_poe2_chars} PoE 1 char(s) excluded", .Warning, p)
+                        }
+                        if model.account_meta.excluded_non_poe2_filters > 0 {
+                            status_pill(mut v, "al_exc_f", "${model.account_meta.excluded_non_poe2_filters} non-PoE 2 filter(s) excluded", .Warning, p)
+                        }
+                    }
+                }
+                if model.account_meta.needs_oauth_for_poe2 || model.account_meta.excluded_non_poe2_chars > 0 {
+                    let why_hdr = if model.account_meta.excluded_non_poe2_chars > 0 {
+                        "0 PoE 2 characters shown (${model.account_meta.excluded_non_poe2_chars} PoE 1 character(s) filtered out)"
+                    } else {
+                        "OAuth 2.1 required for real PoE 2 characters"
+                    }
+                    callout_box(
+                        mut v,
+                        "acc_poe2_oauth_hint",
+                        Tone.Warning,
+                        .Key,
+                        why_hdr,
+                        vein_trade.POE2_OAUTH_DOCS_HINT,
+                        p,
+                    )
                 }
                 if !model.account_state.characters.is_empty() {
                     divider_h(mut v, "d_al1", p)

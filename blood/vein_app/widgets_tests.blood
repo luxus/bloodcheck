@@ -1,0 +1,238 @@
+namespace vein_app
+
+priv fn make_dummy_check(raw: str, name: str, base: str) -> vein_overlay.ActiveCheck {
+    let item = vein_core.ParsedItem {
+        item_class: "Boots"
+        rarity: .Some(.Rare)
+        name: .Some(name.clone())
+        base_type: .Some(base.clone())
+    }
+    vein_overlay.ActiveCheck.new(
+        item,
+        raw,
+        "Standard",
+        10,
+        0.1,
+        "available",
+        "exalted",
+        .Smart,
+        vein_core.PreselectOverrides {},
+        .None,
+        .None,
+    )
+}
+
+test "widget modal toggles, switches tabs, and Esc closes modal before app" {
+    let m = Model {}
+    assert !m.widgets_open
+    m = apply(move m, .Widget(.ToggleModal))
+    assert m.widgets_open
+    assert m.widgets.active_tab == .Stopwatch
+
+    m = apply(move m, .Widget(.SetTab(.Regex)))
+    assert m.widgets.active_tab == .Regex
+    m = apply(move m, .Widget(.SetTab(.CheatSheet)))
+    assert m.widgets.active_tab == .CheatSheet
+    m = apply(move m, .Widget(.SetTab(.Notepad)))
+    assert m.widgets.active_tab == .Notepad
+    m = apply(move m, .Widget(.SetTab(.History)))
+    assert m.widgets.active_tab == .History
+    m = apply(move m, .Widget(.SetTab(.Telemetry)))
+    assert m.widgets.active_tab == .Telemetry
+
+    let (w, h) = desired_window_size(m)
+    assert w >= 740.0
+    assert h >= 560.0
+
+    m = apply(move m, .DismissPopup)
+    assert !m.widgets_open
+    assert m.pending_effects.is_empty()
+
+    m = apply(move m, .Widget(.OpenModal(.Regex)))
+    assert m.widgets_open
+    assert m.widgets.active_tab == .Regex
+    m = apply(move m, .Widget(.CloseModal))
+    assert !m.widgets_open
+}
+
+test "stopwatch controls and tick_widgets auto-split on zone change including boss flag" {
+    let m = Model { now_unix: 1000 }
+    m.telemetry.current_area_name = "Sandswept Marsh"
+    m.telemetry.current_zone_kind = .WaystoneMap
+    let _ = tick_widgets(mut m, 1000, 10_000)
+    assert m.widgets.last_zone_seen == "Sandswept Marsh"
+    assert m.widgets.stopwatch.splits.is_empty()
+
+    m = apply(move m, .Widget(.StopwatchToggle))
+    assert m.widgets.stopwatch.running
+
+    m.now_unix = 1045
+    assert !tick_widgets(mut m, 1045, 55_000) // modal closed => no redraw
+    assert m.widgets.stopwatch.elapsed_secs == 45
+
+    m.widgets_open = true
+    m.now_unix = 1046
+    assert tick_widgets(mut m, 1046, 56_000) // modal open => redraw
+    assert m.widgets.stopwatch.elapsed_secs == 46
+
+    // Transition to a boss zone records departing map split.
+    m.telemetry.current_area_name = "The Black Cathedral"
+    m.telemetry.current_zone_kind = .BossEncounter
+    assert tick_widgets(mut m, 1050, 60_000)
+    assert m.widgets.stopwatch.splits.len() == 1
+    assert m.widgets.stopwatch.splits[0].label == "Sandswept Marsh"
+    assert m.widgets.stopwatch.splits[0].duration_secs == 50
+    assert !m.widgets.stopwatch.splits[0].is_boss
+
+    // Transition out of boss zone tags split as boss.
+    m.telemetry.current_area_name = "Hideout"
+    m.telemetry.current_zone_kind = .Hideout
+    assert tick_widgets(mut m, 1085, 95_000)
+    assert m.widgets.stopwatch.splits.len() == 2
+    assert m.widgets.stopwatch.splits[1].label == "The Black Cathedral"
+    assert m.widgets.stopwatch.splits[1].duration_secs == 35
+    assert m.widgets.stopwatch.splits[1].is_boss
+
+    // Manual split and reset
+    m.now_unix = 1095
+    m = apply(move m, .Widget(.StopwatchSplit))
+    assert m.widgets.stopwatch.splits.len() == 3
+    m = apply(move m, .Widget(.StopwatchReset))
+    assert !m.widgets.stopwatch.running
+    assert m.widgets.stopwatch.elapsed_secs == 0
+    assert m.widgets.stopwatch.splits.is_empty()
+
+    // Auto-split toggle queues SaveSettings
+    assert m.settings.stopwatch_auto_split
+    m = apply(move m, .Widget(.ToggleAutoSplit))
+    assert !m.settings.stopwatch_auto_split
+    assert !m.widgets.stopwatch.auto_split_on_zone
+    assert m.pending_effects.len() == 1
+    assert m.pending_effects[0] is .SaveSettings
+}
+
+test "regex builder toggles terms, switches category, and saves to settings.regex_hotkeys" {
+    let m = Model {}
+    m = apply(move m, .Widget(.ToggleIncludeTerm("rarity")))
+    m = apply(move m, .Widget(.ToggleIncludeTerm("quantity")))
+    m = apply(move m, .Widget(.ToggleExcludeTerm("reflect")))
+    m = apply(move m, .Widget(.SetMinRarity("60")))
+    m = apply(move m, .Widget(.SetSaveRegexLabel("My Juice")))
+    m = apply(move m, .Widget(.SaveBuiltRegex))
+
+    assert m.settings.regex_hotkeys.len() == 1
+    assert m.settings.regex_hotkeys[0].label == "My Juice"
+    assert m.settings.regex_hotkeys[0].pattern.contains("rarity|quantity")
+    assert m.settings.regex_hotkeys[0].pattern.contains("!\"reflect\"")
+    assert m.settings.regex_hotkeys[0].paste
+    assert m.pending_effects.len() == 1
+    assert m.pending_effects[0] is .SaveSettings
+
+    // Toggling an existing term removes it.
+    m = apply(move m, .Widget(.ToggleIncludeTerm("rarity")))
+    assert m.widgets.regex_builder.include_terms.len() == 1
+    assert m.widgets.regex_builder.include_terms[0] == "quantity"
+
+    // Switching category resets include/exclude lists.
+    m = apply(move m, .Widget(.SetRegexCategory("tablet")))
+    assert m.widgets.regex_category == "tablet"
+    assert m.widgets.regex_builder.include_terms.is_empty()
+    assert m.widgets.regex_builder.exclude_terms.is_empty()
+
+    // Copy preset emits CopyText, Paste preset emits InjectPaste.
+    m.pending_effects.clear()
+    m = apply(move m, .Widget(.CopyPreset("\"breach\"", "Breach")))
+    assert m.pending_effects.len() == 1
+    assert m.pending_effects[0] is .CopyText { .. }
+    m.pending_effects.clear()
+    m = apply(move m, .Widget(.PastePreset("\"breach\"", "Breach")))
+    assert m.pending_effects.len() == 1
+    assert m.pending_effects[0] is .InjectPaste { .. }
+}
+
+test "cheat sheets, pinned images, notes debounce, and history reopen work without network" {
+    let m = Model { anim_now_ms: 5000 }
+    m = apply(move m, .Widget(.SelectCheatSheet("SEKHEMAS")))
+    assert m.settings.active_cheat_sheet == "sekhemas"
+    assert m.pending_effects.len() == 1
+    assert m.pending_effects[0] is .SaveSettings
+    m.pending_effects.clear()
+
+    m = apply(move m, .Widget(.SetPinImageInput("  /tmp/atlas.png  ")))
+    m = apply(move m, .Widget(.AddPinnedImage))
+    assert m.settings.pinned_cheat_sheet_images.len() == 1
+    assert m.settings.pinned_cheat_sheet_images[0] == "/tmp/atlas.png"
+    assert m.pending_effects.len() == 2
+    assert m.pending_effects[0] is .SaveSettings
+    assert m.pending_effects[1] is .LoadCheatSheetImage { .. }
+    m.pending_effects.clear()
+
+    m = apply(move m, .Widget(.RemovePinnedImage(0)))
+    assert m.settings.pinned_cheat_sheet_images.is_empty()
+    assert m.pending_effects.len() == 1
+    assert m.pending_effects[0] is .SaveSettings
+    m.pending_effects.clear()
+
+    // Notes debounce: dirty until 1000ms elapses, then emits SaveNotes.
+    m = apply(move m, .Widget(.SetNotesText("Run breach towers")))
+    assert m.widgets.notes_dirty
+    assert m.widgets.notes_status == "Unsaved"
+    let _ = tick_widgets(mut m, 1000, 5500)
+    assert m.widgets.notes_dirty
+    assert m.pending_effects.is_empty()
+    let _ = tick_widgets(mut m, 1001, 6000)
+    assert !m.widgets.notes_dirty
+    assert m.widgets.notes_status == "Saving…"
+    assert m.pending_effects.len() == 1
+    assert m.pending_effects[0] is .SaveNotes { .. }
+    m.pending_effects.clear()
+
+    // Immediate SaveNotesNow bypasses debounce.
+    m = apply(move m, .Widget(.SetNotesText("Buy omen")))
+    m = apply(move m, .Widget(.SaveNotesNow))
+    assert !m.widgets.notes_dirty
+    assert m.pending_effects.len() == 1
+    assert m.pending_effects[0] is .SaveNotes { .. }
+    m.pending_effects.clear()
+
+    // History reopen restores check into Popup and closes Widget Hub modal.
+    let chk = make_dummy_check("raw1", "Storm Stride", "Wrapped Boots")
+    record_check_history(mut m, chk)
+    let hid = m.check_history[0].id
+    m.screen = .Settings
+    m.widgets_open = true
+    m = apply(move m, .Widget(.ReopenHistory(hid)))
+    assert m.screen == .Popup
+    assert !m.widgets_open
+    assert m.active_history_id == hid
+    assert m.phase is .Active { .. }
+}
+
+test "effective_char_level prefers manual override, falls back to max PoE 2 character level" {
+    let m = Model {}
+    assert effective_char_level(m) == 0u32
+    assert effective_char_level_source(m) == "Unset (sync account or enter override)"
+
+    m.account_state.characters = [
+        vein_trade.CharacterSummary { name: "Alt", level: 68u32, realm: .Some("poe2") },
+        vein_trade.CharacterSummary { name: "Main", level: 92u32, realm: .Some("poe2") },
+    ]
+    assert effective_char_level(m) == 92u32
+    assert effective_char_level_source(m) == "Synced PoE 2 character"
+
+    m = apply(move m, .Widget(.SetCharLevelOverride("80")))
+    assert m.settings.char_level_override == 80u32
+    assert effective_char_level(m) == 80u32
+    assert effective_char_level_source(m) == "Manual override"
+
+    m = apply(move m, .Widget(.SetCharLevelOverride("150")))
+    assert m.settings.char_level_override == 100u32
+
+    m = apply(move m, .Widget(.SetCharLevelOverride("0")))
+    assert m.settings.char_level_override == 0u32
+    assert effective_char_level(m) == 92u32
+
+    let xp = vein_core.compute_xp_penalty(92u32, 80u32)
+    assert xp.percent < 100u32
+    assert xp.status == .PenaltyLow
+}

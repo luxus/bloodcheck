@@ -69,6 +69,17 @@ pub fn render_telemetry_strip(model: Model, p: Palette, mut v: ui.View<Msg>) {
             if t.total_earnings_div() > 0.0 {
                 v.text("tel_div", "${div_hr} div/hr", text_style(mut v, font_tabular(10.5, .Left), gold_ink(p)))
             }
+            let eff_lvl = effective_char_level(model)
+            if eff_lvl > 0u32 && t.current_area_level > 0u32 {
+                let xp = vein_core.compute_xp_penalty(eff_lvl, t.current_area_level)
+                let xp_tone: Tone = match xp.status {
+                    .Optimal => .Success
+                    .SlightlyLow => .Neutral
+                    .PenaltyLow => .Warning
+                    .PenaltyHigh => .Danger
+                }
+                status_pill(mut v, "tel_xp", xp.short_label(), xp_tone, p)
+            }
             if deaths > 0 {
                 status_pill(mut v, "tel_deaths", "${deaths}d", .Danger, p)
             }
@@ -177,7 +188,7 @@ pub fn render_gamepad_hints(model: Model, p: Palette, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn format_fixed1_ui(value: f64) -> str {
+pub fn format_fixed1_ui(value: f64) -> str {
     if !std.f64.is_finite(value) || value <= 0.0 {
         return "0.0"
     }

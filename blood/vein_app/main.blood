@@ -680,6 +680,10 @@ priv fn run_app() -> u8 needs {
         let _ = bg_tx.try_send(.RefreshEconomy { league: init_league.clone(), force: false })
         let _ = bg_tx.try_send(.AutoRegisterChromeHost)
         let _ = bg_tx.try_send(.LoadWealth { league: init_league })
+        let _ = bg_tx.try_send(.LoadNotes)
+        for pi in 0..settings.pinned_cheat_sheet_images.len() {
+            let _ = bg_tx.try_send(.LoadCheatSheetImage { path: settings.pinned_cheat_sheet_images[pi].clone() })
+        }
         if !missing_startup_urls.is_empty() {
             let _ = bg_tx.try_send(.FetchIcons { urls: missing_startup_urls })
         }
@@ -905,6 +909,9 @@ priv fn run_app() -> u8 needs {
                         .FindItem { held_modifiers } => (.Some(.FindItem), held_modifiers)
                         .OpenWiki => (.Some(.OpenWiki), [])
                         .OpenCoe => (.Some(.OpenCoe), [])
+                        .ToggleWidgets => (.Some(.ToggleWidgets), [])
+                        .StopwatchToggle => (.Some(.StopwatchToggle), [])
+                        .StopwatchReset => (.Some(.StopwatchReset), [])
                         .ChatCommand(id) => (.Some(.ChatCommand(id)), [])
                         .RegexHotkey(id) => (.Some(.RegexHotkey(id)), [])
                     }
@@ -1031,6 +1038,9 @@ priv fn run_app() -> u8 needs {
                 if cur.telemetry.session_active_secs != prev_secs && is_visible && cur.settings.telemetry_hud_enabled {
                     fd_changed = true
                 }
+            }
+            if tick_widgets(mut cur, now_unix_tick, now_ms_tick) && is_visible {
+                fd_changed = true
             }
             if use_canvas {
                 let vw = scene.slab.v.vw
