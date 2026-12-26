@@ -1,0 +1,199 @@
+namespace vein_core
+
+// Section splitting, header parsing, metadata enrichment, and Magic base-type resolution.
+
+pub const SECTION_SEPARATOR: str = "--------"
+
+pub fn clone_opt_str(opt: Option<str>) -> Option<str> {
+    match opt {
+        .Some(s) => .Some(s.clone())
+        .None => .None
+    }
+}
+
+pub fn parse_raw_sections(input: str) -> Vec<str> {
+    let raw: [u8] = input
+    let sections: Vec<str> = []
+    let start: u64 = 0
+    let cursor: u64 = 0
+    let i: u64 = 0
+    while i <= raw.len() {
+        let at_end = i == raw.len()
+        let is_nl = !at_end && raw[i] == '\n'
+        if is_nl || at_end {
+            let line_end = if i > cursor && raw[i - 1] == '\r' { i - 1 } else { i }
+            let line: view str = input[cursor..line_end]
+            if line == SECTION_SEPARATOR {
+                let chunk = str_slice_owned(input, start, cursor).trim()
+                if chunk != "" {
+                    sections.push(chunk)
+                }
+                start = if at_end { raw.len() } else { i + 1 }
+            }
+            cursor = if at_end { raw.len() } else { i + 1 }
+        }
+        i += 1
+    }
+    if start < raw.len() {
+        let tail = str_slice_owned(input, start, raw.len()).trim()
+        if tail != "" {
+            sections.push(tail)
+        }
+    }
+    sections
+}
+
+priv fn clean_lines_locale(section: str, ls: LocaleStrings) -> Vec<str> {
+    let lines = str_split_lines_trim_crlf(section)
+    let out: Vec<str> = []
+    for i in 0..lines.len() {
+        let t = normalize_nbsp(lines[i]).trim()
+        if t != "" && !ls.is_cannot_use(t) {
+            out.push(t)
+        }
+    }
+    out
+}
+
+priv fn parse_header_locale(lines: Vec<str>, ls: LocaleStrings, mut item: ParsedItem) -> Result<(), i32> {
+    let name_lines: Vec<str> = []
+    let saw_header_field = false
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if strip_label_prefix(line, ls.item_class_labels) is .Some(rest) {
+            let cls = rest.trim()
+            item.item_class = cls.clone()
+            item.category = .Some(ls.cat_from_item_class(cls))
+            saw_header_field = true
+        } else if strip_label_prefix(line, ls.rarity_labels) is .Some(rest) {
+            item.rarity = .Some(ls.rarity_from_label(rest))
+            saw_header_field = true
+        } else {
+            name_lines.push(line.clone())
+        }
+    }
+    if !saw_header_field {
+        return .Err(2i32)
+    }
+    if name_lines.len() == 1 {
+        item.base_type = .Some(ls.strip_base_affixes(name_lines[0], item.rarity))
+    } else if name_lines.len() >= 2 {
+        item.name = .Some(name_lines[0].clone())
+        item.base_type = .Some(ls.strip_base_affixes(name_lines[1], item.rarity))
+    }
+    .Ok(())
+}
+
+priv fn apply_item_db_metadata(mut item: ParsedItem, items_db: Option<ItemDatabase>) {
+    let .Some(idb) = items_db else { return }
+    let .Some(entry) = idb.lookup_item(item) else { return }
+    if (item.category is .None || item.category is .Some(.Unknown)) && entry.category != .Unknown {
+        item.category = .Some(entry.category)
+    }
+    if item.rarity is .Some(.Unique) {
+        if item.name is .None && entry.kind == .Unique {
+            if item.base_type is .Some(only_name) && entry.unique_base is .Some(ub) {
+                item.name = .Some(only_name.clone())
+                item.base_type = .Some(ub.clone())
+            }
+        } else if item.base_type is .None {
+            item.base_type = clone_opt_str(entry.unique_base)
+        }
+    }
+}
+
+priv fn strip_prefix_icase(s: str, prefix: str) -> Option<str> {
+    if str_strip_prefix(s, prefix) is .Some(rest) {
+        return .Some(rest)
+    }
+    let sl = utf8_lower_basic(s)
+    let pl = utf8_lower_basic(prefix)
+    if prefix.len() <= s.len() && pl.len() <= sl.len() && sl.starts_with(pl) && s.is_char_boundary(prefix.len()) {
+        return .Some(str_slice_owned(s, prefix.len(), s.len()))
+    }
+    .None
+}
+
+priv fn strip_suffix_icase(s: str, suffix: str) -> Option<str> {
+    if str_strip_suffix(s, suffix) is .Some(rest) {
+        return .Some(rest)
+    }
+    let sl = utf8_lower_basic(s)
+    let xl = utf8_lower_basic(suffix)
+    if suffix.len() <= s.len() && xl.len() <= sl.len() && sl.ends_with(xl) {
+        let cut = s.len() - suffix.len()
+        if s.is_char_boundary(cut) {
+            return .Some(str_slice_owned(s, 0, cut))
+        }
+    }
+    .None
+}
+
+priv fn resolve_magic_base_type(
+    mut item: ParsedItem,
+    items_db: Option<ItemDatabase>,
+    locale_db: Option<LocaleDb>,
+) {
+    if !(item.rarity is .Some(.Magic)) || item.name is .Some(_) {
+        return
+    }
+    let .Some(raw_bt_opt) = item.base_type else { return }
+    let raw_bt = raw_bt_opt.trim()
+    if raw_bt.is_empty() {
+        return
+    }
+
+    // Pass 1: exact affix-header stripping from Ctrl+Alt+C `{ Prefix/Suffix Modifier "..." }`.
+    let candidate = raw_bt.clone()
+    for i in 0..item.modifiers.len() {
+        let m = item.modifiers[i]
+        let is_prefix = m.affix_slot is .Some(.Prefix) || m.origin == .Prefix
+        let is_suffix = m.affix_slot is .Some(.Suffix) || m.origin == .Suffix
+        if is_prefix {
+            if m.name is .Some(pname) {
+                let p = pname.trim()
+                if !p.is_empty() {
+                    if strip_prefix_icase(candidate, "$p ") is .Some(rest) {
+                        candidate = rest.trim()
+                    }
+                }
+            }
+        }
+        if is_suffix {
+            if m.name is .Some(sname) {
+                let s = sname.trim()
+                if !s.is_empty() {
+                    if strip_suffix_icase(candidate, " $s") is .Some(rest) {
+                        candidate = rest.trim()
+                    }
+                }
+            }
+        }
+    }
+    if !candidate.is_empty() && candidate != raw_bt {
+        item.name = .Some(raw_bt.clone())
+        let resolved = if locale_db is .Some(ldb) {
+            ldb.normalize_item_name(candidate, item.rarity) ?? candidate
+        } else {
+            candidate
+        }
+        item.base_type = .Some(resolved)
+    }
+
+    // Pass 2: ItemDatabase whole-word fallback for plain Ctrl+C without affix headers.
+    if items_db is .Some(idb) {
+        if item.base_type is .Some(cur_bt) {
+            if idb.lookup_base(cur_bt) is .None {
+                if idb.find_magic_base(cur_bt, item.category) is .Some(entry) {
+                    if item.name is .None {
+                        item.name = .Some(cur_bt.clone())
+                    }
+                    item.base_type = .Some(entry.name.clone())
+                    if (item.category is .None || item.category is .Some(.Unknown)) && entry.category != .Unknown {
+                        item.category = .Some(entry.category)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,331 @@
+namespace vein_core
+
+// Modifier, granted-skill, flavor-text, and help-line parsing unified via `LocaleStrings`.
+
+priv fn is_modifier_section(lines: Vec<str>) -> bool {
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if l.starts_with("{")
+            || l.ends_with("(implicit)")
+            || l.ends_with("(rune)")
+            || l.ends_with("(enchant)")
+            || l.ends_with("(fractured)")
+            || l.ends_with("(desecrated)")
+        {
+            break true
+        }
+    } else {
+        false
+    }
+}
+
+priv fn has_ascii_digit(s: str) -> bool {
+    let b: [u8] = s
+    for i in 0..b.len() {
+        if is_ascii_digit(b[i]) { break true }
+    } else {
+        false
+    }
+}
+
+priv fn is_flavor_text_section(lines: Vec<str>, item: ParsedItem) -> bool {
+    if !(item.rarity is .Some(.Unique)) { return false }
+    let has_non_implicit = for i in 0..item.modifiers.len() {
+        if item.modifiers[i].origin != .Implicit { break true }
+    } else {
+        false
+    }
+    if !has_non_implicit { return false }
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if l.starts_with("{") || l.contains("%") || has_ascii_digit(l) || l.starts_with("Adds ") || l.starts_with("Grants ") {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_non_mod_help_line(line: str, item: ParsedItem) -> bool {
+    let is_cur_gem_jew = item.rarity is .Some(.Currency) || item.rarity is .Some(.Gem) || item.category is .Some(.Jewel)
+    if is_cur_gem_jew && (line.starts_with("Right click") || line.starts_with("Shift click") || line.starts_with("Place into")) {
+        return true
+    }
+    let is_cf = item.category is .Some(.Charm) || item.category is .Some(.Flask)
+    if is_cf && (line.starts_with("Used automatically when")
+        || line.starts_with("Right click to drink")
+        || line.contains("Can only hold charges while in belt")
+        || line.contains("Refill at Wells")) {
+        return true
+    }
+    if item.category is .Some(.Tablet) && line.starts_with("Can be used in a personal Map Device") {
+        return true
+    }
+    if item.category is .Some(.Waystone) && line.starts_with("Can be used in a Map Device") {
+        return true
+    }
+    if item.category is .Some(.Relic) && line.starts_with("Place this item onto the Relic Altar") {
+        return true
+    }
+    (item.category is .Some(.Rune) || item.category is .Some(.SoulCore))
+        && (line.starts_with("Place into an item socket") || line.starts_with("Place into a Socket"))
+}
+
+priv fn is_reminder_start(line: str) -> bool {
+    line.starts_with("(") || line.starts_with("（")
+}
+
+priv fn is_reminder_end(line: str) -> bool {
+    line.ends_with(")") || line.ends_with("）")
+}
+
+priv fn detect_inline_origin(line: str) -> Option<ModOrigin> {
+    if line.ends_with("(implicit)") { .Some(.Implicit) }
+    else if line.ends_with("(rune)") || line.ends_with("(added rune)") { .Some(.Rune) }
+    else if line.ends_with("(enchant)") { .Some(.Enchant) }
+    else if line.ends_with("(fractured)") { .Some(.Fractured) }
+    else if line.ends_with("(desecrated)") { .Some(.Desecrated) }
+    else if line.ends_with("(crafted)") { .Some(.Crafted) }
+    else { .None }
+}
+
+priv fn match_mod_locale(
+    text: str,
+    origin: ModOrigin,
+    category: Option<ItemCat>,
+    stats: StatDatabase,
+    locale_db: Option<LocaleDb>,
+    ls: LocaleStrings,
+) -> Option<StatMatch> {
+    if locale_db is .Some(ldb) {
+        if ldb.match_mod(stats, ls, text, origin, category) is .Some(m) {
+            return .Some(m)
+        }
+    }
+    match_mod_text_with_context(stats, text, origin, category)
+}
+
+priv fn join_multiline_mod_locale(lines: Vec<str>, start: u64, span: u64, ls: LocaleStrings) -> (str, str) {
+    let unscalable = false
+    let raw_parts: Vec<str> = []
+    let clean_parts: Vec<str> = []
+    for k in 0..span {
+        let orig = lines[start + k]
+        raw_parts.push(orig.clone())
+        let (s, u) = strip_mod_suffixes_i18n(orig, ls)
+        if u { unscalable = true }
+        clean_parts.push(s)
+    }
+    let display = std.text.join(raw_parts, " ")
+    let joined = std.text.join(clean_parts, " ")
+    if unscalable {
+        joined = "$joined (unscalable)"
+    }
+    (display, joined)
+}
+
+priv fn push_parsed_modifier(
+    origin: ModOrigin,
+    affix_slot: Option<AffixSlot>,
+    text: str,
+    move matched: Option<StatMatch>,
+    tier: Option<u32>,
+    name: Option<str>,
+    mut item: ParsedItem,
+) {
+    let stat_id: Option<str> = .None
+    let alt_stat_ids: Vec<str> = []
+    let stat_text: Option<str> = .None
+    let template = ""
+    let values: Vec<ModValue> = []
+    let unscalable = false
+    let lower_is_better = false
+    match matched {
+        .Some(m) => {
+            template = m.template
+            values = m.values
+            unscalable = m.unscalable
+            lower_is_better = m.lower_is_better
+            stat_id = .Some(m.id.clone())
+            alt_stat_ids = m.alt_ids
+            stat_text = .Some(m.text)
+        }
+        .None => {
+            let (t, vs, u) = extract_mod_template(text)
+            template = t
+            values = vs
+            unscalable = u
+        }
+    }
+    if stat_id is .None {
+        item.unparsed.push(text.clone())
+    }
+    for i in 0..values.len() {
+        if values[i].min is .Some(_) || values[i].max is .Some(_) {
+            item.has_advanced_mods = true
+            break
+        }
+    }
+    item.modifiers.push(ParsedModifier {
+        origin
+        affix_slot
+        text: text.clone()
+        template
+        values
+        tier
+        name: clone_opt_str(name)
+        stat_id
+        alt_stat_ids
+        stat_text
+        unscalable
+        lower_is_better
+    })
+}
+
+priv fn flush_mod_lines_locale(
+    buf: Vec<str>,
+    default_origin: ModOrigin,
+    default_affix_slot: Option<AffixSlot>,
+    tier: Option<u32>,
+    name: Option<str>,
+    stats: StatDatabase,
+    locale_db: Option<LocaleDb>,
+    ls: LocaleStrings,
+    mut item: ParsedItem,
+) {
+    let i: u64 = 0
+    while i < buf.len() {
+        let base_inline = detect_inline_origin(buf[i])
+        let origin = base_inline ?? default_origin
+        let affix_slot: Option<AffixSlot> = match base_inline {
+            .Some(.Implicit) | .Some(.Rune) | .Some(.Enchant) => .None
+            _ => default_affix_slot
+        }
+        let matched_span: u64 = 0
+        let matched_display = ""
+        let matched_val: Option<StatMatch> = .None
+        let spans: [u64; 3] = [4, 3, 2]
+        for si in 0..3 {
+            let span = spans[si]
+            if i + span > buf.len() { continue }
+            let same_origin = for k in 0..span {
+                if detect_inline_origin(buf[i + k]) != base_inline {
+                    break false
+                }
+            } else {
+                true
+            }
+            if !same_origin { continue }
+            let (display_text, joined) = join_multiline_mod_locale(buf, i, span, ls)
+            if match_mod_locale(joined, origin, item.category, stats, locale_db, ls) is .Some(m) {
+                matched_span = span
+                matched_display = display_text
+                matched_val = .Some(m)
+                break
+            }
+        }
+        if matched_span > 0 {
+            push_parsed_modifier(origin, affix_slot, matched_display, move matched_val, tier, clone_opt_str(name), mut item)
+            i += matched_span
+            continue
+        }
+        let single = buf[i].clone()
+        let single_match = match_mod_locale(single, origin, item.category, stats, locale_db, ls)
+        push_parsed_modifier(origin, affix_slot, single, move single_match, tier, clone_opt_str(name), mut item)
+        i += 1
+    }
+}
+
+priv fn parse_modifier_section_locale(
+    lines: Vec<str>,
+    stats: StatDatabase,
+    locale_db: Option<LocaleDb>,
+    ls: LocaleStrings,
+    mut item: ParsedItem,
+) {
+    let current_origin: ModOrigin = .Explicit
+    let current_affix_slot: Option<AffixSlot> = .None
+    let current_tier: Option<u32> = .None
+    let current_name: Option<str> = .None
+    let in_reminder = false
+    let pending: Vec<str> = []
+
+    for i in 0..lines.len() {
+        let trimmed = normalize_nbsp(lines[i]).trim()
+        if trimmed == "" { continue }
+        if trimmed.starts_with("{") && trimmed.ends_with("}") {
+            flush_mod_lines_locale(pending, current_origin, current_affix_slot, current_tier, clone_opt_str(current_name), stats, locale_db, ls, mut item)
+            pending = []
+            item.has_advanced_mods = true
+            let (orig, slot, tier, name) = ls.parse_mod_info(trimmed)
+            current_origin = orig
+            current_affix_slot = slot
+            current_tier = tier
+            current_name = name
+            match slot {
+                .Some(.Prefix) => {
+                    let prev = item.prefix_count ?? 0u32
+                    item.prefix_count = .Some(prev + 1u32)
+                    if item.suffix_count is .None { item.suffix_count = .Some(0u32) }
+                }
+                .Some(.Suffix) => {
+                    let prev = item.suffix_count ?? 0u32
+                    item.suffix_count = .Some(prev + 1u32)
+                    if item.prefix_count is .None { item.prefix_count = .Some(0u32) }
+                }
+                .None => ()
+            }
+            if orig == .Fractured { item.flags.fractured = true }
+            else if orig == .Desecrated { item.flags.desecrated = true }
+            continue
+        }
+        if in_reminder {
+            if is_reminder_end(trimmed) { in_reminder = false }
+            continue
+        }
+        if is_reminder_start(trimmed) {
+            flush_mod_lines_locale(pending, current_origin, current_affix_slot, current_tier, clone_opt_str(current_name), stats, locale_db, ls, mut item)
+            pending = []
+            if !is_reminder_end(trimmed) { in_reminder = true }
+            continue
+        }
+        if is_non_mod_help_line(trimmed, item) {
+            flush_mod_lines_locale(pending, current_origin, current_affix_slot, current_tier, clone_opt_str(current_name), stats, locale_db, ls, mut item)
+            pending = []
+            continue
+        }
+        pending.push(trimmed)
+    }
+    flush_mod_lines_locale(pending, current_origin, current_affix_slot, current_tier, current_name, stats, locale_db, ls, mut item)
+}
+
+priv fn parse_granted_skill_section_locale(
+    lines: Vec<str>,
+    stats: StatDatabase,
+    locale_db: Option<LocaleDb>,
+    ls: LocaleStrings,
+    mut item: ParsedItem,
+) -> bool {
+    if lines.len() == 0 { return false }
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if l.starts_with("{") || strip_label_prefix(l, ls.grants_skill_labels) is .None {
+            return false
+        }
+    }
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let rest = (strip_label_prefix(line, ls.grants_skill_labels) ?? "").trim()
+        if rest == "" { continue }
+        if match_mod_locale(line, .Skill, item.category, stats, locale_db, ls) is .Some(m) {
+            push_parsed_modifier(.Skill, .None, line, .Some(m), .None, .None, mut item)
+        } else {
+            let (_, nums) = extract_numbers_and_template(rest)
+            if nums.len() == 0 {
+                item.granted_skills.push(rest)
+            } else {
+                push_parsed_modifier(.Skill, .None, line, .None, .None, .None, mut item)
+            }
+        }
+    }
+    true
+}

@@ -1,5 +1,43 @@
 namespace vein_core
 
+// PoE 2 / PoE 1 `Client.txt` parser supporting timestamps, zone/instance tracking,
+// combat/progression/trade status events, and 10-locale incoming trade whispers.
+
+@derive(Copy, Eq)
+pub struct LogTimestamp {
+    pub year: u32
+    pub month: u8
+    pub day: u8
+    pub hour: u8
+    pub minute: u8
+    pub second: u8
+}
+
+/// Converts a civil `LogTimestamp` to Unix epoch seconds using Hinnant's algorithm.
+pub fn LogTimestamp.epoch_secs(ts: LogTimestamp) -> u64 {
+    let y: i64 = ts.year.to_i64()
+    let m: i64 = ts.month.to_i64()
+    let d: i64 = ts.day.to_i64()
+    let adj_y = if m <= 2 { y - 1 } else { y }
+    let era = if adj_y >= 0 { adj_y / 400 } else { (adj_y - 399) / 400 }
+    let yoe = adj_y - era * 400
+    let adj_m = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * adj_m + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    let days = era * 146097 + doe - 719468
+    if days < 0 { return 0 }
+    let secs = days.to_u64().saturating_mul(86400)
+    secs.saturating_add(ts.hour.to_u64() * 3600 + ts.minute.to_u64() * 60 + ts.second.to_u64())
+}
+
+@derive(Eq)
+pub struct TradeWhisperInfo {
+    pub item_name: str
+    pub price_qty: f64
+    pub price_currency: str
+    pub tab: str
+}
+
 @derive(Eq)
 pub enum ClientLogEvent {
     WindowFocusGained
@@ -7,6 +45,26 @@ pub enum ClientLogEvent {
     AreaEntered { area: str }
     IncomingWhisper { from: str, message: str }
     OutgoingWhisper { to: str, message: str }
+    ZoneGenerating { area_id: str, level: u32, seed: u64, ts: Option<LogTimestamp> }
+    InstanceIdAssigned { instance_id: str, ts: Option<LogTimestamp> }
+    LoadingScreenFinished { area_name: str, duration_secs: f64, ts: Option<LogTimestamp> }
+    LevelUp { player: str, level: u32, ts: Option<LogTimestamp> }
+    PlayerSlain { player: str, ts: Option<LogTimestamp> }
+    AfkChanged { enabled: bool, message: str, ts: Option<LogTimestamp> }
+    DndChanged { enabled: bool, message: str, ts: Option<LogTimestamp> }
+    TradeStatus { accepted: bool, ts: Option<LogTimestamp> }
+    ETradeRpc { action: str, ts: Option<LogTimestamp> }
+    PassiveChanged { passive_type: str, ts: Option<LogTimestamp> }
+    GamePaused { paused: bool, ts: Option<LogTimestamp> }
+    IncomingTradeWhisper {
+        from: str
+        item_name: str
+        price_qty: f64
+        price_currency: str
+        tab: str
+        raw_message: str
+        ts: Option<LogTimestamp>
+    }
 }
 
 priv fn trim_end_crlf(line: str) -> str {
@@ -19,61 +77,409 @@ priv fn trim_end_crlf(line: str) -> str {
     s.to_owned()
 }
 
-priv fn strip_log_prefix(line: str) -> Option<str> {
-    let idx = (try line.find("] ")).ok()?
-    let after: view str = line[(idx + 2)..line.len()]
-    if (try after.find("@")).ok() is .Some(at_idx) {
-        let s: view str = after[at_idx..after.len()]
-        return .Some(s.to_owned())
+priv fn parse_fixed_digits(raw: [u8], start: u64, len: u64) -> Option<u64> {
+    if start + len > raw.len() { return .None }
+    let acc: u64 = 0
+    for i in 0..len {
+        let b = raw[start + i]
+        if !is_ascii_digit(b) { return .None }
+        acc = acc * 10 + (b - '0').to_u64()
     }
-    if (try after.find(": ")).ok() is .Some(colon_idx) {
-        let s: view str = after[colon_idx..after.len()]
-        return .Some(s.to_owned())
-    }
-    .None
+    .Some(acc)
 }
 
-priv fn split_once_char(s: str, sep: str) -> Option<(str, str)> {
+/// Parses a leading `YYYY/MM/DD HH:MM:SS` timestamp from a PoE `Client.txt` line.
+pub fn parse_log_timestamp(line: str) -> Option<LogTimestamp> {
+    let raw: [u8] = line
+    if raw.len() < 19 { return .None }
+    if raw[4] != '/' || raw[7] != '/' || raw[10] != ' ' || raw[13] != ':' || raw[16] != ':' {
+        return .None
+    }
+    let year = parse_fixed_digits(raw, 0, 4)?
+    let month = parse_fixed_digits(raw, 5, 2)?
+    let day = parse_fixed_digits(raw, 8, 2)?
+    let hour = parse_fixed_digits(raw, 11, 2)?
+    let minute = parse_fixed_digits(raw, 14, 2)?
+    let second = parse_fixed_digits(raw, 17, 2)?
+    if month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59 {
+        return .None
+    }
+    .Some(LogTimestamp {
+        year: year.to_u32()
+        month: month.to_u8()
+        day: day.to_u8()
+        hour: hour.to_u8()
+        minute: minute.to_u8()
+        second: second.to_u8()
+    })
+}
+
+priv fn strip_client_header(line: str) -> Option<str> {
+    // Anchor strictly at the first `] ` (end of `[INFO Client <PID>] `) so `@` or `: `
+    // inside message content never hijacks prefix classification.
+    let idx = (try line.find("] ")).ok()?
+    let after: view str = line[(idx + 2)..line.len()]
+    .Some(after.trim())
+}
+
+priv fn split_once_str(s: str, sep: str) -> Option<(str, str)> {
     let idx = (try s.find(sep)).ok()?
     let left: view str = s[0..idx]
     let right: view str = s[(idx + sep.len())..s.len()]
     .Some((left.to_owned(), right.to_owned()))
 }
 
-pub fn parse_client_log_line(line: str) -> Option<ClientLogEvent> {
-    let trimmed = trim_end_crlf(line)
-    if trimmed.contains("[WINDOW] Gained focus") {
-        return .Some(.WindowFocusGained)
+priv fn extract_quoted_value(s: str) -> Option<str> {
+    let (_, rest) = split_once_str(s, "\"")?
+    let (val, _) = split_once_str(rest, "\"")?
+    .Some(val)
+}
+
+priv fn parse_qty_and_currency(raw: str) -> Option<(f64, str)> {
+    let trimmed = raw.trim()
+    if trimmed == "" { return .None }
+    let tb: [u8] = trimmed
+    let i: u64 = 0
+    while i < tb.len() && (is_ascii_digit(tb[i]) || tb[i] == '.' || tb[i] == ',') {
+        i += 1
     }
-    if trimmed.contains("[WINDOW] Lost focus") {
-        return .Some(.WindowFocusLost)
+    if i == 0 { return .None }
+    let num_raw = str_replace_all(str_slice_owned(trimmed, 0, i), ",", "")
+    let qty = parse_f64_quiet(num_raw)?
+    if qty <= 0.0 { return .None }
+    let cur = str_slice_owned(trimmed, i, trimmed.len()).trim()
+    // Strip trailing Korean particle `(으)로` if attached directly to currency name.
+    if str_strip_suffix(cur, "(으)로") is .Some(c) {
+        cur = c.trim()
     }
-    let body = strip_log_prefix(trimmed)?
-    if body.starts_with(": You have entered ") {
-        let rest_v: view str = body[19..body.len()]
-        let rest = rest_v.trim()
-        let end: u64 = rest.len()
-        let rb: [u8] = rest
-        while end > 0 && rb[end - 1] == '.' {
-            end -= 1
+    if cur == "" { return .None }
+    .Some((qty, cur))
+}
+
+priv fn extract_stash_tab(msg: str) -> str {
+    let markers: [str; 12] = [
+        "stash tab \"",
+        "Truhenfach \"",
+        "onglet de coffre \"",
+        "pestaña de alijo \"",
+        "aba do baú \"",
+        "секция \"",
+        "スタッシュタブ \"",
+        "보관함 탭 \"",
+        "แท็บคลัง \"",
+        "倉庫頁 \"",
+        "倉庫頁「",
+        "タブ \"",
+    ]
+    for i in 0..markers.len() {
+        let mk = markers[i]
+        if split_once_str(msg, mk) is .Some((_, rest)) {
+            if mk.ends_with("「") {
+                if split_once_str(rest, "」") is .Some((tab, _)) {
+                    return tab.trim()
+                }
+            } else if split_once_str(rest, "\"") is .Some((tab, _)) {
+                return tab.trim()
+            }
         }
-        let area_v: view str = rest[0..end]
-        let area = area_v.trim()
+    }
+    ""
+}
+
+priv fn cut_before_any(s: str, ends: [str]) -> str {
+    let best = s.len()
+    for i in 0..ends.len() {
+        if (try s.find(ends[i])) is .Ok(pos) && pos < best {
+            best = pos
+        }
+    }
+    str_slice_owned(s, 0, best).trim()
+}
+
+priv fn try_parse_en_like_trade(
+    msg: str,
+    buy_prefixes: [str],
+    price_markers: [str],
+    league_markers: [str],
+) -> Option<TradeWhisperInfo> {
+    let after_buy: Option<str> = .None
+    for i in 0..buy_prefixes.len() {
+        if str_strip_prefix(msg, buy_prefixes[i]) is .Some(r) {
+            after_buy = .Some(r)
+            break
+        }
+    }
+    let body = after_buy?
+    for pi in 0..price_markers.len() {
+        if split_once_str(body, price_markers[pi]) is .Some((raw_item, after_price)) {
+            let item_name = raw_item.trim()
+            if str_strip_prefix(item_name, "'") is .Some(u) {
+                if str_strip_suffix(u, "'") is .Some(u2) { item_name = u2.trim() }
+            }
+            if item_name == "" { return .None }
+            let price_part = cut_before_any(after_price, league_markers)
+            let (qty, cur) = parse_qty_and_currency(price_part)?
+            return .Some(TradeWhisperInfo {
+                item_name
+                price_qty: qty
+                price_currency: cur
+                tab: extract_stash_tab(msg)
+            })
+        }
+    }
+    .None
+}
+
+priv fn try_parse_ja_trade(msg: str) -> Option<TradeWhisperInfo> {
+    if !msg.contains("購入したいです") { return .None }
+    let after_de = match split_once_str(msg, "リーグで ") {
+        .Some((_, r)) => r
+        .None => return .None
+    }
+    let (price_part, after_price) = split_once_str(after_de, " で売りに出されている")?
+    let (qty, cur) = parse_qty_and_currency(price_part)?
+    let after_your = match split_once_str(after_price, "あなたの ") {
+        .Some((_, r)) => r
+        .None => after_price
+    }
+    let (item_raw, _) = split_once_str(after_your, " を購入したいです")?
+    let item_name = item_raw.trim()
+    if item_name == "" { return .None }
+    .Some(TradeWhisperInfo { item_name, price_qty: qty, price_currency: cur, tab: extract_stash_tab(msg) })
+}
+
+priv fn try_parse_ko_trade(msg: str) -> Option<TradeWhisperInfo> {
+    if !msg.contains("구매하고 싶습니다") { return .None }
+    let after_sep = match split_once_str(msg, ")에 ") {
+        .Some((_, r)) => r
+        .None => match split_once_str(msg, "에서 ") {
+            .Some((_, r)) => r
+            .None => return .None
+        }
+    }
+    let (price_part, after_price) = match split_once_str(after_sep, "(으)로 올려놓은 ") {
+        .Some(p) => p
+        .None => match split_once_str(after_sep, "에 올려놓은 ") {
+            .Some(p) => p
+            .None => return .None
+        }
+    }
+    let (qty, cur) = parse_qty_and_currency(price_part)?
+    let item_name = cut_before_any(after_price, ["(을)를 구매하고 싶습니다", "을 구매하고 싶습니다", "를 구매하고 싶습니다"])
+    if item_name == "" { return .None }
+    .Some(TradeWhisperInfo { item_name, price_qty: qty, price_currency: cur, tab: extract_stash_tab(msg) })
+}
+
+/// Parses a PoE 2 trade whisper in any of the 10 supported game locales.
+pub fn parse_trade_whisper(message: str) -> Option<TradeWhisperInfo> {
+    let msg = message.trim()
+    if msg == "" { return .None }
+    // EN
+    if try_parse_en_like_trade(
+        msg,
+        ["Hi, I would like to buy your ", "Hi, I'd like to buy your "],
+        [" listed for ", " for my "],
+        [" in ", " (stash tab"],
+    ) is .Some(w) { return .Some(w) }
+    // DE
+    if try_parse_en_like_trade(
+        msg,
+        ["Hi, ich möchte dein ", "Hi, ich möchte deine ", "Hi, ich möchte deinen ", "Hi, ich möchte "],
+        [" zum angebotenen Preis von ", " für "],
+        [" in der ", " in ", " (Truhenfach"],
+    ) is .Some(w) { return .Some(w) }
+    // FR
+    if try_parse_en_like_trade(
+        msg,
+        ["Bonjour, je souhaiterais t'acheter ", "Bonjour, je voudrais acheter "],
+        [" pour ", " mis en vente pour "],
+        [" dans la ligue ", " dans ", " (onglet"],
+    ) is .Some(w) { return .Some(w) }
+    // ES
+    if try_parse_en_like_trade(
+        msg,
+        ["Hola, quisiera comprar tu ", "Hola, me gustaría comprar tu "],
+        [" listado por ", " por mi ", " por "],
+        [" en ", " (pestaña"],
+    ) is .Some(w) { return .Some(w) }
+    // PT
+    if try_parse_en_like_trade(
+        msg,
+        ["Olá, eu gostaria de comprar o seu item ", "Olá, eu gostaria de comprar seu ", "Olá, gostaria de comprar seu "],
+        [" listado por ", " por "],
+        [" na liga ", " em ", " (aba"],
+    ) is .Some(w) { return .Some(w) }
+    // RU
+    if try_parse_en_like_trade(
+        msg,
+        ["Здравствуйте, хочу купить у вас "],
+        [" за "],
+        [" в лиге ", " на лиге ", " (секция"],
+    ) is .Some(w) { return .Some(w) }
+    // TH
+    if try_parse_en_like_trade(
+        msg,
+        ["สวัสดี, ฉันต้องการซื้อ "],
+        [" ที่คุณตั้งราคาไว้ที่ ", " ราคา "],
+        [" ใน ", " (แท็บคลัง"],
+    ) is .Some(w) { return .Some(w) }
+    // cmn-Hant
+    if try_parse_en_like_trade(
+        msg,
+        ["你好，我想購買你的 ", "你好，我想購買 ", "嗨，我想購買你的 ", "嗨，我想購買 "],
+        [" 標價 ", "，標價 ", " 出售價格 "],
+        [" 在 ", " (倉庫頁", "（倉庫頁"],
+    ) is .Some(w) { return .Some(w) }
+    // JA & KO put price before item name
+    if try_parse_ja_trade(msg) is .Some(w) { return .Some(w) }
+    try_parse_ko_trade(msg)
+}
+
+priv fn parse_zone_generating(body: str, ts: Option<LogTimestamp>) -> Option<ClientLogEvent> {
+    let rest = str_strip_prefix(body, "Generating level ")?
+    let (lvl_s, after_lvl) = split_once_str(rest, " area \"")?
+    let level = parse_u32_quiet(lvl_s.trim())?
+    let (area_id, after_area) = split_once_str(after_lvl, "\"")?
+    let seed: u64 = 0
+    if split_once_str(after_area, "with seed ") is .Some((_, seed_raw)) {
+        seed = (try std.num.parse_u64(seed_raw.trim())).ok() ?? 0
+    }
+    .Some(.ZoneGenerating { area_id, level, seed, ts })
+}
+
+priv fn parse_loading_screen(body: str, ts: Option<LogTimestamp>) -> Option<ClientLogEvent> {
+    let rest = str_strip_prefix(body, "[LOADING SCREEN] (")?
+    let (area_name, after_name) = split_once_str(rest, ") Duration = ")?
+    let toks = split_ws_tokens(after_name)
+    let duration_secs = if toks.len() > 0 { parse_f64_quiet(toks[0]) ?? 0.0 } else { 0.0 }
+    .Some(.LoadingScreenFinished { area_name: area_name.trim(), duration_secs, ts })
+}
+
+priv fn parse_mode_toggle(msg: str, label: str) -> Option<(bool, str)> {
+    let prefix = "$label mode is now "
+    let rest = str_strip_prefix(msg, prefix)?
+    if rest.starts_with("OFF") {
+        return .Some((false, ""))
+    }
+    if rest.starts_with("ON") {
+        let reply = extract_quoted_value(rest) ?? ""
+        return .Some((true, reply))
+    }
+    .None
+}
+
+priv fn parse_level_up(msg: str, ts: Option<LogTimestamp>) -> Option<ClientLogEvent> {
+    let (left, right) = split_once_str(msg, " is now level ")?
+    let player = match split_once_str(left, " (") {
+        .Some((p, _)) => p.trim()
+        .None => left.trim()
+    }
+    if player == "" { return .None }
+    let toks = split_ws_tokens(right)
+    if toks.len() == 0 { return .None }
+    let num_s = str_trim_end_ws(toks[0])
+    if str_strip_suffix(num_s, ".") is .Some(n) { num_s = n }
+    let level = parse_u32_quiet(num_s)?
+    .Some(.LevelUp { player, level, ts })
+}
+
+priv fn parse_colon_message(msg: str, ts: Option<LogTimestamp>) -> Option<ClientLogEvent> {
+    if str_strip_prefix(msg, "You have entered ") is .Some(rest) {
+        let area = rest.trim()
+        if str_strip_suffix(area, ".") is .Some(clean) { area = clean.trim() }
         if area != "" {
             return .Some(.AreaEntered { area })
         }
     }
-    if body.starts_with("@From ") {
-        let rest_v: view str = body[6..body.len()]
-        if split_once_char(rest_v.to_owned(), ":") is .Some((from, msg)) {
-            return .Some(.IncomingWhisper { from: from.trim(), message: msg.trim() })
+    if parse_level_up(msg, ts) is .Some(ev) {
+        return .Some(ev)
+    }
+    if str_strip_suffix(msg, " has been slain.") is .Some(player) {
+        let p = player.trim()
+        if p != "" {
+            return .Some(.PlayerSlain { player: p, ts })
         }
     }
-    if body.starts_with("@To ") {
-        let rest_v: view str = body[4..body.len()]
-        if split_once_char(rest_v.to_owned(), ":") is .Some((to, msg)) {
-            return .Some(.OutgoingWhisper { to: to.trim(), message: msg.trim() })
+    if parse_mode_toggle(msg, "AFK") is .Some((enabled, message)) {
+        return .Some(.AfkChanged { enabled, message, ts })
+    }
+    if parse_mode_toggle(msg, "DND") is .Some((enabled, message)) {
+        return .Some(.DndChanged { enabled, message, ts })
+    }
+    if msg == "Trade accepted." || msg == "Trade accepted" {
+        return .Some(.TradeStatus { accepted: true, ts })
+    }
+    if msg == "Trade cancelled." || msg == "Trade cancelled" {
+        return .Some(.TradeStatus { accepted: false, ts })
+    }
+    if msg.starts_with("You have allocated ")
+        || msg.starts_with("You have unallocated ")
+        || msg.starts_with("You have refunded ")
+        || (msg.starts_with("You have received ") && msg.contains("passive skill point"))
+    {
+        return .Some(.PassiveChanged { passive_type: msg.clone(), ts })
+    }
+    .None
+}
+
+pub fn parse_client_log_line(line: str) -> Option<ClientLogEvent> {
+    let trimmed = trim_end_crlf(line)
+    let ts = parse_log_timestamp(trimmed)
+    let body = strip_client_header(trimmed)?
+
+    if body.contains("[WINDOW] Gained focus") {
+        return .Some(.WindowFocusGained)
+    }
+    if body.contains("[WINDOW] Lost focus") {
+        return .Some(.WindowFocusLost)
+    }
+    if body == "[GAME] Paused" || body == "Game paused" || body.starts_with("Pausing game") {
+        return .Some(.GamePaused { paused: true, ts })
+    }
+    if body == "[GAME] Unpaused" || body == "[GAME] Resumed" || body == "Game resumed" || body.starts_with("Unpausing game") {
+        return .Some(.GamePaused { paused: false, ts })
+    }
+    if str_strip_prefix(body, "[ETrade]") is .Some(action) {
+        return .Some(.ETradeRpc { action: action.trim(), ts })
+    }
+    if parse_zone_generating(body, ts) is .Some(ev) {
+        return .Some(ev)
+    }
+    if str_strip_prefix(body, "Client-Safe Instance ID = ") is .Some(id) {
+        let instance_id = id.trim()
+        if instance_id != "" {
+            return .Some(.InstanceIdAssigned { instance_id, ts })
         }
+    }
+    if parse_loading_screen(body, ts) is .Some(ev) {
+        return .Some(ev)
+    }
+    // Anchor @From / @To strictly at start of the message body.
+    if str_strip_prefix(body, "@From ") is .Some(rest) {
+        if split_once_str(rest, ":") is .Some((from_raw, msg_raw)) {
+            let from = from_raw.trim()
+            let message = msg_raw.trim()
+            if parse_trade_whisper(message) is .Some(tw) {
+                return .Some(.IncomingTradeWhisper {
+                    from
+                    item_name: tw.item_name
+                    price_qty: tw.price_qty
+                    price_currency: tw.price_currency
+                    tab: tw.tab
+                    raw_message: message
+                    ts
+                })
+            }
+            return .Some(.IncomingWhisper { from, message })
+        }
+    }
+    if str_strip_prefix(body, "@To ") is .Some(rest) {
+        if split_once_str(rest, ":") is .Some((to_raw, msg_raw)) {
+            return .Some(.OutgoingWhisper { to: to_raw.trim(), message: msg_raw.trim() })
+        }
+    }
+    if str_strip_prefix(body, ": ") is .Some(msg) {
+        return parse_colon_message(msg.trim(), ts)
     }
     .None
 }
@@ -93,7 +499,7 @@ pub fn clean_whisper_sender(raw: str) -> str {
     let trimmed = raw.trim()
     if trimmed.starts_with("<") {
         let after_v: view str = trimmed[1..trimmed.len()]
-        if split_once_char(after_v.to_owned(), ">") is .Some((_, rest)) {
+        if split_once_str(after_v.to_owned(), ">") is .Some((_, rest)) {
             return rest.trim()
         }
     }

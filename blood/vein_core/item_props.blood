@@ -1,0 +1,278 @@
+namespace vein_core
+
+// Numeric parsing and item metadata/property section parsers unified via `LocaleStrings`.
+
+priv fn parse_first_u32(raw: str) -> Option<u32> {
+    let bytes: [u8] = raw
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < bytes.len() && !is_ascii_digit(bytes[i]) { i += 1 }
+    while i < bytes.len() && (is_ascii_digit(bytes[i]) || bytes[i] == ',') {
+        if is_ascii_digit(bytes[i]) { out.push_byte(bytes[i]) }
+        i += 1
+    }
+    if out.len() == 0 { return .None }
+    let s = (try out.to_str()).ok()?
+    parse_u32_quiet(s)
+}
+
+priv fn parse_first_f64(raw: str) -> Option<f64> {
+    let bytes: [u8] = raw
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < bytes.len() && !is_ascii_digit(bytes[i]) && bytes[i] != '-' { i += 1 }
+    while i < bytes.len() && (is_ascii_digit(bytes[i]) || bytes[i] == '.' || bytes[i] == '-') {
+        out.push_byte(bytes[i])
+        i += 1
+    }
+    if out.len() == 0 { return .None }
+    let s = (try out.to_str()).ok()?
+    parse_f64_quiet(s)
+}
+
+priv fn parse_damage_range(raw: str) -> Option<(f64, f64)> {
+    let toks = split_ws_tokens(raw)
+    if toks.len() == 0 { return .None }
+    let (lo_s, hi_s) = str_split_once(toks[0], "-")?
+    let lo = parse_f64_quiet(str_replace_all(lo_s, ",", ""))?
+    let hi = parse_f64_quiet(str_replace_all(hi_s, ",", ""))?
+    .Some((lo, hi))
+}
+
+priv fn parse_price_note_locale(lines: Vec<str>, ls: LocaleStrings, mut item: ParsedItem) -> bool {
+    if lines.len() == 1 {
+        if strip_label_prefix(lines[0], ls.price_note_labels) is .Some(rest) {
+            item.price_note = .Some(rest.trim())
+            return true
+        }
+    }
+    false
+}
+
+priv fn parse_item_level_locale(lines: Vec<str>, ls: LocaleStrings, mut item: ParsedItem) -> bool {
+    let matched = false
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if strip_label_prefix(line, ls.item_level_labels) is .Some(rest) {
+            item.item_level = parse_first_u32(rest)
+            matched = true
+        } else if strip_label_prefix(line, ls.area_level_labels) is .Some(rest) {
+            item.area_level = parse_first_u32(rest)
+            matched = true
+        }
+    }
+    matched
+}
+
+priv fn parse_sockets_locale(lines: Vec<str>, ls: LocaleStrings, mut item: ParsedItem) -> bool {
+    if lines.len() == 1 {
+        if strip_label_prefix(lines[0], ls.sockets_labels) is .Some(rest) {
+            let rb: [u8] = rest
+            let count: u64 = 0
+            for i in 0..rb.len() {
+                if rb[i] == 'S' { count += 1 }
+            }
+            item.augment_sockets = if count <= std.u32.MAX.to_u64() { .Some(count.to_u32()) } else { .None }
+            return true
+        }
+    }
+    false
+}
+
+priv fn line_contains_any_token(s: str, toks: Vec<str>) -> bool {
+    for i in 0..toks.len() {
+        if s.contains(toks[i]) { return true }
+    }
+    false
+}
+
+priv fn parse_requirements_locale(lines: Vec<str>, ls: LocaleStrings, mut item: ParsedItem) -> bool {
+    let first = lines[0]
+    let is_hdr = for i in 0..ls.requirements_headers.len() {
+        if first == ls.requirements_headers[i] { break true }
+    } else {
+        false
+    }
+    if is_hdr {
+        for i in 1..lines.len() {
+            let line = lines[i]
+            if strip_label_prefix(line, ls.req_level_tokens) is .Some(r) { item.requirements.level = parse_first_u32(r) }
+            else if strip_label_prefix(line, ls.req_str_tokens) is .Some(r) { item.requirements.strength = parse_first_u32(r) }
+            else if strip_label_prefix(line, ls.req_dex_tokens) is .Some(r) { item.requirements.dexterity = parse_first_u32(r) }
+            else if strip_label_prefix(line, ls.req_int_tokens) is .Some(r) { item.requirements.intelligence = parse_first_u32(r) }
+        }
+        return true
+    }
+    if strip_label_prefix(first, ls.requires_labels) is .Some(rest) {
+        let parts = rest.split(",")
+        for i in 0..parts.len() {
+            let trimmed = parts[i].trim()
+            if line_contains_any_token(trimmed, ls.req_level_tokens) {
+                item.requirements.level = parse_first_u32(trimmed)
+            } else if line_contains_any_token(trimmed, ls.req_str_tokens) {
+                item.requirements.strength = parse_first_u32(trimmed)
+            } else if line_contains_any_token(trimmed, ls.req_dex_tokens) {
+                item.requirements.dexterity = parse_first_u32(trimmed)
+            } else if line_contains_any_token(trimmed, ls.req_int_tokens) {
+                item.requirements.intelligence = parse_first_u32(trimmed)
+            }
+        }
+        return true
+    }
+    false
+}
+
+priv fn parse_quality_locale(line: str, ls: LocaleStrings) -> Option<u32> {
+    if strip_label_prefix(line, ls.quality_labels) is .Some(r) {
+        return parse_first_u32(r)
+    }
+    for i in 0..ls.quality_labels.len() {
+        let lbl = ls.quality_labels[i]
+        let base = str_strip_suffix(lbl, ":") ?? (str_strip_suffix(lbl, "：") ?? lbl)
+        if str_strip_prefix(line, "$base (") is .Some(after) {
+            if str_split_once(after, "):") is .Some((_, val)) {
+                return parse_first_u32(val)
+            }
+            if str_split_once(after, ")：") is .Some((_, val)) {
+                return parse_first_u32(val)
+            }
+        }
+    }
+    .None
+}
+
+priv fn parse_flask_or_charm_property(line: str, item: ParsedItem) -> bool {
+    if !(item.category is .Some(.Charm) || item.category is .Some(.Flask)) {
+        return false
+    }
+    line.starts_with("Lasts ")
+        || line.starts_with("Recovers ")
+        || (line.starts_with("Consumes ") && line.contains("Charges"))
+        || (line.starts_with("Currently has ") && line.contains("Charges"))
+}
+
+priv fn parse_property_locale(lines: Vec<str>, ls: LocaleStrings, mut item: ParsedItem) -> bool {
+    let parsed_any = false
+    let is_gem = item.rarity is .Some(.Gem)
+        || item.category is .Some(.SkillGem)
+        || item.category is .Some(.SupportGem)
+        || item.category is .Some(.MetaGem)
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if parse_quality_locale(line, ls) is .Some(q) {
+            item.quality = .Some(q)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.stack_size_labels) is .Some(rest) {
+            if str_split_once(rest, "/") is .Some((a, b)) {
+                if parse_first_u32(a) is .Some(cur) && parse_first_u32(b) is .Some(mx) {
+                    item.stack_size = .Some(StackSize { current: cur, max: mx })
+                    parsed_any = true
+                }
+            }
+        } else if is_gem && strip_label_prefix(line, ls.gem_level_labels) is .Some(r) {
+            item.gem.level = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.spirit_labels) is .Some(r) {
+            if is_gem { item.gem.spirit_cost = parse_first_u32(r) }
+            else { item.armour.spirit = parse_first_u32(r) }
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.unidentified_tier_labels) is .Some(r) {
+            item.unidentified_tier = parse_first_u32(r)
+            item.flags.unidentified = true
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.waystone_tier_labels) is .Some(r) {
+            item.waystone.tier = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.armour_labels) is .Some(r) {
+            item.armour.armour = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.evasion_labels) is .Some(r) {
+            item.armour.evasion = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.energy_shield_labels) is .Some(r) {
+            item.armour.energy_shield = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.runic_ward_labels) is .Some(r) {
+            item.armour.runic_ward = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.block_chance_labels) is .Some(r) {
+            item.armour.block_chance = parse_first_f64(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.phys_dmg_labels) is .Some(r) {
+            item.weapon.physical_damage = parse_damage_range(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.ele_dmg_labels) is .Some(r) {
+            let parts = r.split(",")
+            for pi in 0..parts.len() {
+                if parse_damage_range(parts[pi]) is .Some(rng) {
+                    item.weapon.elemental_damage.push(rng)
+                }
+            }
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.fire_dmg_labels) is .Some(r) {
+            if parse_damage_range(r) is .Some(rng) { item.weapon.elemental_damage.push(rng) }
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.cold_dmg_labels) is .Some(r) {
+            if parse_damage_range(r) is .Some(rng) { item.weapon.elemental_damage.push(rng) }
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.light_dmg_labels) is .Some(r) {
+            if parse_damage_range(r) is .Some(rng) { item.weapon.elemental_damage.push(rng) }
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.chaos_dmg_labels) is .Some(r) {
+            item.weapon.chaos_damage = parse_damage_range(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.crit_chance_labels) is .Some(r) {
+            item.weapon.crit_chance = parse_first_f64(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.aps_labels) is .Some(r) {
+            item.weapon.attacks_per_second = parse_first_f64(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.reload_time_labels) is .Some(r) {
+            item.weapon.reload_time = parse_first_f64(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.monster_level_labels) is .Some(r) {
+            item.waystone.monster_level = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.revives_labels) is .Some(r) {
+            item.waystone.revives = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.pack_size_labels) is .Some(r) {
+            item.waystone.pack_size = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.magic_monsters_labels) is .Some(r) {
+            item.waystone.magic_monsters = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.rare_monsters_labels) is .Some(r) {
+            item.waystone.rare_monsters = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.item_rarity_labels) is .Some(r) {
+            item.waystone.item_rarity = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.item_quantity_labels) is .Some(r) {
+            item.waystone.item_quantity = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.waystone_drop_labels) is .Some(r) {
+            item.waystone.waystone_drop_chance = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.charm_slots_labels) is .Some(r) {
+            item.charm_slots = parse_first_u32(r)
+            parsed_any = true
+        } else if strip_label_prefix(line, ls.trial_count_labels) is .Some(_)
+            || strip_label_prefix(line, ls.monster_rarity_labels) is .Some(_)
+            || strip_label_prefix(line, ls.monster_effectiveness_labels) is .Some(_)
+        {
+            parsed_any = true
+        } else if (item.category is .Some(.Jewel)
+            || item.category is .Some(.Relic)
+            || item.category is .Some(.Tablet)
+            || item.category is .Some(.Charm))
+            && (strip_label_prefix(line, ls.limited_to_labels) is .Some(_)
+                || strip_label_prefix(line, ls.radius_labels) is .Some(_))
+        {
+            parsed_any = true
+        } else if parse_flask_or_charm_property(line, item) {
+            parsed_any = true
+        }
+    }
+    parsed_any
+}

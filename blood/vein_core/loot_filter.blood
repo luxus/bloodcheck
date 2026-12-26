@@ -76,6 +76,36 @@ priv fn parse_quoted_tokens(rest: str) -> Vec<str> {
     out
 }
 
+priv fn split_inline_comment(line: str) -> (str, str) {
+    let raw: [u8] = line
+    let in_quote = false
+    for i in 0..raw.len() {
+        let b = raw[i]
+        if b == '"' {
+            in_quote = !in_quote
+        } else if b == '#' && !in_quote {
+            return (str_slice_owned(line, 0, i).trim(), str_slice_owned(line, i + 1, raw.len()).trim())
+        }
+    }
+    (line.trim(), "")
+}
+
+priv fn strip_keyword_prefix(line: str, keyword: str) -> Option<str> {
+    if !line.starts_with(keyword) {
+        return .None
+    }
+    let klen = keyword.len()
+    if line.len() == klen {
+        return .Some("")
+    }
+    let next = line.byte(klen)
+    if is_ascii_ws(next) {
+        .Some(str_slice_owned(line, klen, line.len()))
+    } else {
+        .None
+    }
+}
+
 priv fn parse_min_threshold(rest: str) -> u32 {
     let tokens = split_ws_tokens(rest)
     if tokens.len() >= 2 {
@@ -85,7 +115,7 @@ priv fn parse_min_threshold(rest: str) -> u32 {
                 return v
             }
             if op == ">" {
-                return v + 1
+                return if v < std.u32.MAX { v + 1 } else { std.u32.MAX }
             }
         }
     } else if tokens.len() == 1 {
@@ -297,11 +327,8 @@ pub fn parse_loot_filter(content: str, source_name: str) -> LootFilterProfile {
             continue
         }
 
-        // Strip trailing inline comments when checking block headers.
-        let (code_part, inline_comment) = match str_split_once(trimmed, "#") {
-            .Some((c, cm)) => (c.trim(), cm.trim())
-            .None => (trimmed, "")
-        }
+        // Strip trailing inline comments outside quoted strings when checking block headers.
+        let (code_part, inline_comment) = split_inline_comment(trimmed)
         if code_part == "" { continue }
 
         let is_header = code_part == "Show" || code_part == "Hide" || code_part == "Minimal"
@@ -326,21 +353,25 @@ pub fn parse_loot_filter(content: str, source_name: str) -> LootFilterProfile {
 
         if code_part == "Continue" {
             has_continue = true
-        } else if str_strip_prefix(code_part, "Class") is .Some(rest) {
+        } else if strip_keyword_prefix(code_part, "Class") is .Some(rest) {
             let toks = parse_quoted_tokens(rest)
             for ti in 0..toks.len() { classes.push(toks[ti].clone()) }
-        } else if str_strip_prefix(code_part, "BaseType") is .Some(rest) {
+        } else if strip_keyword_prefix(code_part, "BaseType") is .Some(rest) {
             let toks = parse_quoted_tokens(rest)
             for ti in 0..toks.len() { base_types.push(toks[ti].clone()) }
-        } else if str_strip_prefix(code_part, "HasExplicitMod") is .Some(rest) {
+        } else if strip_keyword_prefix(code_part, "HasExplicitMod") is .Some(rest) {
             let toks = parse_quoted_tokens(rest)
             for ti in 0..toks.len() { explicit_mods.push(toks[ti].clone()) }
-        } else if str_strip_prefix(code_part, "Rarity") is .Some(rest) {
+        } else if strip_keyword_prefix(code_part, "Rarity") is .Some(rest) {
             rarities_mask = parse_rarity_mask(rest)
-        } else if str_strip_prefix(code_part, "ItemLevel") is .Some(rest) {
+        } else if strip_keyword_prefix(code_part, "ItemLevel") is .Some(rest) {
             let lvl = parse_min_threshold(rest)
             if lvl > min_ilvl { min_ilvl = lvl }
-        } else if code_part.starts_with("PlayAlertSound") || code_part.starts_with("CustomAlertSound") {
+        } else if strip_keyword_prefix(code_part, "PlayAlertSound") is .Some(_)
+            || strip_keyword_prefix(code_part, "PlayAlertSoundPositional") is .Some(_)
+            || strip_keyword_prefix(code_part, "CustomAlertSound") is .Some(_)
+            || strip_keyword_prefix(code_part, "CustomAlertSoundOptional") is .Some(_)
+        {
             has_alert_sound = true
         }
     }

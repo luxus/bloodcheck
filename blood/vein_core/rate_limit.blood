@@ -30,28 +30,27 @@ pub fn parse_triple(raw: str) -> Option<(u32, u64, u64)> {
     .Some((a.to_u32(), b, c))
 }
 
+priv const MAX_BACKOFF_SECS: u64 = 300
+priv const MAX_BACKOFF_MS: u64 = 300_000
+priv const MAX_POLICIES: u64 = 64
+priv const MAX_PENDING_TIMESTAMPS: u64 = 64
+
 pub fn parse_rate_limit_header(limit_header: str, state_header: str) -> Vec<RateRulePair> {
-    let limits: Vec<(u32, u64, u64)> = []
     let raw_limits = limit_header.split(",")
-    for part in raw_limits {
-        if parse_triple(part) is .Some(t) {
-            limits.push(t)
-        }
-    }
-    let states: Vec<(u32, u64, u64)> = []
     let raw_states = state_header.split(",")
-    for part in raw_states {
-        if parse_triple(part) is .Some(t) {
-            states.push(t)
-        }
-    }
     let out: Vec<RateRulePair> = []
-    for idx in 0..limits.len() {
-        let (max_hits, window_secs, penalty_secs) = limits[idx]
-        let (current_hits, state_window, active_penalty_secs) = if idx < states.len() {
-            states[idx]
+    for idx in 0..raw_limits.len() {
+        let .Some((max_hits, window_secs, penalty_secs)) = parse_triple(raw_limits[idx]) else {
+            continue
+        }
+        let parsed_state: Option<(u32, u64, u64)> = if idx < raw_states.len() {
+            parse_triple(raw_states[idx])
         } else {
-            (0u32, window_secs, 0u64)
+            .None
+        }
+        let (current_hits, state_window, active_penalty_secs) = match parsed_state {
+            .Some(t) => t
+            .None => (0u32, window_secs, 0u64)
         }
         out.push(RateRulePair {
             spec: RateRuleSpec { max_hits, window_secs, penalty_secs },
@@ -102,6 +101,7 @@ priv struct RuleBucket {
 
 priv struct PolicyState {
     buckets: Vec<RuleBucket>
+    pending_timestamps_ms: Vec<u64> = []
     blocked_until_ms: u64
 }
 
@@ -113,20 +113,46 @@ pub fn RateLimiter.new() -> RateLimiter {
     RateLimiter { policies: Map.new() }
 }
 
-priv fn prune_expired_ms(mut ts: Vec<u64>, window_ms: u64, now_ms: u64) {
-    let keep_from: u64 = 0
-    while keep_from < ts.len() {
-        let front = ts[keep_from]
-        let elapsed = if now_ms >= front { now_ms - front } else { 0 }
-        if elapsed >= window_ms {
-            keep_from += 1
-        } else {
-            break
+priv fn insert_policy_capped(
+    mut policies: Map<str, PolicyState>,
+    key: str,
+    move st: PolicyState,
+    now_ms: u64,
+) {
+    if !policies.contains(key) && policies.len() >= MAX_POLICIES {
+        let keys = policies.keys_view()
+        let evict_key = ""
+        for i in 0..keys.len() {
+            if policies.get_view(keys[i]) is .Some(cur) {
+                if cur.blocked_until_ms <= now_ms {
+                    evict_key = keys[i].clone()
+                    break
+                }
+            }
+        }
+        if evict_key == "" && keys.len() > 0 {
+            evict_key = keys[0].clone()
+        }
+        if evict_key != "" {
+            let _ = policies.remove(evict_key)
         }
     }
-    if keep_from > 0 {
-        let kept: Vec<u64> = []
-        for i in keep_from..ts.len() { kept.push(ts[i]) }
+    policies.insert(key.clone(), move st)
+}
+
+priv fn prune_expired_ms(mut ts: Vec<u64>, window_ms: u64, now_ms: u64) {
+    let kept: Vec<u64> = []
+    let dropped = false
+    for i in 0..ts.len() {
+        let t = ts[i]
+        let elapsed = if now_ms >= t { now_ms - t } else { 0 }
+        if elapsed < window_ms {
+            kept.push(t)
+        } else {
+            dropped = true
+        }
+    }
+    if dropped {
         ts = kept
     }
 }
@@ -157,25 +183,50 @@ pub fn RateLimiter.wait_duration_ms(mut limiter: RateLimiter, policy: str, now_m
 }
 
 pub fn RateLimiter.record_request(mut limiter: RateLimiter, policy: str, now_ms: u64) {
-    let st: PolicyState = limiter.policies.get_cloned(policy) ?? PolicyState { buckets: [], blocked_until_ms: 0 }
-    for b in mut st.buckets {
-        let window_ms = b.spec.window_secs.saturating_mul(1000)
-        let ts = b.timestamps_ms.clone()
-        prune_expired_ms(mut ts, window_ms, now_ms)
-        ts.push(now_ms)
-        b.timestamps_ms = ts
+    let st: PolicyState = limiter.policies.get_cloned(policy) ?? PolicyState { buckets: [], pending_timestamps_ms: [], blocked_until_ms: 0 }
+    if st.buckets.len() == 0 {
+        let pending = st.pending_timestamps_ms.clone()
+        prune_expired_ms(mut pending, MAX_BACKOFF_MS, now_ms)
+        pending.push(now_ms)
+        if pending.len() > MAX_PENDING_TIMESTAMPS {
+            let trimmed: Vec<u64> = []
+            let start = pending.len() - MAX_PENDING_TIMESTAMPS
+            for i in start..pending.len() { trimmed.push(pending[i]) }
+            pending = trimmed
+        }
+        st.pending_timestamps_ms = pending
+    } else {
+        for b in mut st.buckets {
+            let window_ms = b.spec.window_secs.saturating_mul(1000)
+            let ts = b.timestamps_ms.clone()
+            prune_expired_ms(mut ts, window_ms, now_ms)
+            ts.push(now_ms)
+            b.timestamps_ms = ts
+        }
     }
-    limiter.policies.insert(policy.clone(), move st)
+    insert_policy_capped(mut limiter.policies, policy.clone(), move st, now_ms)
 }
 
 pub fn RateLimiter.record_429(mut limiter: RateLimiter, policy: str, retry_after_secs: u64, now_ms: u64) {
-    let st: PolicyState = limiter.policies.get_cloned(policy) ?? PolicyState { buckets: [], blocked_until_ms: 0 }
-    let effective = if retry_after_secs < 1 { 1 } else { retry_after_secs }
-    let until = now_ms.saturating_add(effective.saturating_mul(1000))
+    let st: PolicyState = limiter.policies.get_cloned(policy) ?? PolicyState { buckets: [], pending_timestamps_ms: [], blocked_until_ms: 0 }
+    let effective = if retry_after_secs < 1 {
+        1
+    } else if retry_after_secs > MAX_BACKOFF_SECS {
+        MAX_BACKOFF_SECS
+    } else {
+        retry_after_secs
+    }
+    let delay_ms = effective.saturating_mul(1000)
+    let clamped_delay = if delay_ms > MAX_BACKOFF_MS { MAX_BACKOFF_MS } else { delay_ms }
+    let until = now_ms.saturating_add(clamped_delay)
     if until > st.blocked_until_ms {
         st.blocked_until_ms = until
     }
-    limiter.policies.insert(policy.clone(), move st)
+    let max_until = now_ms.saturating_add(MAX_BACKOFF_MS)
+    if st.blocked_until_ms > max_until {
+        st.blocked_until_ms = max_until
+    }
+    insert_policy_capped(mut limiter.policies, policy.clone(), move st, now_ms)
 }
 
 pub fn RateLimiter.update_from_headers(
@@ -201,22 +252,32 @@ pub fn RateLimiter.update_from_headers(
         }
     }
     if parsed_rules.len() == 0 { return }
-    let st: PolicyState = limiter.policies.get_cloned(policy) ?? PolicyState { buckets: [], blocked_until_ms: 0 }
+    let st: PolicyState = limiter.policies.get_cloned(policy) ?? PolicyState { buckets: [], pending_timestamps_ms: [], blocked_until_ms: 0 }
+    let had_pending = st.pending_timestamps_ms.len() > 0
+    let pending_copy = st.pending_timestamps_ms.clone()
     let next_buckets: Vec<RuleBucket> = []
+    let max_until = now_ms.saturating_add(MAX_BACKOFF_MS)
     for p in parsed_rules {
         if p.state.active_penalty_secs > 0 {
-            let until = now_ms.saturating_add(p.state.active_penalty_secs.saturating_mul(1000))
-            if until > st.blocked_until_ms {
-                st.blocked_until_ms = until
+            let eff_pen = if p.state.active_penalty_secs > MAX_BACKOFF_SECS { MAX_BACKOFF_SECS } else { p.state.active_penalty_secs }
+            let until = now_ms.saturating_add(eff_pen.saturating_mul(1000))
+            let capped = if until > max_until { max_until } else { until }
+            if capped > st.blocked_until_ms {
+                st.blocked_until_ms = capped
             }
         }
         let window_ms = p.spec.window_secs.saturating_mul(1000)
         let ts: Vec<u64> = []
+        let found_existing = false
         for j in 0..st.buckets.len() {
             if st.buckets[j].spec == p.spec {
                 ts = st.buckets[j].timestamps_ms.clone()
+                found_existing = true
                 break
             }
+        }
+        if !found_existing && had_pending {
+            ts = pending_copy.clone()
         }
         prune_expired_ms(mut ts, window_ms, now_ms)
         let server_hits = p.state.current_hits.to_u64()
@@ -229,5 +290,6 @@ pub fn RateLimiter.update_from_headers(
         next_buckets.push(RuleBucket { spec: p.spec, timestamps_ms: ts })
     }
     st.buckets = next_buckets
-    limiter.policies.insert(policy, move st)
+    st.pending_timestamps_ms = []
+    insert_policy_capped(mut limiter.policies, policy, move st, now_ms)
 }

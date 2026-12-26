@@ -368,6 +368,76 @@ pub fn encode_client_log_event_json(ev: ClientLogEvent) -> str {
             json_push_str_val(mut out, message)
             out.push_str("}}")
         }
+        .ZoneGenerating { area_id, level, seed, .. } => {
+            out.push_str("{\"ZoneGenerating\":{\"area_id\":")
+            json_push_str_val(mut out, area_id)
+            out.push_str(",\"level\":$level,\"seed\":$seed}}")
+        }
+        .InstanceIdAssigned { instance_id, .. } => {
+            out.push_str("{\"InstanceIdAssigned\":{\"instance_id\":")
+            json_push_str_val(mut out, instance_id)
+            out.push_str("}}")
+        }
+        .LoadingScreenFinished { area_name, duration_secs, .. } => {
+            out.push_str("{\"LoadingScreenFinished\":{\"area_name\":")
+            json_push_str_val(mut out, area_name)
+            out.push_str(",\"duration_secs\":$duration_secs}}")
+        }
+        .LevelUp { player, level, .. } => {
+            out.push_str("{\"LevelUp\":{\"player\":")
+            json_push_str_val(mut out, player)
+            out.push_str(",\"level\":$level}}")
+        }
+        .PlayerSlain { player, .. } => {
+            out.push_str("{\"PlayerSlain\":{\"player\":")
+            json_push_str_val(mut out, player)
+            out.push_str("}}")
+        }
+        .AfkChanged { enabled, message, .. } => {
+            out.push_str("{\"AfkChanged\":{\"enabled\":")
+            json_push_bool(mut out, enabled)
+            out.push_str(",\"message\":")
+            json_push_str_val(mut out, message)
+            out.push_str("}}")
+        }
+        .DndChanged { enabled, message, .. } => {
+            out.push_str("{\"DndChanged\":{\"enabled\":")
+            json_push_bool(mut out, enabled)
+            out.push_str(",\"message\":")
+            json_push_str_val(mut out, message)
+            out.push_str("}}")
+        }
+        .TradeStatus { accepted, .. } => {
+            out.push_str("{\"TradeStatus\":{\"accepted\":")
+            json_push_bool(mut out, accepted)
+            out.push_str("}}")
+        }
+        .ETradeRpc { action, .. } => {
+            out.push_str("{\"ETradeRpc\":{\"action\":")
+            json_push_str_val(mut out, action)
+            out.push_str("}}")
+        }
+        .PassiveChanged { passive_type, .. } => {
+            out.push_str("{\"PassiveChanged\":{\"passive_type\":")
+            json_push_str_val(mut out, passive_type)
+            out.push_str("}}")
+        }
+        .GamePaused { paused, .. } => {
+            out.push_str("{\"GamePaused\":{\"paused\":")
+            json_push_bool(mut out, paused)
+            out.push_str("}}")
+        }
+        .IncomingTradeWhisper { from, item_name, price_qty, price_currency, tab, .. } => {
+            out.push_str("{\"IncomingTradeWhisper\":{\"from\":")
+            json_push_str_val(mut out, from)
+            out.push_str(",\"item_name\":")
+            json_push_str_val(mut out, item_name)
+            out.push_str(",\"price_qty\":$price_qty,\"price_currency\":")
+            json_push_str_val(mut out, price_currency)
+            out.push_str(",\"tab\":")
+            json_push_str_val(mut out, tab)
+            out.push_str("}}")
+        }
     }
     (try out.to_str()).ok() ?? "null"
 }

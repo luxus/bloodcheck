@@ -1,0 +1,316 @@
+namespace vein_core
+
+test "http_bridge method validation and redirect header stripping" {
+    assert parse_http_method("GET") is .Ok(http.Method.Get)
+    assert parse_http_method("post") is .Ok(http.Method.Post)
+    assert parse_http_method("DELETE") is .Ok(http.Method.Delete)
+    assert parse_http_method("CONNECT") is .Err(_)
+    assert parse_http_method("FOOBAR") is .Err(_)
+    assert parse_http_method("") is .Err(_)
+
+    let u1 = http.Url { scheme: http.Scheme.Https, host: "www.pathofexile.com", port: 443, target: "/a" }
+    let u2 = http.Url { scheme: http.Scheme.Https, host: "WWW.PATHOFEXILE.COM", port: 443, target: "/b" }
+    let u3 = http.Url { scheme: http.Scheme.Https, host: "cdn.pathofexile.com", port: 443, target: "/b" }
+    let u4 = http.Url { scheme: http.Scheme.Http, host: "www.pathofexile.com", port: 80, target: "/b" }
+    let u5 = http.Url { scheme: http.Scheme.Https, host: "www.pathofexile.com", port: 8443, target: "/b" }
+    assert !redirect_changes_origin(u1, u2)
+    assert redirect_changes_origin(u1, u3)
+    assert redirect_changes_origin(u1, u4)
+    assert redirect_changes_origin(u1, u5)
+
+    let hdrs: Vec<(str, str)> = [
+        ("Cookie", "POESESSID=secret"),
+        ("Authorization", "Bearer tok"),
+        ("proxy-authorization", "Basic abc"),
+        ("HOST", "www.pathofexile.com"),
+        ("User-Agent", "vein/1.0"),
+        ("Accept", "application/json"),
+    ]
+    let stripped = strip_sensitive_redirect_headers(hdrs.view_of())
+    assert stripped.len() == 2
+    assert stripped[0].0 == "User-Agent"
+    assert stripped[1].0 == "Accept"
+}
+
+test "rate_limit alignment, 429 cap, out-of-order prune, policy cap, pre-header record" {
+    // Malformed first triple must not shift index alignment of second triple.
+    let pairs = parse_rate_limit_header("bad,5:60:120", "99:10:0,3:60:10")
+    assert pairs.len() == 1
+    assert pairs[0].spec.max_hits == 5u32
+    assert pairs[0].state.current_hits == 3u32
+    assert pairs[0].state.active_penalty_secs == 10u64
+
+    // Malformed state entry falls back without shifting subsequent entries.
+    let pairs2 = parse_rate_limit_header("2:10:60,5:60:120", "bad,4:60:0")
+    assert pairs2.len() == 2
+    assert pairs2[0].state.current_hits == 0u32
+    assert pairs2[1].state.current_hits == 4u32
+
+    // record_429 caps backoff at 300_000 ms.
+    let lim = RateLimiter.new()
+    lim.record_429("p1", 99999, 1000)
+    assert lim.wait_duration_ms("p1", 1000) == 300_000
+
+    // Out-of-order timestamps prune expired entries after unexpired ones.
+    let ts: Vec<u64> = [9500, 1000, 9800, 2000]
+    prune_expired_ms(mut ts, 5000, 10000)
+    assert ts.len() == 2
+    assert ts[0] == 9500 && ts[1] == 9800
+
+    // record_request before first header is preserved when headers arrive.
+    let pre = RateLimiter.new()
+    pre.record_request("trade", 1000)
+    pre.record_request("trade", 2000)
+    let hdrs: Vec<(str, str)> = [
+        ("X-Rate-Limit-Policy", "trade"),
+        ("X-Rate-Limit-Rules", "Ip"),
+        ("X-Rate-Limit-Ip", "2:10:60"),
+        ("X-Rate-Limit-Ip-State", "0:10:0"),
+    ]
+    pre.update_from_headers("trade", hdrs.view_of(), 2000)
+    assert pre.wait_duration_ms("trade", 2000) == 9000
+
+    // Policies map stays capped at 64.
+    let cap_lim = RateLimiter.new()
+    for i in 0..90 {
+        cap_lim.record_429("pol-$i", 10, 0)
+    }
+    assert cap_lim.policies.len() <= 64
+}
+
+test "parser_model str_replace_all and format_f64_fixed0 edge cases" {
+    assert str_replace_all("a+#b+#c", "+#", "#") == "a#b#c"
+    assert str_replace_all("abc", "", "x") == "abc"
+    assert str_replace_all("no match", "zzz", "q") == "no match"
+    assert str_replace_all("éé", "é", "e") == "ee"
+
+    let nan = 0.0 / 0.0
+    let inf = 1.0 / 0.0
+    let ninf = -1.0 / 0.0
+    assert format_f64_fixed0(nan) == "0"
+    assert format_f64_fixed0(inf) == "0"
+    assert format_f64_fixed0(ninf) == "0"
+    assert format_f64_fixed0(-0.0) == "0"
+    assert format_f64_fixed0(1e30) == "${std.u64.MAX}"
+    assert format_f64_fixed0(-1e30) == "-${std.u64.MAX}"
+    assert format_f64_fixed0(42.6) == "43"
+    assert format_f64_fixed0(-42.6) == "-43"
+}
+
+test "stats mask_list >= 5, suggest_min_value NaN, loot_filter guards" {
+    let m5 = mask_list(5)
+    assert m5.len() > 0
+    assert m5[0] == 0u8
+    let m9 = mask_list(9)
+    assert m9.len() > 0
+    assert !mask_has(0xFFu8, 8)
+    assert !mask_has(0xFFu8, 12)
+
+    let nan = 0.0 / 0.0
+    let inf = 1.0 / 0.0
+    assert suggest_min_value(nan, 0.8) == 0.0
+    assert suggest_min_value(inf, 0.8) == 0.0
+    assert suggest_min_value(100.0, nan) == 0.0
+
+    // Cache returns consistent LocaleStrings across calls.
+    let cache = LocaleStringsCache.new()
+    let de1 = cache.get(.De)
+    let de2 = cache.get(.De)
+    assert de1.lang == .De && de2.lang == .De
+
+    // UTF-8 case-insensitive prefix/suffix stripping (Cyrillic & Latin-1).
+    assert strip_prefix_icase("Огромный Кольцо", "огромный ") is .Some("Кольцо")
+    assert strip_suffix_icase("Ring des Übermuts", " übermuts") is .Some("Ring des")
+
+    // Full-width reminder parentheses are recognized and skipped.
+    assert is_reminder_start("（これは説明です）")
+    assert is_reminder_end("（これは説明です）")
+
+    // Loot filter: u32 overflow guard, '#' inside quotes, keyword whitespace boundary.
+    let filter_txt = """
+Show # [[0200]] ExoticBases
+    ItemLevel > 4294967295
+    BaseType "Foo # Bar" "Real Base"
+    ClassName "ShouldBeIgnored"
+    BaseTypeExtra "ShouldAlsoBeIgnored"
+    ItemLevelMax >= 99
+    PlayAlertSound 1 300
+"""
+    let prof = parse_loot_filter(filter_txt, "test.filter")
+    assert prof.bases.contains("foo # bar")
+    assert prof.bases.contains("real base")
+    assert !prof.bases.contains("shouldalsobeignored")
+    if prof.bases.get_view("real base") is .Some(rule) {
+        assert rule.min_ilvl == std.u32.MAX
+    } else {
+        assert false
+    }
+}
+
+test "client_txt PoE 2 events, anchoring, and 10-locale trade whispers" {
+    let ts_opt = parse_log_timestamp("2026/05/01 12:34:56 123 456 [INFO Client 1] hi")
+    assert ts_opt is .Some(ts) && ts.year == 2026 && ts.month == 5 && ts.day == 1 && ts.hour == 12 && ts.minute == 34 && ts.second == 56
+
+    // False-positive '@' inside ':' message must NOT be treated as @From whisper.
+    let non_whisper = "2026/05/01 12:34:56 1 2 [INFO Client 1] : Contact support@example.com for help"
+    assert parse_client_log_line(non_whisper) is .None
+
+    assert parse_client_log_line("2026/05/01 12:00:00 1 2 [INFO Client 1] Generating level 82 area \"MapOasis\" with seed 987654") is .Some(.ZoneGenerating { area_id, level, seed, .. }) && area_id == "MapOasis" && level == 82 && seed == 987654
+    assert parse_client_log_line("2026/05/01 12:00:01 1 2 [INFO Client 1] Client-Safe Instance ID = deadbeef01") is .Some(.InstanceIdAssigned { instance_id, .. }) && instance_id == "deadbeef01"
+    assert parse_client_log_line("2026/05/01 12:00:03 1 2 [INFO Client 1] [LOADING SCREEN] (Oasis) Duration = 2.5 seconds") is .Some(.LoadingScreenFinished { area_name, .. }) && area_name == "Oasis"
+    assert parse_client_log_line("2026/05/01 12:00:10 1 2 [INFO Client 1] : Exile (Witch) is now level 85") is .Some(.LevelUp { player, level, .. }) && player == "Exile" && level == 85
+    assert parse_client_log_line("2026/05/01 12:00:20 1 2 [INFO Client 1] : Exile has been slain.") is .Some(.PlayerSlain { player, .. }) && player == "Exile"
+    assert parse_client_log_line("2026/05/01 12:00:30 1 2 [INFO Client 1] : AFK mode is now ON. Autoreply \"brb\"") is .Some(.AfkChanged { enabled, message, .. }) && enabled && message == "brb"
+    assert parse_client_log_line("2026/05/01 12:00:40 1 2 [INFO Client 1] : AFK mode is now OFF.") is .Some(.AfkChanged { enabled, .. }) && !enabled
+    assert parse_client_log_line("2026/05/01 12:00:50 1 2 [INFO Client 1] : DND mode is now ON. Autoreply \"busy\"") is .Some(.DndChanged { enabled, message, .. }) && enabled && message == "busy"
+    assert parse_client_log_line("2026/05/01 12:01:00 1 2 [INFO Client 1] : Trade accepted.") is .Some(.TradeStatus { accepted, .. }) && accepted
+    assert parse_client_log_line("2026/05/01 12:01:01 1 2 [INFO Client 1] : Trade cancelled.") is .Some(.TradeStatus { accepted, .. }) && !accepted
+    assert parse_client_log_line("2026/05/01 12:01:05 1 2 [INFO Client 1] [ETrade] fetch_offers") is .Some(.ETradeRpc { action, .. }) && action == "fetch_offers"
+    assert parse_client_log_line("2026/05/01 12:01:10 1 2 [INFO Client 1] : You have received 2 passive skill points.") is .Some(.PassiveChanged { .. })
+    assert parse_client_log_line("2026/05/01 12:01:15 1 2 [INFO Client 1] [GAME] Paused") is .Some(.GamePaused { paused, .. }) && paused
+    assert parse_client_log_line("2026/05/01 12:01:20 1 2 [INFO Client 1] [GAME] Resumed") is .Some(.GamePaused { paused, .. }) && !paused
+
+    // 10-locale trade whispers
+    let samples: Vec<str> = [
+        "Hi, I would like to buy your Headhunter listed for 5 divine in Standard (stash tab \"Sales\"; position: left 1, top 2)",
+        "Hi, ich möchte dein Headhunter zum angebotenen Preis von 5 divine in der Standard kaufen (Truhenfach \"Sales\"; position: left 1, top 2)",
+        "Bonjour, je souhaiterais t'acheter Headhunter pour 5 divine dans la ligue Standard (onglet de coffre \"Sales\"; position: left 1, top 2)",
+        "Hola, quisiera comprar tu Headhunter listado por 5 divine en Standard (pestaña de alijo \"Sales\"; position: left 1, top 2)",
+        "Olá, eu gostaria de comprar o seu item Headhunter listado por 5 divine na liga Standard (aba do baú \"Sales\"; position: left 1, top 2)",
+        "Здравствуйте, хочу купить у вас Headhunter за 5 divine в лиге Standard (секция \"Sales\"; position: left 1, top 2)",
+        "こんにちは、Standard リーグで 5 divine で売りに出されている、あなたの Headhunter を購入したいです (スタッシュタブ \"Sales\"; position: left 1, top 2)",
+        "안녕하세요, Standard(보관함 탭 \"Sales\", 위치: 왼쪽 1, 위 2)에 5 divine(으)로 올려놓은 Headhunter(을)를 구매하고 싶습니다",
+        "สวัสดี, ฉันต้องการซื้อ Headhunter ที่คุณตั้งราคาไว้ที่ 5 divine ใน Standard (แท็บคลัง \"Sales\"; position: left 1, top 2)",
+        "你好，我想購買你的 Headhunter 標價 5 divine 在 Standard (倉庫頁 \"Sales\"; position: left 1, top 2)",
+    ]
+    for i in 0..samples.len() {
+        let parsed = parse_trade_whisper(samples[i])
+        assert parsed is .Some(info) && info.item_name == "Headhunter" && info.price_qty == 5.0 && info.price_currency == "divine" && info.tab == "Sales"
+    }
+    let full = "2026/05/01 12:02:00 1 2 [INFO Client 1] @From <TRADE> Buyer: Hi, I would like to buy your Mageblood listed for 3.5 divine in Dawn (stash tab \"D\"; position: left 1, top 1)"
+    assert parse_client_log_line(full) is .Some(.IncomingTradeWhisper { from, item_name, price_qty, price_currency, tab, .. }) && from == "<TRADE> Buyer" && item_name == "Mageblood" && price_qty == 3.5 && price_currency == "divine" && tab == "D"
+}
+
+test "telemetry FSM covers campaign, maps, earnings, trials, bosses, reminders, whispers" {
+    let tel = SessionTelemetry.new()
+    tel.set_currency_rate("exalted", 0.01)
+    tel.record_waystone_danger_tags(["Reflect", "No Regen"])
+    assert tel.last_waystone_danger_tags().len() == 2
+
+    // Campaign zone & level-up
+    tel.apply_event(.ZoneGenerating { area_id: "G2_1_Town", level: 20, seed: 1, ts: .None })
+    tel.apply_event(.InstanceIdAssigned { instance_id: "camp1", ts: .None })
+    assert tel.campaign_act == 2u8
+    tel.tick(100)
+    tel.apply_event(.LevelUp { player: "Exile", level: 21, ts: .None })
+    tel.apply_event(.LevelUp { player: "Exile", level: 22, ts: .None })
+    assert tel.levels_gained == 2u32
+
+    // Waystone map with portal re-entry (same instance_id never double-counts)
+    tel.apply_event(.ZoneGenerating { area_id: "MapDesert", level: 82, seed: 2, ts: .None })
+    tel.apply_event(.InstanceIdAssigned { instance_id: "mapA", ts: .None })
+    tel.tick(200)
+    tel.apply_event(.ZoneGenerating { area_id: "Hideout", level: 60, seed: 3, ts: .None })
+    tel.apply_event(.InstanceIdAssigned { instance_id: "ho1", ts: .None })
+    tel.tick(250)
+    tel.apply_event(.ZoneGenerating { area_id: "MapDesert", level: 82, seed: 2, ts: .None })
+    tel.apply_event(.InstanceIdAssigned { instance_id: "mapA", ts: .None })
+    assert tel.maps_run == 1u32
+    assert tel.map_portals_used == 1u32
+    tel.tick(350)
+    tel.apply_event(.ZoneGenerating { area_id: "MapCrypt", level: 82, seed: 4, ts: .None })
+    tel.apply_event(.InstanceIdAssigned { instance_id: "mapB", ts: .None })
+    assert tel.maps_run == 2u32
+    assert tel.completed_maps == 1u32
+    assert tel.deathless_streak == 1u32
+    tel.apply_event(.PlayerSlain { player: "Exile", ts: .None })
+    assert tel.map_deaths == 1u32
+    assert tel.deathless_streak == 0u32
+
+    // Earnings: priced drop + TradeAccepted whisper; ETradeRpc is activity-only
+    tel.record_priced_drop(200.0, "exalted")
+    tel.apply_event(.IncomingTradeWhisper {
+        from: "Buyer"
+        item_name: "Ring"
+        price_qty: 3.0
+        price_currency: "divine"
+        tab: "Sell"
+        raw_message: "trade"
+        ts: .None
+    })
+    tel.apply_event(.TradeStatus { accepted: true, ts: .None })
+    tel.apply_event(.ETradeRpc { action: "sync", ts: .None })
+    assert tel.etrade_activity_count == 1u32
+    assert tel.trade_sales_count == 1u32
+    assert f64_abs(tel.total_earnings_div() - 5.0) < 1e-6
+
+    // Trials & Bosses
+    tel.apply_event(.ZoneGenerating { area_id: "Sanctum_Floor1", level: 80, seed: 5, ts: .None })
+    tel.apply_event(.InstanceIdAssigned { instance_id: "sanct1", ts: .None })
+    tel.tick(400)
+    tel.apply_event(.ZoneGenerating { area_id: "TrialOfChaos_1", level: 80, seed: 6, ts: .None })
+    tel.apply_event(.InstanceIdAssigned { instance_id: "chaos1", ts: .None })
+    tel.tick(420)
+    assert tel.trials.sekhemas_runs == 1u32 && tel.trials.sekhemas_secs == 50
+    assert tel.trials.chaos_runs == 1u32 && tel.trials.chaos_secs == 20
+
+    tel.apply_event(.ZoneGenerating { area_id: "MapUberBoss_Arbiter", level: 84, seed: 7, ts: .None })
+    tel.apply_event(.InstanceIdAssigned { instance_id: "boss1", ts: .None })
+    tel.tick(450)
+    tel.apply_event(.ZoneGenerating { area_id: "Hideout", level: 60, seed: 3, ts: .None })
+    tel.apply_event(.InstanceIdAssigned { instance_id: "ho1", ts: .None })
+    assert tel.bosses.len() == 1 && tel.bosses[0].boss_tag == "UberBoss" && tel.bosses[0].attempts == 1u32 && tel.bosses[0].kills_or_clears == 1u32
+
+    // Passive reminder strip
+    tel.apply_event(.PassiveChanged { passive_type: "+2 passives", ts: .None })
+    assert tel.reminder_strip_text.contains("Reflect")
+    assert tel.reminder_strip_text.contains("+2 passives")
+}
+
+test "telemetry verify invariants: monotonic, AFK freeze, instance dedup, whisper cap" {
+    verify.property(.{ name: "telemetry_invariants_prop", seed: 1337, trials: 150 }) { mut t =>
+        let tel = SessionTelemetry.new()
+        let cur_time: u64 = 0
+        let expected_maps: u64 = 0
+        let seen_maps: Set<str> = Set.new()
+        let steps = t.pick(30) + 1
+        for s in 0..steps {
+            let act = t.pick(6)
+            if act == 0 {
+                // Random tick including backwards timestamps
+                let prev_now = tel.now_secs
+                let prev_active = tel.session_active_secs
+                let prev_map = tel.active_map_secs
+                let next_ts = if t.bool() { cur_time + t.pick(20) + 1 } else if cur_time > 5 { cur_time - t.pick(5) } else { 0 }
+                let was_paused = !tel.is_active_ticking()
+                tel.tick(next_ts)
+                if next_ts > cur_time { cur_time = next_ts }
+                if tel.now_secs < prev_now { return false }
+                if tel.session_active_secs < prev_active { return false }
+                if was_paused && (tel.session_active_secs != prev_active || tel.active_map_secs != prev_map) {
+                    return false
+                }
+            } else if act == 1 {
+                tel.apply_event(.AfkChanged { enabled: t.bool(), message: "", ts: .None })
+            } else if act == 2 {
+                tel.apply_event(.GamePaused { paused: t.bool(), ts: .None })
+            } else if act == 3 {
+                if t.bool() { tel.apply_event(.WindowFocusGained) } else { tel.apply_event(.WindowFocusLost) }
+            } else if act == 4 {
+                let id_num = t.pick(5)
+                let iid = "map_$id_num"
+                if seen_maps.insert(iid.clone()) {
+                    expected_maps += 1
+                }
+                tel.apply_event(.ZoneGenerating { area_id: "MapStrand", level: 82, seed: 1, ts: .None })
+                tel.apply_event(.InstanceIdAssigned { instance_id: iid, ts: .None })
+                if tel.maps_run.to_u64() != expected_maps { return false }
+            } else {
+                tel.apply_event(.IncomingWhisper { from: "U$s", message: "msg-$s" })
+                if tel.whispers.len() > TELEMETRY_WHISPER_CAP { return false }
+                if tel.whispers[0].message != "msg-$s" { return false }
+            }
+        }
+        tel.whispers.len() <= TELEMETRY_WHISPER_CAP
+    }
+}
