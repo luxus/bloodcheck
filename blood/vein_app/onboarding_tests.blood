@@ -196,6 +196,32 @@ priv fn sample_palette_zero_alloc(tier: u8, tone: Tone, rarity: Option<vein_core
     (tier_ink(tier, p), gold_ink(p), p.rarity_color(rarity), p.tone(tone))
 }
 
+@budget(max_heap_allocs: 0)
+priv fn sample_splash_pulse_zero_alloc(elapsed_ms: u64, env: f32, reduced: bool) -> (f32, f32) {
+    (splash_slow_breath(elapsed_ms, reduced), logo_v_pulse_alpha(elapsed_ms, env, reduced))
+}
+
+test "splash_slow_breath and logo_v_pulse_alpha stay bounded and match shared splash formula" {
+    for step in 0u64..68u64 {
+        let t = step * 50u64
+        let sb = splash_slow_breath(t, false)
+        let vp = logo_v_pulse_alpha(t, 1.0, false)
+        assert sb >= 0.0 && sb <= 1.0
+        assert vp >= 0.0 && vp <= 1.0
+    }
+    assert splash_slow_breath(0u64, false) < 0.001
+    assert splash_slow_breath(1700u64, false) > 0.999
+    assert splash_slow_breath(1234u64, true) == 0.35
+
+    let red_alpha = logo_v_pulse_alpha(1234u64, 0.5, true)
+    assert red_alpha > 0.069 && red_alpha < 0.071
+    assert logo_v_pulse_alpha(320u64, 0.0, false) == 0.0
+
+    let (sb_z, vp_z) = sample_splash_pulse_zero_alloc(320u64, 0.85, false)
+    assert sb_z >= 0.0 && sb_z <= 1.0
+    assert vp_z > 0.0 && vp_z <= 0.85
+}
+
 test "pulse curves, fx easing, scroll math, and palette lookups allocate zero heap bytes" {
     let (c, s) = sample_pulse_zero_alloc(320u64, 1100u64)
     assert c >= 0.0 && c <= 1.0

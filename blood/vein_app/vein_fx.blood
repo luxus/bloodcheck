@@ -614,89 +614,30 @@ pub fn render_refresh_vein_burst(
     }
 }
 
-/// Deep volcanic crimson crevice glow fan behind the centered `vein.png` emblem (36 × 3 = 108 tris).
-priv fn draw_ember_pool(
-    mut c: ui.canvas.Ctx,
-    cx: f32,
-    cy: f32,
-    base_rx: f32,
-    base_ry: f32,
-    pulse: f32,
-    bloom: f32,
-    reduced_motion: bool,
-) {
-    let slices: u64 = 36
-    let n_src = noise.Noise { seed: 131u32 }
-    let t_s = if reduced_motion { 0.0 } else { pulse * 0.20 }
-    let inner_col = fx_rgb(0xB80E18u32, (0.44 + pulse * 0.24) * bloom)
-    let mid_col = fx_rgb(0x52040Au32, (0.50 + pulse * 0.14) * bloom)
-    let outer_col = fx_rgb(0x120103u32, 0.0)
-
-    let center_pt = fx_pt(cx, cy)
-    let prev_in = fx_pt(cx, cy)
-    let prev_out = fx_pt(cx, cy)
-    let first_in = fx_pt(cx, cy)
-    let first_out = fx_pt(cx, cy)
-
-    for i in 0..=slices {
-        let ang = (i.to_f32() / slices.to_f32()) * TWO_PI
-        let ca = std.f32.cos(ang)
-        let sa = std.f32.sin(ang)
-        let warp = n_src.perlin2(ca * 2.2 + t_s, sa * 2.2 - t_s).value
-        let ripple = n_src.perlin2(ca * 4.8 + 2.7, sa * 4.8 - 1.1).value
-        let r_scale = (0.80 + 0.24 * warp + 0.08 * ripple) * (0.42 + bloom * 0.58)
-        let pulse_expand = 1.0 + pulse * 0.06
-
-        let p_in = fx_pt(cx + ca * base_rx * 0.46 * r_scale * pulse_expand, cy + sa * base_ry * 0.46 * r_scale * pulse_expand)
-        let p_out = fx_pt(cx + ca * base_rx * r_scale, cy + sa * base_ry * r_scale)
-
-        if i == 0 {
-            first_in = p_in
-            first_out = p_out
-        } else {
-            let cur_in = if i == slices { first_in } else { p_in }
-            let cur_out = if i == slices { first_out } else { p_out }
-            c.tri(center_pt, prev_in, cur_in, inner_col, mid_col, mid_col, 0u32)
-            draw_gouraud_quad(mut c, prev_in, cur_in, cur_out, prev_out, mid_col, mid_col, outer_col, outer_col)
-            prev_in = cur_in
-            prev_out = cur_out
-            continue
-        }
-        prev_in = p_in
-        prev_out = p_out
+/// Organic breathing curve in `[0.0, 1.0]` over a `3400ms` cycle (shared by splash and awakening).
+pub fn splash_slow_breath(elapsed_ms: u64, reduced_motion: bool) -> f32 {
+    if reduced_motion {
+        0.35
+    } else {
+        0.5 - 0.5 * std.f32.cos(((elapsed_ms % 3400u64).to_f32() / 3400.0) * TWO_PI)
     }
 }
 
-/// Shared diagonal molten-crimson shimmer sheen swept across an obsidian emblem (4 tris).
-pub fn draw_logo_shimmer_sheen(
-    mut c: ui.canvas.Ctx,
-    size: f32,
-    sweep_u: f32,
-    beat: f32,
-    env: f32,
-) {
-    let sx = -36.0 + clamp01_fx(sweep_u) * (size + 72.0)
-    let zero_red = fx_rgb(0xE01420u32, 0.0)
-    let mid_red = fx_rgb(0xFF2834u32, (0.24 + beat * 0.16) * env)
-    let hot_red = fx_rgb(0xFF6E5Eu32, (0.22 + beat * 0.18) * env)
-    draw_gouraud_quad(
-        mut c,
-        fx_pt(sx - 18.0, 0.0), fx_pt(sx, 0.0),
-        fx_pt(sx - 28.0, size), fx_pt(sx - 46.0, size),
-        zero_red, mid_red, hot_red, zero_red,
-    )
-    draw_gouraud_quad(
-        mut c,
-        fx_pt(sx, 0.0), fx_pt(sx + 18.0, 0.0),
-        fx_pt(sx - 10.0, size), fx_pt(sx - 28.0, size),
-        mid_red, zero_red, zero_red, hot_red,
-    )
+/// Inner V-fissure `brand:vein_glow` overlay opacity (exact shared formula for splash & awakening).
+pub fn logo_v_pulse_alpha(elapsed_ms: u64, env: f32, reduced_motion: bool) -> f32 {
+    if reduced_motion {
+        clamp01_fx(env * 0.14)
+    } else {
+        let slow_breath = splash_slow_breath(elapsed_ms, false)
+        let beat = cardiac_pulse_intensity(elapsed_ms)
+        clamp01_fx(env * (0.08 + slow_breath * 0.18 + beat * 0.36))
+    }
 }
 
 /// Fractured obsidian Awakening backdrop layered beneath the real `112×112` `vein.png` emblem:
-///   Layer 1: Volcanic crimson ember crevice glow (108 tris)
-///   Layer 2: 5 glossy viscous blood drips + 8 drifting embers (0 tris)
-///   Layer 3: Horizontal incandescent fissure progress line + advancing tip sparks (<= 88 tris)
+///   Layer 1: Soft organic crimson breathing aura matching startup splash (84 tris)
+///   Layer 2: 4 coalescing blood beads sliding into 1 central drop and pinching off (0 tris)
+///   Layer 3: Sleek hairline bottom progress bar with a gentle traveling molten highlight (<= 10 tris)
 pub fn render_awakening_canvas(
     mut v: ui.View<Msg>,
     key: str,
@@ -709,89 +650,63 @@ pub fn render_awakening_canvas(
     let _ = p
     let e = elapsed_ms.to_f32()
     let overall = awakening_progress(.Awakening { started_ms: 0 }, elapsed_ms)
-    let pulse = if reduced_motion { 0.35 } else { cardiac_pulse_intensity(elapsed_ms) }
-    let bloom = if reduced_motion { 1.0 } else { ease_crisp(sub_progress(e, 40.0, 1180.0)) }
-    let crack_grow = if reduced_motion { 1.0 } else { ease_snap(sub_progress(e, 180.0, 960.0)) }
+    let beat = if reduced_motion { 0.30 } else { cardiac_pulse_intensity(elapsed_ms) }
+    let slow_breath = splash_slow_breath(elapsed_ms, reduced_motion)
+    let smooth_pulse = if reduced_motion { 0.32 } else { beat * 0.6 + slow_breath * 0.4 }
+    let env = if reduced_motion { 1.0 } else { ease_crisp(sub_progress(e, 0.0, 420.0)) }
 
     let cx = w * 0.5
     let cy = h * 0.36
-    let line_w: f32 = 360.0
+    let line_w: f32 = 320.0
     let line_x = cx - line_w * 0.5
-    let line_y = cy + 104.0
+    let line_y = h - 28.0
     let clear_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     let ov_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
 
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: clear_st }) { mut v =>
         v.canvas_styled("${key}_glow", ui.Size { w, h }, clear_st) { mut c, _t =>
-            draw_ember_pool(mut c, cx, cy, 200.0, 134.0, pulse, bloom, reduced_motion)
+            draw_splash_aura_at(mut c, cx, cy, 95.0, 88.0, smooth_pulse, env, reduced_motion)
         }
         v.canvas_styled("${key}_drips", ui.Size { w, h }, ov_st) { mut c, _t =>
-            let drip_env = bloom * 0.96
-            let xs: [f32; 5] = [cx - 34.0, cx - 17.0, cx, cx + 16.0, cx + 33.0]
-            let lens: [f32; 5] = [20.0, 32.0, 44.0, 28.0, 18.0]
-            let rs: [f32; 5] = [3.0, 3.6, 4.4, 3.4, 2.8]
-            let offs: [f32; 5] = [140.0, 560.0, 0.0, 820.0, 380.0]
-            let y0 = cy + 54.0
-            for i in 0..5 {
-                let cyc = if reduced_motion {
-                    0.42 + i.to_f32() * 0.06
-                } else {
-                    let sh = e + offs[i]
-                    let dp: f32 = 2200.0
-                    clamp01_fx((sh - (sh / dp).to_i64().to_f32() * dp) / dp)
-                }
-                let t_u = if cyc <= 0.65 { ease_crisp(cyc / 0.65) } else { 0.25 }
-                let len = 6.0 + lens[i] * t_u
-                draw_blood_drop(mut c, xs[i], y0 + len, rs[i] * (0.72 + t_u * 0.28), len, drip_env)
-                if !reduced_motion && cyc >= 0.60 {
-                    let ft = clamp01_fx((cyc - 0.60) / 0.40)
-                    let dy = y0 + len + 48.0 * ft * ft
-                    let df = 1.0 - sub_progress(dy, line_y - 12.0, line_y + 4.0)
-                    if df > 0.04 {
-                        draw_blood_drop(mut c, xs[i], dy, rs[i] * 0.85, rs[i] * 2.2, drip_env * df)
-                    }
-                }
-            }
-            // 8 drifting crimson ember sparks around the Awakening emblem
-            let exs: [f32; 8] = [cx - 92.0, cx - 72.0, cx - 44.0, cx + 48.0, cx + 76.0, cx + 96.0, cx - 108.0, cx + 112.0]
-            let eys: [f32; 8] = [cy + 14.0, cy - 34.0, cy + 44.0, cy - 42.0, cy + 28.0, cy - 12.0, cy - 10.0, cy + 8.0]
-            let phs: [f32; 8] = [0.05, 0.22, 0.38, 0.54, 0.68, 0.82, 0.14, 0.48]
-            for i in 0..8 {
-                let u = if reduced_motion { 0.45 } else {
-                    let raw = overall * 1.5 + phs[i]
-                    raw - raw.to_i64().to_f32()
-                }
-                let ea = bloom * clamp01_fx(std.f32.sin(u * PI_F32)) * (0.65 + pulse * 0.35)
-                if ea > 0.04 {
-                    let px = exs[i] + std.f32.sin((u + phs[i]) * TWO_PI) * 5.0
-                    let py = eys[i] - u * 30.0
-                    c.line(fx_pt(px, py), fx_pt(px, py + 0.1), fx_stroke(fx_rgb(0xFF2A36u32, ea * 0.62), 4.2))
-                    c.line(fx_pt(px, py), fx_pt(px, py + 0.1), fx_stroke(fx_rgb(0xFFC8B8u32, ea * 0.95), 1.5))
-                }
-            }
+            draw_splash_drips_at(mut c, cx, cy + 55.8, 36.6, cy + 124.0, elapsed_ms, env, reduced_motion)
         }
         v.canvas_styled("${key}_line", ui.Size { w, h }, ov_st) { mut c, _t =>
-            let _ = crack_grow
-            c.line(fx_pt(line_x, line_y), fx_pt(line_x + line_w, line_y), fx_stroke(fx_rgb(0x160C0Eu32, 0.94), 4.2))
-            let surge_u = if reduced_motion { 0.5 } else { overall }
-            draw_fissure_line(mut c, line_x, line_w, line_y, surge_u, pulse, overall, 15.5, 1.6, 0.98, reduced_motion, 157u32, false)
-            draw_fissure_microcracks(mut c, line_x, line_w, line_y, surge_u, pulse, overall, 1.6, 0.90, reduced_motion, 157u32, false)
-            if !reduced_motion && overall > 0.06 && overall < 0.98 {
-                let tip_x = line_x + line_w * overall
-                let offsets: [f32; 4] = [-10.0, -3.0, 2.0, 8.0]
-                let rises: [f32; 4] = [10.0, 18.0, 14.0, 8.0]
-                for i in 0..4 {
-                    let sx = tip_x + offsets[i]
-                    let sy = line_y - rises[i] * (0.4 + 0.6 * pulse)
-                    c.line(fx_pt(sx, sy), fx_pt(sx, sy + 0.1), fx_stroke(fx_rgb(0xFF2E38u32, 0.68), 3.6))
-                    c.line(fx_pt(sx, sy), fx_pt(sx, sy + 0.1), fx_stroke(fx_rgb(0xFFE0D0u32, 0.96), 1.3))
+            // Sleek recessed hairline loading seam
+            c.line(fx_pt(line_x, line_y), fx_pt(line_x + line_w, line_y), fx_stroke(fx_rgb(0x221519u32, 0.72 * env), 2.2))
+            c.line(fx_pt(line_x, line_y), fx_pt(line_x + line_w, line_y), fx_stroke(fx_rgb(0x0A0507u32, 0.96 * env), 1.0))
+
+            let fill = clamp01_fx(overall)
+            if fill > 0.005 {
+                let end_x = line_x + line_w * fill
+                let halo_zero = fx_rgb(0x280206u32, 0.0)
+                let halo_col = fx_rgb(0x9C0E18u32, (0.14 + slow_breath * 0.06) * env)
+                draw_gouraud_quad(mut c, fx_pt(line_x, line_y - 5.5), fx_pt(end_x, line_y - 5.5), fx_pt(end_x, line_y), fx_pt(line_x, line_y), halo_zero, halo_zero, halo_col, halo_col)
+                draw_gouraud_quad(mut c, fx_pt(line_x, line_y), fx_pt(end_x, line_y), fx_pt(end_x, line_y + 5.5), fx_pt(line_x, line_y + 5.5), halo_col, halo_col, halo_zero, halo_zero)
+                c.line(fx_pt(line_x, line_y), fx_pt(end_x, line_y), fx_stroke(fx_rgb(0xA8121Eu32, 0.90 * env), 1.6))
+                c.line(fx_pt(line_x, line_y), fx_pt(end_x, line_y), fx_stroke(fx_rgb(0xE83240u32, 0.80 * env), 0.85))
+
+                if !reduced_motion && fill > 0.05 {
+                    let hl_u = (elapsed_ms % 1800u64).to_f32() / 1800.0
+                    let span_f = end_x - line_x
+                    let hw = span_f * 0.18
+                    let hcx = line_x + span_f * hl_u
+                    let hx0 = if hcx - hw < line_x { line_x } else { hcx - hw }
+                    let hx1 = if hcx + hw > end_x { end_x } else { hcx + hw }
+                    if hx1 > hx0 + 1.0 {
+                        c.line(fx_pt(hx0, line_y), fx_pt(hx1, line_y), fx_stroke(fx_rgb(0xFF4D58u32, 0.42 * env), 2.8))
+                        c.line(fx_pt(hx0, line_y), fx_pt(hx1, line_y), fx_stroke(fx_rgb(0xFFDCD0u32, 0.86 * env), 0.95))
+                    }
+                }
+                if fill < 0.995 {
+                    c.line(fx_pt(end_x, line_y), fx_pt(end_x, line_y + 0.1), fx_stroke(fx_rgb(0xFF4D58u32, 0.48 * env), 4.0))
+                    c.line(fx_pt(end_x, line_y), fx_pt(end_x, line_y + 0.1), fx_stroke(fx_rgb(0xFFE6DCu32, 0.90 * env), 1.4))
                 }
             }
         }
     }
 }
 
-/// Restrained dark smoldering crevice glow at the top edge behind onboarding steps.
+/// Calm obsidian ambient glow behind onboarding steps (smooth feather gradients, zero jagged banding).
 pub fn render_onboarding_backdrop(
     mut v: ui.View<Msg>,
     key: str,
@@ -803,39 +718,28 @@ pub fn render_onboarding_backdrop(
     p: Palette,
 ) {
     let _ = p
-    let segs: u64 = 24
-    let n_src = noise.Noise { seed: 211u32 }
-    let t_s = if reduced_motion { 0.0 } else { pulse * 0.22 }
-    let glow_a = if reduced_motion { 0.22 } else { 0.20 + clamp01_fx(pulse) * 0.12 }
-    let top_col = fx_rgb(0x5A060Cu32, glow_a * (0.75 + clamp01_fx(progress) * 0.25))
-    let bot_col = fx_rgb(0x050203u32, 0.36)
+    let p_cl = clamp01_fx(progress)
+    let glow_a = if reduced_motion { 0.14 } else { 0.13 + clamp01_fx(pulse) * 0.06 }
+    let edge_col = fx_rgb(0x46050Bu32, glow_a * 0.55 * (0.80 + p_cl * 0.20))
+    let peak_col = fx_rgb(0x6E0810u32, glow_a * (0.82 + p_cl * 0.18))
     let clear_col = fx_rgb(0x100204u32, 0.0)
+    let bot_col = fx_rgb(0x050203u32, 0.30)
     let bg_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let cx = w * 0.5
+    let top_h: f32 = 76.0
+    let bot_y: f32 = h - 56.0
 
     v.canvas_styled(key, ui.Size { w, h }, bg_st) { mut c, _t =>
-        let prev_x: f32 = 0.0
-        let prev_top_h: f32 = 18.0
-        let prev_bot_y: f32 = h - 24.0
-        for i in 0..=segs {
-            let u = i.to_f32() / segs.to_f32()
-            let x = w * u
-            let w_top = 0.5 + 0.5 * n_src.perlin2(u * 6.8 + t_s, 1.3).value
-            let top_h = 14.0 + w_top * 20.0
-            let w_bot = 0.5 + 0.5 * n_src.perlin2(u * 5.1, 7.1).value
-            let bot_y = h - (14.0 + w_bot * 18.0)
-            if i > 0 {
-                draw_gouraud_quad(mut c, fx_pt(prev_x, 0.0), fx_pt(x, 0.0), fx_pt(x, top_h), fx_pt(prev_x, prev_top_h), top_col, top_col, clear_col, clear_col)
-                draw_gouraud_quad(mut c, fx_pt(prev_x, prev_bot_y), fx_pt(x, bot_y), fx_pt(x, h), fx_pt(prev_x, h), clear_col, clear_col, bot_col, bot_col)
-            }
-            prev_x = x
-            prev_top_h = top_h
-            prev_bot_y = bot_y
-        }
+        // Soft center-weighted crimson mist along top rim
+        draw_gouraud_quad(mut c, fx_pt(0.0, 0.0), fx_pt(cx, 0.0), fx_pt(cx, top_h), fx_pt(0.0, top_h), edge_col, peak_col, clear_col, clear_col)
+        draw_gouraud_quad(mut c, fx_pt(cx, 0.0), fx_pt(w, 0.0), fx_pt(w, top_h), fx_pt(cx, top_h), peak_col, edge_col, clear_col, clear_col)
+        // Quiet dark vignette at bottom edge
+        draw_gouraud_quad(mut c, fx_pt(0.0, bot_y), fx_pt(w, bot_y), fx_pt(w, h), fx_pt(0.0, h), clear_col, clear_col, bot_col, bot_col)
     }
 }
 
-/// Recessed chiseled obsidian fissure progress channel across the top of onboarding steps.
-/// Fills smoothly `0.0 -> 0.33 -> 0.66 -> 1.0` with faceted crimson diamond step nodes (zero teardrops).
+/// Sleek obsidian progress track across onboarding steps with smooth molten crimson fill
+/// and 4 refined circular milestone dots aligned to steps `0.25, 0.50, 0.75, 1.0`.
 pub fn render_onboarding_progress_vessel(
     mut v: ui.View<Msg>,
     key: str,
@@ -847,48 +751,51 @@ pub fn render_onboarding_progress_vessel(
     p: Palette,
 ) {
     let fill = clamp01_fx(progress)
+    let p_val = if reduced_motion { 0.35 } else { clamp01_fx(pulse) }
     let cy = h * 0.5
-    let pad_x: f32 = 4.0
+    let pad_x: f32 = 5.0
     let span = w - pad_x * 2.0
     let bg_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
 
     v.canvas_styled(key, ui.Size { w, h }, bg_st) { mut c, _t =>
-        // Chiseled dark stone groove track
-        c.line(fx_pt(pad_x, cy), fx_pt(pad_x + span, cy), fx_stroke(fx_rgb(0x2A2225u32, 0.90), 4.2))
-        c.line(fx_pt(pad_x, cy), fx_pt(pad_x + span, cy), fx_stroke(fx_rgb(0x090507u32, 0.98), 2.4))
+        // Sleek dark recessed groove track
+        c.line(fx_pt(pad_x, cy), fx_pt(pad_x + span, cy), fx_stroke(fx_rgb(0x281A20u32, 0.85), 3.2))
+        c.line(fx_pt(pad_x, cy), fx_pt(pad_x + span, cy), fx_stroke(fx_rgb(0x0A0507u32, 0.98), 1.8))
 
         if fill > 0.005 {
-            let surge_u = if reduced_motion {
-                fill * 0.6
-            } else {
-                fill * (0.25 + 0.75 * (0.5 + 0.5 * std.f32.sin(pulse * PI_F32 * 2.0)))
+            let end_x = pad_x + span * fill
+            let halo_zero = fx_rgb(0x280206u32, 0.0)
+            let halo_col = fx_rgb(0xA40E1Au32, 0.14 + p_val * 0.06)
+            draw_gouraud_quad(mut c, fx_pt(pad_x, cy - 5.0), fx_pt(end_x, cy - 5.0), fx_pt(end_x, cy), fx_pt(pad_x, cy), halo_zero, halo_zero, halo_col, halo_col)
+            draw_gouraud_quad(mut c, fx_pt(pad_x, cy), fx_pt(end_x, cy), fx_pt(end_x, cy + 5.0), fx_pt(pad_x, cy + 5.0), halo_col, halo_col, halo_zero, halo_zero)
+            c.line(fx_pt(pad_x, cy), fx_pt(end_x, cy), fx_stroke(fx_rgb(0xB81422u32, 0.92), 2.0))
+            c.line(fx_pt(pad_x, cy), fx_pt(end_x, cy), fx_stroke(fx_rgb(0xEC3444u32, 0.86), 0.95))
+
+            if !reduced_motion && fill > 0.06 {
+                let hl_center = pad_x + span * fill * (0.28 + 0.56 * p_val)
+                let hw = span * fill * 0.16
+                let hx0 = if hl_center - hw < pad_x { pad_x } else { hl_center - hw }
+                let hx1 = if hl_center + hw > end_x { end_x } else { hl_center + hw }
+                if hx1 > hx0 + 1.0 {
+                    c.line(fx_pt(hx0, cy), fx_pt(hx1, cy), fx_stroke(fx_rgb(0xFFD0C2u32, 0.28 + p_val * 0.30), 1.05))
+                }
             }
-            draw_fissure_line(mut c, pad_x, span, cy, surge_u, pulse, fill, 9.5, 1.2, 0.98, reduced_motion, 251u32, false)
         }
 
-        // Faceted obsidian-and-crimson diamond milestone nodes at 33%, 66%, and 100%
-        let marks: [f32; 3] = [0.33, 0.66, 1.0]
-        for i in 0..3 {
-            let m = marks[i]
-            let mx = pad_x + span * m
-            let lit = fill + 0.01 >= m
+        // Refined circular milestone dots at 25%, 50%, 75%, and 100%
+        let marks: [f32; 4] = [0.25, 0.50, 0.75, 1.0]
+        for i in 0..4 {
+            let mx = pad_x + span * marks[i]
+            let lit = fill + 0.01 >= marks[i]
             if lit {
-                let glow_a = if reduced_motion { 0.28 } else { 0.22 + pulse * 0.24 }
-                c.line(fx_pt(mx, cy), fx_pt(mx, cy + 0.1), fx_stroke(fx_rgb(0xFF2834u32, glow_a), 14.0))
+                let ga = if reduced_motion { 0.18 } else { 0.14 + p_val * 0.16 }
+                c.line(fx_pt(mx, cy), fx_pt(mx, cy + 0.1), fx_stroke(fx_rgb(0xE01A28u32, ga), 10.5))
+                c.line(fx_pt(mx, cy), fx_pt(mx, cy + 0.1), fx_stroke(fx_rgb(0xF02E3Eu32, 0.94), 7.0))
+                c.line(fx_pt(mx, cy), fx_pt(mx, cy + 0.1), fx_stroke(fx_rgb(0xFFE6DEu32, 0.94), 3.0))
+            } else {
+                c.line(fx_pt(mx, cy), fx_pt(mx, cy + 0.1), fx_stroke(p.border_strong, 7.0))
+                c.line(fx_pt(mx, cy), fx_pt(mx, cy + 0.1), fx_stroke(fx_rgb(0x140C10u32, 0.98), 4.8))
             }
-            let r: f32 = 4.6
-            let top = fx_pt(mx, cy - r)
-            let right = fx_pt(mx + r, cy)
-            let bot = fx_pt(mx, cy + r)
-            let left = fx_pt(mx - r, cy)
-            let rim = if lit { fx_rgb(0xFF3E34u32, 0.96) } else { p.border_strong }
-            let fill_c = if lit { fx_rgb(0xFFE0D4u32, 0.96) } else { fx_rgb(0x160D10u32, 0.96) }
-            let outer_c = if lit { fx_rgb(0xA80E16u32, 0.96) } else { fx_rgb(0x1E1418u32, 0.96) }
-            draw_gouraud_quad(mut c, top, right, bot, left, fill_c, outer_c, outer_c, fill_c)
-            c.line(top, right, fx_stroke(rim, 1.05))
-            c.line(right, bot, fx_stroke(rim, 1.05))
-            c.line(bot, left, fx_stroke(rim, 1.05))
-            c.line(left, top, fx_stroke(rim, 1.05))
         }
     }
 }
@@ -926,11 +833,13 @@ priv fn splash_envelope(elapsed_ms: u64, reduced_motion: bool) -> f32 {
     clamp01_fx(fade_in * fade_out)
 }
 
-/// Soft volcanic crimson breathing aura behind the splash emblem (28 × 3 = 84 tris, strictly <= 128).
-priv fn draw_splash_aura(
+/// Soft volcanic crimson breathing aura behind an obsidian emblem (28 × 3 = 84 tris, strictly <= 128).
+pub fn draw_splash_aura_at(
     mut c: ui.canvas.Ctx,
     cx: f32,
     cy: f32,
+    rx: f32,
+    ry: f32,
     pulse: f32,
     env: f32,
     reduced_motion: bool,
@@ -941,8 +850,6 @@ priv fn draw_splash_aura(
     let inner_col = fx_rgb(0x910A12u32, (0.24 + pulse * 0.16) * env)
     let mid_col = fx_rgb(0x46040Au32, (0.16 + pulse * 0.08) * env)
     let outer_col = fx_rgb(0x160103u32, 0.0)
-    let base_rx: f32 = 88.0
-    let base_ry: f32 = 82.0
     let center_pt = fx_pt(cx, cy)
     let prev_in = center_pt
     let prev_out = center_pt
@@ -956,8 +863,8 @@ priv fn draw_splash_aura(
         let warp = n_src.perlin2(ca * 2.1 + t_s, sa * 2.1 - t_s).value
         let r_scale = 0.84 + 0.18 * warp
         let breathe = 1.0 + pulse * 0.10
-        let p_in = fx_pt(cx + ca * base_rx * 0.56 * r_scale * breathe, cy + sa * base_ry * 0.56 * r_scale * breathe)
-        let p_out = fx_pt(cx + ca * base_rx * r_scale * breathe, cy + sa * base_ry * r_scale * breathe)
+        let p_in = fx_pt(cx + ca * rx * 0.56 * r_scale * breathe, cy + sa * ry * 0.56 * r_scale * breathe)
+        let p_out = fx_pt(cx + ca * rx * r_scale * breathe, cy + sa * ry * r_scale * breathe)
         if i == 0 {
             first_in = p_in
             first_out = p_out
@@ -1022,10 +929,11 @@ priv fn draw_blood_drop(
     c.line(fx_pt(x - radius * 0.34, y - radius * 0.30), fx_pt(x - radius * 0.34, y - radius * 0.24), fx_stroke(spec_col, radius * 0.42))
 }
 
-priv fn splash_edge_y(dx: f32) -> f32 {
+priv fn splash_edge_y(anchor_y: f32, edge_half_w: f32, dx: f32) -> f32 {
     let ad = if dx < 0.0 { -dx } else { dx }
-    let nd = clamp01_fx(ad / 36.0)
-    164.0 + (1.0 - nd * nd) * 1.8
+    let denom = if edge_half_w > 0.0 { edge_half_w + 2.0 } else { 36.0 }
+    let nd = clamp01_fx(ad / denom)
+    (anchor_y - 1.8) + (1.0 - nd * nd) * 1.8
 }
 
 priv fn splash_smoothstep(u: f32, lo: f32, hi: f32) -> f32 {
@@ -1035,9 +943,12 @@ priv fn splash_smoothstep(u: f32, lo: f32, hi: f32) -> f32 {
 
 /// Draws 4 staggered blood beads emerging along the bottom edge, sliding downhill into 1 central
 /// accumulating drop, visibly swelling it until critical mass, then pinching off as 1 heavy teardrop (0 tris).
-priv fn draw_splash_drips(
+pub fn draw_splash_drips_at(
     mut c: ui.canvas.Ctx,
     cx: f32,
+    anchor_y: f32,
+    edge_half_w: f32,
+    fall_max_y: f32,
     elapsed_ms: u64,
     env: f32,
     reduced_motion: bool,
@@ -1046,7 +957,7 @@ priv fn draw_splash_drips(
     let period_ms: f32 = 5600.0
     let period_u64: u64 = 5600
     let anchor_x = cx + 1.0
-    let anchor_y: f32 = 165.8
+    let half_w = if edge_half_w > 6.0 { edge_half_w } else { 34.0 }
     let cycle_u = if reduced_motion {
         0.58
     } else {
@@ -1056,19 +967,19 @@ priv fn draw_splash_drips(
     // Thin curved wet crimson film hugging the bottom stone edge
     let film_rim = fx_rgb(0x1E0104u32, env * 0.58)
     let film_body = fx_rgb(0x5C040Au32, env * 0.72)
-    let prev_x = anchor_x - 34.0
-    let prev_y = splash_edge_y(-34.0)
+    let prev_x = anchor_x - half_w
+    let prev_y = splash_edge_y(anchor_y, half_w, -half_w)
     for si in 1..=8 {
-        let dx = -34.0 + (si.to_f32() / 8.0) * 68.0
+        let dx = -half_w + (si.to_f32() / 8.0) * (half_w * 2.0)
         let nx = anchor_x + dx
-        let ny = splash_edge_y(dx)
+        let ny = splash_edge_y(anchor_y, half_w, dx)
         c.line(fx_pt(prev_x, prev_y), fx_pt(nx, ny), fx_stroke(film_rim, 2.0))
         c.line(fx_pt(prev_x, prev_y), fx_pt(nx, ny), fx_stroke(film_body, 1.05))
         prev_x = nx
         prev_y = ny
     }
 
-    let start_dxs: [f32; 4] = [-31.0, 29.0, -21.0, 22.0]
+    let start_fracs: [f32; 4] = [-0.912, 0.853, -0.618, 0.647]
     let emerge_us: [f32; 4] = [0.03, 0.15, 0.32, 0.47]
     let merge_us: [f32; 4] = [0.22, 0.39, 0.55, 0.69]
     let base_rs: [f32; 4] = [1.85, 1.95, 1.80, 1.90]
@@ -1085,10 +996,10 @@ priv fn draw_splash_drips(
             let t = clamp01_fx((cycle_u - eu) / (mu - eu))
             let mt = clamp01_fx((t - 0.22) / 0.78)
             let glide = mt * mt * (2.2 - 1.2 * mt)
-            let sdx = start_dxs[f]
+            let sdx = start_fracs[f] * half_w
             let dx = sdx * (1.0 - glide)
             let fx = anchor_x + dx
-            let fy = splash_edge_y(dx) + 0.4 + 0.5 * clamp01_fx(t * 4.0)
+            let fy = splash_edge_y(anchor_y, half_w, dx) + 0.4 + 0.5 * clamp01_fx(t * 4.0)
             let fr = base_rs[f] * (0.45 + 0.55 * ease_crisp(clamp01_fx(t * 3.5))) * (1.0 - 0.35 * sub_progress(t, 0.85, 1.0))
             let fa = env * clamp01_fx(t * 6.0) * (1.0 - sub_progress(t, 0.90, 1.0))
             draw_blood_drop(mut c, fx, fy, fr, 0.0, fa)
@@ -1111,11 +1022,68 @@ priv fn draw_splash_drips(
         let recoil = clamp01_fx(1.0 - ft * 3.0)
         draw_blood_drop(mut c, anchor_x, anchor_y + 0.7, 1.4 + recoil * 0.35, 0.0, env)
         if !reduced_motion {
-            let dy = anchor_y + 25.8 + 148.0 * ft * ft
-            let fade = 1.0 - sub_progress(dy, 274.0, 332.0)
-            if dy < 335.0 && fade > 0.01 {
+            let start_y = anchor_y + 25.8
+            let max_travel = if fall_max_y > start_y + 4.0 { fall_max_y - start_y } else { 148.0 }
+            let dy = start_y + max_travel * ft * ft
+            let fade_start = start_y + max_travel * 0.60
+            let fade_end = start_y + max_travel * 0.98
+            let fade = 1.0 - sub_progress(dy, fade_start, fade_end)
+            if dy < fall_max_y && fade > 0.01 {
                 draw_blood_drop(mut c, anchor_x, dy, 4.55 * (1.0 - 0.14 * ft), 4.55 * (2.1 + ft * 1.8), env * fade)
             }
+        }
+    }
+}
+
+/// 18 tumbling gold/black volcanic ash flakes rising gently around an obsidian emblem (36 tris <= 128).
+pub fn draw_volcanic_ash_flakes(
+    mut c: ui.canvas.Ctx,
+    cx: f32,
+    cy: f32,
+    spread_x: f32,
+    spread_y: f32,
+    e_ms: u64,
+    beat: f32,
+    env: f32,
+    reduced: bool,
+) {
+    let n_ash = noise.Noise { seed: 733u32 }
+    let x_rels: [f32; 18] = [-0.939, -0.776, -0.592, -0.429, -0.224, -0.041, 0.163, 0.367, 0.571, 0.796, 0.939, -0.878, -0.673, -0.327, 0.082, 0.469, 0.735, 1.000]
+    let y_rels: [f32; 18] = [0.069, -0.586, 0.672, -0.138, 0.931, 0.207, 0.552, -0.310, 0.793, 0.000, -0.655, -0.897, 0.379, -0.724, 1.000, -1.000, 0.448, -0.414]
+    let rises: [f32; 18] = [128.0, 118.0, 146.0, 132.0, 162.0, 140.0, 154.0, 124.0, 158.0, 136.0, 116.0, 112.0, 148.0, 122.0, 164.0, 114.0, 144.0, 126.0]
+    let periods: [f32; 18] = [6800.0, 8400.0, 6100.0, 9200.0, 7500.0, 10400.0, 5600.0, 8800.0, 6400.0, 9600.0, 7100.0, 11100.0, 5900.0, 8100.0, 6600.0, 10200.0, 7800.0, 5400.0]
+    let sizes: [f32; 18] = [2.6, 4.1, 1.9, 3.4, 2.8, 4.6, 2.1, 3.7, 1.7, 3.1, 4.4, 2.3, 3.9, 1.6, 3.2, 2.5, 4.8, 2.0]
+    let heats: [f32; 18] = [0.12, 0.78, 0.08, 0.62, 0.22, 0.88, 0.16, 0.48, 0.05, 0.82, 0.25, 0.56, 0.14, 0.92, 0.20, 0.44, 0.10, 0.70]
+    let phs: [f32; 18] = [0.04, 0.19, 0.31, 0.46, 0.58, 0.72, 0.84, 0.11, 0.27, 0.41, 0.53, 0.67, 0.79, 0.91, 0.15, 0.36, 0.62, 0.88]
+    for i in 0..18 {
+        let u = if reduced { phs[i] } else {
+            let p_u64 = periods[i].to_u64()
+            let raw = (e_ms % p_u64).to_f32() / periods[i] + phs[i]
+            if raw >= 1.0 { raw - 1.0 } else { raw }
+        }
+        let ea = env * clamp01_fx(u / 0.15) * (1.0 - sub_progress(u, 0.72, 1.0)) * (0.72 + (i % 3).to_f32() * 0.10)
+        if ea > 0.03 {
+            let px = (cx + x_rels[i] * spread_x) + n_ash.perlin2((i.to_f32() + 1.0) * 2.17, u * 3.1).value * 18.0 + (u - 0.5) * 14.0
+            let py = (cy + y_rels[i] * spread_y) - u * rises[i]
+            let dir: f32 = if (i % 2) == 0 { 1.0 } else { -1.0 }
+            let rot = (u * TWO_PI * 1.45 + phs[i] * TWO_PI) * dir
+            let tumb = std.f32.cos(u * TWO_PI * (1.2 + (i % 3).to_f32() * 0.45) + phs[i] * 5.0)
+            let fy = if tumb < 0.0 { if -tumb < 0.22 { 0.22 } else { -tumb } } else if tumb < 0.22 { 0.22 } else { tumb }
+            let cr = std.f32.cos(rot)
+            let sr = std.f32.sin(rot)
+            let sz = sizes[i]
+            let p0 = fx_pt(px + (-sz * cr + sz * 0.25 * fy * sr), py + (-sz * sr - sz * 0.25 * fy * cr))
+            let p1 = fx_pt(px + (sz * 0.85 * cr + sz * 0.55 * fy * sr), py + (sz * 0.85 * sr - sz * 0.55 * fy * cr))
+            let p2 = fx_pt(px + (sz * 0.55 * cr - sz * 0.60 * fy * sr), py + (sz * 0.55 * sr + sz * 0.60 * fy * cr))
+            let p3 = fx_pt(px + (-sz * 0.55 * cr - sz * 0.50 * fy * sr), py + (-sz * 0.55 * sr + sz * 0.50 * fy * cr))
+            let h = if heats[i] > 0.30 { clamp01_fx(heats[i] + (beat - 0.35) * 0.18) } else { heats[i] }
+            let dark_c = fx_rgb(if h > 0.30 { 0x241D1Bu32 } else { 0x141011u32 }, ea * 0.94)
+            let edge_c = if h > 0.30 {
+                fx_rgb(if h > 0.72 { 0xFFE08Cu32 } else { 0xD99A36u32 }, ea * (0.68 + h * 0.28))
+            } else {
+                fx_rgb(0x6E5434u32, ea * 0.48)
+            }
+            draw_gouraud_quad(mut c, p0, p1, p2, p3, dark_c, edge_c, edge_c, dark_c)
         }
     }
 }
@@ -1123,17 +1091,17 @@ priv fn draw_splash_drips(
 /// Renders the transparent startup splash graphic (`300×340` pt):
 ///   - zero card/backdrop (100% transparent compositor layer)
 ///   - floating tracked `"V E I N"` wordmark
-///   - volcanic crimson breathing halo behind the obsidian `vein.png` emblem
-///   - sweeping diagonal molten-crimson shimmer across the stone (real crack shines through)
-///   - 5 staggered glossy viscous blood streams & falling teardrops
-///   - 7 subtle drifting ember sparks
+///   - soft volcanic crimson breathing aura behind the obsidian `vein.png` emblem
+///   - organic inner V-fissure pulse via `brand:vein_glow`
+///   - 4 coalescing blood beads sliding into 1 central drop & pinching off
+///   - 18 tumbling gold/black volcanic ash flakes
 pub fn render_startup_splash(s: StartupSplashState, p: Palette, mut v: ui.View<Msg>) {
     let e_ms = s.elapsed_ms
     let reduced = s.reduced_motion
     let env = splash_envelope(e_ms, reduced)
     let beat = if reduced { 0.30 } else { cardiac_pulse_intensity(e_ms) }
     let e_f = e_ms.to_f32()
-    let slow_breath = if reduced { 0.35 } else { 0.5 - 0.5 * std.f32.cos(((e_ms % 3400u64).to_f32() / 3400.0) * TWO_PI) }
+    let slow_breath = splash_slow_breath(e_ms, reduced)
     let smooth_pulse = if reduced { 0.32 } else { beat * 0.6 + slow_breath * 0.4 }
 
     let cx = STARTUP_SPLASH_W * 0.5
@@ -1148,12 +1116,12 @@ pub fn render_startup_splash(s: StartupSplashState, p: Palette, mut v: ui.View<M
     v.stack("startup_splash", ui.Box { w: .Fixed { pt: STARTUP_SPLASH_W }, h: .Fixed { pt: STARTUP_SPLASH_H }, style: clear_st }) { mut v =>
         // Layer 1: breathing volcanic crimson aura behind the logo (<= 84 tris)
         v.canvas_styled("splash_aura", ui.Size { w: STARTUP_SPLASH_W, h: STARTUP_SPLASH_H }, clear_st) { mut c, _t =>
-            draw_splash_aura(mut c, cx, logo_cy, smooth_pulse, env, reduced)
+            draw_splash_aura_at(mut c, cx, logo_cy, 88.0, 82.0, smooth_pulse, env, reduced)
         }
 
-        // Layer 2: curved wet blood rivulets + 2 coalescing drops & falling teardrops (0 tris)
+        // Layer 2: coalescing blood beads & falling teardrop (0 tris)
         v.canvas_styled("splash_drips", ui.Size { w: STARTUP_SPLASH_W, h: STARTUP_SPLASH_H }, ov_st) { mut c, _t =>
-            draw_splash_drips(mut c, cx, e_ms, env, reduced)
+            draw_splash_drips_at(mut c, cx, 165.8, 34.0, 335.0, e_ms, env, reduced)
         }
 
         // Layer 3: centered obsidian `vein.png` emblem with quiet dark rim and organic inner V-fissure pulse
@@ -1178,7 +1146,7 @@ pub fn render_startup_splash(s: StartupSplashState, p: Palette, mut v: ui.View<M
                     draw_vein_logo(mut v, "sp_fallback", logo_size, p)
                 }
                 if s.logo_glow is .Some(glow_id) {
-                    let v_pulse_alpha = clamp01_fx(env * (if reduced { 0.14 } else { 0.08 + slow_breath * 0.18 + beat * 0.36 }))
+                    let v_pulse_alpha = logo_v_pulse_alpha(e_ms, env, reduced)
                     let glow_ov_st = v.style(ui.Style {
                         overlay: true
                         blocks_input: false
@@ -1194,45 +1162,7 @@ pub fn render_startup_splash(s: StartupSplashState, p: Palette, mut v: ui.View<M
 
         // Layer 4: 18 tumbling gold/black volcanic ash flakes (36 tris <= 128) + floating `"V E I N"`
         v.canvas_styled("splash_embers", ui.Size { w: STARTUP_SPLASH_W, h: STARTUP_SPLASH_H }, ov_st) { mut c, _t =>
-            let n_ash = noise.Noise { seed: 733u32 }
-            let xs: [f32; 18] = [58.0, 74.0, 92.0, 108.0, 128.0, 146.0, 166.0, 186.0, 206.0, 228.0, 242.0, 64.0, 84.0, 118.0, 158.0, 196.0, 222.0, 248.0]
-            let y0s: [f32; 18] = [190.0, 152.0, 225.0, 178.0, 240.0, 198.0, 218.0, 168.0, 232.0, 186.0, 148.0, 134.0, 208.0, 144.0, 244.0, 128.0, 212.0, 162.0]
-            let rises: [f32; 18] = [128.0, 118.0, 146.0, 132.0, 162.0, 140.0, 154.0, 124.0, 158.0, 136.0, 116.0, 112.0, 148.0, 122.0, 164.0, 114.0, 144.0, 126.0]
-            let periods: [f32; 18] = [6800.0, 8400.0, 6100.0, 9200.0, 7500.0, 10400.0, 5600.0, 8800.0, 6400.0, 9600.0, 7100.0, 11100.0, 5900.0, 8100.0, 6600.0, 10200.0, 7800.0, 5400.0]
-            let sizes: [f32; 18] = [2.6, 4.1, 1.9, 3.4, 2.8, 4.6, 2.1, 3.7, 1.7, 3.1, 4.4, 2.3, 3.9, 1.6, 3.2, 2.5, 4.8, 2.0]
-            let heats: [f32; 18] = [0.12, 0.78, 0.08, 0.62, 0.22, 0.88, 0.16, 0.48, 0.05, 0.82, 0.25, 0.56, 0.14, 0.92, 0.20, 0.44, 0.10, 0.70]
-            let phs: [f32; 18] = [0.04, 0.19, 0.31, 0.46, 0.58, 0.72, 0.84, 0.11, 0.27, 0.41, 0.53, 0.67, 0.79, 0.91, 0.15, 0.36, 0.62, 0.88]
-            for i in 0..18 {
-                let u = if reduced { phs[i] } else {
-                    let p_u64 = periods[i].to_u64()
-                    let raw = (e_ms % p_u64).to_f32() / periods[i] + phs[i]
-                    if raw >= 1.0 { raw - 1.0 } else { raw }
-                }
-                let ea = env * clamp01_fx(u / 0.15) * (1.0 - sub_progress(u, 0.72, 1.0)) * (0.72 + (i % 3).to_f32() * 0.10)
-                if ea > 0.03 {
-                    let px = xs[i] + n_ash.perlin2((i.to_f32() + 1.0) * 2.17, u * 3.1).value * 18.0 + (u - 0.5) * 14.0
-                    let py = y0s[i] - u * rises[i]
-                    let dir: f32 = if (i % 2) == 0 { 1.0 } else { -1.0 }
-                    let rot = (u * TWO_PI * 1.45 + phs[i] * TWO_PI) * dir
-                    let tumb = std.f32.cos(u * TWO_PI * (1.2 + (i % 3).to_f32() * 0.45) + phs[i] * 5.0)
-                    let fy = if tumb < 0.0 { if -tumb < 0.22 { 0.22 } else { -tumb } } else if tumb < 0.22 { 0.22 } else { tumb }
-                    let cr = std.f32.cos(rot)
-                    let sr = std.f32.sin(rot)
-                    let sz = sizes[i]
-                    let p0 = fx_pt(px + (-sz * cr + sz * 0.25 * fy * sr), py + (-sz * sr - sz * 0.25 * fy * cr))
-                    let p1 = fx_pt(px + (sz * 0.85 * cr + sz * 0.55 * fy * sr), py + (sz * 0.85 * sr - sz * 0.55 * fy * cr))
-                    let p2 = fx_pt(px + (sz * 0.55 * cr - sz * 0.60 * fy * sr), py + (sz * 0.55 * sr + sz * 0.60 * fy * cr))
-                    let p3 = fx_pt(px + (-sz * 0.55 * cr - sz * 0.50 * fy * sr), py + (-sz * 0.55 * sr + sz * 0.50 * fy * cr))
-                    let h = if heats[i] > 0.30 { clamp01_fx(heats[i] + (beat - 0.35) * 0.18) } else { heats[i] }
-                    let dark_c = fx_rgb(if h > 0.30 { 0x241D1Bu32 } else { 0x141011u32 }, ea * 0.94)
-                    let edge_c = if h > 0.30 {
-                        fx_rgb(if h > 0.72 { 0xFFE08Cu32 } else { 0xD99A36u32 }, ea * (0.68 + h * 0.28))
-                    } else {
-                        fx_rgb(0x6E5434u32, ea * 0.48)
-                    }
-                    draw_gouraud_quad(mut c, p0, p1, p2, p3, dark_c, edge_c, edge_c, dark_c)
-                }
-            }
+            draw_volcanic_ash_flakes(mut c, cx, 186.0, 98.0, 58.0, e_ms, beat, env, reduced)
         }
 
         let title_col = ui.Color.from_rgb(0xF2D6DAu32, env * 0.88)
