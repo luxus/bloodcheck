@@ -238,6 +238,161 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
         .OpenChromeDownload => model.pending_effects.push(.OpenUrl { url: "https://github.com/luxus/vein/releases/latest" })
         .SaveSettings => model.pending_effects.push(.SaveSettings)
 
+        // Wave 2 — Sidekick, Gamepad, Telemetry, Account & Wealth, Diagnostics
+        .ToggleRightClickExcludeMod(on) => {
+            model.settings.right_click_exclude_mod = on
+            model.pending_effects.push(.SaveSettings)
+        }
+        .ToggleStashScroll(on) => {
+            model.settings.stash_scroll_enabled = on
+            model.pending_effects.push(.SaveSettings)
+        }
+        .ToggleStashScrollReverse(on) => {
+            model.settings.stash_scroll_reverse = on
+            model.pending_effects.push(.SaveSettings)
+        }
+        .SetFindItemKey(text) => model.settings.hotkey_find_item = text.trim().clone()
+        .SetOpenWikiKey(text) => model.settings.hotkey_open_wiki = text.trim().clone()
+        .SetOpenCoeKey(text) => model.settings.hotkey_open_coe = text.trim().clone()
+        .SetWaystoneRegex(text) => model.settings.waystone_regex = text
+        .ToggleCompactListings(on) => {
+            model.settings.compact_listings = on
+            model.pending_effects.push(.SaveSettings)
+        }
+        .ToggleGamepad(on) => {
+            model.settings.gamepad_enabled = on
+            model.pending_effects.push(.SaveSettings)
+        }
+        .SetGamepadDeadzone(text) => {
+            let parsed = (try std.num.parse_f64(text.trim())).ok() ?? 0.28
+            model.settings.gamepad_deadzone = vein_platform.normalize_gamepad_deadzone(parsed.to_f32())
+            model.pending_effects.push(.SaveSettings)
+        }
+        .SetGamepadChord(value) => {
+            model.settings.gamepad_chord = vein_platform.normalize_gamepad_chord(value)
+            model.pending_effects.push(.SaveSettings)
+        }
+        .ToggleTelemetryHud(on) => {
+            model.settings.telemetry_hud_enabled = on
+            model.pending_effects.push(.SaveSettings)
+        }
+        .ToggleWhisperHud(on) => {
+            model.settings.whisper_hud_enabled = on
+            model.pending_effects.push(.SaveSettings)
+        }
+        .ToggleZoneReminder(on) => {
+            model.settings.zone_reminder_enabled = on
+            model.pending_effects.push(.SaveSettings)
+        }
+        .SyncAccountData => {
+            model.account_syncing = true
+            model.account_status = "Syncing PoE 2 characters & filters…"
+            model.pending_effects.push(.SyncAccount { league: model.settings.league.clone() })
+        }
+        .LoadWealthData => {
+            model.pending_effects.push(.LoadWealth { league: model.settings.league.clone() })
+        }
+        .LogActiveWealthItem => {
+            if model.phase is .Active { check } {
+                let item_name = check.item.name.clone() ?? (check.item.base_type.clone() ?? check.item.item_class.clone())
+                let base_opt = check.item.base_type.clone()
+                let qty: u64 = 1
+                let raw_tabs: Vec<(str, Vec<(str, Option<str>, u64)>)> = []
+                let carried: Vec<(str, Option<str>, u64)> = []
+                let snaps = model.wealth_history.snapshots
+                if !snaps.is_empty() {
+                    let latest = snaps[snaps.len() - 1]
+                    for ti in 0..latest.tabs.len() {
+                        let tab = latest.tabs[ti]
+                        let items: Vec<(str, Option<str>, u64)> = []
+                        for ii in 0..tab.items.len() {
+                            let e = tab.items[ii]
+                            if tab.tab_name == "Logged Checks" && e.name == item_name {
+                                carried.push((e.name.clone(), e.base_type.clone(), e.quantity + qty))
+                            } else {
+                                items.push((e.name.clone(), e.base_type.clone(), e.quantity))
+                            }
+                        }
+                        if tab.tab_name != "Logged Checks" {
+                            raw_tabs.push((tab.tab_name.clone(), items))
+                        } else {
+                            for ii in 0..items.len() {
+                                carried.push(items[ii].clone())
+                            }
+                        }
+                    }
+                }
+                let found = false
+                for ci in 0..carried.len() {
+                    if carried[ci].0 == item_name { found = true; break }
+                }
+                if !found {
+                    carried.push((item_name, base_opt, qty))
+                }
+                raw_tabs.push(("Logged Checks", carried))
+                let econ_val = model.economy_snapshot.clone() ?? vein_trade.EconomySnapshot {
+                    league: model.settings.league.clone()
+                    updated_at_unix: 0
+                    divine_to_exalted: 0.0
+                    divine_to_chaos: 0.0
+                    ninja_count: 0
+                    scout_count: 0
+                }
+                let snap = vein_trade.value_wealth_snapshot(
+                    model.settings.league.clone(),
+                    model.now_unix,
+                    .ManualSnapshot,
+                    raw_tabs.view_of(),
+                    econ_val,
+                )
+                model.pending_effects.push(.SaveWealthSnapshot { league: model.settings.league.clone(), snapshot: snap })
+            } else {
+                model.toast = "Price-check an item first"
+            }
+        }
+        .SaveWealthSnapshot => {
+            let snaps = model.wealth_history.snapshots
+            let raw_tabs: Vec<(str, Vec<(str, Option<str>, u64)>)> = []
+            if !snaps.is_empty() {
+                let latest = snaps[snaps.len() - 1]
+                for ti in 0..latest.tabs.len() {
+                    let tab = latest.tabs[ti]
+                    let items: Vec<(str, Option<str>, u64)> = []
+                    for ii in 0..tab.items.len() {
+                        let e = tab.items[ii]
+                        items.push((e.name.clone(), e.base_type.clone(), e.quantity))
+                    }
+                    raw_tabs.push((tab.tab_name.clone(), items))
+                }
+            }
+            let econ_val = model.economy_snapshot.clone() ?? vein_trade.EconomySnapshot {
+                league: model.settings.league.clone()
+                updated_at_unix: 0
+                divine_to_exalted: 0.0
+                divine_to_chaos: 0.0
+                ninja_count: 0
+                scout_count: 0
+            }
+            let snap = vein_trade.value_wealth_snapshot(
+                model.settings.league.clone(),
+                model.now_unix,
+                .ManualSnapshot,
+                raw_tabs.view_of(),
+                econ_val,
+            )
+            model.pending_effects.push(.SaveWealthSnapshot { league: model.settings.league.clone(), snapshot: snap })
+        }
+        .CopyDiagnostics => {
+            model.pending_effects.push(.CopyText {
+                text: model.diag_log.format_text()
+                toast: "Copied diagnostics"
+            })
+        }
+        .ClearDiagnostics => {
+            model.diag_log.clear()
+            model.toast = "Diagnostics cleared"
+        }
+
         // Themes
         .SetThemeFilter(text) => model.theme_selector.query = text
         .PickTheme(id) => {
@@ -254,12 +409,15 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
         // Keyboard / controller navigation
         .NavPrevScreen => {
             model.screen = match model.screen {
-                .Popup => .Settings
+                .Popup => .Wealth
                 .Search => .Popup
                 .Settings | .Guide | .Themes => .Search
+                .Wealth => .Settings
             }
             if model.screen is .Search {
                 model.focus_search_field = true
+            } else if model.screen is .Wealth {
+                model.pending_effects.push(.LoadWealth { league: model.settings.league.clone() })
             }
             model.toast = ""
         }
@@ -267,10 +425,13 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
             model.screen = match model.screen {
                 .Popup => .Search
                 .Search => .Settings
-                .Settings | .Guide | .Themes => .Popup
+                .Settings | .Guide | .Themes => .Wealth
+                .Wealth => .Popup
             }
             if model.screen is .Search {
                 model.focus_search_field = true
+            } else if model.screen is .Wealth {
+                model.pending_effects.push(.LoadWealth { league: model.settings.league.clone() })
             }
             model.toast = ""
         }
@@ -336,11 +497,16 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
             match model.screen {
                 .Popup => {
                     if model.popup_focus_pane == 0u8 {
-                        if model.popup_mod_cursor > 0 {
-                            model.popup_mod_cursor -= 1
-                            if model.phase is .Active { check } {
-                                let vis = visible_mod_row_index(check, model.popup_mod_cursor)
-                                model.pending_scroll_follow = .Some(.PopupMod(vis))
+                        if model.phase is .Active { check } {
+                            let i = model.popup_mod_cursor
+                            while i > 0 {
+                                i -= 1
+                                if !check.mods[i].hidden || check.show_hidden_mods {
+                                    model.popup_mod_cursor = i
+                                    let vis = visible_mod_row_index(check, i)
+                                    model.pending_scroll_follow = .Some(.PopupMod(vis))
+                                    break
+                                }
                             }
                         }
                     } else if model.popup_listing_cursor > 0 {
@@ -355,7 +521,18 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
                     }
                 }
                 .Settings | .Guide | .Themes => {
-                    model.settings_tab = prev_settings_tab(model.settings_tab)
+                    if model.listing_dropdown_open {
+                        if model.settings_listing_dd_cursor > 0 {
+                            model.settings_listing_dd_cursor -= 1
+                        }
+                    } else {
+                        model.settings_tab = prev_settings_tab(model.settings_tab)
+                    }
+                }
+                .Wealth => {
+                    if model.scroll_key_wealth != 0u64 {
+                        model.pending_effects.push(.ScrollByDelta { key: model.scroll_key_wealth, delta_y: -64.0 })
+                    }
                 }
             }
         }
@@ -364,10 +541,15 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
                 .Popup => {
                     if model.phase is .Active { check } {
                         if model.popup_focus_pane == 0u8 {
-                            if model.popup_mod_cursor + 1 < check.mods.len() {
-                                model.popup_mod_cursor += 1
-                                let vis = visible_mod_row_index(check, model.popup_mod_cursor)
-                                model.pending_scroll_follow = .Some(.PopupMod(vis))
+                            let i = model.popup_mod_cursor + 1
+                            while i < check.mods.len() {
+                                if !check.mods[i].hidden || check.show_hidden_mods {
+                                    model.popup_mod_cursor = i
+                                    let vis = visible_mod_row_index(check, i)
+                                    model.pending_scroll_follow = .Some(.PopupMod(vis))
+                                    break
+                                }
+                                i += 1
                             }
                         } else if check.outcome is .Results { result } {
                             if model.popup_listing_cursor + 1 < result.listings.len() {
@@ -379,19 +561,32 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
                 }
                 .Search => {
                     if model.economy_snapshot is .Some(snap) {
-                        let rows = vein_overlay.search_economy_entry_indices(
+                        let rows = model.search_cache.get_or_search(
                             snap,
+                            model.economy_rev,
                             model.item_search.query,
                             model.item_search.category_index,
                         )
-                        if model.search_row_cursor + 1 < rows.len() {
+                        let rendered_cap: u64 = if rows.len() > 60 { 60u64 } else { rows.len() }
+                        if rendered_cap > 0 && model.search_row_cursor + 1 < rendered_cap {
                             model.search_row_cursor += 1
                             model.pending_scroll_follow = .Some(.SearchRow(model.search_row_cursor))
                         }
                     }
                 }
                 .Settings | .Guide | .Themes => {
-                    model.settings_tab = next_settings_tab(model.settings_tab)
+                    if model.listing_dropdown_open {
+                        if model.settings_listing_dd_cursor + 1 < 5u64 {
+                            model.settings_listing_dd_cursor += 1
+                        }
+                    } else {
+                        model.settings_tab = next_settings_tab(model.settings_tab)
+                    }
+                }
+                .Wealth => {
+                    if model.scroll_key_wealth != 0u64 {
+                        model.pending_effects.push(.ScrollByDelta { key: model.scroll_key_wealth, delta_y: 64.0 })
+                    }
                 }
             }
         }
@@ -404,6 +599,7 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
                             if idx < check.mods.len() {
                                 let next = check.clone()
                                 next.apply_mod_cycle(idx)
+                                next.min_match_count = next.effective_min_match_count()
                                 model.phase = .Active { check: next }
                             }
                         }
@@ -429,6 +625,15 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
                         model.pending_effects.push(.OpenUrl { url })
                     }
                 }
+                .Settings => {
+                    if model.listing_dropdown_open {
+                        let opts: [str; 5] = ["available", "securable", "onlineleague", "online", "any"]
+                        let ci = if model.settings_listing_dd_cursor < 5 { model.settings_listing_dd_cursor } else { 0u64 }
+                        model.settings.listing_status = opts[ci].clone()
+                        model.listing_dropdown_open = false
+                        model.pending_effects.push(.SaveSettings)
+                    }
+                }
                 _ => {}
             }
         }
@@ -440,6 +645,7 @@ pub fn apply_settings_msg(mut model: Model, move msg: Msg) {
                         if idx < check.mods.len() {
                             let next = check.clone()
                             next.apply_mod_exclude(idx)
+                            next.min_match_count = next.effective_min_match_count()
                             model.phase = .Active { check: next }
                         }
                     }
@@ -515,6 +721,9 @@ priv fn apply_hotkey_target(mut model: Model, target: HotkeyTarget, move value: 
         .Locked => model.settings.hotkey_locked = value
         .ItemSearch => model.settings.hotkey_item_search = value
         .Settings => model.settings.hotkey_settings = value
+        .FindItem => model.settings.hotkey_find_item = value ?? ""
+        .OpenWiki => model.settings.hotkey_open_wiki = value ?? ""
+        .OpenCoe => model.settings.hotkey_open_coe = value ?? ""
         .Chat(idx) => {
             if idx < model.settings.chat_commands.len() {
                 model.settings.chat_commands[idx].hotkey = value

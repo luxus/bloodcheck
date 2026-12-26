@@ -155,3 +155,63 @@ pub fn render_check_history_strip(model: Model, p: Palette, mut v: ui.View<Msg>)
         v.spacer("hist_sp", .Fill, .Fixed { pt: 1.0 })
     }
 }
+
+/// Renders a compact 24-bucket sparkline paired with optional mini volume bars beneath it.
+pub fn render_sparkline_with_volume(
+    mut v: ui.View<Msg>,
+    key: str,
+    prices: [f64],
+    volumes: [f64],
+    w: f32,
+    h: f32,
+    positive: bool,
+    p: Palette,
+) {
+    v.col(key, ui.Box { w: .Fixed { pt: w }, gap: 1.5 }) { mut v =>
+        draw_sparkline(mut v, "sp", prices, w, h, positive, p)
+        let n = if volumes.len() > 24 { 24u64 } else { volumes.len() }
+        if n >= 2 {
+            let max_v: f64 = 0.0
+            let start = volumes.len() - n
+            for i in start..volumes.len() {
+                if std.f64.is_finite(volumes[i]) && volumes[i] > max_v {
+                    max_v = volumes[i]
+                }
+            }
+            if max_v > 0.0 {
+                let bar_h: f32 = 6.0
+                let ink = ui.Color.over_srgb(p.well_canvas, if positive { p.success } else { p.danger }, 0.48)
+                v.canvas_static("vol", ui.Size { w, h: bar_h }) { mut c =>
+                    let step = w / n.to_f32()
+                    let st = ui.canvas.StrokeStyle { width: if step > 2.2 { step - 0.8 } else { 1.2 }, ink, caps: 0u32 }
+                    for i in 0..n {
+                        let raw = volumes[start + i]
+                        let frac = if std.f64.is_finite(raw) && raw > 0.0 { (raw / max_v).to_f32() } else { 0.0 }
+                        let bh = if frac * bar_h < 1.0 && frac > 0.0 { 1.0 } else { frac * bar_h }
+                        if bh > 0.0 {
+                            let x = i.to_f32() * step + step * 0.5
+                            c.line(ui.canvas.Pt.new(x, bar_h), ui.canvas.Pt.new(x, bar_h - bh), st)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Renders a Waystone Regex Pass/Fail badge when `pattern` is non-empty and the item is a Waystone.
+pub fn render_waystone_regex_badge(
+    verdict: vein_overlay.WaystoneRegexVerdict,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    match verdict.status {
+        .Neutral => {}
+        .Good => status_pill(mut v, "ws_regex_ok", "Regex Pass", .Success, p)
+        .Bad => {
+            let off_n = verdict.offending_mod_indices.len()
+            let lbl = if off_n > 0 { "Regex Fail ($off_n)" } else { "Regex Fail" }
+            status_pill(mut v, "ws_regex_bad", lbl, .Danger, p)
+        }
+    }
+}

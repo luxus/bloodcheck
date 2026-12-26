@@ -33,9 +33,80 @@ pub fn render_shortcuts_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
             shortcut_row(mut v, model, ShortcutRowSpec { target: .Settings, key: "r_settings_k", title: "Open Settings", desc: "Opens this Settings window from anywhere.", value: s.hotkey_settings.clone() ?? "" }, p)
             divider_h(mut v, "d_sh5", p)
 
+            shortcut_row(mut v, model, ShortcutRowSpec { target: .FindItem, key: "r_find_item", title: "Find Item in Stash / Tree", desc: "Copies hovered item, extracts its name/notable, and runs Ctrl+F in PoE 2.", value: s.hotkey_find_item.clone() }, p)
+            divider_h(mut v, "d_sh6", p)
+
+            shortcut_row(mut v, model, ShortcutRowSpec { target: .OpenWiki, key: "r_open_wiki", title: "Open Wiki (Hovered)", desc: "Directly opens the hovered item's poe2wiki page.", value: s.hotkey_open_wiki.clone() }, p)
+            divider_h(mut v, "d_sh7", p)
+
+            shortcut_row(mut v, model, ShortcutRowSpec { target: .OpenCoe, key: "r_open_coe", title: "Open Craft of Exile (Hovered)", desc: "Opens the hovered item in Craft of Exile PoE 2.", value: s.hotkey_open_coe.clone() }, p)
+            divider_h(mut v, "d_sh8", p)
+
+            v.row("r_stash_scroll", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+                settings_row_copy(mut v, "rss_c", "Ctrl + Mouse Wheel stash scroll", "Scroll between stash tabs with Ctrl+Wheel while PoE 2 is focused.", p)
+                v.row("rss_ctrl", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    filter_chip(mut v, "rss_rev", if s.stash_scroll_reverse { "Reversed" } else { "Normal" }, if s.stash_scroll_reverse { Tone.Accent } else { Tone.Neutral }, !s.stash_scroll_reverse, p, .ToggleStashScrollReverse(!s.stash_scroll_reverse))
+                    themed_switch(mut v, "sw_stash_scroll", s.stash_scroll_enabled, p, .ToggleStashScroll(!s.stash_scroll_enabled))
+                }
+            }
+            divider_h(mut v, "d_sh9", p)
+
             v.row("r_reset_sh", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
                 settings_row_copy(mut v, "rrs_c", "Default chords", "Restore Ctrl+D, Ctrl+Alt+D, Ctrl+Space, and Ctrl+Alt+S.", p)
                 btn_neutral(mut v, "btn_reset_sh", "Reset defaults", p, .ResetShortcuts)
+            }
+        }
+
+        // Gamepad, Overlay & HUD Options
+        settings_section_header(mut v, "ov_hdr", .Sliders, "Controller & Overlay Behavior", "Gamepad, Waystones, HUD", p)
+        v.col("ov_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: card_style(mut v, p, 0.0, 10.0) }) { mut v =>
+            v.row("r_rclick_excl", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+                settings_row_copy(mut v, "rce_c", "Right-click excludes mod", "Opt-in: right-clicking a modifier row sets it to Exclude (NOT).", p)
+                themed_switch(mut v, "sw_rclick_excl", s.right_click_exclude_mod, p, .ToggleRightClickExcludeMod(!s.right_click_exclude_mod))
+            }
+            divider_h(mut v, "d_ov1", p)
+            v.row("r_compact", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+                settings_row_copy(mut v, "cmp_c", "Compact listings", "Denser listing rows so more trade results fit without scrolling.", p)
+                themed_switch(mut v, "sw_compact", s.compact_listings, p, .ToggleCompactListings(!s.compact_listings))
+            }
+            divider_h(mut v, "d_ov2", p)
+            v.row("r_ws_regex", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+                settings_row_copy(mut v, "wsr_c", "Waystone regex check", "Highlights offending mods and shows a Pass/Fail badge on Waystones.", p)
+                v.field(
+                    "fld_ws_regex",
+                    "e.g. !\"reflect|no regen\" rarity",
+                    s.waystone_regex.clone(),
+                    ui.FieldSpec { w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 28.0 }, style: field_style(mut v, p) },
+                    |move text| .SetWaystoneRegex(move text),
+                )
+            }
+            divider_h(mut v, "d_ov3", p)
+            v.row("r_gp", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+                settings_row_copy(mut v, "gp_c", "Gamepad support", if model.gamepad_connected { "Controller detected — chord triggers price check." } else { "Auto-detects Linux evdev & Windows XInput controllers." }, p)
+                v.row("gp_ctrl", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.field(
+                        "fld_gp_dz",
+                        "0.28",
+                        "${s.gamepad_deadzone}",
+                        ui.FieldSpec { w: .Fixed { pt: 52.0 }, h: .Fixed { pt: 26.0 }, style: bound_field_style(mut v, p) },
+                        |move text| .SetGamepadDeadzone(move text),
+                    )
+                    let chord = vein_platform.normalize_gamepad_chord(s.gamepad_chord.clone())
+                    v.row("seg_gp_chord", ui.Box { w: .Hug, gap: 2.0, align: .Center, style: seg_track_style(mut v, p) }) { mut v =>
+                        segment_btn(mut v, "gc_brb", "Back+RB", chord != "l3+r3", p, .SetGamepadChord("back+rb"))
+                        segment_btn(mut v, "gc_l3r3", "L3+R3", chord == "l3+r3", p, .SetGamepadChord("l3+r3"))
+                    }
+                    themed_switch(mut v, "sw_gp", s.gamepad_enabled, p, .ToggleGamepad(!s.gamepad_enabled))
+                }
+            }
+            divider_h(mut v, "d_ov4", p)
+            v.row("r_huds", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+                settings_row_copy(mut v, "hud_c", "Live HUD strips", "Toggle session telemetry, incoming whisper actions, and zone reminders.", p)
+                v.row("hud_ctrl", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    filter_chip(mut v, "tg_tel", if s.telemetry_hud_enabled { "✓ Telemetry" } else { "Telemetry" }, if s.telemetry_hud_enabled { Tone.Accent } else { Tone.Neutral }, !s.telemetry_hud_enabled, p, .ToggleTelemetryHud(!s.telemetry_hud_enabled))
+                    filter_chip(mut v, "tg_wh", if s.whisper_hud_enabled { "✓ Whispers" } else { "Whispers" }, if s.whisper_hud_enabled { Tone.Accent } else { Tone.Neutral }, !s.whisper_hud_enabled, p, .ToggleWhisperHud(!s.whisper_hud_enabled))
+                    filter_chip(mut v, "tg_zr", if s.zone_reminder_enabled { "✓ Reminders" } else { "Reminders" }, if s.zone_reminder_enabled { Tone.Accent } else { Tone.Neutral }, !s.zone_reminder_enabled, p, .ToggleZoneReminder(!s.zone_reminder_enabled))
+                }
             }
         }
 
@@ -291,6 +362,65 @@ pub fn render_account_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
             .UserShield,
             "Why connect your PoE 2 account?",
             "Prevents trade search rate-limit timeouts (higher GGG API limits) and enables the one-click Teleport to Hideout button on listings. Credentials are stored locally only (mode 0600).",
+            p,
+        )
+
+        // Live PoE 2 Characters & Online Filters sync card
+        v.col("sec_account_live", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            settings_section_header(mut v, "al_hdr", .UserShield, "Characters & Online Filters", model.account_status.clone(), p)
+            v.col("al_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_style(mut v, p, 12.0, 14.0) }) { mut v =>
+                v.row("al_top", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                    settings_row_copy(
+                        mut v,
+                        "al_c",
+                        "Live PoE 2 Account Sync",
+                        "Fetches your characters/levels and online item filters using your saved POESESSID.",
+                        p,
+                    )
+                    v.row("al_acts", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        let sync_lbl = if model.account_syncing { "Syncing…" } else { "Sync PoE 2 Characters & Filters" }
+                        btn_primary(mut v, "btn_sync_acc", sync_lbl, p, .SyncAccountData)
+                        btn_neutral(mut v, "btn_open_wealth", "Wealth (F4)", p, .Go(.Wealth))
+                    }
+                }
+                if !model.account_state.characters.is_empty() {
+                    divider_h(mut v, "d_al1", p)
+                    let chars = model.account_state.characters
+                    let clim: u64 = if chars.len() > 6 { 6 } else { chars.len() }
+                    for ci in 0..clim {
+                        let ch = chars[ci]
+                        v.row("ach_$ci", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                            v.text("cn", vein_overlay.clip_line(ch.name.clone(), 24), text_style(mut v, font_strong(), p.text_base))
+                            status_pill(mut v, "clv", "Lv ${ch.level}", .Accent, p)
+                            v.text("ccl", ch.class_name.clone(), text_style(mut v, font_desc(), p.text_muted))
+                            v.spacer("csp", .Fill, .Fixed { pt: 1.0 })
+                            v.text("clg", ch.league.clone(), text_style(mut v, font_meta(), p.text_faint))
+                        }
+                    }
+                }
+                if !model.account_state.filters.is_empty() {
+                    divider_h(mut v, "d_al2", p)
+                    v.text("af_hdr", "Online Item Filters (${model.account_state.filters.len()})", text_style(mut v, font_meta(), p.text_faint))
+                    let flim: u64 = if model.account_state.filters.len() > 5 { 5 } else { model.account_state.filters.len() }
+                    for fi in 0..flim {
+                        let fl = model.account_state.filters[fi]
+                        v.row("af_$fi", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                            v.text("fn", vein_overlay.clip_line(fl.filter_name.clone(), 34), text_style(mut v, font_desc(), p.text_base))
+                            status_pill(mut v, "frlm", fl.realm.clone(), .Muted, p)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Honest GGG OAuth 2.1 readiness status
+        callout_box(
+            mut v,
+            "acc_oauth_status",
+            Tone.Warning,
+            .Key,
+            "GGG OAuth 2.1 (Ready when PoE 2 Stash API opens)",
+            "PKCE S256 OAuth flow is wired in vein_trade. ${vein_trade.POE2_STASH_API_PENDING_REASON}",
             p,
         )
 

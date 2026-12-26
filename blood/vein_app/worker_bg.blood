@@ -1,0 +1,372 @@
+namespace vein_app
+
+/// Command sent from the UI loop to the background (non-interactive) worker task.
+pub enum BgWorkerCmd {
+    FetchLeagues
+    RefreshEconomy { league: str, force: bool }
+    FetchIcons { urls: Vec<str> }
+    FetchItemHistory { item_id: u64, item_name: str, league: str, currency: str }
+    SaveSettings { settings: vein_platform.AppSettings }
+    SaveCredentials { creds: vein_trade.TradeCredentials }
+    PasteCurl { raw: str }
+    ReloadCredentials
+    CheckUpdates { auto_download: bool }
+    DownloadUpdate { version: str, asset: vein_trade.ReleaseAssetInfo, notes_url: str }
+    InstallUpdate { staged_path: str, asset_name: str }
+    RegisterChromeHost
+    AutoRegisterChromeHost
+    OpenUrl { url: str }
+    SyncAccount { league: str }
+    LoadWealth { league: str }
+    SaveWealthSnapshot { league: str, snapshot: vein_trade.WealthSnapshot }
+    Shutdown
+}
+
+priv fn push_icon_event(ev_tx: std.sync.Sink<WorkerEvent>, move url: str, move rgba: Vec<u8>, w: u64, h: u64) needs { std.sys.Clock } {
+    let pending = WorkerEvent.IconDecoded { url, rgba, w, h }
+    for attempt in 0..20 {
+        match ev_tx.try_send(pending.clone()) {
+            .Ok(()) => break
+            .Err(_) => {
+                if attempt < 19 {
+                    std.time.sleep(std.time.millis(5))
+                }
+            }
+        }
+    }
+}
+
+/// Background worker loop: handles icons, economy sync, item history, updater, Chrome host,
+/// credentials/settings persistence, account character/filter sync, and wealth snapshots off the interactive lane.
+pub fn run_bg_worker_loop(
+    bg_rx: std.sync.Channel<BgWorkerCmd>,
+    ev_tx: std.sync.Sink<WorkerEvent>,
+    hotkey_tx: std.sync.Sink<vein_platform.AppSettings>,
+    initial_creds: vein_trade.TradeCredentials,
+    initial_rules_preset: str,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, http.Client, vein_platform.NativeFs, vein_platform.LinuxNative, vein_platform.WindowsNative, vein_trade.NativeFs } {
+    let creds = initial_creds.clone()
+    let active_preset = vein_platform.normalize_rules_preset(initial_rules_preset)
+    let icon_mem = vein_trade.IconMemoryCache.new()
+
+    loop {
+        let cmd = match (try bg_rx.recv()) {
+            .Ok(c) => move c
+            .Err(_) => break
+        }
+        match move cmd {
+            .Shutdown => break
+            .FetchLeagues => {
+                match vein_trade.TradeClient.new(creds.clone()) {
+                    .Ok(client) => {
+                        match client.fetch_leagues() {
+                            .Ok(infos) => {
+                                let names: Vec<str> = []
+                                for i in 0..infos.len() {
+                                    names.push(infos[i].id.clone())
+                                }
+                                let _ = ev_tx.try_send(.LeaguesLoaded { leagues: names, error: "" })
+                            }
+                            .Err(err) => {
+                                let msg = std.text.show(err)
+                                let _ = ev_tx.try_send(.DiagLog { line: "FetchLeagues failed: $msg" })
+                                let _ = ev_tx.try_send(.LeaguesLoaded { leagues: [], error: msg })
+                            }
+                        }
+                    }
+                    .Err(err) => {
+                        let _ = ev_tx.try_send(.LeaguesLoaded { leagues: [], error: std.text.show(err) })
+                    }
+                }
+            }
+            .RefreshEconomy { league, force } => {
+                let now = vein_trade.now_unix_secs()
+                if refresh_stats_cache_if_stale(creds.clone(), now, force) is .Some(fresh_db) {
+                    let _ = ev_tx.try_send(.StatDbUpdated { db: fresh_db })
+                }
+                if !force {
+                    if vein_trade.EconomyCacheStore.load_for_league(league.clone()) is .Ok(.Some(cached)) {
+                        if !cached.is_stale(now, vein_trade.DEFAULT_ECONOMY_TTL_SECS) {
+                            let status = format_economy_status(cached, now)
+                            let _ = ev_tx.try_send(.EconomyLoaded { snapshot: cached, status })
+                            continue
+                        }
+                    }
+                }
+                let _ = ev_tx.try_send(.EconomyStatus { status: "Fetching poe.ninja & poe2scout..." })
+                let client = vein_trade.EconomyClient.new()
+                match client.fetch_league_snapshot(league.clone()) {
+                    .Ok(snap) => {
+                        let _ = vein_trade.EconomyCacheStore.save(snap.clone())
+                        let status = format_economy_status(snap, now)
+                        let _ = ev_tx.try_send(.EconomyLoaded { snapshot: snap, status })
+                    }
+                    .Err(err) => {
+                        let msg = std.text.show(err)
+                        let _ = ev_tx.try_send(.DiagLog { line: "Economy sync failed: $msg" })
+                        let _ = ev_tx.try_send(.EconomyStatus { status: "Economy sync failed: $msg" })
+                    }
+                }
+            }
+            .FetchIcons { urls } => {
+                let debug_icons = std.sys.Env.var("VEIN_DEBUG_ICONS") is .Some("1")
+                let now = vein_trade.now_unix_secs()
+                let limit = if urls.len() > 128 { 128u64 } else { urls.len() }
+                for i in 0..limit {
+                    let url = urls[i]
+                    let bytes_opt: Option<Vec<u8>> = match vein_trade.IconCacheStore.load_cached(url.clone()) {
+                        .Some(cached) => .Some(move cached)
+                        .None => match vein_trade.fetch_icon_bytes_cached(mut icon_mem, url.clone(), now) {
+                            .Ok(fetched) => {
+                                let _ = vein_trade.IconCacheStore.save_cached(url.clone(), fetched.view_of())
+                                .Some(move fetched)
+                            }
+                            .Err(err) => {
+                                if debug_icons {
+                                    std.sys.Stdio.eprintln("vein: icon fetch failed ($url): ${std.text.show(err)}")
+                                }
+                                .None
+                            }
+                        }
+                    }
+                    if bytes_opt is .Some(bytes) {
+                        if decode_icon_rgba(bytes.view_of()) is .Some((rgba, w, h)) {
+                            push_icon_event(ev_tx, move url.clone(), move rgba, w, h)
+                        } else if debug_icons {
+                            std.sys.Stdio.eprintln("vein: icon decode failed ($url)")
+                        }
+                    }
+                }
+            }
+            .FetchItemHistory { item_id, item_name, league, currency } => {
+                if item_id == 0 {
+                    continue
+                }
+                let client = vein_trade.Poe2ScoutClient.new()
+                let ref_cur = if currency.trim().is_empty() { "exalted" } else { currency.trim().clone() }
+                match client.fetch_item_history(league, item_id, ref_cur, 24u32) {
+                    .Ok(resp) => {
+                        let prices: Vec<f64> = []
+                        let volumes: Vec<f64> = []
+                        for li in 0..resp.logs.len() {
+                            let log = resp.logs[li]
+                            if std.f64.is_finite(log.price) && log.price >= 0.0 {
+                                prices.push(log.price)
+                                volumes.push(log.quantity ?? 0.0)
+                            }
+                        }
+                        if prices.len() >= 2 {
+                            let _ = ev_tx.try_send(.ItemHistoryLoaded { item_name, prices, volumes })
+                        }
+                    }
+                    .Err(err) => {
+                        let _ = ev_tx.try_send(.DiagLog { line: "History fetch failed ($item_name): ${std.text.show(err)}" })
+                    }
+                }
+            }
+            .SaveSettings { settings } => {
+                let saved = vein_platform.SettingsStore.save_default(settings.clone())
+                let ok = saved is .Ok(_)
+                let next_preset = vein_platform.normalize_rules_preset(settings.rules_preset.clone())
+                if next_preset != active_preset {
+                    active_preset = next_preset.clone()
+                    let (reloaded, _st) = load_smart_rules_for_preset(next_preset)
+                    let _ = ev_tx.try_send(.RulesUpdated { rules: reloaded })
+                }
+                if ok {
+                    let _ = hotkey_tx.try_send(settings)
+                }
+                let _ = ev_tx.try_send(.SettingsSaved {
+                    ok
+                    toast: if ok { "Settings saved" } else { "Settings save failed" }
+                })
+            }
+            .SaveCredentials { creds: next } => {
+                next.source = .Some("manual")
+                match vein_trade.save_default(next.clone()) {
+                    .Ok(_) => {
+                        creds = next.clone()
+                        let has = if next.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
+                        let _ = ev_tx.try_send(.CredentialsUpdated {
+                            has_poesessid: has
+                            from_chrome_sync: false
+                            poesessid: next.poesessid ?? ""
+                            cf: next.cf_clearance ?? ""
+                            ua: next.user_agent
+                            status: "Credentials saved (mode 0600)"
+                            toast: "Credentials saved"
+                        })
+                    }
+                    .Err(err) => {
+                        let msg = std.text.show(err)
+                        let _ = ev_tx.try_send(.DiagLog { line: "Save credentials failed: $msg" })
+                        let _ = ev_tx.try_send(.Toast { text: "Save credentials failed: $msg" })
+                    }
+                }
+            }
+            .PasteCurl { raw } => {
+                match vein_trade.parse_curl_credentials(raw) {
+                    .Ok(parsed) => {
+                        parsed.source = .Some("manual")
+                        let _ = vein_trade.save_default(parsed.clone())
+                        creds = parsed.clone()
+                        let has = if parsed.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
+                        let _ = ev_tx.try_send(.CredentialsUpdated {
+                            has_poesessid: has
+                            from_chrome_sync: false
+                            poesessid: parsed.poesessid ?? ""
+                            cf: parsed.cf_clearance ?? ""
+                            ua: parsed.user_agent
+                            status: "Imported from cURL (mode 0600)"
+                            toast: "Session imported from cURL"
+                        })
+                    }
+                    .Err(err) => {
+                        let _ = ev_tx.try_send(.Toast { text: "cURL import failed: ${std.text.show(err)}" })
+                    }
+                }
+            }
+            .ReloadCredentials => {
+                let next = load_credentials_or_default()
+                creds = next.clone()
+                let has = if next.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
+                let from_chrome = has && (next.source is .Some("chrome_sync"))
+                let _ = ev_tx.try_send(.CredentialsUpdated {
+                    has_poesessid: has
+                    from_chrome_sync: from_chrome
+                    poesessid: next.poesessid ?? ""
+                    cf: next.cf_clearance ?? ""
+                    ua: next.user_agent
+                    status: if has { "Session reloaded (mode 0600)" } else { "No POESESSID stored" }
+                    toast: if has { "Credentials reloaded" } else { "No credentials found" }
+                })
+            }
+            .CheckUpdates { auto_download } => {
+                let status = run_check_updates()
+                if auto_download {
+                    if status is .Available { version, notes_url, can_install, asset_name, download_url, sha256_url, sig_url } {
+                        if can_install {
+                            let v = version.clone()
+                            let asset = vein_trade.ReleaseAssetInfo {
+                                name: asset_name.clone()
+                                download_url: download_url.clone()
+                                sha256_url: sha256_url.clone()
+                                sig_url: sig_url.clone()
+                            }
+                            let _ = ev_tx.try_send(.UpdateChecked { status: .Downloading { version: v.clone() } })
+                            let dl_status = run_download_update(v, asset, notes_url.clone())
+                            let _ = ev_tx.try_send(.UpdateChecked { status: dl_status })
+                            continue
+                        }
+                    }
+                }
+                let _ = ev_tx.try_send(.UpdateChecked { status })
+            }
+            .DownloadUpdate { version, asset, notes_url } => {
+                let _ = ev_tx.try_send(.UpdateChecked { status: .Downloading { version: version.clone() } })
+                let dl_status = run_download_update(version, asset, notes_url)
+                let _ = ev_tx.try_send(.UpdateChecked { status: dl_status })
+            }
+            .InstallUpdate { staged_path, asset_name } => {
+                match run_apply_update(staged_path, asset_name) {
+                    .Ok(()) => {
+                        let _ = ev_tx.try_send(.Toast { text: "Restarting to install update…" })
+                        let _ = ev_tx.try_send(.UpdateRestarting)
+                    }
+                    .Err(msg) => {
+                        let _ = ev_tx.try_send(.DiagLog { line: "Update install failed: $msg" })
+                        let _ = ev_tx.try_send(.UpdateChecked { status: .Error { message: msg } })
+                    }
+                }
+            }
+            .RegisterChromeHost => {
+                match install_chrome_host_manifest(.None, .None) {
+                    .Ok(msg) => { let _ = ev_tx.try_send(.ChromeHostUpdated { registered: true, status: msg.clone(), toast: msg }) }
+                    .Err(msg) => { let _ = ev_tx.try_send(.ChromeHostUpdated { registered: false, status: msg.clone(), toast: msg }) }
+                }
+            }
+            .AutoRegisterChromeHost => {
+                if install_chrome_host_manifest(.None, .None) is .Ok(msg) {
+                    let _ = ev_tx.try_send(.ChromeHostUpdated { registered: true, status: msg, toast: "" })
+                }
+            }
+            .OpenUrl { url } => {
+                if !safe_open_external_url(url) {
+                    let _ = ev_tx.try_send(.Toast { text: "Refused disallowed URL" })
+                }
+            }
+            .SyncAccount { league } => {
+                let _ = league
+                let state = vein_trade.AccountState.from_credentials(creds.clone(), .None)
+                if !state.is_connected() {
+                    let _ = ev_tx.try_send(.AccountSynced {
+                        state
+                        status: "Connect POESESSID first"
+                        toast: "Account sync needs POESESSID"
+                    })
+                    continue
+                }
+                match vein_trade.TradeClient.new(creds.clone()) {
+                    .Ok(client) => {
+                        let chars_res = vein_trade.fetch_poe2_characters(mut client, creds.clone())
+                        let filters_res = vein_trade.fetch_account_filters(mut client, creds.clone())
+                        let err_msg = ""
+                        match chars_res {
+                            .Ok(chars) => state.characters = chars
+                            .Err(err) => err_msg = "Characters: ${std.text.show(err)}"
+                        }
+                        match filters_res {
+                            .Ok(filters) => state.filters = filters
+                            .Err(err) => {
+                                let part = "Filters: ${std.text.show(err)}"
+                                err_msg = if err_msg.is_empty() { part } else { "$err_msg · $part" }
+                            }
+                        }
+                        state.last_synced_unix = .Some(vein_trade.now_unix_secs())
+                        let status = if err_msg.is_empty() {
+                            "Synced ${state.characters.len()} character(s) · ${state.filters.len()} filter(s)"
+                        } else {
+                            let _ = ev_tx.try_send(.DiagLog { line: "Account sync warning: $err_msg" })
+                            "Synced ${state.characters.len()} char(s), ${state.filters.len()} filter(s) ($err_msg)"
+                        }
+                        let toast = if err_msg.is_empty() { "Account synced" } else { "Account synced with warnings" }
+                        let _ = ev_tx.try_send(.AccountSynced { state, status, toast })
+                    }
+                    .Err(err) => {
+                        let msg = std.text.show(err)
+                        let _ = ev_tx.try_send(.DiagLog { line: "Account sync client error: $msg" })
+                        let _ = ev_tx.try_send(.AccountSynced { state, status: msg.clone(), toast: "Account sync failed" })
+                    }
+                }
+            }
+            .LoadWealth { league } => {
+                match vein_trade.WealthStore.load_league(league.clone()) {
+                    .Ok(history) => {
+                        let _ = ev_tx.try_send(.WealthLoaded { history, status: "" })
+                    }
+                    .Err(err) => {
+                        let msg = std.text.show(err)
+                        let _ = ev_tx.try_send(.DiagLog { line: "Wealth load failed: $msg" })
+                        let _ = ev_tx.try_send(.WealthLoaded {
+                            history: vein_trade.WealthHistory { league: league }
+                            status: "Wealth load failed: $msg"
+                        })
+                    }
+                }
+            }
+            .SaveWealthSnapshot { league, snapshot } => {
+                match vein_trade.WealthStore.append_league_private(league.clone(), move snapshot) {
+                    .Ok(history) => {
+                        let _ = ev_tx.try_send(.WealthLoaded { history, status: "Snapshot saved" })
+                        let _ = ev_tx.try_send(.Toast { text: "Wealth snapshot saved" })
+                    }
+                    .Err(err) => {
+                        let msg = std.text.show(err)
+                        let _ = ev_tx.try_send(.DiagLog { line: "Wealth save failed: $msg" })
+                        let _ = ev_tx.try_send(.Toast { text: "Snapshot save failed: $msg" })
+                    }
+                }
+            }
+        }
+    }
+}

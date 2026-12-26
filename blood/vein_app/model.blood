@@ -13,6 +13,7 @@ pub enum Screen {
     Popup
     Search
     Settings
+    Wealth
     Guide
     Themes
 }
@@ -28,6 +29,7 @@ pub enum Effect {
     FetchLeagues
     RefreshEconomy { league: str, force: bool }
     FetchIcons { urls: Vec<str> }
+    FetchItemHistory { item_id: u64, item_name: str, league: str, currency: str }
     SaveCredentials { poesessid: str, cf_clearance: str, user_agent: str }
     PasteCurl
     CheckUpdates { auto_download: bool }
@@ -35,7 +37,12 @@ pub enum Effect {
     InstallUpdate { staged_path: str, asset_name: str }
     RegisterChromeHost
     ReloadLootFilter { path: Option<str> }
+    SyncAccount { league: str }
+    LoadWealth { league: str }
+    SaveWealthSnapshot { league: str, snapshot: vein_trade.WealthSnapshot }
+    InjectChat { text: str, label: str, submit: bool }
     SetScrollOffset { key: u64, target_y: f32, most: f32 }
+    ScrollByDelta { key: u64, delta_y: f32 }
     PasteClipboardItem
     MoveWindowDelta { dx: f32, dy: f32 }
     DispatchHotkey(u32)
@@ -58,6 +65,9 @@ pub enum HotkeyTarget {
     Locked
     ItemSearch
     Settings
+    FindItem
+    OpenWiki
+    OpenCoe
     Chat(u64)
     Regex(u64)
 }
@@ -135,7 +145,24 @@ pub struct Model {
     pub scroll_key_search: u64 = 0
     pub scroll_key_results: u64 = 0
     pub scroll_key_mods: u64 = 0
+    pub scroll_key_settings: u64 = 0
+    pub scroll_key_wealth: u64 = 0
     pub pending_scroll_follow: Option<ScrollFollowTarget> = .None
+    pub has_focus: bool = false
+    pub hovered_fx_active: bool = false
+    pub gamepad_connected: bool = false
+    pub last_toast_text: str = ""
+    pub economy_rev: u64 = 1
+    pub market_cache: vein_overlay.MarketAnalysisCache = vein_overlay.MarketAnalysisCache.new()
+    pub search_cache: vein_overlay.SearchIndexCache = vein_overlay.SearchIndexCache.new()
+    pub item_history: Map<str, (Vec<f64>, Vec<f64>)> = Map.new()
+    pub telemetry: vein_core.SessionTelemetry = vein_core.SessionTelemetry.new()
+    pub diag_log: DiagnosticLog = DiagnosticLog.new()
+    pub account_state: vein_trade.AccountState = vein_trade.AccountState {}
+    pub account_status: str = "Not synced yet"
+    pub account_syncing: bool = false
+    pub wealth_history: vein_trade.WealthHistory = vein_trade.WealthHistory { league: "Standard" }
+    pub settings_listing_dd_cursor: u64 = 0
     pub canvas_overlay: bool = false
     pub canvas_w: f32 = 1512.0
     pub canvas_h: f32 = 982.0
@@ -229,6 +256,9 @@ pub enum Msg {
     SelectPopupListing(u64)
     DismissWhisper
     CopyWhisperReply(str)
+    InjectWhisperReply(str, str)
+    AdjustActiveModRoll(f64)
+    ScrollActivePane(f32)
 
     // Item search
     SetSearchQuery(str)
@@ -334,6 +364,28 @@ pub enum Msg {
     OpenChromeDownload
     SaveSettings
 
+    // Wave 2 — Sidekick, Gamepad, Telemetry, Account & Wealth, Diagnostics
+    ToggleRightClickExcludeMod(bool)
+    ToggleStashScroll(bool)
+    ToggleStashScrollReverse(bool)
+    SetFindItemKey(str)
+    SetOpenWikiKey(str)
+    SetOpenCoeKey(str)
+    SetWaystoneRegex(str)
+    ToggleCompactListings(bool)
+    ToggleGamepad(bool)
+    SetGamepadDeadzone(str)
+    SetGamepadChord(str)
+    ToggleTelemetryHud(bool)
+    ToggleWhisperHud(bool)
+    ToggleZoneReminder(bool)
+    SyncAccountData
+    LoadWealthData
+    LogActiveWealthItem
+    SaveWealthSnapshot
+    CopyDiagnostics
+    ClearDiagnostics
+
     // Themes
     SetThemeFilter(str)
     PickTheme(str)
@@ -362,6 +414,8 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
                 model.item_search.league = model.settings.league.clone()
                 model.item_search.primary_currency = model.settings.primary_currency.clone()
                 model.focus_search_field = true
+            } else if model.screen is .Wealth {
+                model.pending_effects.push(.LoadWealth { league: model.settings.league.clone() })
             }
         }
         .SetSettingsTab(tab) => model.settings_tab = tab
@@ -787,9 +841,55 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
                 }
             }
         }
-        .DismissWhisper => model.recent_whisper = .None
+        .DismissWhisper => {
+            model.recent_whisper = .None
+            if !model.telemetry.whispers.is_empty() {
+                let kept: Vec<vein_core.WhisperRecord> = []
+                for i in 1..model.telemetry.whispers.len() {
+                    kept.push(model.telemetry.whispers[i].clone())
+                }
+                model.telemetry.whispers = kept
+            }
+        }
         .CopyWhisperReply(reply) => {
             model.pending_effects.push(.CopyText { text: reply, toast: "Reply copied" })
+        }
+        .InjectWhisperReply(label, reply) => {
+            model.pending_effects.push(.InjectChat { text: reply, label: "Whisper: $label", submit: true })
+        }
+        .AdjustActiveModRoll(delta_pct) => {
+            if model.screen is .Popup && model.popup_focus_pane == 0u8 {
+                if model.phase is .Active { check } {
+                    let idx = model.popup_mod_cursor
+                    if idx < check.mods.len() && check.mods[idx].has_value {
+                        let next = check.clone()
+                        let m = next.mods[idx]
+                        if m.base_value is .Some(bv) {
+                            let cur_val = (try std.num.parse_f64(m.min_text.trim())).ok() ?? bv
+                            let updated = cur_val + bv * delta_pct
+                            let clamped = if updated < 0.0 { 0.0 } else { updated }
+                            let rounded = std.f64.round(clamped)
+                            next.mods[idx].min_text = vein_overlay.format_amount(rounded)
+                            if next.mods[idx].mode is .Off {
+                                next.mods[idx].mode = .Include
+                            }
+                            model.phase = .Active { check: next }
+                        }
+                    }
+                }
+            }
+        }
+        .ScrollActivePane(delta_y) => {
+            let key: u64 = match model.screen {
+                .Popup => if model.popup_focus_pane == 1u8 { model.scroll_key_results } else { model.scroll_key_mods }
+                .Search => model.scroll_key_search
+                .Settings => model.scroll_key_settings
+                .Wealth => model.scroll_key_wealth
+                _ => 0u64
+            }
+            if key != 0u64 {
+                model.pending_effects.push(.ScrollByDelta { key, delta_y })
+            }
         }
 
         // Item search

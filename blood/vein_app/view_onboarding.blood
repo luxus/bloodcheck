@@ -513,7 +513,7 @@ priv fn render_stage_behavior(model: Model, p: Palette, mut v: ui.View<Msg>) {
             v.text("cur", "Change anytime in Settings", text_style(mut v, font_meta(), p.text_faint))
         }
         v.row("sb_sm_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-            ob_option_card(mut v, "sm_delay", "Delay (500ms)", "Wait briefly so you can toggle mods first", s.auto_search_mode == "delay", p, .SetAutoSearch("delay"))
+            ob_option_card(mut v, "sm_delay", "Delay (500ms)", "Wait briefly so you can toggle mods first", s.auto_search_mode == "delay", p, .SetAutoSearch("delay_500"))
             ob_option_card(mut v, "sm_inst", "Instant", "Query GGG immediately on hotkey", s.auto_search_mode == "instant", p, .SetAutoSearch("instant"))
             ob_option_card(mut v, "sm_man", "Manual", "Open popup and press S when ready", s.auto_search_mode == "manual", p, .SetAutoSearch("manual"))
         }

@@ -4,7 +4,7 @@ priv const SIDEBAR_EXPANDED_W: f32 = 220.0
 priv const SIDEBAR_COLLAPSED_W: f32 = 52.0
 
 /// Renders the two-pane Settings window matching `settings.png` and `settings-account.png`.
-pub fn render_settings(model: Model, p: Palette, mut v: ui.View<Msg>) {
+pub fn render_settings(mut model: Model, p: Palette, mut v: ui.View<Msg>) {
     v.row("settings_root", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
         render_sidebar(model, p, mut v)
 
@@ -27,7 +27,7 @@ pub fn render_settings(model: Model, p: Palette, mut v: ui.View<Msg>) {
                 let hover_tip: Option<str> = .None
                 v.col("settings_pane", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: pane_st }) { mut v =>
                     let metrics = model.scroll_metrics.clone()
-                    let _ = scroll_box(mut v, "settings_scroll", metrics.view_of(), ui.Box { w: .Fill, h: .Fill }, p) { mut v =>
+                    model.scroll_key_settings = scroll_box(mut v, "settings_scroll", metrics.view_of(), ui.Box { w: .Fill, h: .Fill }, p) { mut v =>
                         v.col("settings_content", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: ui.Insets.all(18.0) }) { mut v =>
                             let heading = match model.settings_tab {
                                 .General => "General"
@@ -119,7 +119,7 @@ priv fn render_sidebar(model: Model, p: Palette, mut v: ui.View<Msg>) {
             v.spacer("sb_grow", .Fixed { pt: 1.0 }, .Fill)
 
             v.col("sb_foot", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 16.0, top: 8.0, right: 10.0, bottom: 14.0 } }) { mut v =>
-                v.text("sb_ver", "v0.7.1", text_style(mut v, font_meta(), p.text_faint))
+                v.text("sb_ver", "v${vein_trade.APP_VERSION}", text_style(mut v, font_meta(), p.text_faint))
             }
         } else {
             // Collapsed icon rail
@@ -155,6 +155,7 @@ priv fn sidebar_nav_item(
     p: Palette,
     move msg: Msg,
 ) {
+    let id = v.scope_id().child(key)
     let st = v.style(ui.Style {
         bg: .Some(if active { p.crimson_wash() } else { ui.Color.clear() })
         hover_bg: .Some(if active { p.crimson_wash() } else { p.hover })
@@ -164,6 +165,7 @@ priv fn sidebar_nav_item(
         corners: .Squircle
         pad: ui.Insets.xy(10.0, 0.0)
         transition: detent_spring()
+        focus_for: id
     })
     let ink = if active { p.text_base } else { p.text_muted }
     let ic_ink = if active { p.text_accent } else { p.text_muted }
@@ -182,6 +184,7 @@ priv fn rail_nav_item(
     p: Palette,
     move msg: Msg,
 ) {
+    let id = v.scope_id().child(key)
     let st = v.style(ui.Style {
         bg: .Some(if active { p.crimson_wash() } else { ui.Color.clear() })
         hover_bg: .Some(if active { p.crimson_wash() } else { p.hover })
@@ -190,6 +193,7 @@ priv fn rail_nav_item(
         radius: 7.0
         corners: .Squircle
         transition: detent_spring()
+        focus_for: id
     })
     let ink = if active { p.text_accent } else { p.text_muted }
     v.row(key, ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
@@ -288,6 +292,7 @@ priv fn render_general_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
     if model.current_zone.is_some() || !model.recent_whispers.is_empty() {
         render_activity_section(model, p, mut v)
     }
+    render_diagnostics_section(model, p, mut v)
     render_application_section(p, mut v)
 }
 
@@ -429,6 +434,7 @@ priv fn render_integration_section(model: Model, p: Palette, mut v: ui.View<Msg>
             let ls_label = vein_overlay.listing_status_full_label(s.listing_status.clone())
             v.row("r_listing", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
                 settings_row_copy(mut v, "rl_c", "Listing status", "Default PoE 2 trade availability mode for price checks.", p)
+                let dd_id = v.scope_id().child("listing_dd_trigger")
                 let trig_st = v.style(ui.Style {
                     bg: .Some(p.key)
                     hover_bg: .Some(p.key_hover)
@@ -441,6 +447,7 @@ priv fn render_integration_section(model: Model, p: Palette, mut v: ui.View<Msg>
                     shadow_dy: 1.0
                     shadow_alpha: if p.dark { 0.40 } else { 0.09 }
                     transition: detent_spring()
+                    focus_for: dd_id
                 })
                 v.row("listing_dd_trigger", ui.Box { w: .Hug, min_w: 224.0, h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center, style: trig_st }) { mut v =>
                     v.on_click(.ToggleListingDropdown)
@@ -466,9 +473,12 @@ priv fn render_integration_section(model: Model, p: Palette, mut v: ui.View<Msg>
                     for oi in 0..opts.len() {
                         let (oid, olabel) = opts[oi]
                         let active = s.listing_status == oid
+                        let kbd_sel = oi == model.settings_listing_dd_cursor
                         let row_st = v.style(ui.Style {
-                            bg: .Some(if active { p.lift } else { ui.Color.clear() })
+                            bg: .Some(if kbd_sel { p.crimson_wash() } else if active { p.lift } else { ui.Color.clear() })
                             hover_bg: .Some(if active { p.lift } else { p.hover })
+                            border: .Some(if kbd_sel { p.crimson_edge() } else { ui.Color.clear() })
+                            border_w: if kbd_sel { 1.0 } else { 0.0 }
                             radius: R_ROW
                             pad: ui.Insets.xy(10.0, 0.0)
                             transition: detent_spring()
@@ -752,6 +762,45 @@ priv fn render_activity_section(model: Model, p: Palette, mut v: ui.View<Msg>) {
                                 btn_small(mut v, "tpl_${j}", lbl, p, .CopyWhisperReply(copy_txt.clone()))
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn render_diagnostics_section(model: Model, p: Palette, mut v: ui.View<Msg>) {
+    let count = model.diag_log.entries.len()
+    v.col("sec_diag", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        settings_section_header(mut v, "dh", .Terminal, "Diagnostics", "${count}/${DIAG_LOG_CAP} entries", p)
+        v.col("diag_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_style(mut v, p, 12.0, 14.0) }) { mut v =>
+            v.row("diag_head", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                settings_row_copy(
+                    mut v,
+                    "diag_c",
+                    "Diagnostic ring buffer",
+                    "Session cookies (POESESSID, cf_clearance) are redacted automatically.",
+                    p,
+                )
+                v.row("diag_acts", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    btn_neutral(mut v, "btn_copy_diag", "Copy Diagnostics", p, .CopyDiagnostics)
+                    if count > 0 {
+                        btn_ghost(mut v, "btn_clear_diag", "Clear", p, .ClearDiagnostics)
+                    }
+                }
+            }
+            if count > 0 {
+                let code_st = v.style(ui.Style {
+                    bg: .Some(p.well_sheet)
+                    border: .Some(p.well_edge)
+                    border_w: 1.0
+                    radius: 6.0
+                    pad: ui.Insets.xy(10.0, 8.0)
+                })
+                let start: u64 = if count > 6 { count - 6 } else { 0u64 }
+                v.col("diag_tail", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: code_st }) { mut v =>
+                    for i in start..count {
+                        v.text("dl_$i", vein_overlay.clip_line(model.diag_log.entries[i].clone(), 92), text_style(mut v, font_mono(), p.text_muted))
                     }
                 }
             }

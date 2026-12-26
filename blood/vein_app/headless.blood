@@ -479,6 +479,7 @@ pub fn maybe_run_headless_snapshot() -> Option<u8> needs { std.sys.Clock, std.sy
             .Settings => "settings"
             .Guide => "guide"
             .Themes => "themes"
+            .Wealth => "wealth"
         }
         let (w, h) = default_preview_size(if view == "search" { "popup-item-search" } else { view })
         return .Some(render_preview_to_png(view, path, w, h, false))

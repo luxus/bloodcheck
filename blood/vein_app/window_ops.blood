@@ -91,7 +91,7 @@ pub fn select_monitor_for_pos(
 pub fn queue_visible_search_icons(
     model: Model,
     mut requested: Map<str, bool>,
-    cmd_tx: std.sync.Sink<WorkerCmd>,
+    bg_tx: std.sync.Sink<BgWorkerCmd>,
 ) {
     if !(model.screen is .Search) {
         return
@@ -116,7 +116,7 @@ pub fn queue_visible_search_icons(
         }
     }
     if !batch.is_empty() {
-        let _ = cmd_tx.try_send(.FetchIcons { urls: batch })
+        let _ = bg_tx.try_send(.FetchIcons { urls: batch })
     }
 }
 
@@ -126,6 +126,11 @@ pub fn hotkey_id_to_trigger(id: u32, settings: vein_platform.AppSettings) -> Opt
     if id == 2u32 { return .Some(.PriceCheckLocked) }
     if id == 3u32 { return .Some(.ItemSearch) }
     if id == 4u32 { return .Some(.Settings) }
+    if id == vein_platform.WIN_HOTKEY_ID_FIND_ITEM { return .Some(.FindItem) }
+    if id == vein_platform.WIN_HOTKEY_ID_OPEN_WIKI { return .Some(.OpenWiki) }
+    if id == vein_platform.WIN_HOTKEY_ID_OPEN_COE { return .Some(.OpenCoe) }
+    if id == vein_platform.WIN_HOTKEY_ID_STASH_SCROLL_LEFT { return .Some(.StashScrollLeft) }
+    if id == vein_platform.WIN_HOTKEY_ID_STASH_SCROLL_RIGHT { return .Some(.StashScrollRight) }
     if id >= 100u32 && id < 200u32 {
         let idx = (id - 100u32).to_u64()
         if idx < settings.chat_commands.len() {
@@ -185,6 +190,7 @@ pub fn sync_windows_hook_hotkeys(
     for i in 0..settings.regex_hotkeys.len() {
         let _ = listener.add_binding(200u32 + i.to_u32(), settings.regex_hotkeys[i].hotkey.clone(), vein_platform.WIN_HOTKEY_SCOPE_POE2_ONLY)
     }
+    listener.add_extra_bindings(settings)
 }
 
 /// Collects startup core + economy URLs that were not found on disk cache and marks loaded/queued URLs.

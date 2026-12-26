@@ -216,9 +216,18 @@ priv fn render_header_economy_strip(
             font_ui(17.0, ui.FACE_SEMIBOLD, .Left),
             gold_ink(p),
         )
-        if entry.sparkline.len() >= 2 {
+        let hist_opt = model.item_history.get_cloned(entry.name.clone())
+        let prices_view: Vec<f64> = match hist_opt.clone() {
+            .Some((pr, _)) if pr.len() >= 2 => pr
+            _ => entry.sparkline.clone()
+        }
+        let vols_view: Vec<f64> = match hist_opt {
+            .Some((_, vl)) => vl
+            .None => []
+        }
+        if prices_view.len() >= 2 {
             v.row("he_graph", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                draw_sparkline(mut v, "he_spark", entry.sparkline.view_of(), 56.0, 16.0, trend_positive, p)
+                render_sparkline_with_volume(mut v, "he_spark", prices_view.view_of(), vols_view.view_of(), 56.0, 14.0, trend_positive, p)
                 v.text("he_days", "${days}d", text_style(mut v, font_ui(10.0, ui.FACE_REGULAR, .Left), p.text_faint))
             }
         }
@@ -239,6 +248,7 @@ priv fn render_header_economy_strip(
 /// Row 2+: `AR`/`EV`/`ES` (or weapon/waystone stats), `Sock`, and `Normal`/`Magic`/`Rare`.
 pub fn render_item_filters_block(
     check: vein_overlay.ActiveCheck,
+    waystone_regex: str,
     p: Palette,
     mut v: ui.View<Msg>,
 ) {
@@ -411,6 +421,18 @@ pub fn render_item_filters_block(
             let banner_tone: Tone = if has_high { .Danger } else { .Warning }
             let banner_title = if has_high { "Dangerous Waystone mods" } else { "Caution Waystone mods" }
             callout_box(mut v, "waystone_danger", banner_tone, .Warning, banner_title, tags_out, p)
+        }
+        if is_waystone && !waystone_regex.trim().is_empty() {
+            let verdict = vein_overlay.evaluate_waystone_regex(item, waystone_regex)
+            if !(verdict.status is .Neutral) {
+                v.row("ws_regex_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                    render_waystone_regex_badge(verdict, p, mut v)
+                    if verdict.status is .Bad && !verdict.missing_positive_tokens.is_empty() {
+                        v.text("ws_miss", "Missing: ${vein_overlay.clip_line(verdict.missing_positive_tokens[0].clone(), 28)}", text_style(mut v, font_meta(), p.text_faint))
+                    }
+                    v.spacer("ws_sp", .Fill, .Fixed { pt: 1.0 })
+                }
+            }
         }
     }
 }
