@@ -6,10 +6,12 @@ on:
     paths-ignore:
       - "**.md"
       - "docs/**"
+      - "vein_film/**"
   pull_request:
     paths-ignore:
       - "**.md"
       - "docs/**"
+      - "vein_film/**"
   workflow_dispatch:
 
 permissions:
@@ -30,8 +32,74 @@ env:
   LLVM_WIN64_SHA256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      binary: ${{ steps.filter.outputs.binary }}
+      site: ${{ steps.filter.outputs.site }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify changed paths
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          event="${{ github.event_name }}"
+          if [ "$event" = "workflow_dispatch" ]; then
+            echo "workflow_dispatch: running binary=true and site=true"
+            echo "binary=true" >> "$GITHUB_OUTPUT"
+            echo "site=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$event" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+          else
+            base="${{ github.event.before }}"
+          fi
+
+          if [ -z "$base" ] || [[ "$base" =~ ^0+$ ]] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "Base SHA missing, all-zero, or unavailable ($base); failing safe with binary=true and site=true"
+            echo "binary=true" >> "$GITHUB_OUTPUT"
+            echo "site=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          changed="$(git diff --name-only "$base" HEAD)"
+          if [ -z "$changed" ]; then
+            echo "Empty git diff against $base; failing safe with binary=true and site=true"
+            echo "binary=true" >> "$GITHUB_OUTPUT"
+            echo "site=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Changed files against $base:"
+          printf '%s\n' "$changed"
+
+          binary="false"
+          site="false"
+          if printf '%s\n' "$changed" | grep -Eq '^(blood/|flake\.nix$|flake\.lock$|justfile$|packaging/|extensions/|\.github/workflows/ci\.yml$)'; then
+            binary="true"
+          fi
+          if printf '%s\n' "$changed" | grep -Eq '^(site/|\.github/workflows/ci\.yml$)'; then
+            site="true"
+          fi
+
+          echo "Decision: binary=${binary} site=${site}"
+          echo "binary=${binary}" >> "$GITHUB_OUTPUT"
+          echo "site=${site}" >> "$GITHUB_OUTPUT"
+
   linux:
     name: Linux (check, lint, test, guards, build)
+    needs: [changes]
+    if: needs.changes.outputs.binary == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -127,6 +195,8 @@ jobs:
 
   windows:
     name: Windows (check, test, build D3D12/Win32)
+    needs: [changes]
+    if: needs.changes.outputs.binary == 'true'
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
@@ -246,6 +316,8 @@ jobs:
 
   nix:
     name: Nix (build & push to luxus.cachix.org)
+    needs: [changes]
+    if: needs.changes.outputs.binary == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -275,3 +347,45 @@ jobs:
           nix build path:.#default --print-build-logs
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/result/bin/vein" --help >/dev/null)
           (cd "$RUNNER_TEMP" && printf 'Item Class: Body Armours\nRarity: Rare\nBrood Coat\nSlipstrike Vest\n--------\nQuality: +20%% (augmented)\nItem Level: 79\n--------\n+112(100-119) to maximum Life\n' | "$GITHUB_WORKSPACE/result/bin/vein" parse >/dev/null)
+
+  site:
+    name: Site (typecheck, build & deploy)
+    needs: [changes]
+    if: needs.changes.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        working-directory: site
+        run: npm ci
+
+      - name: Typecheck site
+        working-directory: site
+        run: npm run typecheck
+
+      - name: Build site
+        working-directory: site
+        run: npx cf build
+
+      - name: Deploy site to Cloudflare Workers
+        if: github.event_name != 'pull_request'
+        working-directory: site
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "Cloudflare secrets not configured; skipping deploy."
+            exit 0
+          fi
+          npx cf deploy
