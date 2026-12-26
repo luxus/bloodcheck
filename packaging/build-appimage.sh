@@ -8,7 +8,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-version="${1:-0.7.1}"
+version="${1:-0.8.0}"
 wgpu="${VEIN_WGPU_PREFIX:-$HOME/.local/wgpu-native}"
 
 if [[ ! -f "$root/blood/target/vein" ]]; then

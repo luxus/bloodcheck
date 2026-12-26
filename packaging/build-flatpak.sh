@@ -8,7 +8,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-version="${1:-0.7.1}"
+version="${1:-0.8.0}"
 app_id="ai.luxus.vein"
 runtime="org.freedesktop.Platform/x86_64/24.08"
 

@@ -1,7 +1,7 @@
 namespace vein_trade
 
-pub const APP_VERSION: str = "0.7.1"
-pub const DEFAULT_USER_AGENT: str = "vein/0.7.1 (+https://github.com/luxus/vein)"
+pub const APP_VERSION: str = "0.8.0"
+pub const DEFAULT_USER_AGENT: str = "vein/0.8.0 (+https://github.com/luxus/vein)"
 
 priv fn join_with(parts: [str], sep: str) -> str {
     let out = ""

@@ -4,6 +4,32 @@ All notable changes to `vein` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-26
+
+### Added
+
+- **Gamepad / Controller Support (Linux `evdev` + Windows `XInput`):** Pure `GamepadRepeatState` FSM (`gamepad_types.blood`), passive Linux `evdev` discovery (works on Hyprland and Steam Deck without `!Hyprland` gating), dynamic Windows `xinput1_4.dll` → `xinput9_1_0.dll` polling, semantic UI actions (`A`/`B`/`X`/`Y`/`LB`/`RB`/`LT`/`RT`/D-pad/sticks/`Start`), contextual glyph hints when connected, and configurable PoE 2 controller-mode trigger chord (`Back + RB`, `Ctrl+Alt+C` → `Ctrl+C` fallback).
+- **Sidekick Parity Shortcuts & QoL:**
+  - **`Ctrl+MWheel` stash tab navigation** (Linux `evdev`+`uinput`, Windows `WH_MOUSE_LL`+`SendInput` with zoom suppression, configurable enable/reverse toggles).
+  - **`Ctrl+Alt+F` hovered item stash/passive-tree finder** (`find_term.blood`, restores previous clipboard, passthrough on empty hover).
+  - **Direct hover-to-open hotkeys** for Wiki/poe2db and Craft of Exile.
+  - **Waystone Regex Pass/Fail Badge** (`waystone_check.blood`), **Compact Listings toggle**, **opt-in Right-Click Mod Exclude** (`right_click_exclude_mod = false`), and **In-App Diagnostic Log Viewer** (cap 80, redacted secrets).
+- **PoE 2 `Client.txt` Telemetry HUD & Whisper Mini-HUD:** Fixed PoE 2 zone detection (`Generating level`, `Client-Safe Instance ID`, `[LOADING SCREEN]`, 10-locale trade whispers), added pure `vein_core/telemetry.blood` FSM with `pkg/verify` invariants (Campaign/Leveling pace, Waystone session runs/hr & deaths, Session earnings/div-per-hr, Trial of the Sekhemas/Chaos tracker, Boss/Pinnacle breakdown, zone-entry reminders), live-PID `Client.txt` discovery, auto-reloading tailer, floating Whisper Quick-Action Mini-HUD (newest-first cap 16, 5 templates incl. `Thanks`/`Busy`, `.InjectChat`), and `view_telemetry.blood`.
+- **Account Characters, Online Filters & Wealth Tracker Foundation:** Added `vein_trade/account_auth.blood` (live PoE 2 character/level & online item-filter fetching via existing `POESESSID`, plus `OAuthPkce` foundation ready for GGG's OAuth 2.1 app), `vein_trade/wealth.blood` (bounded atomic JSON snapshots, `ManualSnapshot` live valuation, honest PoE 2 Stash API pending status), and `Screen.Wealth` (`F4`, `view_wealth.blood`).
+- **24-Bucket `poe2scout` History Renderer:** Wired `fetch_item_history` through `worker_bg.blood` into popup sparkline + volume bars (falls back cleanly to `entry.sparkline`).
+- **Anonymous Web Item Reporter & Cloudflare `workerd#7042` Fix (`vein.luxus.ai`):** Added `POST /api/report` + `GET /api/report/status` (`web-report` label, Origin/honeypot/PoE-2/rate-limit/dedupe guards) with `Submit Anonymously` UI and `cloudflare:sockets` TLS fallback when Cloudflare's edge returns HTTP `525` against `api.github.com`.
+
+### Changed
+
+- **Performance & Modularity Overhaul:** Stopped permanent 60 FPS idle popup redraws; split `worker.blood` into interactive `worker.blood`, background `worker_bg.blood`, and `watcher_loop.blood`; eliminated double startup DB loading; wired `MarketAnalysisCache` & `SearchIndexCache`; unified & split `vein_core/item.blood` (1428 → 104–331 lines/file), `vein_overlay/filter_state.blood` (1401 → 5 modules), and extracted `vein_trade/{crypto,url,cache}.blood`.
+- **Vendored `pkg/ui` Cherry-Picks (`v0.0.24`):** Backported right/middle-click delivery in `v.on_input` (`5e1ab940b`), Wayland clipboard >50ms polling (`a70fa8c62`), `wgpuInstanceEnumerateAdapters` guard keeping `Vulkan | GL` (`a6cfff92a`), and dynamic image instance buffer growth >1024 (`a79a023c6`). Updated `docs/blood-ui-gaps.md` with checkpoint `c4ef158a0` and `Surface.invalidate`.
+
+### Fixed
+
+- **Security & Correctness (`P0`/`P1`):** Stripped credentials on cross-origin/scheme HTTP redirects; fixed `rate_limit` policy alias matching & `Retry-After` cap/overflow (`60s`); switched updater SHA-256 to streaming 64-byte blocks with `TradeError.IntegrityFailed` & fail-closed Ed25519 checks; fixed `fs_private.c` atomic temp race; fixed inverted `req_lvl` filter, single-bound `step_bound`, IEEE-754 `suggest_max_bound`, `mod_merge` conflicts, `market_analysis` NaN guards, `format_compact_count`, onboarding `delay_500`, `web_ui` `last_custom_raw`, and Linux Chrome manifest JSON escaping.
+- **Keyboard & Modal UX:** Fixed global `Enter`/`Space` hijacking focused buttons, delete-confirm modal, and onboarding inner controls; `Escape` now blurs active text fields before dismissing; added `focus_for` rings; skipped hidden mods in popup nav; synced `min_match_count` on keyboard confirm/exclude; clamped Economy Search cursor to 60 rows; added Settings scroll & dropdown keyboard navigation.
+- **Packaging:** Fixed `packaging/build-flatpak.sh` to build `.flatpak` bundles offline without requiring `org.freedesktop.Platform//24.08` installed on CI runners.
+
 ## [0.7.1] - 2026-12-25
 
 ### Added

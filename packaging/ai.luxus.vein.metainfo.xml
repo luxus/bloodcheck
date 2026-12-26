@@ -36,6 +36,11 @@
   </keywords>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.8.0" date="2026-12-26">
+      <description>
+        <p>Performance and security overhaul, gamepad/controller support (Linux evdev and Windows XInput), Sidekick Ctrl+MWheel and Ctrl+Alt+F shortcuts, opt-in right-click mod exclude, PoE 2 Client.txt telemetry and Whisper mini-HUD, live account characters and online filters, Wealth Tracker foundation, and Waystone regex checks.</p>
+      </description>
+    </release>
     <release version="0.7.1" date="2026-12-25">
       <description>
         <p>Dynamic Fontconfig multi-font fallback, structural Grants Skill &amp; 4-line mod parsing, 24h background stats cache refresh, automated game-data audits, and full WebAssembly item report tool.</p>
