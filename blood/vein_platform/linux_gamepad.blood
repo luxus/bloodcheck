@@ -1,0 +1,245 @@
+namespace vein_platform
+
+priv const MAX_GAMEPAD_FDS: u64 = 16
+priv const MAX_GAMEPAD_EVENTS_PER_TICK: u64 = 64
+
+priv const EV_KEY_TYPE: i32 = 1
+priv const EV_ABS_TYPE: i32 = 3
+
+priv const ABS_X_CODE: i32 = 0
+priv const ABS_Y_CODE: i32 = 1
+priv const ABS_Z_CODE: i32 = 2
+priv const ABS_RX_CODE: i32 = 3
+priv const ABS_RY_CODE: i32 = 4
+priv const ABS_RZ_CODE: i32 = 5
+priv const ABS_HAT0X_CODE: i32 = 16
+priv const ABS_HAT0Y_CODE: i32 = 17
+
+/// Maps a Linux evdev `BTN_*` code to a platform-neutral `GamepadButton`.
+pub fn evdev_button_to_gamepad(code: u16) -> Option<GamepadButton> {
+    match code {
+        304 => .Some(.South)      // BTN_SOUTH / BTN_A
+        305 => .Some(.East)       // BTN_EAST / BTN_B
+        307 => .Some(.North)      // BTN_NORTH / BTN_X (Xbox Y)
+        308 => .Some(.West)       // BTN_WEST / BTN_Y (Xbox X)
+        310 => .Some(.Lb)         // BTN_TL
+        311 => .Some(.Rb)         // BTN_TR
+        314 => .Some(.Back)       // BTN_SELECT
+        315 => .Some(.Start)      // BTN_START
+        316 => .Some(.Guide)      // BTN_MODE
+        317 => .Some(.L3)         // BTN_THUMBL
+        318 => .Some(.R3)         // BTN_THUMBR
+        544 => .Some(.DpadUp)     // BTN_DPAD_UP
+        545 => .Some(.DpadDown)   // BTN_DPAD_DOWN
+        546 => .Some(.DpadLeft)   // BTN_DPAD_LEFT
+        547 => .Some(.DpadRight)  // BTN_DPAD_RIGHT
+        _ => .None
+    }
+}
+
+@derive(Copy)
+priv struct AxisRange {
+    min: i32 = -32768
+    max: i32 = 32767
+}
+
+@derive(Copy)
+priv struct GamepadAbsRanges {
+    lx: AxisRange = AxisRange {}
+    ly: AxisRange = AxisRange {}
+    rx: AxisRange = AxisRange {}
+    ry: AxisRange = AxisRange {}
+    lt: AxisRange = AxisRange { min: 0, max: 255 }
+    rt: AxisRange = AxisRange { min: 0, max: 255 }
+}
+
+/// Non-blocking passive Linux `/dev/input/event*` gamepad listener (not gated on compositor).
+/// Normalizes axes using `EVIOCGABS` and routes events through `GamepadRepeatState`.
+pub struct LinuxGamepadListener {
+    priv fds: Vec<i32>
+    priv ranges: Vec<GamepadAbsRanges>
+    priv fsm: GamepadRepeatState
+}
+
+/// Opens all readable gamepad devices (`BTN_GAMEPAD`/`BTN_SOUTH`, excluding `vein`).
+pub fn LinuxGamepadListener.open(deadzone: f32, chord: str) -> Result<LinuxGamepadListener, PlatformError> needs { LinuxNative } {
+    let fds = open_gamepad_fds()
+    if fds.is_empty() {
+        return .Err(.UinputPermissionDenied)
+    }
+    let ranges: Vec<GamepadAbsRanges> = []
+    for i in 0..fds.len() {
+        ranges.push(query_abs_ranges(fds[i]))
+    }
+    .Ok(LinuxGamepadListener {
+        fds: fds
+        ranges: ranges
+        fsm: GamepadRepeatState.new(deadzone, chord)
+    })
+}
+
+/// Number of currently monitored gamepad devices.
+pub fn LinuxGamepadListener.device_count(listener: LinuxGamepadListener) -> u64 {
+    listener.fds.len()
+}
+
+/// Returns a copy of open gamepad `/dev/input/event*` descriptors for `Window.watch_fd`.
+pub fn LinuxGamepadListener.raw_fds(listener: LinuxGamepadListener) -> Vec<i32> {
+    listener.fds.clone()
+}
+
+/// Updates deadzone and chord configuration dynamically.
+pub fn LinuxGamepadListener.set_config(mut listener: LinuxGamepadListener, deadzone: f32, chord: str) {
+    listener.fsm.set_config(deadzone, chord)
+}
+
+/// Drains pending evdev gamepad events, advances repeat timers to `now_ms`, and returns actions.
+pub fn LinuxGamepadListener.poll_actions(mut listener: LinuxGamepadListener, now_ms: u64) -> Vec<GamepadAction> needs { LinuxNative } {
+    let actions: Vec<GamepadAction> = []
+    let dev_idx = NativeI32 {}
+    let ev_type = NativeI32 {}
+    let ev_code = NativeI32 {}
+    let ev_value = NativeI32 {}
+    for _ in 0..MAX_GAMEPAD_EVENTS_PER_TICK {
+        if listener.fds.is_empty() {
+            break
+        }
+        let rc = LinuxNative.evdev_gamepad_poll(
+            listener.fds.view_of(),
+            mut dev_idx,
+            mut ev_type,
+            mut ev_code,
+            mut ev_value,
+        )
+        if rc == 0 || rc == -1 {
+            break
+        }
+        if rc < -1 {
+            let idx = (-rc - 2).to_u64()
+            if idx < listener.fds.len() {
+                let single: Vec<i32> = [listener.fds[idx]]
+                LinuxNative.evdev_close_all(single.view_of())
+                listener.fds[idx] = -1
+            }
+            listener.fsm.reset()
+            continue
+        }
+        let raw_ev_opt = decode_evdev_gamepad_event(
+            listener.ranges.view_of(),
+            dev_idx.value,
+            ev_type.value,
+            ev_code.value,
+            ev_value.value,
+        )
+        if raw_ev_opt is .Some(raw_ev) {
+            let fired = listener.fsm.handle_event(raw_ev, now_ms)
+            for i in 0..fired.len() {
+                actions.push(fired[i])
+            }
+        }
+    }
+    compact_gamepad_fds(mut listener.fds, mut listener.ranges)
+    let ticked = listener.fsm.tick(now_ms)
+    for i in 0..ticked.len() {
+        actions.push(ticked[i])
+    }
+    actions
+}
+
+/// Closes all open gamepad `/dev/input/event*` descriptors.
+pub fn LinuxGamepadListener.close(mut listener: LinuxGamepadListener) needs { LinuxNative } {
+    if !listener.fds.is_empty() {
+        LinuxNative.evdev_close_all(listener.fds.view_of())
+        listener.fds.clear()
+        listener.ranges.clear()
+    }
+}
+
+priv fn decode_evdev_gamepad_event(
+    ranges: [GamepadAbsRanges],
+    dev_idx: i32,
+    ev_type: i32,
+    ev_code: i32,
+    ev_value: i32,
+) -> Option<GamepadRawEvent> {
+    if ev_type == EV_KEY_TYPE {
+        if ev_code >= 0 && ev_code <= 65535 {
+            let .Some(btn) = evdev_button_to_gamepad(ev_code.to_u16()) else { return .None }
+            return .Some(.Button { button: btn, pressed: ev_value != 0 })
+        }
+        return .None
+    }
+    if ev_type == EV_ABS_TYPE {
+        let idx = if dev_idx >= 0 { dev_idx.to_u64() } else { 0 }
+        let r = if idx < ranges.len() { ranges[idx] } else { GamepadAbsRanges {} }
+        return match ev_code {
+            ABS_X_CODE => .Some(.Axis { axis: .LeftX, value: normalize_evdev_abs(ev_value, r.lx.min, r.lx.max, false) })
+            ABS_Y_CODE => .Some(.Axis { axis: .LeftY, value: normalize_evdev_abs(ev_value, r.ly.min, r.ly.max, false) })
+            ABS_RX_CODE => .Some(.Axis { axis: .RightX, value: normalize_evdev_abs(ev_value, r.rx.min, r.rx.max, false) })
+            ABS_RY_CODE => .Some(.Axis { axis: .RightY, value: normalize_evdev_abs(ev_value, r.ry.min, r.ry.max, false) })
+            ABS_Z_CODE => .Some(.Axis { axis: .LeftTrigger, value: normalize_evdev_abs(ev_value, r.lt.min, r.lt.max, true) })
+            ABS_RZ_CODE => .Some(.Axis { axis: .RightTrigger, value: normalize_evdev_abs(ev_value, r.rt.min, r.rt.max, true) })
+            ABS_HAT0X_CODE => .Some(.Axis { axis: .HatX, value: ev_value.to_f32() })
+            ABS_HAT0Y_CODE => .Some(.Axis { axis: .HatY, value: ev_value.to_f32() })
+            _ => .None
+        }
+    }
+    .None
+}
+
+priv fn query_abs_range(fd: i32, axis_code: i32, fallback: AxisRange) -> AxisRange needs { LinuxNative } {
+    let mn = NativeI32 {}
+    let mx = NativeI32 {}
+    if LinuxNative.evdev_gamepad_abs_info(fd, axis_code, mut mn, mut mx) == 0 && mx.value > mn.value {
+        AxisRange { min: mn.value, max: mx.value }
+    } else {
+        fallback
+    }
+}
+
+priv fn query_abs_ranges(fd: i32) -> GamepadAbsRanges needs { LinuxNative } {
+    GamepadAbsRanges {
+        lx: query_abs_range(fd, ABS_X_CODE, AxisRange {})
+        ly: query_abs_range(fd, ABS_Y_CODE, AxisRange {})
+        rx: query_abs_range(fd, ABS_RX_CODE, AxisRange {})
+        ry: query_abs_range(fd, ABS_RY_CODE, AxisRange {})
+        lt: query_abs_range(fd, ABS_Z_CODE, AxisRange { min: 0, max: 255 })
+        rt: query_abs_range(fd, ABS_RZ_CODE, AxisRange { min: 0, max: 255 })
+    }
+}
+
+priv fn open_gamepad_fds() -> Vec<i32> needs { LinuxNative } {
+    let buf: Vec<i32> = Vec.with_capacity(MAX_GAMEPAD_FDS)
+    for _ in 0..MAX_GAMEPAD_FDS {
+        buf.push(-1i32)
+    }
+    let count = LinuxNative.evdev_open_gamepads(mut buf.items.slice_mut(0, MAX_GAMEPAD_FDS))
+    if count <= 0 {
+        return []
+    }
+    let out: Vec<i32> = []
+    let n = count.to_u64()
+    for i in 0..n {
+        if buf[i] >= 0 {
+            out.push(buf[i])
+        }
+    }
+    out
+}
+
+priv fn compact_gamepad_fds(mut fds: Vec<i32>, mut ranges: Vec<GamepadAbsRanges>) {
+    let keep_fds: Vec<i32> = []
+    let keep_ranges: Vec<GamepadAbsRanges> = []
+    for i in 0..fds.len() {
+        if fds[i] >= 0 {
+            keep_fds.push(fds[i])
+            if i < ranges.len() {
+                keep_ranges.push(ranges[i])
+            }
+        }
+    }
+    if keep_fds.len() != fds.len() {
+        fds = keep_fds
+        ranges = keep_ranges
+    }
+}

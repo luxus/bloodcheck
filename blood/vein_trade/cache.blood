@@ -1,0 +1,269 @@
+namespace vein_trade
+
+priv fn is_ascii_alnum(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+priv fn to_ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+/// Converts a league name into a safe lowercase alphanumeric/underscore slug.
+pub fn league_cache_slug(league: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let last_sep = false
+    for i in 0..league.len() {
+        let b = league.byte(i)
+        if is_ascii_alnum(b) {
+            out.push_byte(to_ascii_lower_byte(b))
+            last_sep = false
+        } else if !last_sep && out.len() > 0 {
+            out.push_byte('_')
+            last_sep = true
+        }
+    }
+    let slug = (try out.to_str()).ok() ?? ""
+    while slug.ends_with("_") {
+        slug = slug[0..slug.len() - 1].clone()
+    }
+    if slug.is_empty() {
+        "standard"
+    } else {
+        slug
+    }
+}
+
+priv fn non_empty_env(raw: Option<str>) -> Option<str> {
+    let .Some(val) = raw else { return .None }
+    if val.trim().is_empty() { .None } else { .Some(val.clone()) }
+}
+
+priv fn resolve_cache_dir(
+    local_appdata: Option<str>,
+    appdata: Option<str>,
+    userprofile: Option<str>,
+    xdg_cache: Option<str>,
+    home: Option<str>,
+    is_windows: bool,
+) -> Option<str> {
+    if is_windows {
+        if non_empty_env(local_appdata) is .Some(local) {
+            return .Some(std.path.join(std.path.join(local, "vein"), "cache"))
+        }
+        if non_empty_env(appdata) is .Some(roaming) {
+            return .Some(std.path.join(std.path.join(roaming, "vein"), "cache"))
+        }
+        if non_empty_env(userprofile) is .Some(profile) {
+            return .Some(std.path.join(std.path.join(profile, ".cache"), "vein"))
+        }
+        return .None
+    }
+    if non_empty_env(xdg_cache) is .Some(xdg) {
+        return .Some(std.path.join(xdg, "vein"))
+    }
+    if non_empty_env(home) is .Some(h) {
+        return .Some(std.path.join(std.path.join(h, ".cache"), "vein"))
+    }
+    .None
+}
+
+priv fn resolve_state_dir(
+    appdata: Option<str>,
+    xdg_state: Option<str>,
+    home: Option<str>,
+    is_windows: bool,
+) -> Option<str> {
+    if is_windows {
+        if non_empty_env(appdata) is .Some(roaming) {
+            return .Some(std.path.join(roaming, "vein"))
+        }
+        return .None
+    }
+    if non_empty_env(xdg_state) is .Some(state) {
+        return .Some(std.path.join(state, "vein"))
+    }
+    if non_empty_env(home) is .Some(h) {
+        return .Some(std.path.join(h, ".local/state/vein"))
+    }
+    .None
+}
+
+priv fn cache_dir_missing_error() -> str {
+    if std.os.target_os() == 2u8 {
+        "LOCALAPPDATA, APPDATA, and USERPROFILE are unset"
+    } else {
+        "XDG_CACHE_HOME and HOME are unset"
+    }
+}
+
+priv fn state_dir_missing_error() -> str {
+    if std.os.target_os() == 2u8 {
+        "APPDATA is unset"
+    } else {
+        "neither XDG_STATE_HOME nor HOME is set"
+    }
+}
+
+/// Resolves `%LOCALAPPDATA%\vein\cache` on Windows or `$XDG_CACHE_HOME/vein` on Unix.
+pub fn default_cache_dir() -> Option<str> needs { std.sys.Env } {
+    resolve_cache_dir(
+        std.sys.Env.var("LOCALAPPDATA"),
+        std.sys.Env.var("APPDATA"),
+        std.sys.Env.var("USERPROFILE"),
+        std.sys.Env.var("XDG_CACHE_HOME"),
+        std.sys.Env.var("HOME"),
+        std.os.target_os() == 2u8,
+    )
+}
+
+/// Resolves `%APPDATA%\vein` on Windows or `$XDG_STATE_HOME/vein` (`~/.local/state/vein`) on Unix.
+pub fn default_state_dir() -> Option<str> needs { std.sys.Env } {
+    resolve_state_dir(
+        std.sys.Env.var("APPDATA"),
+        std.sys.Env.var("XDG_STATE_HOME"),
+        std.sys.Env.var("HOME"),
+        std.os.target_os() == 2u8,
+    )
+}
+
+/// Creates `dir` and any missing parent directories with `0700` POSIX permissions.
+priv fn ensure_private_dir_fs(dir: str) -> Result<(), TradeError> needs { std.sys.Fs } {
+    let parent_opt = (try std.path.parent(dir)).ok()
+    if parent_opt is .Some(parent) {
+        if !parent.is_empty() && parent != dir {
+            let exists = try { std.sys.Fs.exists(parent)? } catch { std.sys.IoError { .. } => false }
+            if !exists {
+                try {
+                    std.sys.Fs.make_dir_all(parent)?
+                } catch {
+                    std.sys.IoError { .. } => return .Err(.CacheIo("mkdir $parent failed"))
+                }
+            }
+        }
+    }
+    let dir_exists = try { std.sys.Fs.exists(dir)? } catch { std.sys.IoError { .. } => false }
+    if !dir_exists {
+        try {
+            std.sys.Fs.create_dir_mode(dir, 0o700u32)?
+        } catch {
+            std.sys.IoError { .. } => return .Err(.CacheIo("mkdir $dir failed"))
+        }
+    }
+    .Ok(())
+}
+
+/// Reads a UTF-8 regular file only when it exists and does not exceed `max_bytes` (rejects symlinks).
+priv fn read_text_bounded(path: str, max_bytes: u64, label: str) -> Result<Option<(str, u64)>, TradeError> needs { std.sys.Fs } {
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => return .Err(.CacheIo("stat $label $path failed")) }
+    if !exists {
+        return .Ok(.None)
+    }
+    let meta = try {
+        std.sys.Fs.lstat(path)?
+    } catch {
+        std.sys.IoError { .. } => return .Err(.CacheIo("stat $label $path failed"))
+    }
+    if meta.kind != .File {
+        return .Err(.CacheIo("$label $path is not a regular file"))
+    }
+    if meta.len > max_bytes {
+        return .Err(.CacheIo("$label $path exceeds size cap (${max_bytes} bytes)"))
+    }
+    let updated_at = if meta.modified.ns > 0 {
+        (meta.modified.ns / 1_000_000_000i64).to_u64()
+    } else {
+        0u64
+    }
+    let raw = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return .Err(.CacheIo("read $label $path failed"))
+        std.Malformed { .. } => return .Err(.CacheIo("$label $path is not valid UTF-8"))
+    }
+    if raw.len() > max_bytes {
+        return .Err(.CacheIo("$label $path exceeds size cap (${max_bytes} bytes)"))
+    }
+    .Ok(.Some((raw, updated_at)))
+}
+
+priv fn remove_temp_quiet(path: std.path.OsPath) needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove_os(path)?
+    } catch {
+        std.sys.IoError { .. } => ()
+    }
+}
+
+priv fn write_fd_and_commit(
+    move fd: std.os.Fd,
+    tmp_os: std.path.OsPath,
+    target_os: std.path.OsPath,
+    target: str,
+    bytes: [u8],
+    label: str,
+) -> Result<(), TradeError> needs { std.sys.Fs } {
+    let write_res: Result<(), TradeError> = try {
+        std.sys.Fs.write_all(fd, bytes)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { .. } => .Err(.CacheIo("write $label $target failed"))
+    }
+    let close_ok = try {
+        std.sys.Fs.close(move fd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if write_res.is_err() {
+        remove_temp_quiet(tmp_os)
+        return write_res
+    }
+    if !close_ok {
+        remove_temp_quiet(tmp_os)
+        return .Err(.CacheIo("close temp file for $label $target failed"))
+    }
+    try {
+        std.sys.Fs.rename_os(tmp_os.clone(), target_os)?
+    } catch {
+        std.sys.IoError { .. } => {
+            remove_temp_quiet(tmp_os)
+            return .Err(.CacheIo("commit $label $target failed"))
+        }
+    }
+    .Ok(())
+}
+
+/// Writes `bytes` atomically to `target` using an exclusive sibling temp file created with `mode`
+/// (POSIX mode bits; ignored on Windows and virtual `MemFs` layers).
+priv fn write_atomic_with_mode(
+    target: str,
+    bytes: [u8],
+    mode: u32,
+    label: str,
+) -> Result<(), TradeError> needs { std.sys.Fs } {
+    let (pid, nonce) = std.sys.Fs.temp_seed(target)
+    let tmp_path = "$target.tmp.$pid.$nonce"
+    let tmp_os = std.path.OsPath.from_str(tmp_path)
+    let target_os = std.path.OsPath.from_str(target)
+
+    let first_open: Result<std.os.Fd, std.sys.IoError> = try {
+        .Ok(std.sys.Fs.open_mode_os(tmp_os.clone(), .CreateNew, mode)?)
+    } catch {
+        err => .Err(err)
+    }
+    match first_open {
+        .Ok(fd) => write_fd_and_commit(move fd, tmp_os, target_os, target, bytes, label)
+        .Err(_) => {
+            // Fallback retry suffix if an identical seed already exists (e.g. deterministic MemFs).
+            let alt_path = "$target.tmp.$pid.$nonce.1"
+            let alt_os = std.path.OsPath.from_str(alt_path)
+            remove_temp_quiet(alt_os.clone())
+            let alt_fd = try {
+                std.sys.Fs.open_mode_os(alt_os.clone(), .CreateNew, mode)?
+            } catch {
+                std.sys.IoError { .. } => return .Err(.CacheIo("create temp file for $label failed"))
+            }
+            write_fd_and_commit(move alt_fd, alt_os, target_os, target, bytes, label)
+        }
+    }
+}

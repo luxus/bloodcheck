@@ -1,0 +1,590 @@
+namespace vein_core
+
+// Pure PoE 2 session telemetry state machine fed by `ClientLogEvent` and monotonic ticks.
+// Tracks leveling/campaign pace, waystone runs (deduped by instance_id), earnings (div/hr),
+// trials (Sekhemas/Chaos), boss/pinnacle attempts, reminder strip, and bounded whisper buffer.
+
+pub const TELEMETRY_WHISPER_CAP: u64 = 16
+priv const TELEMETRY_INSTANCE_CAP: u64 = 1024
+priv const TELEMETRY_REMINDER_CAP: u64 = 4
+
+@derive(Copy, Eq)
+pub enum ZoneKind {
+    Hideout
+    Town
+    Campaign
+    WaystoneMap
+    TrialSekhemas
+    TrialChaos
+    BossEncounter
+    Other
+}
+
+pub struct WhisperRecord {
+    pub from: str
+    pub message: str
+    pub item_name: str = ""
+    pub price_qty: f64 = 0.0
+    pub price_currency: str = ""
+    pub tab: str = ""
+    pub is_trade: bool = false
+    pub received_secs: u64 = 0
+}
+
+pub struct BossBreakdownEntry {
+    pub boss_tag: str
+    pub attempts: u32 = 0
+    pub kills_or_clears: u32 = 0
+    pub deaths: u32 = 0
+    pub best_secs: u64 = 0
+    pub last_secs: u64 = 0
+}
+
+@derive(Copy)
+pub struct TrialStats {
+    pub sekhemas_runs: u32 = 0
+    pub sekhemas_secs: u64 = 0
+    pub sekhemas_deaths: u32 = 0
+    pub chaos_runs: u32 = 0
+    pub chaos_secs: u64 = 0
+    pub chaos_deaths: u32 = 0
+}
+
+pub struct PendingTradeSale {
+    pub item_name: str
+    pub qty: f64
+    pub currency: str
+    pub div_value: f64
+}
+
+pub struct SessionTelemetry {
+    pub now_secs: u64 = 0
+    pub session_active_secs: u64 = 0
+    pub afk: bool = false
+    pub focused: bool = true
+    pub paused: bool = false
+
+    pub current_area_id: str = ""
+    pub current_area_name: str = ""
+    pub current_area_level: u32 = 0
+    pub current_zone_kind: ZoneKind = .Other
+    pub current_instance_id: str = ""
+    pub active_zone_secs: u64 = 0
+    pub hideout_secs: u64 = 0
+    pub map_secs: u64 = 0
+
+    // (a) Leveling & campaign pace (`G1_*`–`G6_*`)
+    pub start_level: u32 = 0
+    pub current_level: u32 = 0
+    pub levels_gained: u32 = 0
+    pub campaign_act: u8 = 0
+    pub campaign_active_secs: u64 = 0
+
+    // (b) Waystone / map session tracker (keyed on `instance_id`)
+    pub maps_run: u32 = 0
+    pub completed_maps: u32 = 0
+    pub map_portals_used: u32 = 0
+    pub map_deaths: u32 = 0
+    pub deathless_streak: u32 = 0
+    pub best_deathless_streak: u32 = 0
+    pub total_map_clear_secs: u64 = 0
+    pub active_map_instance_id: str = ""
+    pub active_map_secs: u64 = 0
+    pub active_map_had_death: bool = false
+
+    // (c) Earnings / div-per-hr estimator (`[ETrade]` is activity-only)
+    pub currency_rates_div: Map<str, f64> = Map.new()
+    pub priced_drops_div: f64 = 0.0
+    pub priced_drops_count: u32 = 0
+    pub trade_sales_div: f64 = 0.0
+    pub trade_sales_count: u32 = 0
+    pub etrade_activity_count: u32 = 0
+    pub pending_sale: Option<PendingTradeSale> = .None
+
+    // (d) Trials of the Sekhemas / Chaos
+    pub trials: TrialStats = TrialStats {}
+
+    // (e) Boss / pinnacle breakdown
+    pub bosses: Vec<BossBreakdownEntry> = []
+    pub active_boss_tag: str = ""
+    pub active_boss_secs: u64 = 0
+
+    // (f) Zone-entry quest/passive & waystone danger reminder strip
+    pub passive_reminders: Vec<str> = []
+    pub reminder_strip_text: str = ""
+    priv waystone_dangers: Vec<str> = []
+
+    // (g) Newest-first bounded whisper ring buffer (cap 16)
+    pub whispers: Vec<WhisperRecord> = []
+
+    priv pending_area_id: str = ""
+    priv pending_area_level: u32 = 0
+    priv pending_zone_kind: ZoneKind = .Other
+    priv seen_instances: Set<str> = Set.new()
+    priv seen_instance_order: Vec<str> = []
+    priv zone_best_secs: Map<str, u64> = Map.new()
+}
+
+pub fn SessionTelemetry.new() -> SessionTelemetry {
+    let t = SessionTelemetry {}
+    t.currency_rates_div.insert("divine", 1.0)
+    t.currency_rates_div.insert("div", 1.0)
+    t.currency_rates_div.insert("divine orb", 1.0)
+    t
+}
+
+/// Extracts the pinnacle/boss bucket label for known PoE 2 boss area IDs.
+pub fn classify_boss_tag(area_id: str) -> Option<str> {
+    if area_id.starts_with("MapUberBoss_") { return .Some("UberBoss") }
+    if area_id.starts_with("Abyss_") { return .Some("Abyss") }
+    if area_id == "Delirium_HungerBoss" || area_id.starts_with("Delirium_HungerBoss") {
+        return .Some("Delirium")
+    }
+    if area_id == "RitualLeagueBoss" || area_id.starts_with("RitualLeagueBoss") {
+        return .Some("Ritual")
+    }
+    if area_id.starts_with("Conquerors_") { return .Some("Conqueror") }
+    .None
+}
+
+/// Extracts campaign act number (`1..=6`) from PoE 2 area IDs (`G1_*`–`G6_*`).
+pub fn campaign_act_from_area_id(area_id: str) -> u8 {
+    let b: [u8] = area_id
+    if b.len() >= 3 && b[0] == 'G' && b[2] == '_' && b[1] >= '1' && b[1] <= '6' {
+        return b[1] - '0'
+    }
+    0u8
+}
+
+/// Classifies a PoE 2 `area_id` or fallback display name into a `ZoneKind`.
+pub fn classify_area_id(area_id: str) -> ZoneKind {
+    if classify_boss_tag(area_id) is .Some(_) {
+        return .BossEncounter
+    }
+    if area_id.starts_with("Sanctum_") || area_id.contains("Sekhemas") {
+        return .TrialSekhemas
+    }
+    let low = ascii_lower_str(area_id)
+    if (low.contains("chaos") && (low.contains("trial") || low.contains("ultimatum"))) || low.contains("trialofchaos") {
+        return .TrialChaos
+    }
+    if campaign_act_from_area_id(area_id) > 0 {
+        return .Campaign
+    }
+    if low.contains("hideout") {
+        return .Hideout
+    }
+    if low.contains("town") || low.contains("encampment") {
+        return .Town
+    }
+    if area_id.starts_with("Map") || area_id.starts_with("Endgame_") {
+        return .WaystoneMap
+    }
+    .Other
+}
+
+pub fn SessionTelemetry.is_active_ticking(t: SessionTelemetry) -> bool {
+    !t.afk && t.focused && !t.paused
+}
+
+pub fn SessionTelemetry.last_waystone_danger_tags(t: SessionTelemetry) -> Vec<str> {
+    t.waystone_dangers.clone()
+}
+
+pub fn SessionTelemetry.set_currency_rate(mut t: SessionTelemetry, currency: str, div_value: f64) {
+    if !std.f64.is_finite(div_value) || div_value < 0.0 { return }
+    let key = ascii_lower_str(currency.trim())
+    if key == "" { return }
+    t.currency_rates_div.insert(key, div_value)
+}
+
+priv fn currency_to_divine(rates: Map<str, f64>, qty: f64, currency: str) -> f64 {
+    if !std.f64.is_finite(qty) || qty <= 0.0 { return 0.0 }
+    let key = ascii_lower_str(currency.trim())
+    if key == "" { return 0.0 }
+    if rates.get_cloned(key) is .Some(r) && std.f64.is_finite(r) && r >= 0.0 {
+        return qty * r
+    }
+    if key == "divine" || key == "div" || key == "divine orb" {
+        return qty
+    }
+    0.0
+}
+
+priv fn rebuild_reminder_strip(mut t: SessionTelemetry) {
+    let parts: Vec<str> = []
+    for i in 0..t.waystone_dangers.len() {
+        parts.push("! ${t.waystone_dangers[i]}")
+    }
+    if t.passive_reminders.len() > 0 {
+        let last = t.passive_reminders[t.passive_reminders.len() - 1]
+        parts.push(last.clone())
+    }
+    t.reminder_strip_text = std.text.join(parts, " · ")
+}
+
+pub fn SessionTelemetry.record_waystone_danger_tags(mut t: SessionTelemetry, tags: Vec<str>) {
+    t.waystone_dangers = tags.clone()
+    rebuild_reminder_strip(mut t)
+}
+
+pub fn SessionTelemetry.record_priced_drop(mut t: SessionTelemetry, qty: f64, currency: str) {
+    let dv = currency_to_divine(t.currency_rates_div, qty, currency)
+    if dv <= 0.0 { return }
+    t.priced_drops_div += dv
+    t.priced_drops_count += 1u32
+}
+
+priv fn push_whisper_bounded(mut t: SessionTelemetry, move rec: WhisperRecord) {
+    let next: Vec<WhisperRecord> = [move rec]
+    let keep = if t.whispers.len() >= TELEMETRY_WHISPER_CAP {
+        TELEMETRY_WHISPER_CAP - 1
+    } else {
+        t.whispers.len()
+    }
+    for i in 0..keep {
+        let prev = t.whispers[i]
+        next.push(WhisperRecord {
+            from: prev.from.clone()
+            message: prev.message.clone()
+            item_name: prev.item_name.clone()
+            price_qty: prev.price_qty
+            price_currency: prev.price_currency.clone()
+            tab: prev.tab.clone()
+            is_trade: prev.is_trade
+            received_secs: prev.received_secs
+        })
+    }
+    t.whispers = move next
+}
+
+priv fn record_seen_instance(mut t: SessionTelemetry, instance_id: str) -> bool {
+    if t.seen_instances.contains(instance_id) {
+        return false
+    }
+    if t.seen_instance_order.len() >= TELEMETRY_INSTANCE_CAP {
+        let oldest = t.seen_instance_order[0].clone()
+        let _ = t.seen_instances.remove(oldest)
+        let trimmed: Vec<str> = []
+        for i in 1..t.seen_instance_order.len() {
+            trimmed.push(t.seen_instance_order[i].clone())
+        }
+        t.seen_instance_order = trimmed
+    }
+    let _ = t.seen_instances.insert(instance_id.clone())
+    t.seen_instance_order.push(instance_id.clone())
+    true
+}
+
+priv fn finalize_active_boss(mut t: SessionTelemetry, killed: bool) {
+    if t.active_boss_tag == "" { return }
+    for i in 0..t.bosses.len() {
+        if t.bosses[i].boss_tag == t.active_boss_tag {
+            t.bosses[i].last_secs = t.active_boss_secs
+            if killed {
+                t.bosses[i].kills_or_clears += 1u32
+                if t.bosses[i].best_secs == 0 || t.active_boss_secs < t.bosses[i].best_secs {
+                    t.bosses[i].best_secs = t.active_boss_secs
+                }
+            }
+            break
+        }
+    }
+    t.active_boss_tag = ""
+    t.active_boss_secs = 0
+}
+
+priv fn finalize_active_map_if_leaving(mut t: SessionTelemetry, next_instance_id: str) {
+    if t.active_map_instance_id == "" || t.active_map_instance_id == next_instance_id {
+        return
+    }
+    if t.active_map_secs > 0 {
+        t.total_map_clear_secs += t.active_map_secs
+        t.completed_maps += 1u32
+        if !t.active_map_had_death {
+            t.deathless_streak += 1u32
+            if t.deathless_streak > t.best_deathless_streak {
+                t.best_deathless_streak = t.deathless_streak
+            }
+        }
+    }
+    t.active_map_instance_id = ""
+    t.active_map_secs = 0
+    t.active_map_had_death = false
+}
+
+priv fn ensure_boss_entry(mut t: SessionTelemetry, tag: str) -> u64 {
+    for i in 0..t.bosses.len() {
+        if t.bosses[i].boss_tag == tag {
+            return i
+        }
+    }
+    let idx = t.bosses.len()
+    t.bosses.push(BossBreakdownEntry { boss_tag: tag.clone() })
+    idx
+}
+
+priv fn transition_to_zone(
+    mut t: SessionTelemetry,
+    area_id: str,
+    level: u32,
+    kind: ZoneKind,
+    instance_id: str,
+) {
+    // Record best time for departing zone.
+    if t.current_area_id != "" && t.active_zone_secs > 0 {
+        let prev = t.zone_best_secs.get_cloned(t.current_area_id) ?? 0
+        if prev == 0 || t.active_zone_secs < prev {
+            t.zone_best_secs.insert(t.current_area_id.clone(), t.active_zone_secs)
+        }
+    }
+
+    let leaving_boss = t.current_zone_kind == .BossEncounter && (kind != .BossEncounter || instance_id != t.current_instance_id)
+    if leaving_boss {
+        finalize_active_boss(mut t, t.active_boss_secs > 0)
+    }
+
+    let is_new_instance = if instance_id != "" {
+        record_seen_instance(mut t, instance_id)
+    } else {
+        true
+    }
+
+    if kind == .WaystoneMap {
+        if instance_id != "" && !is_new_instance {
+            // Re-entering an already-seen map instance counts as a portal, never a new run.
+            t.map_portals_used += 1u32
+        } else {
+            finalize_active_map_if_leaving(mut t, instance_id)
+            t.maps_run += 1u32
+            t.active_map_instance_id = instance_id.clone()
+            t.active_map_secs = 0
+            t.active_map_had_death = false
+        }
+    } else if kind == .TrialSekhemas && is_new_instance {
+        t.trials.sekhemas_runs += 1u32
+    } else if kind == .TrialChaos && is_new_instance {
+        t.trials.chaos_runs += 1u32
+    } else if kind == .BossEncounter && is_new_instance {
+        if classify_boss_tag(area_id) is .Some(tag) {
+            let idx = ensure_boss_entry(mut t, tag)
+            t.bosses[idx].attempts += 1u32
+            t.active_boss_tag = tag
+            t.active_boss_secs = 0
+        }
+    } else if (kind == .Hideout || kind == .Town) && t.current_zone_kind == .WaystoneMap {
+        // Leaving a map to hideout/town pauses that map run without counting a completion yet.
+    }
+
+    t.current_area_id = area_id.clone()
+    t.current_area_level = level
+    t.current_zone_kind = kind
+    t.current_instance_id = instance_id.clone()
+    t.active_zone_secs = 0
+    if kind == .Campaign {
+        let act = campaign_act_from_area_id(area_id)
+        if act > 0 { t.campaign_act = act }
+    }
+    rebuild_reminder_strip(mut t)
+}
+
+/// Advances monotonic session and active-zone timers; freezes while AFK, unfocused, or paused.
+pub fn SessionTelemetry.tick(mut t: SessionTelemetry, now_secs: u64) {
+    if now_secs <= t.now_secs {
+        return
+    }
+    let dt = now_secs - t.now_secs
+    t.now_secs = now_secs
+    if !t.is_active_ticking() {
+        return
+    }
+    t.session_active_secs += dt
+    t.active_zone_secs += dt
+    match t.current_zone_kind {
+        .Hideout | .Town => t.hideout_secs += dt
+        .Campaign => t.campaign_active_secs += dt
+        .WaystoneMap => {
+            t.map_secs += dt
+            t.active_map_secs += dt
+        }
+        .TrialSekhemas => t.trials.sekhemas_secs += dt
+        .TrialChaos => t.trials.chaos_secs += dt
+        .BossEncounter => t.active_boss_secs += dt
+        .Other => ()
+    }
+}
+
+priv fn advance_from_ts(mut t: SessionTelemetry, ts: Option<LogTimestamp>) {
+    if ts is .Some(stamp) {
+        let secs = stamp.epoch_secs()
+        if secs > t.now_secs {
+            t.tick(secs)
+        }
+    }
+}
+
+/// Applies one parsed `ClientLogEvent` to the telemetry state machine.
+pub fn SessionTelemetry.apply_event(mut t: SessionTelemetry, ev: ClientLogEvent) {
+    match ev {
+        .WindowFocusGained => t.focused = true
+        .WindowFocusLost => t.focused = false
+        .GamePaused { paused, ts } => {
+            advance_from_ts(mut t, ts)
+            t.paused = paused
+        }
+        .AfkChanged { enabled, ts, .. } => {
+            advance_from_ts(mut t, ts)
+            t.afk = enabled
+        }
+        .DndChanged { ts, .. } => advance_from_ts(mut t, ts)
+        .ZoneGenerating { area_id, level, ts, .. } => {
+            advance_from_ts(mut t, ts)
+            t.pending_area_id = area_id.clone()
+            t.pending_area_level = level
+            t.pending_zone_kind = classify_area_id(area_id)
+        }
+        .InstanceIdAssigned { instance_id, ts } => {
+            advance_from_ts(mut t, ts)
+            let aid = if t.pending_area_id != "" { t.pending_area_id.clone() } else { t.current_area_id.clone() }
+            let lvl = if t.pending_area_id != "" { t.pending_area_level } else { t.current_area_level }
+            let kind = if t.pending_area_id != "" { t.pending_zone_kind } else { classify_area_id(aid) }
+            t.pending_area_id = ""
+            t.pending_area_level = 0
+            t.pending_zone_kind = .Other
+            transition_to_zone(mut t, aid, lvl, kind, instance_id)
+        }
+        .LoadingScreenFinished { area_name, ts, .. } => {
+            advance_from_ts(mut t, ts)
+            t.current_area_name = area_name.clone()
+            rebuild_reminder_strip(mut t)
+        }
+        .AreaEntered { area } => {
+            t.current_area_name = area.clone()
+            if t.pending_area_id == "" && t.current_instance_id == "" {
+                let kind = classify_area_id(area)
+                transition_to_zone(mut t, area, 0u32, kind, "")
+            } else {
+                rebuild_reminder_strip(mut t)
+            }
+        }
+        .LevelUp { level, ts, .. } => {
+            advance_from_ts(mut t, ts)
+            if t.start_level == 0 {
+                t.start_level = if level > 0 { level - 1u32 } else { 0u32 }
+            }
+            if level > t.current_level {
+                t.current_level = level
+                t.levels_gained = if t.current_level >= t.start_level {
+                    t.current_level - t.start_level
+                } else {
+                    0u32
+                }
+            }
+        }
+        .PlayerSlain { ts, .. } => {
+            advance_from_ts(mut t, ts)
+            match t.current_zone_kind {
+                .WaystoneMap => {
+                    t.map_deaths += 1u32
+                    t.active_map_had_death = true
+                    t.deathless_streak = 0u32
+                }
+                .TrialSekhemas => t.trials.sekhemas_deaths += 1u32
+                .TrialChaos => t.trials.chaos_deaths += 1u32
+                .BossEncounter => {
+                    if t.active_boss_tag != "" {
+                        let idx = ensure_boss_entry(mut t, t.active_boss_tag)
+                        t.bosses[idx].deaths += 1u32
+                    }
+                }
+                _ => ()
+            }
+        }
+        .TradeStatus { accepted, ts } => {
+            advance_from_ts(mut t, ts)
+            if accepted {
+                if t.pending_sale is .Some(sale) {
+                    t.trade_sales_div += sale.div_value
+                    t.trade_sales_count += 1u32
+                }
+            }
+            t.pending_sale = .None
+        }
+        .ETradeRpc { ts, .. } => {
+            // Async `[ETrade]` RPCs are tracked as activity only (never added to earnings).
+            advance_from_ts(mut t, ts)
+            t.etrade_activity_count += 1u32
+        }
+        .PassiveChanged { passive_type, ts } => {
+            advance_from_ts(mut t, ts)
+            if t.passive_reminders.len() >= TELEMETRY_REMINDER_CAP {
+                let trimmed: Vec<str> = []
+                for i in 1..t.passive_reminders.len() {
+                    trimmed.push(t.passive_reminders[i].clone())
+                }
+                t.passive_reminders = trimmed
+            }
+            t.passive_reminders.push(passive_type.clone())
+            rebuild_reminder_strip(mut t)
+        }
+        .IncomingWhisper { from, message } => {
+            push_whisper_bounded(mut t, WhisperRecord {
+                from: from.clone()
+                message: message.clone()
+                is_trade: false
+                received_secs: t.now_secs
+            })
+        }
+        .IncomingTradeWhisper { from, item_name, price_qty, price_currency, tab, raw_message, ts } => {
+            advance_from_ts(mut t, ts)
+            let div_val = currency_to_divine(t.currency_rates_div, price_qty, price_currency)
+            t.pending_sale = .Some(PendingTradeSale {
+                item_name: item_name.clone()
+                qty: price_qty
+                currency: price_currency.clone()
+                div_value: div_val
+            })
+            push_whisper_bounded(mut t, WhisperRecord {
+                from: from.clone()
+                message: raw_message.clone()
+                item_name: item_name.clone()
+                price_qty
+                price_currency: price_currency.clone()
+                tab: tab.clone()
+                is_trade: true
+                received_secs: t.now_secs
+            })
+        }
+        .OutgoingWhisper { .. } => ()
+    }
+}
+
+pub fn SessionTelemetry.levels_per_hour(t: SessionTelemetry) -> f64 {
+    if t.session_active_secs == 0 { return 0.0 }
+    t.levels_gained.to_f64() * 3600.0 / t.session_active_secs.to_f64()
+}
+
+pub fn SessionTelemetry.maps_per_hour(t: SessionTelemetry) -> f64 {
+    if t.session_active_secs == 0 { return 0.0 }
+    t.maps_run.to_f64() * 3600.0 / t.session_active_secs.to_f64()
+}
+
+pub fn SessionTelemetry.avg_map_clear_secs(t: SessionTelemetry) -> f64 {
+    if t.completed_maps == 0 { return 0.0 }
+    t.total_map_clear_secs.to_f64() / t.completed_maps.to_f64()
+}
+
+pub fn SessionTelemetry.hideout_ratio(t: SessionTelemetry) -> f64 {
+    let total = t.hideout_secs + t.map_secs
+    if total == 0 { return 0.0 }
+    t.hideout_secs.to_f64() / total.to_f64()
+}
+
+pub fn SessionTelemetry.total_earnings_div(t: SessionTelemetry) -> f64 {
+    t.priced_drops_div + t.trade_sales_div
+}
+
+pub fn SessionTelemetry.div_per_hour(t: SessionTelemetry) -> f64 {
+    if t.session_active_secs == 0 { return 0.0 }
+    t.total_earnings_div() * 3600.0 / t.session_active_secs.to_f64()
+}

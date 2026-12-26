@@ -1,6 +1,7 @@
 namespace vein_platform
 
 priv const MAX_POLL_BYTES: u64 = 64 * 1024
+priv const MAX_DRAIN_BYTES: u64 = 256 * 1024
 priv const MAX_PARTIAL_BYTES: u64 = 8 * 1024
 
 /// Incremental reader for Path of Exile 2's append-only `Client.txt` log file.
@@ -9,14 +10,16 @@ pub struct ClientLogTailer {
     priv offset: u64 = 0
     priv dev_ino: Option<FileIdentity> = .None
     priv partial: Vec<u8> = []
+    priv bom_checked: bool = false
 }
 
 /// Opens `path` positioned at EOF so existing log history is never replayed.
+/// Follows symlinks that resolve to a regular file.
 pub fn ClientLogTailer.open_at_end(move path: str) -> Result<ClientLogTailer, PlatformError> needs { std.sys.Fs } {
-    let .Some((len, identity)) = stat_regular_file(path.clone())? else {
+    let .Some((len, identity)) = stat_regular_file_follow(path.clone())? else {
         return .Err(.SettingsIo("$path is missing"))
     }
-    .Ok(ClientLogTailer { path: path, offset: len, dev_ino: identity, partial: [] })
+    .Ok(ClientLogTailer { path: path, offset: len, dev_ino: identity, partial: [], bom_checked: len >= 3 })
 }
 
 /// The watched log file path.
@@ -24,9 +27,10 @@ pub fn ClientLogTailer.path(tailer: ClientLogTailer) -> str {
     tailer.path.clone()
 }
 
-/// Reads newly appended complete lines since the previous poll.
+/// Reads newly appended complete lines since the previous poll (up to 256 KB per tick).
+/// Strips a leading UTF-8 BOM at offset 0 and follows symlinks to regular files.
 pub fn ClientLogTailer.poll_lines(mut tailer: ClientLogTailer) -> Result<Vec<str>, PlatformError> needs { std.sys.Fs } {
-    let .Some((len, identity)) = stat_regular_file(tailer.path.clone())? else {
+    let .Some((len, identity)) = stat_regular_file_follow(tailer.path.clone())? else {
         return .Err(.SettingsIo("${tailer.path} disappeared"))
     }
     let rotated = if tailer.dev_ino is .Some(previous) {
@@ -37,52 +41,78 @@ pub fn ClientLogTailer.poll_lines(mut tailer: ClientLogTailer) -> Result<Vec<str
     if rotated || len < tailer.offset {
         tailer.offset = 0
         tailer.partial = []
+        tailer.bom_checked = false
         tailer.dev_ino = identity
     }
     if len == tailer.offset {
         return .Ok([])
     }
 
-    let amount = if len - tailer.offset < MAX_POLL_BYTES { len - tailer.offset } else { MAX_POLL_BYTES }
-    let chunk = read_chunk(tailer.path.clone(), tailer.offset, amount)?
-    if chunk.is_empty() {
-        return .Ok([])
-    }
-    tailer.offset += chunk.len()
-
-    let combined = tailer.partial.clone()
-    combined.push_bytes(chunk)
     let lines: Vec<str> = []
-    let start: u64 = 0
-    for idx in 0..combined.len() {
-        if combined[idx] == 10 {
-            let slice = combined.view_of()[start..idx]
-            lines.push(trim_carriage_return(std.text.from_utf8_lossy(slice)))
-            start = idx + 1
+    let drained: u64 = 0
+    while tailer.offset < len && drained < MAX_DRAIN_BYTES {
+        let rem_file = len - tailer.offset
+        let rem_budget = MAX_DRAIN_BYTES - drained
+        let step_cap = if rem_budget < MAX_POLL_BYTES { rem_budget } else { MAX_POLL_BYTES }
+        let amount = if rem_file < step_cap { rem_file } else { step_cap }
+        let chunk = read_chunk(tailer.path.clone(), tailer.offset, amount)?
+        if chunk.is_empty() {
+            break
         }
-    }
-    if start < combined.len() {
-        let remainder = combined.view_of()[start..]
-        if remainder.len() <= MAX_PARTIAL_BYTES {
-            let kept: Vec<u8> = []
-            for i in 0..remainder.len() {
-                kept.push(remainder[i])
+        tailer.offset += chunk.len()
+        drained += chunk.len()
+
+        let combined = tailer.partial.clone()
+        combined.push_bytes(chunk)
+        let start: u64 = 0
+        if !tailer.bom_checked && combined.len() >= 3 {
+            tailer.bom_checked = true
+            if combined[0] == 0xEF && combined[1] == 0xBB && combined[2] == 0xBF {
+                start = 3
             }
-            tailer.partial = kept
+        }
+        for idx in start..combined.len() {
+            if combined[idx] == 10 {
+                let slice = combined.view_of()[start..idx]
+                lines.push(trim_carriage_return(std.text.from_utf8_lossy(slice)))
+                start = idx + 1
+            }
+        }
+        if start < combined.len() {
+            let remainder = combined.view_of()[start..]
+            if remainder.len() <= MAX_PARTIAL_BYTES {
+                let kept: Vec<u8> = []
+                for i in 0..remainder.len() {
+                    kept.push(remainder[i])
+                }
+                tailer.partial = kept
+            } else {
+                tailer.partial = []
+            }
         } else {
             tailer.partial = []
         }
-    } else {
-        tailer.partial = []
     }
     .Ok(lines)
 }
 
 priv fn read_chunk(path: str, offset: u64, amount: u64) -> Result<Vec<u8>, PlatformError> needs { std.sys.Fs } {
     let fd = try {
-        std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlockNoFollow)?
+        std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock)?
     } catch {
         std.sys.IoError { .. } => return .Err(.SettingsIo("open log failed"))
+    }
+    let stat = try {
+        std.sys.Fs.stat_fd(fd)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            return .Err(.SettingsIo("fstat log failed"))
+        }
+    }
+    if !(stat.kind is .File) {
+        std.sys.Fs.close_quiet(move fd)
+        return .Err(.SettingsIo("log path is not a regular file"))
     }
     let bytes = try {
         std.sys.Fs.read_exact_at(fd, offset, amount)?

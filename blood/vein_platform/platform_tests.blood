@@ -60,6 +60,7 @@ test "trigger commands parse and round-trip on the wire" {
     let commands: Vec<TriggerCommand> = [
         .PriceCheck, .PriceCheckHold, .PriceCheckHoldRelease, .PriceCheckLocked,
         .ChatCommand("hideout"), .RegexHotkey("r1"), .ToggleOverlay, .ItemSearch,
+        .FindItem, .OpenWiki, .OpenCoe, .StashScrollLeft, .StashScrollRight,
         .Settings, .ReloadCredentials, .Ping, .Quit,
     ]
     for i in 0..commands.len() {
@@ -300,8 +301,10 @@ test "steam vdf parsing and candidate paths" {
     assert libs[1] == "/mnt/games/SteamLibrary"
     let candidates = poe2_client_txt_candidates(libs.view_of())
     assert candidates.len() == 4
-    assert candidates[0].ends_with("compatdata/2694490/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2/logs/Client.txt")
+    assert candidates[0].ends_with("steamapps/common/Path of Exile 2/logs/Client.txt")
     assert candidates[1].ends_with("steamapps/common/Path of Exile 2/logs/Client.txt")
+    assert candidates[2].ends_with("compatdata/2694490/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2/logs/Client.txt")
+    assert candidates[3].ends_with("compatdata/2694490/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2/logs/Client.txt")
 
     let windows_libs: Vec<str> = ["D:\\SteamLibrary"]
     let windows = poe2_windows_client_txt_candidates(windows_libs.view_of(), .Some("C:\\Users\\Player"))
@@ -696,4 +699,219 @@ test "advanced copy sequence with explicit ctrl avoids redundant release" {
     assert actions[3].key == .C && !actions[3].pressed
     assert actions[4].key == .Modifier(.LeftAlt) && !actions[4].pressed
     assert actions[5].key == .Modifier(.RightCtrl) && !actions[5].pressed
+}
+
+test "new settings defaults, sanitization, and backwards-compatible legacy JSON decode" {
+    let defaults = AppSettings {}
+    assert !defaults.right_click_exclude_mod
+    assert defaults.stash_scroll_enabled
+    assert !defaults.stash_scroll_reverse
+    assert defaults.hotkey_find_item == "ctrl+alt+f"
+    assert defaults.hotkey_open_wiki == ""
+    assert defaults.hotkey_open_coe == ""
+    assert defaults.waystone_regex == ""
+    assert !defaults.compact_listings
+    assert defaults.gamepad_enabled
+    assert std.f32.abs(defaults.gamepad_deadzone - 0.28) < 0.001
+    assert defaults.gamepad_chord == "back+rb"
+    assert defaults.telemetry_hud_enabled
+    assert defaults.whisper_hud_enabled
+    assert defaults.zone_reminder_enabled
+
+    let legacy = std.json.decode<AppSettings>("{\"league\":\"Standard\"}")?
+    let san_legacy = legacy.sanitized()
+    assert !san_legacy.right_click_exclude_mod
+    assert san_legacy.stash_scroll_enabled
+    assert san_legacy.hotkey_find_item == "ctrl+alt+f"
+    assert san_legacy.gamepad_enabled
+    assert san_legacy.gamepad_chord == "back+rb"
+    assert san_legacy.telemetry_hud_enabled && san_legacy.whisper_hud_enabled && san_legacy.zone_reminder_enabled
+
+    let dirty = AppSettings {
+        hotkey_find_item: "  CTRL+ALT+F  "
+        hotkey_open_wiki: "  ALT+W "
+        hotkey_open_coe: "  "
+        waystone_regex: "bad\r\nline"
+        gamepad_deadzone: 0.99
+        gamepad_chord: " L3 + R3 "
+        ..AppSettings {}
+    }.sanitized()
+    assert dirty.hotkey_find_item == "ctrl+alt+f"
+    assert dirty.hotkey_open_wiki == "alt+w"
+    assert dirty.hotkey_open_coe == ""
+    assert dirty.waystone_regex == "badline"
+    assert std.f32.abs(dirty.gamepad_deadzone - 0.70) < 0.001
+    assert dirty.gamepad_chord == "l3+r3"
+}
+
+test "stash scroll and find sequence actions" {
+    let left = build_stash_scroll_actions(true)
+    assert left.len() == 2
+    assert left[0].key == .Left && left[0].pressed
+    assert left[1].key == .Left && !left[1].pressed
+
+    let right = build_stash_scroll_actions(false)
+    assert right.len() == 2
+    assert right[0].key == .Right && right[0].pressed
+    assert right[1].key == .Right && !right[1].pressed
+
+    let find = build_find_sequence_with_ctrl([.LeftCtrl, .LeftAlt], .RightCtrl)
+    // 2 releases + 3 * (ctrl down, key down, key up, ctrl up) = 14
+    assert find.len() == 14
+    assert find[0].key == .Modifier(.LeftCtrl) && !find[0].pressed
+    assert find[1].key == .Modifier(.LeftAlt) && !find[1].pressed
+    assert find[3].key == .F && find[3].pressed
+    assert find[7].key == .A && find[7].pressed
+    assert find[11].key == .V && find[11].pressed
+}
+
+test "hotkey matcher emits FindItem, OpenWiki, and OpenCoe" {
+    let cfg = HotkeyConfig.from_settings(AppSettings {
+        hotkey_find_item: "ctrl+alt+f"
+        hotkey_open_wiki: "alt+w"
+        hotkey_open_coe: "alt+e"
+        ..AppSettings {}
+    })
+    let matcher = HotkeyMatcher.new(move cfg)
+    assert matcher.handle_input(.Modifier(.LeftCtrl), true) is .None
+    assert matcher.is_ctrl_held()
+    assert matcher.handle_input(.Modifier(.LeftAlt), true) is .None
+    let ev = matcher.handle_input(.Key(.F), true)
+    assert ev is .Some(.FindItem { .. })
+    assert matcher.handle_input(.Key(.F), false) is .None
+    assert matcher.handle_input(.Modifier(.LeftCtrl), false) is .None
+    assert !matcher.is_ctrl_held()
+    assert matcher.handle_input(.Key(.W), true) is .Some(.OpenWiki)
+    assert matcher.handle_input(.Key(.W), false) is .None
+    assert matcher.handle_input(.Key(.E), true) is .Some(.OpenCoe)
+    assert matcher.handle_input(.Key(.E), false) is .None
+}
+
+test "gamepad FSM radial deadzone hysteresis, triggers, repeat 320->95, scroll 55, and chords" {
+    let fsm = GamepadRepeatState.new(0.28, "back+rb")
+    assert std.f32.abs(fsm.deadzone() - 0.28) < 0.001
+    assert std.f32.abs(fsm.release_deadzone() - 0.20) < 0.001
+    assert fsm.chord_name() == "back+rb"
+
+    // Below radial deadzone (0.20^2 + 0.15^2 = 0.25^2 < 0.28) -> no nav
+    assert fsm.handle_event(.Axis { axis: .LeftX, value: 0.20 }, 0).is_empty()
+    assert fsm.handle_event(.Axis { axis: .LeftY, value: 0.15 }, 1).is_empty()
+
+    // Above radial deadzone (0.30) -> NavDown immediately
+    let first = fsm.handle_event(.Axis { axis: .LeftY, value: 0.30 }, 100)
+    assert first.len() == 1 && first[0] == .NavDown
+
+    // Between release (0.20) and engage (0.28) -> stays active, repeats at 320ms then 95ms
+    assert fsm.handle_event(.Axis { axis: .LeftY, value: 0.24 }, 150).is_empty()
+    assert fsm.tick(419).is_empty()
+    let r1 = fsm.tick(420)
+    assert r1.len() == 1 && r1[0] == .NavDown
+    assert fsm.tick(514).is_empty()
+    let r2 = fsm.tick(515)
+    assert r2.len() == 1 && r2[0] == .NavDown
+
+    // Below release threshold (0.18) -> releases
+    assert fsm.handle_event(.Axis { axis: .LeftX, value: 0.0 }, 520).is_empty()
+    assert fsm.handle_event(.Axis { axis: .LeftY, value: 0.18 }, 520).is_empty()
+    assert fsm.tick(1000).is_empty()
+
+    // Right-stick scroll cadence 55ms
+    let s0 = fsm.handle_event(.Axis { axis: .RightY, value: -0.8 }, 1000)
+    assert s0.len() == 1 && s0[0] == .ScrollUp
+    assert fsm.tick(1054).is_empty()
+    let s1 = fsm.tick(1055)
+    assert s1.len() == 1 && s1[0] == .ScrollUp
+    assert fsm.handle_event(.Axis { axis: .RightY, value: 0.0 }, 1060).is_empty()
+
+    // Trigger hysteresis 0.45 engage / 0.30 release
+    assert fsm.handle_event(.Axis { axis: .LeftTrigger, value: 0.44 }, 1100).is_empty()
+    let lt1 = fsm.handle_event(.Axis { axis: .LeftTrigger, value: 0.45 }, 1101)
+    assert lt1.len() == 1 && lt1[0] == .TriggerLeft
+    assert fsm.handle_event(.Axis { axis: .LeftTrigger, value: 0.35 }, 1102).is_empty()
+    assert fsm.handle_event(.Axis { axis: .LeftTrigger, value: 0.50 }, 1103).is_empty()
+    assert fsm.handle_event(.Axis { axis: .LeftTrigger, value: 0.25 }, 1104).is_empty()
+    let lt2 = fsm.handle_event(.Axis { axis: .LeftTrigger, value: 0.46 }, 1105)
+    assert lt2.len() == 1 && lt2[0] == .TriggerLeft
+
+    // Default chord: back+rb edge-latched
+    let b1 = fsm.handle_event(.Button { button: .Back, pressed: true }, 1200)
+    assert b1.len() == 1 && b1[0] == .Back
+    let c1 = fsm.handle_event(.Button { button: .Rb, pressed: true }, 1210)
+    assert c1.len() == 1 && c1[0] == .PriceCheckChord
+    assert fsm.is_chord_held()
+    // Re-pressing Rb while held shouldn't re-fire
+    assert fsm.handle_event(.Button { button: .Rb, pressed: true }, 1220).is_empty()
+    assert fsm.handle_event(.Button { button: .Rb, pressed: false }, 1230).is_empty()
+    assert !fsm.is_chord_held()
+
+    // Configurable chord: l3+r3
+    fsm.set_config(0.28, "l3+r3")
+    assert fsm.chord_name() == "l3+r3"
+    assert fsm.handle_event(.Button { button: .L3, pressed: true }, 1300).is_empty()
+    let c2 = fsm.handle_event(.Button { button: .R3, pressed: true }, 1310)
+    assert c2.len() == 1 && c2[0] == .PriceCheckChord
+}
+
+test "evdev and xinput gamepad normalization helpers" {
+    assert evdev_button_to_gamepad(304) is .Some(.South)
+    assert evdev_button_to_gamepad(311) is .Some(.Rb)
+    assert evdev_button_to_gamepad(314) is .Some(.Back)
+    assert evdev_button_to_gamepad(317) is .Some(.L3)
+    assert evdev_button_to_gamepad(318) is .Some(.R3)
+    assert evdev_button_to_gamepad(544) is .Some(.DpadUp)
+    assert evdev_button_to_gamepad(9999) is .None
+
+    assert std.f32.abs(normalize_evdev_abs(0, -32768, 32767, false)) < 0.001
+    assert std.f32.abs(normalize_evdev_abs(-32768, -32768, 32767, false) + 1.0) < 0.001
+    assert std.f32.abs(normalize_evdev_abs(32767, -32768, 32767, false) - 1.0) < 0.001
+    assert std.f32.abs(normalize_evdev_abs(0, 0, 255, true)) < 0.001
+    assert std.f32.abs(normalize_evdev_abs(255, 0, 255, true) - 1.0) < 0.001
+
+    assert std.f32.abs(normalize_xinput_thumb(-32768) + 1.0) < 0.001
+    assert std.f32.abs(normalize_xinput_thumb(32767) - 1.0) < 0.001
+    assert std.f32.abs(normalize_xinput_trigger(0)) < 0.001
+    assert std.f32.abs(normalize_xinput_trigger(255) - 1.0) < 0.001
+}
+
+test "log tailer strips UTF-8 BOM at offset 0 and drains multi-chunk >64KB up to 256KB" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("vein-log-bom")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "Client.txt")
+        std.sys.write_text(path.clone(), "")?
+        let tailer = ClientLogTailer.open_at_end(path.clone())?
+
+        let bom_data: Vec<u8> = [0xEF, 0xBB, 0xBF]
+        bom_data.push_bytes("first line\nsecond line\n")
+        std.sys.Fs.write(path.clone(), bom_data)?
+        let lines = tailer.poll_lines()?
+        assert lines.len() == 2
+        assert lines[0] == "first line"
+        assert lines[1] == "second line"
+
+        // Multi-chunk >64KB drain (e.g. 90KB across 2x64KB chunks in one poll)
+        let big: Vec<u8> = []
+        for _ in 0..1000 {
+            big.push_bytes("012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\n")
+        }
+        let reset_tailer = ClientLogTailer.open_at_end(path.clone())?
+        std.sys.write_text(path.clone(), "")?
+        let _ = reset_tailer.poll_lines()?
+        std.sys.Fs.write(path.clone(), big)?
+        let drained = reset_tailer.poll_lines()?
+        assert drained.len() == 1000
+    }
+}
+
+test "steam filter_existing_client_txt_by_mtime skips missing files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("vein-steam")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let missing = std.path.join(dir.path(), "missing.txt")
+        let exists = std.path.join(dir.path(), "exists.txt")
+        std.sys.write_text(exists.clone(), "ok\n")?
+        let filtered = filter_existing_client_txt_by_mtime([missing, exists.clone()])
+        assert filtered.len() == 1
+        assert filtered[0] == exists
+    }
 }

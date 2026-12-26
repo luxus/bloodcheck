@@ -521,10 +521,11 @@ pub fn extract_mod_template(raw_line: str) -> (str, Vec<ModValue>, bool) {
 }
 
 priv fn mask_has(mask: u8, idx: u64) -> bool {
+    if idx >= 8 { return false }
     (mask & (1u8 << idx.to_u8())) != 0
 }
 
-pub fn render_candidate_mask(template: str, captured: Vec<CapturedNumber>, mask: u8) -> str {
+pub fn render_candidate_mask(template: str, captured: [CapturedNumber], mask: u8) -> str {
     let bytes: [u8] = template
     let out = std.bytes.Bytes.with_capacity(bytes.len() + 8)
     let idx: u64 = 0
@@ -618,35 +619,40 @@ pub fn pick_stat_match_from_entries(
     key: str,
     preferred_kind: str,
     category: Option<ItemCat>,
-    captured: Vec<CapturedNumber>,
+    captured: [CapturedNumber],
     mask: u8,
     unscalable: bool,
 ) -> Option<StatMatch> {
     if entries.len() == 0 { return .None }
     let best_rank: u32 = 0
     let best_idx: u64 = 0
-    let ranks: Vec<u32> = []
-    for i in 0..entries.len() {
-        let e = entries[i]
-        let kind_r: u8 = if e.kind == preferred_kind { 2u8 } else if e.kind == "explicit" { 1u8 } else { 0u8 }
-        let direct_r: u8 = if !e.is_alias { 1u8 } else { 0u8 }
-        let ctx_r = stat_id_context_rank(e.id, preferred_kind, category)
-        let qual_r = qualifier_rank(e.qualifier, category, key)
-        let r = pack_rank(kind_r, direct_r, ctx_r, qual_r)
-        ranks.push(r)
-        if i == 0 || r > best_rank {
-            best_rank = r
-            best_idx = i
+    let alt_ids: Vec<str> = []
+    if entries.len() == 1 {
+        best_idx = 0
+    } else {
+        let ranks: Vec<u32> = Vec.with_capacity(entries.len())
+        for i in 0..entries.len() {
+            let e = entries[i]
+            let kind_r: u8 = if e.kind == preferred_kind { 2u8 } else if e.kind == "explicit" { 1u8 } else { 0u8 }
+            let direct_r: u8 = if !e.is_alias { 1u8 } else { 0u8 }
+            let ctx_r = stat_id_context_rank(e.id, preferred_kind, category)
+            let qual_r = qualifier_rank(e.qualifier, category, key)
+            let r = pack_rank(kind_r, direct_r, ctx_r, qual_r)
+            ranks.push(r)
+            if i == 0 || r > best_rank {
+                best_rank = r
+                best_idx = i
+            }
+        }
+        let chosen_id = entries[best_idx].id
+        for i in 0..entries.len() {
+            if ranks[i] == best_rank && entries[i].id != chosen_id && !alt_ids.contains(entries[i].id) {
+                alt_ids.push(entries[i].id.clone())
+            }
         }
     }
     let chosen = entries[best_idx]
     let lower_is_better = !chosen.negate && db_is_lower_better_set(lower_better, chosen.id)
-    let alt_ids: Vec<str> = []
-    for i in 0..entries.len() {
-        if ranks[i] == best_rank && entries[i].id != chosen.id && !alt_ids.contains(entries[i].id) {
-            alt_ids.push(entries[i].id.clone())
-        }
-    }
     let values: Vec<ModValue> = []
     for i in 0..captured.len() {
         if !mask_has(mask, i) {
@@ -692,7 +698,7 @@ priv fn pick_stat_match(
     key: str,
     preferred_kind: str,
     category: Option<ItemCat>,
-    captured: Vec<CapturedNumber>,
+    captured: [CapturedNumber],
     mask: u8,
     unscalable: bool,
 ) -> Option<StatMatch> {
@@ -725,19 +731,38 @@ pub fn mask_list(n: u64) -> Vec<u8> {
         2 => [0u8, 1u8, 2u8, 3u8]
         3 => [0u8, 1u8, 2u8, 4u8, 3u8, 5u8, 6u8, 7u8]
         4 => [0u8, 1u8, 2u8, 4u8, 8u8, 3u8, 5u8, 9u8, 6u8, 10u8, 12u8, 7u8, 11u8, 13u8, 14u8, 15u8]
-        _ => []
+        _ => {
+            let bits = if n > 8 { 8u64 } else { n }
+            let out: Vec<u8> = [0u8]
+            for i in 0..bits {
+                out.push(1u8 << i.to_u8())
+            }
+            for i in 0..bits {
+                let bi = 1u8 << i.to_u8()
+                for j in (i + 1)..bits {
+                    out.push(bi | (1u8 << j.to_u8()))
+                }
+            }
+            if bits < 8 {
+                out.push(((1u64 << bits) - 1u64).to_u8())
+            } else {
+                out.push(0xFFu8)
+            }
+            out
+        }
     }
 }
 
 priv fn lookup_template_passes(
     db: StatDatabase,
     template: str,
-    captured: Vec<CapturedNumber>,
-    masks: Vec<u8>,
+    captured: [CapturedNumber],
+    masks: [u8],
     preferred_kind: str,
     category: Option<ItemCat>,
     unscalable: bool,
 ) -> Option<StatMatch> {
+    let norm_keys: Vec<str> = Vec.with_capacity(masks.len())
     for i in 0..masks.len() {
         let mask = masks[i]
         let candidate = render_candidate_mask(template, captured, mask)
@@ -745,11 +770,12 @@ priv fn lookup_template_passes(
         if pick_stat_match(db.by_template, db.template_buckets, db.lower_better_suffixes, key, preferred_kind, category, captured, mask, unscalable) is .Some(m) {
             return .Some(m)
         }
+        norm_keys.push(key)
     }
     for i in 0..masks.len() {
         let mask = masks[i]
-        let candidate = render_candidate_mask(template, captured, mask)
-        let key = singularize_template(normalize_template(candidate))
+        let key = singularize_template(norm_keys[i])
+        if key == norm_keys[i] { continue }
         if pick_stat_match(db.by_singular, db.singular_buckets, db.lower_better_suffixes, key, preferred_kind, category, captured, mask, unscalable) is .Some(m) {
             return .Some(m)
         }
@@ -793,7 +819,7 @@ pub fn match_mod_text_with_context(
     let masks = mask_list(captured.len())
     if masks.len() == 0 { return .None }
 
-    if lookup_template_passes(db, template, captured, masks, preferred_kind, category, unscalable) is .Some(m) {
+    if lookup_template_passes(db, template, captured.view_of(), masks.view_of(), preferred_kind, category, unscalable) is .Some(m) {
         return .Some(m)
     }
 
@@ -801,7 +827,7 @@ pub fn match_mod_text_with_context(
     let tos: [str; 4] = ["increased", "reduced", "more", "less"]
     for i in 0..4 {
         if replace_whole_word_ci(template, froms[i], tos[i]) is .Some(swapped) {
-            if lookup_template_passes(db, swapped, captured, masks, preferred_kind, category, unscalable) is .Some(m) {
+            if lookup_template_passes(db, swapped, captured.view_of(), masks.view_of(), preferred_kind, category, unscalable) is .Some(m) {
                 let neg_vals: Vec<ModValue> = []
                 for vi in 0..m.values.len() {
                     let v = m.values[vi]
@@ -819,7 +845,8 @@ pub fn match_mod_text_with_context(
     if captured.len() == 0 {
         let chance_tpl = "#% chance to $template"
         let empty_cap: Vec<CapturedNumber> = []
-        if lookup_template_passes(db, chance_tpl, empty_cap, [0u8], preferred_kind, category, unscalable) is .Some(m) {
+        let single_mask: [u8; 1] = [0u8]
+        if lookup_template_passes(db, chance_tpl, empty_cap.view_of(), single_mask, preferred_kind, category, unscalable) is .Some(m) {
             if m.values.len() == 0 {
                 m.values.push(ModValue { value: 100.0, min: .Some(100.0), max: .Some(100.0), is_decimal: false })
             }
@@ -831,7 +858,16 @@ pub fn match_mod_text_with_context(
 }
 
 pub fn suggest_min_value(value: f64, tolerance: f64) -> f64 {
-    let clamped = if tolerance < 0.0 { 0.0 } else if tolerance > 1.0 { 1.0 } else { tolerance }
+    if !std.f64.is_finite(value) {
+        return 0.0
+    }
+    let clamped = if !std.f64.is_finite(tolerance) || tolerance < 0.0 {
+        0.0
+    } else if tolerance > 1.0 {
+        1.0
+    } else {
+        tolerance
+    }
     if value >= 0.0 {
         std.f64.floor(value * clamped)
     } else {

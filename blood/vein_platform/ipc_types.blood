@@ -11,6 +11,11 @@ pub enum TriggerCommand {
     RegexHotkey(str)
     ToggleOverlay
     ItemSearch
+    FindItem
+    OpenWiki
+    OpenCoe
+    StashScrollLeft
+    StashScrollRight
     Settings
     ReloadCredentials
     Ping
@@ -41,6 +46,11 @@ pub fn TriggerCommand.parse(raw: str) -> Option<TriggerCommand> {
         "price-check-locked" => .Some(.PriceCheckLocked)
         "toggle" => .Some(.ToggleOverlay)
         "item-search" => .Some(.ItemSearch)
+        "find-item" => .Some(.FindItem)
+        "open-wiki" => .Some(.OpenWiki)
+        "open-coe" => .Some(.OpenCoe)
+        "stash-scroll-left" => .Some(.StashScrollLeft)
+        "stash-scroll-right" => .Some(.StashScrollRight)
         "settings" => .Some(.Settings)
         "reload-credentials" => .Some(.ReloadCredentials)
         "ping" => .Some(.Ping)
@@ -60,6 +70,11 @@ pub fn TriggerCommand.as_wire(command: TriggerCommand) -> str {
         .RegexHotkey(id) => "regex:$id"
         .ToggleOverlay => "toggle"
         .ItemSearch => "item-search"
+        .FindItem => "find-item"
+        .OpenWiki => "open-wiki"
+        .OpenCoe => "open-coe"
+        .StashScrollLeft => "stash-scroll-left"
+        .StashScrollRight => "stash-scroll-right"
         .Settings => "settings"
         .ReloadCredentials => "reload-credentials"
         .Ping => "ping"

@@ -1,0 +1,355 @@
+namespace vein_trade
+
+pub const POE_WEB_HOST: str = "www.pathofexile.com"
+pub const POE_API_HOST: str = "api.pathofexile.com"
+pub const DEFAULT_OAUTH_AUTH_URL: str = "https://www.pathofexile.com/oauth/authorize"
+pub const DEFAULT_OAUTH_TOKEN_URL: str = "https://www.pathofexile.com/oauth/token"
+priv const ACCOUNT_MAX_BODY_BYTES: u64 = 2 * 1024 * 1024
+
+priv fn allowed_poe_account_hosts() -> Vec<str> {
+    [POE_WEB_HOST, POE_API_HOST]
+}
+
+/// Active authentication method for PoE 2 account features.
+@derive(Eq, Copy, std.Json)
+pub enum AuthMode {
+    SessionCookie
+    OAuthPkce
+    Disconnected
+}
+
+pub fn AuthMode.label(mode: AuthMode) -> str {
+    match mode {
+        .SessionCookie => "Session Cookie"
+        .OAuthPkce => "OAuth 2.1 (PKCE)"
+        .Disconnected => "Disconnected"
+    }
+}
+
+/// Summary of a Path of Exile 2 character returned by `get-characters?realm=poe2`.
+@derive(std.Json, Eq)
+pub struct CharacterSummary {
+    pub name: str
+    @std.Json(rename: "class", alias: "class_name") pub class_name: str = ""
+    pub level: u32 = 0
+    pub league: str = ""
+    @std.Json(omit_empty: true) pub realm: Option<str> = .None
+}
+
+/// Summary of an online item filter attached to the user's PoE account.
+@derive(std.Json, Eq)
+pub struct OnlineFilterSummary {
+    pub id: str
+    @std.Json(alias: "name") pub filter_name: str = ""
+    pub realm: str = "poe2"
+    @std.Json(omit_empty: true) pub description: Option<str> = .None
+}
+
+/// Snapshot of the user's PoE 2 account connection and synced metadata.
+@derive(std.Json)
+pub struct AccountState {
+    pub mode: AuthMode = .Disconnected
+    @std.Json(omit_empty: true) pub account_name: Option<str> = .None
+    pub session_cookie_present: bool = false
+    pub oauth_token_present: bool = false
+    pub characters: Vec<CharacterSummary> = []
+    pub filters: Vec<OnlineFilterSummary> = []
+    @std.Json(omit_empty: true) pub last_synced_unix: Option<u64> = .None
+}
+
+pub fn AccountState.from_credentials(
+    creds: TradeCredentials,
+    oauth_token: Option<str>,
+) -> AccountState {
+    let has_cookie = match creds.poesessid {
+        .Some(s) => !s.trim().is_empty()
+        .None => false
+    }
+    let has_oauth = match oauth_token {
+        .Some(t) => !t.trim().is_empty()
+        .None => false
+    }
+    let mode: AuthMode = if has_oauth {
+        .OAuthPkce
+    } else if has_cookie {
+        .SessionCookie
+    } else {
+        .Disconnected
+    }
+    AccountState {
+        mode: mode
+        account_name: .None
+        session_cookie_present: has_cookie
+        oauth_token_present: has_oauth
+        characters: []
+        filters: []
+        last_synced_unix: .None
+    }
+}
+
+pub fn AccountState.is_connected(state: AccountState) -> bool {
+    state.mode != .Disconnected
+}
+
+priv fn has_session_cookie(creds: TradeCredentials) -> bool {
+    match creds.poesessid {
+        .Some(s) => !s.trim().is_empty()
+        .None => false
+    }
+}
+
+/// Fetches the user's live PoE 2 character list using `POESESSID`.
+/// Hits `GET https://www.pathofexile.com/character-window/get-characters?realm=poe2`.
+pub fn fetch_poe2_characters(
+    mut client: TradeClient,
+    creds: TradeCredentials,
+) -> Result<Vec<CharacterSummary>, TradeError> needs { http.Client, std.sys.Clock } {
+    if !has_session_cookie(creds) {
+        return .Err(.SessionExpired)
+    }
+    let url = "${client.base_url}/character-window/get-characters?realm=poe2"
+    let extra: Vec<(str, str)> = [("Accept", "application/json")]
+    let body = send_text_with_hosts(
+        mut client,
+        "GET",
+        url,
+        "account-characters",
+        .None,
+        ACCOUNT_MAX_BODY_BYTES,
+        .None,
+        extra.view_of(),
+        allowed_poe_account_hosts(),
+    )?
+    decode_text<Vec<CharacterSummary>>(body, 200)
+}
+
+@derive(std.Json)
+priv struct ItemFiltersEnvelope {
+    @std.Json(omit_empty: true) pub filters: Vec<OnlineFilterSummary> = []
+}
+
+priv fn decode_account_filters_json(body: str) -> Result<Vec<OnlineFilterSummary>, TradeError> {
+    let trimmed = body.trim()
+    if trimmed.starts_with("[") {
+        return decode_text<Vec<OnlineFilterSummary>>(trimmed, 200)
+    }
+    let env = decode_text<ItemFiltersEnvelope>(trimmed, 200)?
+    .Ok(env.filters)
+}
+
+/// Fetches the user's online item filters using `POESESSID` (`www.pathofexile.com/api/item-filter`).
+pub fn fetch_account_filters(
+    mut client: TradeClient,
+    creds: TradeCredentials,
+) -> Result<Vec<OnlineFilterSummary>, TradeError> needs { http.Client, std.sys.Clock } {
+    fetch_account_filters_with_oauth(mut client, creds, .None)
+}
+
+/// Fetches the user's online item filters via session cookie, falling back to
+/// `https://api.pathofexile.com/item-filter` when an OAuth bearer token is provided.
+pub fn fetch_account_filters_with_oauth(
+    mut client: TradeClient,
+    creds: TradeCredentials,
+    oauth_access_token: Option<str>,
+) -> Result<Vec<OnlineFilterSummary>, TradeError> needs { http.Client, std.sys.Clock } {
+    let token_opt: Option<str> = match oauth_access_token {
+        .Some(t) => {
+            let trimmed = t.trim()
+            if trimmed.is_empty() { .None } else { .Some(trimmed.clone()) }
+        }
+        .None => .None
+    }
+    let has_cookie = has_session_cookie(creds)
+    if !has_cookie && token_opt.is_none() {
+        return .Err(.SessionExpired)
+    }
+
+    if has_cookie {
+        let web_url = "${client.base_url}/api/item-filter"
+        let web_headers: Vec<(str, str)> = [("Accept", "application/json")]
+        match send_text_with_hosts(
+            mut client,
+            "GET",
+            web_url,
+            "account-filters",
+            .None,
+            ACCOUNT_MAX_BODY_BYTES,
+            .None,
+            web_headers.view_of(),
+            allowed_poe_account_hosts(),
+        ) {
+            .Ok(body) => return decode_account_filters_json(body)
+            .Err(err) => {
+                if token_opt.is_none() {
+                    return .Err(err)
+                }
+            }
+        }
+    }
+
+    let .Some(token) = token_opt else { return .Err(.SessionExpired) }
+    validate_header_value("Authorization", token)?
+    let api_base = if client.allow_loopback_http {
+        client.base_url.clone()
+    } else {
+        "https://$POE_API_HOST"
+    }
+    let api_url = "$api_base/item-filter"
+    let api_headers: Vec<(str, str)> = [
+        ("Accept", "application/json"),
+        ("Authorization", "Bearer $token"),
+    ]
+    let body = send_text_with_hosts(
+        mut client,
+        "GET",
+        api_url,
+        "account-filters-oauth",
+        .None,
+        ACCOUNT_MAX_BODY_BYTES,
+        .None,
+        api_headers.view_of(),
+        allowed_poe_account_hosts(),
+    )?
+    decode_account_filters_json(body)
+}
+
+/// Configuration for GGG OAuth 2.1 + PKCE authorization flows.
+pub struct OAuthConfig {
+    pub client_id: str
+    pub redirect_uri: str
+    pub scopes: Vec<str> = []
+    pub auth_endpoint: str = DEFAULT_OAUTH_AUTH_URL
+    pub token_endpoint: str = DEFAULT_OAUTH_TOKEN_URL
+}
+
+/// RFC 7636 PKCE verifier + S256 challenge pair.
+@derive(Eq)
+pub struct PkcePair {
+    pub verifier: str
+    pub challenge: str
+    pub method: str = "S256"
+}
+
+priv fn is_pkce_verifier_char(b: u8) -> bool {
+    (b >= 'a' && b <= 'z')
+        || (b >= 'A' && b <= 'Z')
+        || (b >= '0' && b <= '9')
+        || b == '-'
+        || b == '.'
+        || b == '_'
+        || b == '~'
+}
+
+/// Computes an S256 PKCE challenge from an existing RFC 7636 code verifier.
+pub fn pkce_pair_from_verifier(verifier: str) -> Result<PkcePair, TradeError> {
+    let n = verifier.len()
+    if n < 43 || n > 128 {
+        return .Err(.CredentialsIo("PKCE verifier length must be between 43 and 128 characters"))
+    }
+    for i in 0..n {
+        if !is_pkce_verifier_char(verifier.byte(i)) {
+            return .Err(.CredentialsIo("PKCE verifier contains non-unreserved character"))
+        }
+    }
+    let digest = sha256_bytes(verifier)
+    let challenge = base64url_encode(digest)
+    .Ok(PkcePair {
+        verifier: verifier.clone()
+        challenge: challenge
+        method: "S256"
+    })
+}
+
+/// Generates a fresh 256-bit CSPRNG PKCE verifier (43 base64url chars) and its S256 challenge.
+pub fn generate_pkce_pair() -> Result<PkcePair, TradeError> needs { std.sys.Random } {
+    let rand_bytes = try {
+        std.sys.Random.bytes(32u64)?
+    } catch {
+        std.os.Errno { .. } => return .Err(.CredentialsIo("failed to gather random bytes for PKCE"))
+    }
+    let verifier = base64url_encode(rand_bytes.view_of())
+    pkce_pair_from_verifier(verifier)
+}
+
+/// Builds an OAuth 2.1 + PKCE authorization URL after validating the host allowlist.
+pub fn build_authorize_url(
+    config: OAuthConfig,
+    pkce: PkcePair,
+    state: str,
+) -> Result<str, TradeError> {
+    let client_id = config.client_id.trim()
+    let redirect_uri = config.redirect_uri.trim()
+    let trimmed_state = state.trim()
+    if client_id.is_empty() {
+        return .Err(.CredentialsIo("OAuth client_id must not be empty"))
+    }
+    if redirect_uri.is_empty() {
+        return .Err(.CredentialsIo("OAuth redirect_uri must not be empty"))
+    }
+    if trimmed_state.is_empty() {
+        return .Err(.CredentialsIo("OAuth state must not be empty"))
+    }
+    let endpoint = validate_url(config.auth_endpoint, allowed_poe_account_hosts(), false)?
+    let scope_str = join_with(config.scopes.view_of(), " ")
+    let out = "$endpoint?response_type=code"
+    out.push("&client_id=")
+    out.push(encode_query_component(client_id))
+    out.push("&redirect_uri=")
+    out.push(encode_query_component(redirect_uri))
+    if !scope_str.is_empty() {
+        out.push("&scope=")
+        out.push(encode_query_component(scope_str))
+    }
+    out.push("&state=")
+    out.push(encode_query_component(trimmed_state))
+    out.push("&code_challenge=")
+    out.push(encode_query_component(pkce.challenge))
+    out.push("&code_challenge_method=")
+    out.push(encode_query_component(pkce.method))
+    .Ok(out)
+}
+
+/// Parsed query parameters from an OAuth 2.1 redirect callback.
+@derive(Eq)
+pub struct OAuthCallbackParams {
+    pub code: Option<str> = .None
+    pub state: Option<str> = .None
+    pub error: Option<str> = .None
+    pub error_description: Option<str> = .None
+}
+
+/// Extracts `code`, `state`, `error`, and `error_description` from an OAuth callback URL or query string.
+pub fn parse_callback_params(raw_url_or_query: str) -> OAuthCallbackParams {
+    let s = raw_url_or_query.trim()
+    if (try s.find("#")) is .Ok(hash_pos) {
+        s = s[0..hash_pos].clone()
+    }
+    if (try s.find("?")) is .Ok(q_pos) {
+        s = s[q_pos + 1..s.len()].clone()
+    }
+    let out = OAuthCallbackParams {}
+    if s.is_empty() {
+        return out
+    }
+    let parts = s.split("&")
+    for i in 0..parts.len() {
+        let pair = parts[i]
+        if pair.is_empty() {
+            continue
+        }
+        let .Ok(eq_pos) = (try pair.find("=")) else { continue }
+        let key = decode_query_component(pair[0..eq_pos])
+        let val = decode_query_component(pair[eq_pos + 1..pair.len()])
+        if val.is_empty() {
+            continue
+        }
+        match key {
+            "code" => out.code = .Some(val)
+            "state" => out.state = .Some(val)
+            "error" => out.error = .Some(val)
+            "error_description" => out.error_description = .Some(val)
+            _ => ()
+        }
+    }
+    out
+}

@@ -1,0 +1,132 @@
+namespace vein_platform
+
+priv const XINPUT_DPAD_UP: i32 = 0x0001
+priv const XINPUT_DPAD_DOWN: i32 = 0x0002
+priv const XINPUT_DPAD_LEFT: i32 = 0x0004
+priv const XINPUT_DPAD_RIGHT: i32 = 0x0008
+priv const XINPUT_START: i32 = 0x0010
+priv const XINPUT_BACK: i32 = 0x0020
+priv const XINPUT_LEFT_THUMB: i32 = 0x0040
+priv const XINPUT_RIGHT_THUMB: i32 = 0x0080
+priv const XINPUT_LEFT_SHOULDER: i32 = 0x0100
+priv const XINPUT_RIGHT_SHOULDER: i32 = 0x0200
+priv const XINPUT_A: i32 = 0x1000
+priv const XINPUT_B: i32 = 0x2000
+priv const XINPUT_X: i32 = 0x4000
+priv const XINPUT_Y: i32 = 0x8000
+
+/// Normalizes a signed 16-bit XInput thumbstick reading to `[-1.0, 1.0]`.
+pub fn normalize_xinput_thumb(raw: i32) -> f32 {
+    let clamped = if raw < -32768 { -32768 } else if raw > 32767 { 32767 } else { raw }
+    if clamped < 0 {
+        clamped.to_f32() / 32768.0
+    } else {
+        clamped.to_f32() / 32767.0
+    }
+}
+
+/// Normalizes an unsigned 8-bit XInput trigger reading (`0..255`) to `[0.0, 1.0]`.
+pub fn normalize_xinput_trigger(raw: i32) -> f32 {
+    let clamped = if raw < 0 { 0 } else if raw > 255 { 255 } else { raw }
+    clamped.to_f32() / 255.0
+}
+
+/// Dynamic XInput gamepad listener backed by `LoadLibraryW(xinput1_4.dll / xinput9_1_0.dll)`.
+pub struct WindowsGamepadListener {
+    priv prev_buttons: [i32; 4] = [0, 0, 0, 0]
+    priv fsm: GamepadRepeatState
+}
+
+pub fn WindowsGamepadListener.new(deadzone: f32, chord: str) -> WindowsGamepadListener {
+    WindowsGamepadListener {
+        fsm: GamepadRepeatState.new(deadzone, chord)
+    }
+}
+
+/// Updates deadzone and chord configuration dynamically.
+pub fn WindowsGamepadListener.set_config(mut listener: WindowsGamepadListener, deadzone: f32, chord: str) {
+    listener.fsm.set_config(deadzone, chord)
+}
+
+/// Polls XInput slots (with `dwPacketNumber` skip and `1000ms` absent-slot throttle in C),
+/// advances repeat timers to `now_ms`, and returns any emitted `GamepadAction`s.
+pub fn WindowsGamepadListener.poll_actions(mut listener: WindowsGamepadListener, now_ms: u64) -> Vec<GamepadAction> needs { WindowsNative } {
+    let actions: Vec<GamepadAction> = []
+    let slot = NativeI32 {}
+    let buttons = NativeI32 {}
+    let lt = NativeI32 {}
+    let rt = NativeI32 {}
+    let lx = NativeI32 {}
+    let ly = NativeI32 {}
+    let rx = NativeI32 {}
+    let ry = NativeI32 {}
+
+    for _ in 0..4 {
+        let rc = WindowsNative.gamepad_poll(
+            now_ms,
+            mut slot,
+            mut buttons,
+            mut lt,
+            mut rt,
+            mut lx,
+            mut ly,
+            mut rx,
+            mut ry,
+        )
+        if rc == 0 {
+            break
+        }
+        let sidx = if slot.value >= 0 && slot.value < 4 { slot.value.to_u64() } else { continue }
+        let prev = listener.prev_buttons[sidx]
+        let cur = buttons.value
+        listener.prev_buttons[sidx] = cur
+        let changed = prev ^ cur
+
+        let pairs: [(i32, GamepadButton); 14] = [
+            (XINPUT_DPAD_UP, .DpadUp)
+            (XINPUT_DPAD_DOWN, .DpadDown)
+            (XINPUT_DPAD_LEFT, .DpadLeft)
+            (XINPUT_DPAD_RIGHT, .DpadRight)
+            (XINPUT_START, .Start)
+            (XINPUT_BACK, .Back)
+            (XINPUT_LEFT_THUMB, .L3)
+            (XINPUT_RIGHT_THUMB, .R3)
+            (XINPUT_LEFT_SHOULDER, .Lb)
+            (XINPUT_RIGHT_SHOULDER, .Rb)
+            (XINPUT_A, .South)
+            (XINPUT_B, .East)
+            (XINPUT_X, .West)
+            (XINPUT_Y, .North)
+        ]
+        for i in 0..pairs.len() {
+            let (mask, btn) = pairs[i]
+            if (changed & mask) != 0 {
+                let fired = listener.fsm.handle_event(.Button { button: btn, pressed: (cur & mask) != 0 }, now_ms)
+                for j in 0..fired.len() {
+                    actions.push(fired[j])
+                }
+            }
+        }
+        // Negate Y so UP is negative, matching Linux evdev convention.
+        let axis_events: [GamepadRawEvent; 6] = [
+            .Axis { axis: .LeftX, value: normalize_xinput_thumb(lx.value) }
+            .Axis { axis: .LeftY, value: -normalize_xinput_thumb(ly.value) }
+            .Axis { axis: .RightX, value: normalize_xinput_thumb(rx.value) }
+            .Axis { axis: .RightY, value: -normalize_xinput_thumb(ry.value) }
+            .Axis { axis: .LeftTrigger, value: normalize_xinput_trigger(lt.value) }
+            .Axis { axis: .RightTrigger, value: normalize_xinput_trigger(rt.value) }
+        ]
+        for i in 0..axis_events.len() {
+            let fired = listener.fsm.handle_event(axis_events[i], now_ms)
+            for j in 0..fired.len() {
+                actions.push(fired[j])
+            }
+        }
+    }
+
+    let ticked = listener.fsm.tick(now_ms)
+    for i in 0..ticked.len() {
+        actions.push(ticked[i])
+    }
+    actions
+}

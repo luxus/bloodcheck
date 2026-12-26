@@ -76,6 +76,27 @@ pub fn UinputInjector.send_chat_command(
     emit_actions(injector.fd, actions.view_of(), held_modifiers.len(), ctrl_key, timing)
 }
 
+/// Emits a single `Left` or `Right` arrow key tap for stash tab scrolling.
+pub fn UinputInjector.send_arrow(
+    injector: UinputInjector,
+    go_left: bool,
+    timing: CopyTiming,
+) -> Result<(), PlatformError> needs { LinuxNative, std.sys.Clock } {
+    let actions = build_stash_scroll_actions(go_left)
+    emit_actions(injector.fd, actions.view_of(), 0, .RightCtrl, timing)
+}
+
+/// Emits a modifier-clean find-in-stash sequence (`Ctrl+F`, `Ctrl+A`, `Ctrl+V`).
+pub fn UinputInjector.send_find_sequence(
+    injector: UinputInjector,
+    held_modifiers: [ModifierKey],
+    timing: CopyTiming,
+) -> Result<(), PlatformError> needs { LinuxNative, std.sys.Clock } {
+    let ctrl_key = choose_copy_ctrl_key(held_modifiers)
+    let actions = build_find_sequence_with_ctrl(held_modifiers, ctrl_key)
+    emit_actions(injector.fd, actions.view_of(), held_modifiers.len(), ctrl_key, timing)
+}
+
 /// Destroys and closes the `/dev/uinput` virtual keyboard descriptor.
 pub fn UinputInjector.close(mut injector: UinputInjector) needs { LinuxNative } {
     if injector.fd >= 0 {
@@ -97,8 +118,8 @@ priv fn emit_actions(
     }
     for idx in 0..actions.len() {
         let action = actions[idx]
-        let is_primary = action.key == .C || action.key == .V || action.key == .Enter
-        if (action.key == .C || action.key == .V) && action.pressed && timing.modifier_settle_ms > 0 {
+        let is_primary = action.key == .A || action.key == .C || action.key == .F || action.key == .V || action.key == .Enter || action.key == .Left || action.key == .Right
+        if (action.key == .A || action.key == .C || action.key == .F || action.key == .V) && action.pressed && timing.modifier_settle_ms > 0 {
             std.time.sleep(std.time.millis(timing.modifier_settle_ms.to_i64()))
         }
         let code = input_key_to_evdev(action.key)
@@ -129,8 +150,12 @@ priv fn input_key_to_evdev(key: InputKey) -> i32 {
         .Modifier(.RightAlt) => 100
         .Modifier(.LeftMeta) => 125
         .Modifier(.RightMeta) => 126
+        .A => 30
         .C => 46
+        .F => 33
         .V => 47
         .Enter => 28
+        .Left => 105
+        .Right => 106
     }
 }

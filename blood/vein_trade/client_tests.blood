@@ -161,4 +161,45 @@ test "typical price skips single lowball and picks dominant lower cluster" {
 
     assert compute_typical_price([15.0, 25.0]) == 15.0
     assert compute_typical_price([]) == 0.0
+    assert compute_typical_price([std.f64.NAN, 10.0, 10.0, 11.0, std.f64.INFINITY]) == 10.0
+}
+
+test "user agent matches app version and retry-after duration guards overflow" {
+    assert DEFAULT_USER_AGENT.starts_with("vein/$APP_VERSION")
+    assert retry_secs_to_duration(5).ns == 5_000_000_000i64
+    assert retry_secs_to_duration(999_999).ns == 60_000_000_000i64
+    assert retry_secs_to_duration(std.u64.MAX).ns == 60_000_000_000i64
+    assert wait_ms_to_duration(250).ns == 250_000_000i64
+    assert wait_ms_to_duration(std.u64.MAX).ns > 0i64
+}
+
+test "trade client policy aliases resolve consistently and encoded query url avoids re-encode" {
+    let .Ok(client) = TradeClient.new(TradeCredentials {}) else { assert false }
+    assert client.resolved_policy_for("search") == "search"
+    client.policy_aliases.insert("search", "trade-search-request-limit")
+    assert client.resolved_policy_for("search") == "trade-search-request-limit"
+
+    let url = trade2_browser_url_with_encoded_query(
+        "Dawn of the Hunt",
+        .None,
+        .Some("{\"query\":{\"status\":{\"option\":\"securable\"}}}"),
+    )
+    assert url.starts_with("https://www.pathofexile.com/trade2/search/poe2/Dawn%20of%20the%20Hunt?q=")
+    assert url.contains("securable")
+}
+
+test "sort_f64 orders NaN after finite values" {
+    let xs: Vec<f64> = [3.0, std.f64.NAN, 1.0, 2.0, std.f64.NAN]
+    sort_f64(mut xs)
+    assert xs[0] == 1.0
+    assert xs[1] == 2.0
+    assert xs[2] == 3.0
+    assert std.f64.is_nan(xs[3])
+    assert std.f64.is_nan(xs[4])
+}
+
+test "IntegrityFailed variant formats distinctly" {
+    let err: TradeError = .IntegrityFailed("bad sha256")
+    assert err == .IntegrityFailed("bad sha256")
+    assert std.text.show(err).contains("integrity verification failed: bad sha256")
 }

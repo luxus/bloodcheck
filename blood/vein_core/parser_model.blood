@@ -91,7 +91,7 @@ pub fn str_replace_all(s: str, needle: str, repl: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())
     let pos: u64 = 0
     while pos < s.len() {
-        let rest = str_slice_owned(s, pos, s.len())
+        let rest: view str = s[pos..s.len()]
         match (try rest.find(needle)) {
             .Ok(rel) => {
                 let seg: view str = rest[0..rel]
@@ -156,15 +156,25 @@ pub fn f64_abs(x: f64) -> f64 { if x < 0.0 { -x } else { x } }
 
 pub fn f64_round_int(x: f64) -> f64 { std.f64.round(x) }
 
+// Largest IEEE-754 f64 strictly below 2^64 (18446744073709551616.0).
+priv const MAX_SAFE_U64_F64: f64 = 18446744073709549568.0
+
 pub fn format_f64_fixed0(x: f64) -> str {
-    let r = std.f64.round(x)
-    if r < 0.0 {
-        let n = (-r).to_u64()
-        "-$n"
-    } else {
-        let n = r.to_u64()
-        "$n"
+    if !std.f64.is_finite(x) {
+        return "0"
     }
+    let r = std.f64.round(x)
+    if r == 0.0 {
+        return "0"
+    }
+    let neg = r < 0.0
+    let mag = if neg { -r } else { r }
+    let n: u64 = if mag >= MAX_SAFE_U64_F64 {
+        std.u64.MAX
+    } else {
+        mag.to_u64()
+    }
+    if neg { "-$n" } else { "$n" }
 }
 
 pub fn parse_f64_quiet(s: str) -> Option<f64> {

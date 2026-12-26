@@ -3,12 +3,14 @@ namespace vein_trade
 pub const DEFAULT_POE_NINJA_BASE_URL: str = "https://poe.ninja"
 pub const DEFAULT_POE2SCOUT_ECONOMY_BASE_URL: str = "https://api.poe2scout.com"
 priv const MAX_ECONOMY_BYTES: u64 = 4 * 1024 * 1024
+priv const MAX_ECONOMY_CACHE_BYTES: u64 = 16 * 1024 * 1024
 priv const ECONOMY_CONNECT_TIMEOUT_MS: u64 = 5_000
 priv const ECONOMY_TOTAL_TIMEOUT_MS: u64 = 12_000
-priv const ECONOMY_USER_AGENT: str = "vein/0.3 (+https://github.com/luxus/vein)"
+priv const ECONOMY_USER_AGENT: str = DEFAULT_USER_AGENT
 pub const DEFAULT_ECONOMY_TTL_SECS: u64 = 86_400
 pub const STARTUP_ECONOMY_MIN_AGE_SECS: u64 = 300
 priv const STATS_MAX_CACHE_BYTES: u64 = 16 * 1024 * 1024
+priv const CIRCUIT_BREAKER_THRESHOLD: u64 = 2
 
 pub const POE_NINJA_EXCHANGE_CATEGORIES: [str; 13] = [
     "Currency",
@@ -83,9 +85,31 @@ pub struct EconomySnapshot {
     pub ninja_count: u64
     pub scout_count: u64
     pub entries: Vec<EconomyEntry> = []
+    @std.Json(omit_empty: true) pub name_index: Map<str, Vec<u64>> = Map.new<str, Vec<u64>>()
+}
+
+/// Builds a lowercase item-name → entry-indices map for O(1) lookups.
+pub fn EconomySnapshot.build_name_index(entries: [EconomyEntry]) -> Map<str, Vec<u64>> {
+    let idx = Map.new<str, Vec<u64>>()
+    for i in 0..entries.len() {
+        let key = std.text.ascii_lower_str(entries[i].name.trim())
+        if key.is_empty() {
+            continue
+        }
+        let bucket = idx.get_cloned(key) ?? []
+        bucket.push(i)
+        idx.insert(key, bucket)
+    }
+    idx
+}
+
+/// Populates `snapshot.name_index` from `snapshot.entries`.
+pub fn EconomySnapshot.rebuild_index(mut snapshot: EconomySnapshot) {
+    snapshot.name_index = EconomySnapshot.build_name_index(snapshot.entries.view_of())
 }
 
 /// Looks up an item by case-insensitive exact name, preferring matching `base_type` if given.
+/// Uses `name_index` in O(1) when populated, falling back to a linear scan otherwise.
 pub fn EconomySnapshot.lookup(
     snapshot: EconomySnapshot,
     name: str,
@@ -95,19 +119,46 @@ pub fn EconomySnapshot.lookup(
     if needle.is_empty() {
         return .None
     }
+    let bt_needle: Option<str> = match base_type {
+        .Some(bt) => {
+            let trimmed = bt.trim()
+            if trimmed.is_empty() { .None } else { .Some(trimmed) }
+        }
+        .None => .None
+    }
+    if !snapshot.name_index.is_empty() {
+        let lower_needle = std.text.ascii_lower_str(needle)
+        let .Some(candidates) = snapshot.name_index.get_view(lower_needle) else { return .None }
+        let fallback: Option<EconomyEntry> = .None
+        for k in 0..candidates.len() {
+            let idx = candidates[k]
+            if idx >= snapshot.entries.len() {
+                continue
+            }
+            let entry = snapshot.entries[idx]
+            if bt_needle is .Some(bt_trimmed) {
+                if entry.base_type is .Some(entry_bt) {
+                    if entry_bt.eq_ignore_ascii_case(bt_trimmed) {
+                        return .Some(entry.clone())
+                    }
+                }
+            }
+            if fallback.is_none() {
+                fallback = .Some(entry.clone())
+            }
+        }
+        return fallback
+    }
     let fallback: Option<EconomyEntry> = .None
     for i in 0..snapshot.entries.len() {
         let entry = snapshot.entries[i]
         if !entry.name.eq_ignore_ascii_case(needle) {
             continue
         }
-        if base_type is .Some(bt) {
-            let bt_trimmed = bt.trim()
-            if !bt_trimmed.is_empty() {
-                if entry.base_type is .Some(entry_bt) {
-                    if entry_bt.eq_ignore_ascii_case(bt_trimmed) {
-                        return .Some(entry.clone())
-                    }
+        if bt_needle is .Some(bt_trimmed) {
+            if entry.base_type is .Some(entry_bt) {
+                if entry_bt.eq_ignore_ascii_case(bt_trimmed) {
+                    return .Some(entry.clone())
                 }
             }
         }
@@ -158,95 +209,20 @@ pub fn now_unix_secs() -> u64 needs { std.sys.Clock } {
     }
 }
 
-priv fn is_ascii_alnum(b: u8) -> bool {
-    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
-}
-
-priv fn to_ascii_lower_byte(b: u8) -> u8 {
-    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
-}
-
-/// Converts a league name into a safe lowercase alphanumeric/underscore slug.
-pub fn league_cache_slug(league: str) -> str {
-    let out = std.bytes.Bytes.new()
-    let last_sep = false
-    for i in 0..league.len() {
-        let b = league.byte(i)
-        if is_ascii_alnum(b) {
-            out.push_byte(to_ascii_lower_byte(b))
-            last_sep = false
-        } else if !last_sep && out.len() > 0 {
-            out.push_byte('_')
-            last_sep = true
-        }
-    }
-    let slug = (try out.to_str()).ok() ?? ""
-    while slug.ends_with("_") {
-        slug = slug[0..slug.len() - 1].clone()
-    }
-    if slug.is_empty() {
-        "standard"
-    } else {
-        slug
-    }
-}
-
 priv fn ninja_league_slug(league: str) -> str {
     league_cache_slug(league).replace("_", "-")
 }
 
-priv fn non_empty_env(raw: Option<str>) -> Option<str> {
-    let .Some(val) = raw else { return .None }
-    if val.is_empty() { .None } else { .Some(val.clone()) }
+priv fn finite_pos_or_zero(v: f64) -> f64 {
+    if std.f64.is_finite(v) && v > 0.0 { v } else { 0.0 }
 }
 
-priv fn resolve_cache_dir(
-    local_appdata: Option<str>,
-    appdata: Option<str>,
-    userprofile: Option<str>,
-    xdg_cache: Option<str>,
-    home: Option<str>,
-    is_windows: bool,
-) -> Option<str> {
-    if is_windows {
-        if non_empty_env(local_appdata) is .Some(local) {
-            return .Some(std.path.join(std.path.join(local, "vein"), "cache"))
-        }
-        if non_empty_env(appdata) is .Some(roaming) {
-            return .Some(std.path.join(std.path.join(roaming, "vein"), "cache"))
-        }
-        if non_empty_env(userprofile) is .Some(profile) {
-            return .Some(std.path.join(std.path.join(profile, ".cache"), "vein"))
-        }
-        return .None
+priv fn is_circuit_breaker_error(err: TradeError) -> bool {
+    match err {
+        .Network(_) => true
+        .ApiError { status, .. } => status >= 500
+        _ => false
     }
-    if non_empty_env(xdg_cache) is .Some(xdg) {
-        return .Some(std.path.join(xdg, "vein"))
-    }
-    if non_empty_env(home) is .Some(h) {
-        return .Some(std.path.join(std.path.join(h, ".cache"), "vein"))
-    }
-    .None
-}
-
-priv fn cache_dir_missing_error() -> str {
-    if std.os.target_os() == 2u8 {
-        "LOCALAPPDATA, APPDATA, and USERPROFILE are unset"
-    } else {
-        "XDG_CACHE_HOME and HOME are unset"
-    }
-}
-
-/// Resolves `%LOCALAPPDATA%\vein\cache` on Windows or `$XDG_CACHE_HOME/vein` on Unix.
-pub fn default_cache_dir() -> Option<str> needs { std.sys.Env } {
-    resolve_cache_dir(
-        std.sys.Env.var("LOCALAPPDATA"),
-        std.sys.Env.var("APPDATA"),
-        std.sys.Env.var("USERPROFILE"),
-        std.sys.Env.var("XDG_CACHE_HOME"),
-        std.sys.Env.var("HOME"),
-        std.os.target_os() == 2u8,
-    )
 }
 
 /// Disk-backed cache for per-league `EconomySnapshot` JSON files.
@@ -274,21 +250,18 @@ pub fn EconomyCacheStore.load_for_league(
 pub fn EconomyCacheStore.load_from_path(
     path: str,
 ) -> Result<Option<EconomySnapshot>, TradeError> needs { std.sys.Fs } {
-    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => return .Err(.CacheIo("stat economy cache $path failed")) }
-    if !exists {
+    let .Some((raw, _updated_at)) = read_text_bounded(path, MAX_ECONOMY_CACHE_BYTES, "economy cache")? else {
         return .Ok(.None)
     }
-    let raw = try {
-        std.sys.Fs.read_text(path)?
+    let snap = try {
+        std.json.decode<EconomySnapshot>(raw)?
     } catch {
-        std.sys.IoError { .. } => return .Err(.CacheIo("read economy cache $path failed"))
-        std.Malformed { .. } => return .Err(.CacheIo("economy cache $path is not valid UTF-8"))
+        std.json.Bad { .. } => return .Err(.CacheIo("parse economy cache $path failed"))
     }
-    try {
-        .Ok(.Some(std.json.decode<EconomySnapshot>(raw)?))
-    } catch {
-        std.json.Bad { .. } => .Err(.CacheIo("parse economy cache $path failed"))
-    }
+    snap.divine_to_exalted = finite_pos_or_zero(snap.divine_to_exalted)
+    snap.divine_to_chaos = finite_pos_or_zero(snap.divine_to_chaos)
+    snap.rebuild_index()
+    .Ok(.Some(snap))
 }
 
 pub fn EconomyCacheStore.save(
@@ -314,7 +287,18 @@ pub fn EconomyCacheStore.save_to_path(
             }
         }
     }
-    let json = std.json.encode(snapshot)
+    // Omit derived lookup index on disk to keep cache files compact and backwards-compatible.
+    let disk_snap = EconomySnapshot {
+        league: snapshot.league.clone()
+        updated_at_unix: snapshot.updated_at_unix
+        divine_to_exalted: finite_pos_or_zero(snapshot.divine_to_exalted)
+        divine_to_chaos: finite_pos_or_zero(snapshot.divine_to_chaos)
+        ninja_count: snapshot.ninja_count
+        scout_count: snapshot.scout_count
+        entries: snapshot.entries.clone()
+        name_index: Map.new<str, Vec<u64>>()
+    }
+    let json = std.json.encode(disk_snap)
     try {
         std.sys.Fs.write_atomic(path, json)?
     } catch {
@@ -341,30 +325,7 @@ pub fn StatsCacheStore.load_default() -> Result<Option<(str, u64)>, TradeError> 
 pub fn StatsCacheStore.load_from_path(
     path: str,
 ) -> Result<Option<(str, u64)>, TradeError> needs { std.sys.Fs } {
-    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => return .Err(.CacheIo("stat stats cache $path failed")) }
-    if !exists {
-        return .Ok(.None)
-    }
-    let meta = try {
-        std.sys.Fs.stat(path)?
-    } catch {
-        std.sys.IoError { .. } => return .Err(.CacheIo("stat stats cache $path failed"))
-    }
-    if meta.len > STATS_MAX_CACHE_BYTES {
-        return .Err(.CacheIo("stats cache $path exceeds size cap"))
-    }
-    let updated_at = if meta.modified.ns > 0 {
-        (meta.modified.ns / 1_000_000_000i64).to_u64()
-    } else {
-        0u64
-    }
-    let raw = try {
-        std.sys.Fs.read_text(path)?
-    } catch {
-        std.sys.IoError { .. } => return .Err(.CacheIo("read stats cache $path failed"))
-        std.Malformed { .. } => return .Err(.CacheIo("stats cache $path is not valid UTF-8"))
-    }
-    .Ok(.Some((raw, updated_at)))
+    read_text_bounded(path, STATS_MAX_CACHE_BYTES, "stats cache")
 }
 
 pub fn StatsCacheStore.save(json: str) -> Result<str, TradeError> needs { std.sys.Env, std.sys.Fs } {
@@ -479,44 +440,65 @@ pub fn EconomyClient.fetch_league_snapshot(
     let league_slug = ninja_league_slug(league)
 
     let ninja_count: u64 = 0
+    let ninja_failures: u64 = 0
     for i in 0..POE_NINJA_EXCHANGE_CATEGORIES.len() {
+        if ninja_failures >= CIRCUIT_BREAKER_THRESHOLD {
+            break
+        }
         let cat = POE_NINJA_EXCHANGE_CATEGORIES[i]
         let url = build_ninja_url(client.ninja_base, league, cat)
         match client.get_limited(url, "poe.ninja") {
-            .Ok(body) => match parse_ninja_exchange_overview(body, cat, league_slug) {
-                .Ok((parsed_entries, rates)) => {
-                    if cat == "Currency" {
-                        if rates.divine_to_exalted > 0.0 {
-                            div_to_ex = rates.divine_to_exalted
+            .Ok(body) => {
+                ninja_failures = 0
+                match parse_ninja_exchange_overview(body, cat, league_slug) {
+                    .Ok((parsed_entries, rates)) => {
+                        if cat == "Currency" {
+                            if rates.divine_to_exalted > 0.0 && std.f64.is_finite(rates.divine_to_exalted) {
+                                div_to_ex = rates.divine_to_exalted
+                            }
+                            if rates.divine_to_chaos > 0.0 && std.f64.is_finite(rates.divine_to_chaos) {
+                                div_to_chaos = rates.divine_to_chaos
+                            }
                         }
-                        if rates.divine_to_chaos > 0.0 {
-                            div_to_chaos = rates.divine_to_chaos
+                        ninja_count += parsed_entries.len()
+                        for j in 0..parsed_entries.len() {
+                            entries.push(parsed_entries[j].clone())
                         }
                     }
-                    ninja_count += parsed_entries.len()
-                    for j in 0..parsed_entries.len() {
-                        entries.push(parsed_entries[j].clone())
-                    }
+                    .Err(err) => last_err = .Some(err)
                 }
-                .Err(err) => last_err = .Some(err)
             }
-            .Err(err) => last_err = .Some(err)
+            .Err(err) => {
+                if is_circuit_breaker_error(err) {
+                    ninja_failures += 1
+                } else {
+                    ninja_failures = 0
+                }
+                last_err = .Some(err)
+            }
         }
     }
 
+    let scout_failures: u64 = 0
     let scout_rates: Option<CurrencyRates> = match client.fetch_scout_league_rates(league) {
-        .Ok(r) => r
+        .Ok(r) => {
+            scout_failures = 0
+            r
+        }
         .Err(err) => {
+            if is_circuit_breaker_error(err) {
+                scout_failures += 1
+            }
             last_err = .Some(err)
             .None
         }
     }
     let effective_div_ex = match scout_rates {
-        .Some(r) if r.divine_to_exalted > 0.0 => r.divine_to_exalted
+        .Some(r) if std.f64.is_finite(r.divine_to_exalted) && r.divine_to_exalted > 0.0 => r.divine_to_exalted
         _ => div_to_ex
     }
     let effective_div_chaos = match scout_rates {
-        .Some(r) if r.divine_to_chaos > 0.0 => r.divine_to_chaos
+        .Some(r) if std.f64.is_finite(r.divine_to_chaos) && r.divine_to_chaos > 0.0 => r.divine_to_chaos
         _ => div_to_chaos
     }
     if div_to_ex <= 0.0 {
@@ -528,19 +510,32 @@ pub fn EconomyClient.fetch_league_snapshot(
 
     let scout_count: u64 = 0
     for i in 0..POE2SCOUT_UNIQUE_CATEGORIES.len() {
+        if scout_failures >= CIRCUIT_BREAKER_THRESHOLD {
+            break
+        }
         let cat = POE2SCOUT_UNIQUE_CATEGORIES[i]
         let url = build_scout_uniques_url(client.scout_base, league, cat)
         match client.get_limited(url, "poe2scout") {
-            .Ok(body) => match parse_scout_uniques(body, cat, effective_div_ex, effective_div_chaos) {
-                .Ok(parsed_entries) => {
-                    scout_count += parsed_entries.len()
-                    for j in 0..parsed_entries.len() {
-                        entries.push(parsed_entries[j].clone())
+            .Ok(body) => {
+                scout_failures = 0
+                match parse_scout_uniques(body, cat, effective_div_ex, effective_div_chaos) {
+                    .Ok(parsed_entries) => {
+                        scout_count += parsed_entries.len()
+                        for j in 0..parsed_entries.len() {
+                            entries.push(parsed_entries[j].clone())
+                        }
                     }
+                    .Err(err) => last_err = .Some(err)
                 }
-                .Err(err) => last_err = .Some(err)
             }
-            .Err(err) => last_err = .Some(err)
+            .Err(err) => {
+                if is_circuit_breaker_error(err) {
+                    scout_failures += 1
+                } else {
+                    scout_failures = 0
+                }
+                last_err = .Some(err)
+            }
         }
     }
 
@@ -550,15 +545,18 @@ pub fn EconomyClient.fetch_league_snapshot(
         }
     }
 
-    .Ok(EconomySnapshot {
+    let snap = EconomySnapshot {
         league: league.clone()
         updated_at_unix: now_unix_secs()
-        divine_to_exalted: div_to_ex
-        divine_to_chaos: div_to_chaos
+        divine_to_exalted: finite_pos_or_zero(div_to_ex)
+        divine_to_chaos: finite_pos_or_zero(div_to_chaos)
         ninja_count: ninja_count
         scout_count: scout_count
         entries: entries
-    })
+        name_index: Map.new<str, Vec<u64>>()
+    }
+    snap.rebuild_index()
+    .Ok(snap)
 }
 
 priv fn EconomyClient.fetch_scout_league_rates(
@@ -658,12 +656,12 @@ pub fn parse_ninja_exchange_overview(
         })
     }
 
-    let div_rate = ninja_rate(dto.core, "divine")
-    let ex_rate = ninja_rate(dto.core, "exalted")
-    let chaos_rate = ninja_rate(dto.core, "chaos")
+    let div_rate = finite_pos_or_zero(ninja_rate(dto.core, "divine"))
+    let ex_rate = finite_pos_or_zero(ninja_rate(dto.core, "exalted"))
+    let chaos_rate = finite_pos_or_zero(ninja_rate(dto.core, "chaos"))
     let rates = CurrencyRates {
-        divine_to_exalted: if div_rate > 0.0 { ex_rate / div_rate } else { 0.0 }
-        divine_to_chaos: if div_rate > 0.0 { chaos_rate / div_rate } else { 0.0 }
+        divine_to_exalted: if div_rate > 0.0 { finite_pos_or_zero(ex_rate / div_rate) } else { 0.0 }
+        divine_to_chaos: if div_rate > 0.0 { finite_pos_or_zero(chaos_rate / div_rate) } else { 0.0 }
     }
 
     let item_index = Map.new<str, u64>()
@@ -734,14 +732,24 @@ pub fn parse_ninja_exchange_overview(
             .Some(dto.core.primary.clone())
         }
 
+        let chaos_value = line.primary_value * chaos_rate
+        let exalted_value = line.primary_value * ex_rate
+        let divine_value = line.primary_value * div_rate
+        if !std.f64.is_finite(chaos_value)
+            || !std.f64.is_finite(exalted_value)
+            || !std.f64.is_finite(divine_value)
+        {
+            continue
+        }
+
         entries.push(EconomyEntry {
             name: name
             base_type: .None
             category: category
             source: .PoeNinja
-            chaos_value: line.primary_value * chaos_rate
-            exalted_value: line.primary_value * ex_rate
-            divine_value: line.primary_value * div_rate
+            chaos_value: chaos_value
+            exalted_value: exalted_value
+            divine_value: divine_value
             sparkline: sparkline
             sparkline_days: sparkline_days
             change_pct: change_pct
@@ -799,6 +807,8 @@ pub fn parse_scout_uniques(
         })
     }
 
+    let safe_div_ex = finite_pos_or_zero(divine_to_exalted)
+    let safe_div_chaos = finite_pos_or_zero(divine_to_chaos)
     let entries: Vec<EconomyEntry> = []
     for i in 0..dto.items.len() {
         let item = dto.items[i]
@@ -806,8 +816,11 @@ pub fn parse_scout_uniques(
         if !std.f64.is_finite(ex_val) || ex_val <= 0.0 {
             continue
         }
-        let div_val = if divine_to_exalted > 0.0 { ex_val / divine_to_exalted } else { 0.0 }
-        let chaos_val = div_val * divine_to_chaos
+        let div_val = if safe_div_ex > 0.0 { ex_val / safe_div_ex } else { 0.0 }
+        let chaos_val = div_val * safe_div_chaos
+        if !std.f64.is_finite(div_val) || !std.f64.is_finite(chaos_val) {
+            continue
+        }
 
         // PriceLogs arrive newest-first and may include null gaps.
         let newest_first: Vec<f64> = []
@@ -837,7 +850,8 @@ pub fn parse_scout_uniques(
         let change_pct: Option<f64> = if sparkline.len() >= 2 && sparkline[0] > 0.0 {
             let first = sparkline[0]
             let last = sparkline[sparkline.len() - 1]
-            .Some(((last - first) / first) * 100.0)
+            let pct = ((last - first) / first) * 100.0
+            if std.f64.is_finite(pct) { .Some(pct) } else { .None }
         } else {
             .None
         }

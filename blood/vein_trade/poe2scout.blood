@@ -5,7 +5,7 @@ priv fn allowed_scout_hosts() -> Vec<str> {
     ["api.poe2scout.com"]
 }
 priv const MAX_SCOUT_BYTES: u64 = 2 * 1024 * 1024
-priv const USER_AGENT: str = "vein/0.3 (+https://github.com/luxus/vein)"
+priv const USER_AGENT: str = DEFAULT_USER_AGENT
 
 /// Single price-history point returned by `api.poe2scout.com`.
 @derive(std.Json)
@@ -50,7 +50,9 @@ pub fn Poe2ScoutClient.fetch_item_history(
     reference_currency: str,
     log_count: u32,
 ) -> Result<ScoutHistoryResponse, TradeError> needs { http.Client } {
-    let raw_url = "${client.base_url}/poe2/Leagues/${league}/Items/${item_id}/History?logCount=${log_count}&referenceCurrency=${reference_currency}"
+    let encoded_league = encode_path_segment(league)
+    let encoded_ref = encode_query_component(reference_currency)
+    let raw_url = "${client.base_url}/poe2/Leagues/${encoded_league}/Items/${item_id}/History?logCount=${log_count}&referenceCurrency=${encoded_ref}"
     let url = validate_url(raw_url, allowed_scout_hosts(), client.allow_loopback_http)?
     let headers: Vec<(str, str)> = [("User-Agent", USER_AGENT)]
     let resp = send(Request {

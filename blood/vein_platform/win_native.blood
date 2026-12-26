@@ -26,8 +26,21 @@ pub shareable extern service WindowsNative {
     fn hotkey_clear(handle: i64) = "vein_platform_win_hotkey_clear"
     fn hotkey_add(handle: i64, id: i32, vk: i32, mods_mask: i32, scope: i32) -> i32 = "vein_platform_win_hotkey_add"
     fn hotkey_set_paused(handle: i64, paused: i32) = "vein_platform_win_hotkey_set_paused"
+    fn hotkey_set_stash_scroll(handle: i64, enabled: i32, reverse: i32) = "vein_platform_win_hotkey_set_stash_scroll"
     fn hotkey_poll(handle: i64, mut out_id: NativeI32, mut out_mods_mask: NativeI32) -> i32 = "vein_platform_win_hotkey_poll"
     fn hotkey_stop(handle: i64) = "vein_platform_win_hotkey_stop"
+    fn gamepad_poll(
+        now_ms: u64,
+        mut out_slot: NativeI32,
+        mut out_buttons: NativeI32,
+        mut out_lt: NativeI32,
+        mut out_rt: NativeI32,
+        mut out_lx: NativeI32,
+        mut out_ly: NativeI32,
+        mut out_rx: NativeI32,
+        mut out_ry: NativeI32,
+    ) -> i32 = "vein_platform_win_gamepad_poll"
+    fn poe2_exe_dir(mut out_buf: [u8]) -> i32 = "vein_platform_win_poe2_exe_dir"
     fn prefers_reduced_motion() -> i32 = "vein_platform_win_prefers_reduced_motion"
     fn apply_update_and_restart(staged_path: std.ffi.CStr, target_exe: std.ffi.CStr, is_installer: i32) -> i32 = "vein_platform_win_apply_update_and_restart"
     fn cleanup_old_exe(target_exe: std.ffi.CStr) -> i32 = "vein_platform_win_cleanup_old_exe"

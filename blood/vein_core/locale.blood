@@ -318,6 +318,26 @@ pub fn base_unscalable_markers(extra: str) -> Vec<str> {
     out
 }
 
+/// Per-language cache of compiled `LocaleStrings` tables to avoid rebuilding `class_map`.
+pub struct LocaleStringsCache {
+    priv entries: Map<str, LocaleStrings>
+}
+
+pub fn LocaleStringsCache.new() -> LocaleStringsCache {
+    LocaleStringsCache { entries: Map.new() }
+}
+
+pub fn LocaleStringsCache.get(mut cache: LocaleStringsCache, lang: GameLang) -> LocaleStrings {
+    let eff: GameLang = if lang == .Auto { .En } else { lang }
+    let key = lang_code(eff)
+    if cache.entries.get_cloned(key) is .Some(hit) {
+        return hit
+    }
+    let built = locale_strings(eff)
+    cache.entries.insert(key, built.clone())
+    built
+}
+
 /// Builds the localized client string table for the given language.
 pub fn locale_strings(lang: GameLang) -> LocaleStrings {
     let eff: GameLang = if lang == .Auto { .En } else { lang }
@@ -491,6 +511,7 @@ pub struct LocaleDb {
     pub items_gem: Map<str, str>
     pub by_template: Map<str, u64>
     pub template_buckets: Vec<Vec<LocaleStatEntry>>
+    pub cached_strings: Option<LocaleStrings> = .None
 }
 
 pub fn LocaleDb.item_count(db: LocaleDb) -> u64 {
@@ -598,7 +619,25 @@ pub fn load_locale_db(lang: GameLang, locale_json: [u8]) -> Option<LocaleDb> {
             }
         }
     }
-    .Some(LocaleDb { lang, items_unique, items_base, items_gem, by_template, template_buckets })
+    .Some(LocaleDb {
+        lang
+        items_unique
+        items_base
+        items_gem
+        by_template
+        template_buckets
+        cached_strings: .Some(locale_strings(lang))
+    })
+}
+
+/// Returns the cached `LocaleStrings` table for `lang`, reusing `db.cached_strings` on match.
+pub fn locale_strings_for_db(lang: GameLang, locale_db: Option<LocaleDb>) -> LocaleStrings {
+    if locale_db is .Some(ldb) && ldb.lang == lang {
+        if ldb.cached_strings is .Some(cached) {
+            return cached.clone()
+        }
+    }
+    locale_strings(lang)
 }
 
 /// Lazily loads `<data_dir>/locales/<code>.json` for a non-English language.
@@ -702,7 +741,7 @@ pub fn LocaleDb.match_mod(
                 key,
                 preferred_kind,
                 category,
-                captured,
+                captured.view_of(),
                 mask,
                 unscalable,
             ) is .Some(m) {

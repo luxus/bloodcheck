@@ -199,20 +199,46 @@ pub fn decode_http_req_spec(raw: [u8]) -> Option<HttpReqSpec> {
     .Some(spec)
 }
 
-priv fn parse_http_method(name: str) -> http.Method {
-    if name.eq_ignore_ascii_case("POST") {
-        http.Method.Post
+priv fn parse_http_method(name: str) -> Result<http.Method, str> {
+    if name.eq_ignore_ascii_case("GET") {
+        .Ok(http.Method.Get)
+    } else if name.eq_ignore_ascii_case("POST") {
+        .Ok(http.Method.Post)
     } else if name.eq_ignore_ascii_case("PUT") {
-        http.Method.Put
+        .Ok(http.Method.Put)
     } else if name.eq_ignore_ascii_case("PATCH") {
-        http.Method.Patch
+        .Ok(http.Method.Patch)
     } else if name.eq_ignore_ascii_case("DELETE") {
-        http.Method.Delete
+        .Ok(http.Method.Delete)
     } else if name.eq_ignore_ascii_case("HEAD") {
-        http.Method.Head
+        .Ok(http.Method.Head)
     } else {
-        http.Method.Get
+        .Err("unsupported HTTP method `$name`")
     }
+}
+
+priv fn redirect_changes_origin(from: http.Url, to: http.Url) -> bool {
+    from.scheme != to.scheme
+        || from.port != to.port
+        || !from.host.eq_ignore_ascii_case(to.host)
+}
+
+priv fn is_sensitive_redirect_header(name: str) -> bool {
+    name.eq_ignore_ascii_case("cookie")
+        || name.eq_ignore_ascii_case("authorization")
+        || name.eq_ignore_ascii_case("proxy-authorization")
+        || name.eq_ignore_ascii_case("host")
+}
+
+priv fn strip_sensitive_redirect_headers(headers: [(str, str)]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for i in 0..headers.len() {
+        let (k, v) = headers[i]
+        if !is_sensitive_redirect_header(k) {
+            out.push((k.clone(), v.clone()))
+        }
+    }
+    out
 }
 
 priv fn build_client_request(
@@ -292,16 +318,20 @@ priv fn classify_client_error(err: http.ClientError) -> (str, str) {
 
 pub fn http_execute_request_spec(spec: HttpReqSpec, initial_url: str) -> BloodHttpReply needs { http.Client } {
     let current_url = initial_url.clone()
-    let initial_method = parse_http_method(spec.method)
+    let initial_method = match parse_http_method(spec.method) {
+        .Ok(m) => m
+        .Err(msg) => return make_error_reply("network", msg)
+    }
     let redirects_done: u64 = 0
     let active_method = initial_method
+    let active_headers = spec.headers.clone()
     let send_body = spec.has_body
 
     loop {
         let iter_spec = HttpReqSpec {
             method: spec.method.clone(),
             url: current_url.clone(),
-            headers: spec.headers.clone(),
+            headers: active_headers.clone(),
             body: if send_body { spec.body.clone() } else { "" },
             has_body: send_body,
             is_json_body: send_body && spec.is_json_body,
@@ -341,6 +371,9 @@ pub fn http_execute_request_spec(spec: HttpReqSpec, initial_url: str) -> BloodHt
                 let next_text = http.url_text(next_u)
                 match validate_url_blood(next_text, spec.allowed_hosts, spec.allow_loopback_http) {
                     .Ok(valid_next) => {
+                        if redirect_changes_origin(base_u, next_u) {
+                            active_headers = strip_sensitive_redirect_headers(active_headers.view_of())
+                        }
                         if http.redirects_to_get(resp.status, active_method) {
                             active_method = http.Method.Get
                             send_body = false

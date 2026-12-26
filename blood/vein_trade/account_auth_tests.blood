@@ -1,0 +1,200 @@
+namespace vein_trade
+
+test "streaming sha256 matches NIST vectors across block boundaries and chunked updates" {
+    let empty_digest = sha256_hex("")
+    assert empty_digest == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+    // 55 bytes (fits padding in single block), 56 bytes (spills into 2 blocks), 64 bytes (exact block)
+    let b55 = repeat_char("a", 55)
+    let b56 = repeat_char("a", 56)
+    let b64 = repeat_char("a", 64)
+    assert sha256_hex(b55) == "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"
+    assert sha256_hex(b56) == "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"
+    assert sha256_hex(b64) == "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"
+
+    // Streaming in uneven chunks matches single-shot digest.
+    let h = Sha256.new()
+    h.update("abcdbcde")
+    h.update("cdefdefgefghfghighij")
+    h.update("hijkijkljklmklmnlmnomnopnopq")
+    assert h.finish_hex() == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+
+    // Multi-block streaming matches single-shot 1000-byte input.
+    let b1000 = repeat_char("a", 1000)
+    let single = sha256_hex(b1000)
+    assert single == "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"
+    let sh = Sha256.new()
+    let pos: u64 = 0
+    while pos < b1000.len() {
+        let end = if pos + 37 < b1000.len() { pos + 37 } else { b1000.len() }
+        sh.update(b1000[pos..end])
+        pos = end
+    }
+    assert sh.finish_hex() == single
+}
+
+test "base64url encodes RFC 4648 vectors without padding" {
+    assert base64url_encode("") == ""
+    assert base64url_encode("f") == "Zg"
+    assert base64url_encode("fo") == "Zm8"
+    assert base64url_encode("foo") == "Zm9v"
+    assert base64url_encode("foobar") == "Zm9vYmFy"
+    assert base64url_encode([0xfbu8, 0xffu8, 0xfeu8]) == "-__-"
+}
+
+test "url encoding, decoding, and github path prefix checks" {
+    assert encode_path_segment("Dawn of the Hunt/1") == "Dawn%20of%20the%20Hunt%2F1"
+    assert decode_query_component("hello+world%21%2Fok") == "hello world!/ok"
+    assert url_has_path_prefix(
+        "https://github.com/luxus/vein/releases/download/v0.7.1/vein.AppImage",
+        "github.com",
+        "/luxus/vein/",
+    )
+    assert !url_has_path_prefix(
+        "https://github.com/evil/vein/releases/download/v0.7.1/vein.AppImage",
+        "github.com",
+        "/luxus/vein/",
+    )
+    assert !url_has_path_prefix(
+        "https://github.com/luxus/vein/../evil/vein.AppImage",
+        "github.com",
+        "/luxus/vein/",
+    )
+    assert !url_has_path_prefix(
+        "https://github.com/luxus/vein/%2e%2e/evil/vein.AppImage",
+        "github.com",
+        "/luxus/vein/",
+    )
+    assert !url_has_path_prefix(
+        "https://user@github.com/luxus/vein/releases/latest",
+        "github.com",
+        "/luxus/vein/",
+    )
+    assert !url_has_path_prefix(
+        "http://github.com/luxus/vein/releases/latest",
+        "github.com",
+        "/luxus/vein/",
+    )
+    assert release_notes_url("v0.7.1+rc 1") == "https://github.com/luxus/vein/releases/tag/v0.7.1%2Brc%201"
+}
+
+test "account auth modes, RFC 7636 PKCE S256 vector, authorize url, and callback parsing" {
+    assert AuthMode.SessionCookie.label() == "Session Cookie"
+    assert AuthMode.OAuthPkce.label() == "OAuth 2.1 (PKCE)"
+    assert AuthMode.Disconnected.label() == "Disconnected"
+
+    let empty_creds = TradeCredentials {}
+    let disc = AccountState.from_credentials(empty_creds, .None)
+    assert disc.mode == .Disconnected
+    assert !disc.is_connected()
+
+    let cookie_creds = TradeCredentials { poesessid: .Some("sess_123") }
+    let cookie_state = AccountState.from_credentials(cookie_creds, .None)
+    assert cookie_state.mode == .SessionCookie
+    assert cookie_state.is_connected()
+    assert cookie_state.session_cookie_present
+    assert !cookie_state.oauth_token_present
+
+    let oauth_state = AccountState.from_credentials(cookie_creds, .Some("tok_abc"))
+    assert oauth_state.mode == .OAuthPkce
+    assert oauth_state.oauth_token_present
+
+    // RFC 7636 Appendix B test vector.
+    let .Ok(pkce) = pkce_pair_from_verifier("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") else { assert false }
+    assert pkce.method == "S256"
+    assert pkce.challenge == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    assert pkce_pair_from_verifier("short").is_err()
+    assert pkce_pair_from_verifier("${repeat_char("a", 43)}!").is_err()
+
+    let cfg = OAuthConfig {
+        client_id: "vein-desktop"
+        redirect_uri: "http://127.0.0.1:41920/callback"
+        scopes: ["account:profile", "account:item_filter"]
+    }
+    let .Ok(auth_url) = build_authorize_url(cfg, pkce, "state_xyz 1") else { assert false }
+    assert auth_url.starts_with("https://www.pathofexile.com/oauth/authorize?response_type=code")
+    assert auth_url.contains("&client_id=vein-desktop")
+    assert auth_url.contains("&scope=account%3Aprofile%20account%3Aitem_filter")
+    assert auth_url.contains("&state=state_xyz%201")
+    assert auth_url.contains("&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+    assert auth_url.contains("&code_challenge_method=S256")
+
+    let evil_cfg = OAuthConfig {
+        client_id: "vein-desktop"
+        redirect_uri: "http://127.0.0.1:41920/callback"
+        auth_endpoint: "https://evil.example/oauth/authorize"
+    }
+    assert build_authorize_url(evil_cfg, pkce, "s").is_err()
+
+    let cb = parse_callback_params("http://127.0.0.1:41920/callback?code=abc%2F123&state=st+1#frag")
+    assert cb.code is .Some("abc/123")
+    assert cb.state is .Some("st 1")
+    assert cb.error.is_none()
+
+    let err_cb = parse_callback_params("?error=access_denied&error_description=User+cancelled")
+    assert err_cb.error is .Some("access_denied")
+    assert err_cb.error_description is .Some("User cancelled")
+}
+
+test "decodes poe2 characters and account item filters json" {
+    let chars_json = """
+        [
+            {"name":"VeinRanger","class":"Deadeye","level":92,"league":"Dawn of the Hunt","realm":"poe2"},
+            {"name":"VeinMonk","class":"Invoker","level":87,"league":"Standard","realm":"poe2"}
+        ]
+        """
+    let .Ok(chars) = decode_text<Vec<CharacterSummary>>(chars_json, 200) else { assert false }
+    assert chars.len() == 2
+    assert chars[0].name == "VeinRanger"
+    assert chars[0].class_name == "Deadeye"
+    assert chars[0].level == 92
+    assert chars[1].league == "Standard"
+
+    let filters_env = """
+        {"filters":[{"id":"f1","filter_name":"Strict Endgame","realm":"poe2","description":"High tier"}]}
+        """
+    let .Ok(filters) = decode_account_filters_json(filters_env) else { assert false }
+    assert filters.len() == 1
+    assert filters[0].id == "f1"
+    assert filters[0].filter_name == "Strict Endgame"
+    assert filters[0].description is .Some("High tier")
+
+    let filters_arr = """
+        [{"id":"f2","name":"Levelling","realm":"poe2"}]
+        """
+    let .Ok(arr_filters) = decode_account_filters_json(filters_arr) else { assert false }
+    assert arr_filters.len() == 1
+    assert arr_filters[0].filter_name == "Levelling"
+}
+
+test "icon magic bytes and negative TTL memory cache" {
+    assert has_valid_image_magic([0x89u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8, 0u8])
+    assert has_valid_image_magic([0xffu8, 0xd8u8, 0xffu8, 0xe0u8])
+    assert has_valid_image_magic("RIFF1234WEBPxxxx")
+    assert !has_valid_image_magic("<html>not an image</html>")
+    assert !has_valid_image_magic("")
+
+    let cache = IconMemoryCache.new()
+    let url = "https://web.poecdn.com/gen/image/test.png"
+    assert cache.get(url).is_none()
+    assert !cache.is_negatively_cached(url, 1000)
+    cache.record_failure(url, 1000, ICON_NEGATIVE_TTL_SECS)
+    assert cache.is_negatively_cached(url, 1000)
+    assert cache.is_negatively_cached(url, 1299)
+    assert !cache.is_negatively_cached(url, 1300)
+
+    let png_bytes: Vec<u8> = [0x89u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8]
+    cache.insert_bytes(url, png_bytes)
+    assert !cache.is_negatively_cached(url, 1000)
+    assert cache.get(url).is_some()
+    cache.clear()
+    assert cache.get(url).is_none()
+}
+
+priv fn repeat_char(ch: str, count: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(count)
+    for _ in 0..count {
+        out.push_str(ch)
+    }
+    (try out.to_str()).ok() ?? ""
+}

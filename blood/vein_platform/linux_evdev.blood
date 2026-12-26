@@ -186,6 +186,92 @@ pub fn EvdevHotkeyListener.close(mut listener: EvdevHotkeyListener) needs { Linu
     }
 }
 
+/// Whether either `Ctrl` key is currently tracked as held by this listener.
+pub fn EvdevHotkeyListener.is_ctrl_held(listener: EvdevHotkeyListener) -> bool {
+    listener.matcher.is_ctrl_held()
+}
+
+/// Non-blocking passive reader over readable mouse `/dev/input/event*` nodes with `REL_WHEEL`.
+/// Used for `Ctrl+MWheel` stash tab scrolling on Linux.
+pub struct EvdevWheelListener {
+    priv fds: Vec<i32>
+}
+
+/// Opens all readable mouse devices advertising `EV_REL` + `REL_WHEEL` (excluding `vein`).
+pub fn EvdevWheelListener.open() -> Result<EvdevWheelListener, PlatformError> needs { LinuxNative } {
+    let fds = open_mouse_fds()
+    if fds.is_empty() {
+        return .Err(.UinputPermissionDenied)
+    }
+    .Ok(EvdevWheelListener { fds: fds })
+}
+
+/// Number of currently monitored mouse devices.
+pub fn EvdevWheelListener.device_count(listener: EvdevWheelListener) -> u64 {
+    listener.fds.len()
+}
+
+/// Returns a copy of open mouse `/dev/input/event*` descriptors for `Window.watch_fd`.
+pub fn EvdevWheelListener.raw_fds(listener: EvdevWheelListener) -> Vec<i32> {
+    listener.fds.clone()
+}
+
+/// Drains pending non-blocking discrete wheel deltas (`+1` up, `-1` down; ignores hi-res).
+pub fn EvdevWheelListener.poll_deltas(mut listener: EvdevWheelListener) -> Vec<i32> needs { LinuxNative } {
+    let deltas: Vec<i32> = []
+    let delta = NativeI32 {}
+    for _ in 0..MAX_POLL_EVENTS_PER_TICK {
+        if listener.fds.is_empty() {
+            break
+        }
+        let rc = LinuxNative.evdev_poll_wheel(listener.fds.view_of(), mut delta)
+        if rc == 0 || rc == -1 {
+            break
+        }
+        if rc < -1 {
+            let idx = (-rc - 2).to_u64()
+            if idx < listener.fds.len() {
+                let single: Vec<i32> = [listener.fds[idx]]
+                LinuxNative.evdev_close_all(single.view_of())
+                listener.fds[idx] = -1
+            }
+            continue
+        }
+        if delta.value != 0 {
+            deltas.push(delta.value)
+        }
+    }
+    compact_fds(mut listener.fds)
+    deltas
+}
+
+/// Closes all open mouse `/dev/input/event*` descriptors.
+pub fn EvdevWheelListener.close(mut listener: EvdevWheelListener) needs { LinuxNative } {
+    if !listener.fds.is_empty() {
+        LinuxNative.evdev_close_all(listener.fds.view_of())
+        listener.fds.clear()
+    }
+}
+
+priv fn open_mouse_fds() -> Vec<i32> needs { LinuxNative } {
+    let buf: Vec<i32> = Vec.with_capacity(MAX_EVDEV_FDS)
+    for _ in 0..MAX_EVDEV_FDS {
+        buf.push(-1i32)
+    }
+    let count = LinuxNative.evdev_open_mice(mut buf.items.slice_mut(0, MAX_EVDEV_FDS))
+    if count <= 0 {
+        return []
+    }
+    let out: Vec<i32> = []
+    let n = count.to_u64()
+    for i in 0..n {
+        if buf[i] >= 0 {
+            out.push(buf[i])
+        }
+    }
+    out
+}
+
 priv fn open_keyboard_fds() -> Vec<i32> needs { LinuxNative } {
     let buf: Vec<i32> = Vec.with_capacity(MAX_EVDEV_FDS)
     for _ in 0..MAX_EVDEV_FDS {

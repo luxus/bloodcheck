@@ -1,0 +1,362 @@
+namespace vein_platform
+
+/// Default analog stick engage deadzone (release hysteresis is 0.08 lower -> 0.20).
+pub const DEFAULT_GAMEPAD_DEADZONE: f32 = 0.28
+/// Hysteresis gap between stick engage and release thresholds.
+pub const GAMEPAD_DEADZONE_HYSTERESIS: f32 = 0.08
+/// Trigger press threshold (0..1 normalized).
+pub const GAMEPAD_TRIGGER_ENGAGE: f32 = 0.45
+/// Trigger release threshold (0..1 normalized).
+pub const GAMEPAD_TRIGGER_RELEASE: f32 = 0.30
+/// Initial delay before held navigation repeats (milliseconds).
+pub const GAMEPAD_NAV_REPEAT_DELAY_MS: u64 = 320
+/// Repeat interval for held navigation after initial delay (milliseconds).
+pub const GAMEPAD_NAV_REPEAT_INTERVAL_MS: u64 = 95
+/// Scroll cadence while the right stick is deflected (milliseconds).
+pub const GAMEPAD_SCROLL_INTERVAL_MS: u64 = 55
+
+/// Platform-neutral gamepad digital buttons.
+@derive(Copy, Eq, Hash)
+pub enum GamepadButton {
+    South
+    East
+    West
+    North
+    Lb
+    Rb
+    Back
+    Start
+    Guide
+    L3
+    R3
+    DpadUp
+    DpadDown
+    DpadLeft
+    DpadRight
+}
+
+/// Platform-neutral gamepad analog axes and D-pad hat axes.
+@derive(Copy, Eq, Hash)
+pub enum GamepadAxis {
+    LeftX
+    LeftY
+    RightX
+    RightY
+    LeftTrigger
+    RightTrigger
+    HatX
+    HatY
+}
+
+/// Raw normalized gamepad event from Linux evdev or Windows XInput.
+@derive(Copy)
+pub enum GamepadRawEvent {
+    Button { button: GamepadButton, pressed: bool }
+    Axis { axis: GamepadAxis, value: f32 }
+}
+
+/// High-level semantic action emitted by `GamepadRepeatState`.
+@derive(Copy, Eq)
+pub enum GamepadAction {
+    PriceCheckChord
+    Confirm
+    Cancel
+    PrevSection
+    NextSection
+    TogglePrimary
+    OpenSearch
+    NavUp
+    NavDown
+    NavLeft
+    NavRight
+    ScrollUp
+    ScrollDown
+    TriggerLeft
+    TriggerRight
+    Start
+    Back
+}
+
+/// Normalizes the configurable gamepad chord string (`"back+rb"` default or `"l3+r3"`).
+pub fn normalize_gamepad_chord(raw: str) -> str {
+    let trimmed = std.text.ascii_lower_str(raw.trim()).replace(" ", "")
+    match trimmed {
+        "l3+r3" | "ls+rs" | "leftstick+rightstick" => "l3+r3"
+        _ => "back+rb"
+    }
+}
+
+/// Clamps analog deadzone into `[0.10, 0.70]`, replacing `NaN` with `0.28`.
+pub fn normalize_gamepad_deadzone(value: f32) -> f32 {
+    if value != value {
+        return DEFAULT_GAMEPAD_DEADZONE
+    }
+    if value < 0.10 { 0.10 } else if value > 0.70 { 0.70 } else { value }
+}
+
+/// Normalizes a raw Linux evdev `EV_ABS` reading using its `EVIOCGABS` min/max range.
+/// Triggers map to `[0.0, 1.0]`; sticks map to `[-1.0, 1.0]`.
+pub fn normalize_evdev_abs(raw: i32, abs_min: i32, abs_max: i32, is_trigger: bool) -> f32 {
+    let span = abs_max.to_f64() - abs_min.to_f64()
+    if span <= 0.0 {
+        return 0.0
+    }
+    let ratio = (raw.to_f64() - abs_min.to_f64()) / span
+    let clamped = if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
+    if is_trigger {
+        return clamped.to_f32()
+    }
+    let centered = clamped * 2.0 - 1.0
+    if centered < -1.0 { -1.0 } else if centered > 1.0 { 1.0 } else { centered.to_f32() }
+}
+
+/// Pure, testable gamepad input FSM with radial deadzone hysteresis, trigger hysteresis,
+/// directional repeat (`320ms` -> `95ms`), right-stick scroll cadence (`55ms`), and
+/// configurable price-check chord detection (`back+rb` / `l3+r3`).
+pub struct GamepadRepeatState {
+    priv deadzone: f32 = DEFAULT_GAMEPAD_DEADZONE
+    priv release_zone: f32 = 0.20
+    priv chord: str = "back+rb"
+    priv back_held: bool = false
+    priv rb_held: bool = false
+    priv l3_held: bool = false
+    priv r3_held: bool = false
+    priv chord_fired: bool = false
+    priv lx: f32 = 0.0
+    priv ly: f32 = 0.0
+    priv rx: f32 = 0.0
+    priv ry: f32 = 0.0
+    priv stick_nav_active: bool = false
+    priv scroll_active: bool = false
+    priv lt_active: bool = false
+    priv rt_active: bool = false
+    priv dpad_up: bool = false
+    priv dpad_down: bool = false
+    priv dpad_left: bool = false
+    priv dpad_right: bool = false
+    priv hat_x: i32 = 0
+    priv hat_y: i32 = 0
+    priv nav_dir: Option<GamepadAction> = .None
+    priv nav_next_ms: u64 = 0
+    priv scroll_dir: Option<GamepadAction> = .None
+    priv scroll_next_ms: u64 = 0
+}
+
+pub fn GamepadRepeatState.new(deadzone: f32, chord: str) -> GamepadRepeatState {
+    let dz = normalize_gamepad_deadzone(deadzone)
+    let rz = if dz - GAMEPAD_DEADZONE_HYSTERESIS < 0.05 { 0.05 } else { dz - GAMEPAD_DEADZONE_HYSTERESIS }
+    GamepadRepeatState {
+        deadzone: dz
+        release_zone: rz
+        chord: normalize_gamepad_chord(chord)
+    }
+}
+
+pub fn GamepadRepeatState.deadzone(state: GamepadRepeatState) -> f32 {
+    state.deadzone
+}
+
+pub fn GamepadRepeatState.release_deadzone(state: GamepadRepeatState) -> f32 {
+    state.release_zone
+}
+
+pub fn GamepadRepeatState.chord_name(state: GamepadRepeatState) -> str {
+    state.chord.clone()
+}
+
+pub fn GamepadRepeatState.is_chord_held(state: GamepadRepeatState) -> bool {
+    if state.chord == "l3+r3" {
+        state.l3_held && state.r3_held
+    } else {
+        state.back_held && state.rb_held
+    }
+}
+
+/// Updates deadzone and chord configuration dynamically, clearing any latched chord state.
+pub fn GamepadRepeatState.set_config(mut state: GamepadRepeatState, deadzone: f32, chord: str) {
+    let dz = normalize_gamepad_deadzone(deadzone)
+    state.deadzone = dz
+    state.release_zone = if dz - GAMEPAD_DEADZONE_HYSTERESIS < 0.05 { 0.05 } else { dz - GAMEPAD_DEADZONE_HYSTERESIS }
+    state.chord = normalize_gamepad_chord(chord)
+    state.chord_fired = state.is_chord_held()
+}
+
+/// Clears all held buttons, axes, and repeat timers (e.g., on disconnect).
+pub fn GamepadRepeatState.reset(mut state: GamepadRepeatState) {
+    let dz = state.deadzone
+    let rz = state.release_zone
+    let chord = state.chord.clone()
+    state = GamepadRepeatState {
+        deadzone: dz
+        release_zone: rz
+        chord: chord
+    }
+}
+
+/// Feeds a single raw event at monotonic timestamp `now_ms`, returning any immediately fired actions.
+pub fn GamepadRepeatState.handle_event(mut state: GamepadRepeatState, ev: GamepadRawEvent, now_ms: u64) -> Vec<GamepadAction> {
+    let out: Vec<GamepadAction> = []
+    match ev {
+        .Button { button, pressed } => {
+            match button {
+                .Back => state.back_held = pressed
+                .Rb => state.rb_held = pressed
+                .L3 => state.l3_held = pressed
+                .R3 => state.r3_held = pressed
+                .DpadUp => state.dpad_up = pressed
+                .DpadDown => state.dpad_down = pressed
+                .DpadLeft => state.dpad_left = pressed
+                .DpadRight => state.dpad_right = pressed
+                _ => {}
+            }
+            let chord_now = state.is_chord_held()
+            if chord_now {
+                if !state.chord_fired {
+                    state.chord_fired = true
+                    out.push(.PriceCheckChord)
+                }
+                update_nav_direction(mut state, now_ms, mut out)
+                return out
+            } else {
+                state.chord_fired = false
+            }
+            if pressed {
+                match button {
+                    .South => out.push(.Confirm)
+                    .East => out.push(.Cancel)
+                    .Lb => out.push(.PrevSection)
+                    .Rb => out.push(.NextSection)
+                    .West => out.push(.TogglePrimary)
+                    .North => out.push(.OpenSearch)
+                    .Start => out.push(.Start)
+                    .Back => out.push(.Back)
+                    _ => {}
+                }
+            }
+            update_nav_direction(mut state, now_ms, mut out)
+        }
+        .Axis { axis, value } => {
+            let v = if value != value { 0.0 } else { value }
+            match axis {
+                .LeftX => {
+                    state.lx = v
+                    update_nav_direction(mut state, now_ms, mut out)
+                }
+                .LeftY => {
+                    state.ly = v
+                    update_nav_direction(mut state, now_ms, mut out)
+                }
+                .RightX => {
+                    state.rx = v
+                    update_scroll_direction(mut state, now_ms, mut out)
+                }
+                .RightY => {
+                    state.ry = v
+                    update_scroll_direction(mut state, now_ms, mut out)
+                }
+                .LeftTrigger => {
+                    if !state.lt_active && v >= GAMEPAD_TRIGGER_ENGAGE {
+                        state.lt_active = true
+                        out.push(.TriggerLeft)
+                    } else if state.lt_active && v <= GAMEPAD_TRIGGER_RELEASE {
+                        state.lt_active = false
+                    }
+                }
+                .RightTrigger => {
+                    if !state.rt_active && v >= GAMEPAD_TRIGGER_ENGAGE {
+                        state.rt_active = true
+                        out.push(.TriggerRight)
+                    } else if state.rt_active && v <= GAMEPAD_TRIGGER_RELEASE {
+                        state.rt_active = false
+                    }
+                }
+                .HatX => {
+                    state.hat_x = if v < -0.5 { -1 } else if v > 0.5 { 1 } else { 0 }
+                    update_nav_direction(mut state, now_ms, mut out)
+                }
+                .HatY => {
+                    state.hat_y = if v < -0.5 { -1 } else if v > 0.5 { 1 } else { 0 }
+                    update_nav_direction(mut state, now_ms, mut out)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Advances repeat timers to `now_ms`, emitting due navigation and right-stick scroll actions.
+pub fn GamepadRepeatState.tick(mut state: GamepadRepeatState, now_ms: u64) -> Vec<GamepadAction> {
+    let out: Vec<GamepadAction> = []
+    if state.nav_dir is .Some(dir) && now_ms >= state.nav_next_ms {
+        out.push(dir)
+        state.nav_next_ms = now_ms + GAMEPAD_NAV_REPEAT_INTERVAL_MS
+    }
+    if state.scroll_dir is .Some(sdir) && now_ms >= state.scroll_next_ms {
+        out.push(sdir)
+        state.scroll_next_ms = now_ms + GAMEPAD_SCROLL_INTERVAL_MS
+    }
+    out
+}
+
+priv fn radial_mag(x: f32, y: f32) -> f32 {
+    std.f64.sqrt(x.to_f64() * x.to_f64() + y.to_f64() * y.to_f64()).to_f32()
+}
+
+priv fn abs_f32(v: f32) -> f32 {
+    if v < 0.0 { -v } else { v }
+}
+
+priv fn compute_nav_dir(mut state: GamepadRepeatState) -> Option<GamepadAction> {
+    // Digital D-pad / Hat takes priority over analog left stick.
+    if state.dpad_up || state.hat_y < 0 { return .Some(.NavUp) }
+    if state.dpad_down || state.hat_y > 0 { return .Some(.NavDown) }
+    if state.dpad_left || state.hat_x < 0 { return .Some(.NavLeft) }
+    if state.dpad_right || state.hat_x > 0 { return .Some(.NavRight) }
+
+    let mag = radial_mag(state.lx, state.ly)
+    let threshold = if state.stick_nav_active { state.release_zone } else { state.deadzone }
+    if mag < threshold {
+        state.stick_nav_active = false
+        return .None
+    }
+    state.stick_nav_active = true
+    if abs_f32(state.lx) > abs_f32(state.ly) {
+        if state.lx < 0.0 { .Some(.NavLeft) } else { .Some(.NavRight) }
+    } else {
+        if state.ly < 0.0 { .Some(.NavUp) } else { .Some(.NavDown) }
+    }
+}
+
+priv fn update_nav_direction(mut state: GamepadRepeatState, now_ms: u64, mut out: Vec<GamepadAction>) {
+    let next = compute_nav_dir(mut state)
+    if next != state.nav_dir {
+        state.nav_dir = next
+        if next is .Some(dir) {
+            out.push(dir)
+            state.nav_next_ms = now_ms + GAMEPAD_NAV_REPEAT_DELAY_MS
+        } else {
+            state.nav_next_ms = 0
+        }
+    }
+}
+
+priv fn update_scroll_direction(mut state: GamepadRepeatState, now_ms: u64, mut out: Vec<GamepadAction>) {
+    let mag = radial_mag(state.rx, state.ry)
+    let threshold = if state.scroll_active { state.release_zone } else { state.deadzone }
+    let next: Option<GamepadAction> = if mag < threshold || abs_f32(state.ry) < threshold * 0.5 {
+        state.scroll_active = false
+        .None
+    } else {
+        state.scroll_active = true
+        if state.ry < 0.0 { .Some(.ScrollUp) } else { .Some(.ScrollDown) }
+    }
+    if next != state.scroll_dir {
+        state.scroll_dir = next
+        if next is .Some(dir) {
+            out.push(dir)
+            state.scroll_next_ms = now_ms + GAMEPAD_SCROLL_INTERVAL_MS
+        } else {
+            state.scroll_next_ms = 0
+        }
+    }
+}

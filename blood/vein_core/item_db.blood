@@ -12,6 +12,7 @@ pub enum ItemDbKind {
 
 pub struct ItemDbEntry {
     pub name: str
+    pub name_lower: str = ""
     pub kind: ItemDbKind
     pub category: ItemCat
     pub unique_base: Option<str> = .None
@@ -24,6 +25,7 @@ pub struct ItemDatabase {
     pub by_unique: Map<str, u64>
     pub by_base: Map<str, u64>
     pub by_gem: Map<str, u64>
+    pub item_indices: Vec<u64> = []
 }
 
 pub fn ItemDatabase.entry_count(db: ItemDatabase) -> u64 {
@@ -174,7 +176,8 @@ priv fn parse_ndjson_line(line: [u8]) -> Option<ItemDbEntry> {
     let clean_name = name.trim()
     if clean_name == "" { return .None }
     .Some(ItemDbEntry {
-        name: clean_name
+        name: clean_name.clone()
+        name_lower: ascii_lower_str(clean_name)
         kind: parse_db_kind(ns)
         category: if cat_str == "" { .Unknown } else { cat_from_ee2_category(cat_str) }
         unique_base
@@ -190,6 +193,7 @@ pub fn load_item_database(ndjson: [u8]) -> Option<ItemDatabase> {
     let by_unique: Map<str, u64> = Map.new()
     let by_base: Map<str, u64> = Map.new()
     let by_gem: Map<str, u64> = Map.new()
+    let item_indices: Vec<u64> = []
 
     let start: u64 = 0
     let i: u64 = 0
@@ -201,13 +205,18 @@ pub fn load_item_database(ndjson: [u8]) -> Option<ItemDatabase> {
                 let slice: [u8] = ndjson[start..end]
                 if parse_ndjson_line(slice) is .Some(entry) {
                     let idx = entries.len()
-                    let key = ascii_lower_str(entry.name)
+                    let key = entry.name_lower.clone()
                     let kind = entry.kind
                     entries.push(move entry)
                     match kind {
                         .Unique => insert_index(mut by_unique, entries, key, idx)
                         .Gem => insert_index(mut by_gem, entries, key, idx)
-                        .Item => insert_index(mut by_base, entries, key, idx)
+                        .Item => {
+                            if key != "" {
+                                item_indices.push(idx)
+                            }
+                            insert_index(mut by_base, entries, key, idx)
+                        }
                     }
                 }
             }
@@ -216,12 +225,13 @@ pub fn load_item_database(ndjson: [u8]) -> Option<ItemDatabase> {
         i += 1
     }
     if entries.len() == 0 { return .None }
-    .Some(ItemDatabase { entries, by_unique, by_base, by_gem })
+    .Some(ItemDatabase { entries, by_unique, by_base, by_gem, item_indices })
 }
 
 priv fn clone_entry(e: ItemDbEntry) -> ItemDbEntry {
     ItemDbEntry {
         name: e.name.clone()
+        name_lower: e.name_lower.clone()
         kind: e.kind
         category: e.category
         unique_base: clone_opt_str(e.unique_base)
@@ -283,13 +293,12 @@ pub fn ItemDatabase.find_magic_base(
     let best_cat_len: u64 = 0
     let best_any_idx: Option<u64> = .None
     let best_any_len: u64 = 0
-    for i in 0..db.entries.len() {
+    for k in 0..db.item_indices.len() {
+        let i = db.item_indices[k]
         let e = db.entries[i]
-        if e.kind != .Item { continue }
-        let name_lower = ascii_lower_str(e.name.trim())
-        if name_lower.is_empty() { continue }
-        if !contains_whole_word(raw_lower, name_lower) { continue }
-        let nlen = name_lower.len()
+        let nlen = e.name_lower.len()
+        if nlen == 0 || nlen > raw_lower.len() { continue }
+        if !contains_whole_word(raw_lower, e.name_lower) { continue }
         if nlen > best_any_len {
             best_any_len = nlen
             best_any_idx = .Some(i)

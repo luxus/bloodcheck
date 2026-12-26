@@ -17,9 +17,13 @@ pub enum ModifierKey {
 @derive(Copy, Eq)
 pub enum InputKey {
     Modifier(ModifierKey)
+    A
     C
+    F
     V
     Enter
+    Left
+    Right
 }
 
 /// Single key press or release step in a synthetic sequence.
@@ -133,6 +137,39 @@ pub fn build_chat_sequence_with_ctrl(held_modifiers: [ModifierKey], ctrl: Modifi
 /// Builds a modifier-clean chat macro sequence: `Enter`, `Ctrl+V`, and optionally `Enter`.
 pub fn build_chat_sequence(held_modifiers: [ModifierKey], submit: bool) -> Vec<KeyAction> {
     build_chat_sequence_with_ctrl(held_modifiers, choose_copy_ctrl_key(held_modifiers), submit)
+}
+
+/// Builds arrow key actions for stash tab scrolling (`go_left = true` emits `Left`, else `Right`).
+pub fn build_stash_scroll_actions(go_left: bool) -> Vec<KeyAction> {
+    let key: InputKey = if go_left { .Left } else { .Right }
+    [
+        KeyAction { key: key, pressed: true }
+        KeyAction { key: key, pressed: false }
+    ]
+}
+
+/// Builds a modifier-clean find-in-stash sequence (`Ctrl+F`, `Ctrl+A`, `Ctrl+V`) using an explicit `ctrl` key.
+pub fn build_find_sequence_with_ctrl(held: [ModifierKey], ctrl: ModifierKey) -> Vec<KeyAction> {
+    let actions: Vec<KeyAction> = []
+    release_held(held, mut actions)
+    actions.push(KeyAction { key: .Modifier(ctrl), pressed: true })
+    actions.push(KeyAction { key: .F, pressed: true })
+    actions.push(KeyAction { key: .F, pressed: false })
+    actions.push(KeyAction { key: .Modifier(ctrl), pressed: false })
+    actions.push(KeyAction { key: .Modifier(ctrl), pressed: true })
+    actions.push(KeyAction { key: .A, pressed: true })
+    actions.push(KeyAction { key: .A, pressed: false })
+    actions.push(KeyAction { key: .Modifier(ctrl), pressed: false })
+    actions.push(KeyAction { key: .Modifier(ctrl), pressed: true })
+    actions.push(KeyAction { key: .V, pressed: true })
+    actions.push(KeyAction { key: .V, pressed: false })
+    actions.push(KeyAction { key: .Modifier(ctrl), pressed: false })
+    actions
+}
+
+/// Builds a modifier-clean find-in-stash sequence (`Ctrl+F`, `Ctrl+A`, `Ctrl+V`).
+pub fn build_find_sequence(held: [ModifierKey]) -> Vec<KeyAction> {
+    build_find_sequence_with_ctrl(held, choose_copy_ctrl_key(held))
 }
 
 priv fn release_held(held_modifiers: [ModifierKey], mut actions: Vec<KeyAction>) {

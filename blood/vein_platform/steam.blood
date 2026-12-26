@@ -27,14 +27,88 @@ pub fn parse_library_folders_vdf(vdf: str) -> Vec<str> {
 }
 
 /// Derives candidate PoE 2 `Client.txt` paths for each Steam library root.
+/// Prefers `steamapps/common/Path of Exile 2/logs/Client.txt` over `compatdata`.
 pub fn poe2_client_txt_candidates(libraries: [str]) -> Vec<str> {
     let out: Vec<str> = []
     for i in 0..libraries.len() {
         let library = libraries[i]
-        out.push("$library/steamapps/compatdata/$POE2_APP_ID/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2/logs/Client.txt")
         out.push("$library/steamapps/common/Path of Exile 2/logs/Client.txt")
     }
+    for i in 0..libraries.len() {
+        let library = libraries[i]
+        out.push("$library/steamapps/compatdata/$POE2_APP_ID/pfx/drive_c/users/steamuser/Documents/My Games/Path of Exile 2/logs/Client.txt")
+    }
     out
+}
+
+/// Filters candidate `Client.txt` paths to existing regular files (following symlinks),
+/// sorted by newest modification time first.
+pub fn filter_existing_client_txt_by_mtime(candidates: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<(i64, str)> = []
+    let seen: Vec<str> = []
+    for i in 0..candidates.len() {
+        let path = candidates[i]
+        if seen.contains(path) {
+            continue
+        }
+        seen.push(path.clone())
+        let fd = try {
+            std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock)?
+        } catch {
+            std.sys.IoError { .. } => continue
+        }
+        let stat_opt = (try std.sys.Fs.stat_fd(fd)).ok()
+        std.sys.Fs.close_quiet(move fd)
+        let .Some(st) = stat_opt else { continue }
+        if !(st.kind is .File) {
+            continue
+        }
+        found.push((st.modified.ns, path.clone()))
+    }
+    found.sort_by { a, b =>
+        if a.0 > b.0 { Ordering.Less } else if a.0 < b.0 { Ordering.Greater } else { Ordering.Equal }
+    }
+    let out: Vec<str> = []
+    for i in 0..found.len() {
+        out.push(found[i].1.clone())
+    }
+    out
+}
+
+/// Scans `/proc/<pid>/exe` on Linux to find live PoE 2 executable directories.
+pub fn discover_linux_poe2_exe_dirs() -> Vec<str> needs { std.sys.Fs } {
+    let dirs: Vec<str> = []
+    let entries = (try std.sys.Fs.list("/proc")).ok() ?? return dirs
+    for entry in entries {
+        if !is_ascii_digits(entry.name) {
+            continue
+        }
+        let exe_link = "/proc/${entry.name}/exe"
+        let target = (try std.sys.Fs.read_link(exe_link)).ok() ?? continue
+        let clean = if target.ends_with(" (deleted)") {
+            target[0..target.len() - 10].clone()
+        } else {
+            target
+        }
+        if is_poe2_process_name(clean.clone()) {
+            let parent = (try std.path.parent(clean)).ok() ?? continue
+            if !dirs.contains(parent) {
+                dirs.push(parent)
+            }
+        }
+    }
+    dirs
+}
+
+priv fn is_ascii_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    let bytes: [u8] = s
+    for i in 0..bytes.len() {
+        if bytes[i] < 48 || bytes[i] > 57 {
+            return false
+        }
+    }
+    true
 }
 
 /// Derives candidate Windows PoE 2 `Client.txt` paths from Steam roots, GGG installs, and profile.
@@ -64,23 +138,62 @@ pub fn poe2_windows_client_txt_candidates(libraries: [str], user_profile: Option
     out
 }
 
-/// Discovers candidate PoE 2 `Client.txt` paths from standard OS Steam/standalone locations.
+/// Discovers existing PoE 2 `Client.txt` paths prioritized by:
+/// 1. Live PoE 2 process executable directory (`/proc/<pid>/exe` on Linux)
+/// 2. `steamapps/common/Path of Exile 2/logs/Client.txt` before `compatdata`
+/// Filtered to existing regular files and sorted by newest modification time.
 pub fn discover_poe2_client_txt() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let raw: Vec<str> = []
     if std.os.target_os() == 2u8 {
         let vdf_paths: Vec<str> = [
             "C:\\Program Files (x86)\\Steam\\steamapps\\libraryfolders.vdf",
             "C:\\Program Files\\Steam\\steamapps\\libraryfolders.vdf",
         ]
         let libraries = read_vdf_libraries(vdf_paths)
-        return poe2_windows_client_txt_candidates(libraries.view_of(), std.sys.Env.var("USERPROFILE"))
+        raw = poe2_windows_client_txt_candidates(libraries.view_of(), std.sys.Env.var("USERPROFILE"))
+    } else {
+        let exe_dirs = discover_linux_poe2_exe_dirs()
+        for i in 0..exe_dirs.len() {
+            raw.push("${exe_dirs[i]}/logs/Client.txt")
+        }
+        if std.sys.Env.var("HOME") is .Some(home) {
+            let vdf_paths: Vec<str> = [
+                "$home/.local/share/Steam/steamapps/libraryfolders.vdf",
+                "$home/.steam/steam/steamapps/libraryfolders.vdf",
+            ]
+            let libraries = read_vdf_libraries(vdf_paths)
+            let steam = poe2_client_txt_candidates(libraries.view_of())
+            for i in 0..steam.len() {
+                if !raw.contains(steam[i]) {
+                    raw.push(steam[i].clone())
+                }
+            }
+        }
     }
-    let .Some(home) = std.sys.Env.var("HOME") else { return [] }
+    filter_existing_client_txt_by_mtime(raw.view_of())
+}
+
+/// Like `discover_poe2_client_txt`, but on Windows also queries the live PoE 2 process exe dir.
+pub fn discover_poe2_client_txt_live() -> Vec<str> needs { std.sys.Env, std.sys.Fs, WindowsNative } {
+    if std.os.target_os() != 2u8 {
+        return discover_poe2_client_txt()
+    }
+    let raw: Vec<str> = []
+    if win_poe2_exe_dir() is .Some(exe_dir) {
+        raw.push("$exe_dir\\logs\\Client.txt")
+    }
     let vdf_paths: Vec<str> = [
-        "$home/.local/share/Steam/steamapps/libraryfolders.vdf",
-        "$home/.steam/steam/steamapps/libraryfolders.vdf",
+        "C:\\Program Files (x86)\\Steam\\steamapps\\libraryfolders.vdf",
+        "C:\\Program Files\\Steam\\steamapps\\libraryfolders.vdf",
     ]
     let libraries = read_vdf_libraries(vdf_paths)
-    poe2_client_txt_candidates(libraries.view_of())
+    let steam = poe2_windows_client_txt_candidates(libraries.view_of(), std.sys.Env.var("USERPROFILE"))
+    for i in 0..steam.len() {
+        if !raw.contains(steam[i]) {
+            raw.push(steam[i].clone())
+        }
+    }
+    filter_existing_client_txt_by_mtime(raw.view_of())
 }
 
 priv fn read_vdf_libraries(vdf_paths: [str]) -> Vec<str> needs { std.sys.Fs } {

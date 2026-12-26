@@ -115,6 +115,8 @@ int vein_trade_fs_read_private(const char *path, uint8_t *out_buf, size_t max_le
     return (int)total;
 }
 
+static volatile LONG64 g_vein_tmp_seq = 0;
+
 int vein_trade_fs_write_atomic_private(const char *dir_path, const char *file_path, const uint8_t *data, size_t data_len) {
     if (!dir_path || !file_path || !data) {
         return -1;
@@ -128,19 +130,36 @@ int vein_trade_fs_write_atomic_private(const char *dir_path, const char *file_pa
         return -1;
     }
     wchar_t wtmp[4096];
-    int n = _snwprintf(wtmp, 4096, L"%ls\\.credentials.tmp.%lu", wdir, (unsigned long)GetCurrentProcessId());
-    if (n <= 0 || n >= 4096) {
-        return -1;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 16; attempt++) {
+        LONGLONG seq = InterlockedIncrement64(&g_vein_tmp_seq);
+        int n = _snwprintf(
+            wtmp,
+            4096,
+            L"%ls\\.credentials.tmp.%lu.%llu",
+            wdir,
+            (unsigned long)GetCurrentProcessId(),
+            (unsigned long long)seq
+        );
+        if (n <= 0 || n >= 4096) {
+            return -1;
+        }
+        h = CreateFileW(
+            wtmp,
+            GENERIC_WRITE,
+            0,
+            NULL,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            NULL
+        );
+        if (h != INVALID_HANDLE_VALUE) {
+            break;
+        }
+        if (GetLastError() != ERROR_FILE_EXISTS) {
+            return -1;
+        }
     }
-    HANDLE h = CreateFileW(
-        wtmp,
-        GENERIC_WRITE,
-        0,
-        NULL,
-        CREATE_ALWAYS,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
-        NULL
-    );
     if (h == INVALID_HANDLE_VALUE) {
         return -1;
     }
@@ -256,6 +275,8 @@ int vein_trade_fs_read_private(const char *path, uint8_t *out_buf, size_t max_le
     return (int)total;
 }
 
+static uint64_t g_vein_tmp_seq = 0;
+
 int vein_trade_fs_write_atomic_private(const char *dir_path, const char *file_path, const uint8_t *data, size_t data_len) {
     if (!dir_path || !file_path || !data) {
         return -1;
@@ -264,11 +285,28 @@ int vein_trade_fs_write_atomic_private(const char *dir_path, const char *file_pa
         return -1;
     }
     char tmp_path[4096];
-    int written = snprintf(tmp_path, sizeof(tmp_path), "%s/.credentials.tmp.%ld", dir_path, (long)getpid());
-    if (written <= 0 || (size_t)written >= sizeof(tmp_path)) {
-        return -1;
+    int fd = -1;
+    for (int attempt = 0; attempt < 16; attempt++) {
+        uint64_t seq = __atomic_fetch_add(&g_vein_tmp_seq, 1, __ATOMIC_RELAXED);
+        int written = snprintf(
+            tmp_path,
+            sizeof(tmp_path),
+            "%s/.credentials.tmp.%ld.%llu",
+            dir_path,
+            (long)getpid(),
+            (unsigned long long)seq
+        );
+        if (written <= 0 || (size_t)written >= sizeof(tmp_path)) {
+            return -1;
+        }
+        fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        if (fd >= 0) {
+            break;
+        }
+        if (errno != EEXIST) {
+            return -1;
+        }
     }
-    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
     if (fd < 0) {
         return -1;
     }

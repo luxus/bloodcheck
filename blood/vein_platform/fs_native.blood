@@ -59,3 +59,32 @@ pub fn stat_regular_file(path: str) -> Result<Option<(u64, Option<FileIdentity>)
     }
     .Ok(.Some((stat.len, identity)))
 }
+
+/// Opens a regular file following a symlink at the final component (used for `Client.txt`),
+/// verifying the resolved target is a regular file via `fstat`. Returns `.None` when missing.
+pub fn stat_regular_file_follow(path: str) -> Result<Option<(u64, Option<FileIdentity>)>, PlatformError> needs { std.sys.Fs } {
+    let fd = try {
+        std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Ok(.None)
+        std.sys.IoError { .. } => return .Err(.SettingsIo("open $path failed"))
+    }
+    let stat = try {
+        std.sys.Fs.stat_fd(fd)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            return .Err(.SettingsIo("fstat $path failed"))
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if !(stat.kind is .File) {
+        return .Err(.SettingsIo("$path does not resolve to a regular file"))
+    }
+    let identity: Option<FileIdentity> = if stat.file_id() is .Some(id) {
+        .Some(FileIdentity { dev: id.dev, low: id.low, high: id.high })
+    } else {
+        .None
+    }
+    .Ok(.Some((stat.len, identity)))
+}
