@@ -4,6 +4,23 @@ All notable changes to `vein` will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **EE2-Style Widget Hub (`Shift+Space` / `F7` / `Tools`):** Added `view_widgets.blood` and `widgets_state.blood` with 6 tabs:
+  - **Stopwatch / Split Timer:** Pure `vein_core/stopwatch.blood` FSM with Start/Pause/Split/Reset, optional global hotkeys (`HOTKEY_ID_STOPWATCH_TOGGLE` / `RESET`), `Client.txt` zone-change auto-split, last/avg split stats, and cap-24 split history.
+  - **Stash & Vendor Regex Bar + PoE 2 Builder:** 15 PoE 2 presets (`waystone`, `tablet`, `gear`, `vendor`, `currency`), saved regex hotkey buttons (1-click Copy & Auto-Paste via `Effect.InjectPaste`), and interactive builder (category tabs, include/exclude chips, numeric min filters, 250-byte UTF-8-safe cap, Save to Hotkeys).
+  - **Cheat Sheets & Pinned Images:** 5 structured PoE 2 sheets (`crafting`, `sekhemas`, `chaos`, `atlas`, `regex`) plus up to 8 pinned local PNG/WebP images (`Effect.LoadCheatSheetImage`, `O_NOFOLLOW`, 8 MiB / 4M px caps).
+  - **Overlay Scratchpad (`NotesStore`):** Private atomic `notes.txt` (`0600`/`0700`, 32 KiB cap) with ~1s debounced save and Save Now button.
+  - **Price-Check History & XP/Level Penalty:** 1-click reopen from `model.check_history` (zero extra API calls), plus live `vein_core.compute_xp_penalty` safe-zone pill in `view_telemetry.blood` and optional `char_level_override`.
+
+### Changed
+
+- **Unified Guide / Awakening FX:** Extracted shared `draw_splash_aura_at`, `draw_splash_drips_at`, `draw_volcanic_ash_flakes`, `splash_slow_breath`, and `logo_v_pulse_alpha` in `vein_fx.blood` so the Awakening ritual uses the exact same animation system and `brand:vein_glow` inner V-fissure pulse as the startup splash HUD; removed the legacy diagonal triangle shimmer (`draw_logo_shimmer_sheen`) and jagged progress diamonds.
+
+### Fixed
+
+- **PoE 2 Account Filtering & OAuth 2.1 Path:** Changed `OnlineFilterSummary.realm` default from `"poe2"` to `""`; added strict `is_poe2_realm` filtering in `fetch_poe2_characters_detailed` and `fetch_account_filters_detailed` so PoE 1 characters/filters are never shown under PoE 2; wired official OAuth 2.1 `GET api.pathofexile.com/character/poe2` support and surfaced `POE2_OAUTH_DOCS_HINT` when using `POESESSID` alone.
+
 ## [0.8.1] - 2026-12-26
 
 ### Added
