@@ -60,12 +60,14 @@ priv fn item_text() -> str needs { std.sys.Host, std.sys.Stdio, std.sys.Fs } {
     for i in 0..args.len() {
         if args[i] == "--demo" { return vein_overlay.DEMO_RARE_TEXT.clone() }
         if args[i] == "--item" && i + 1 < args.len() {
-            let bytes = try {
-                std.sys.Fs.read(args[i + 1])?
-            } catch {
-                _ => return vein_overlay.DEMO_RARE_TEXT.clone()
+            let res: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(args[i + 1])
+            return match res {
+                .Ok(bytes) => std.text.from_utf8_lossy(bytes)
+                .Err(err) => {
+                    std.sys.Stdio.eprintln("vein: failed to read --item file: ${std.text.show(err)}")
+                    vein_overlay.DEMO_RARE_TEXT.clone()
+                }
             }
-            return std.text.from_utf8_lossy(bytes)
         }
     }
     let buf = std.bytes.Bytes.new()
@@ -101,15 +103,15 @@ priv fn headless() -> u8 needs { std.sys.Clock, std.sys.Host, std.sys.Stdio, htt
     let item_db = load_item_database()
     let anoint = load_anointment_database()
     let loc_cache: Map<str, vein_core.LocaleDb> = Map.new()
-    let loc_db = resolve_locale_db(text, settings.game_language.clone(), mut loc_cache)
-    let check = match build_active_check_with_locale(text, settings.clone(), db, item_db, loc_db, anoint, vein_core.SmartRuleSet.default_rules(), .None, .None, 0) {
+    let loc_db = resolve_locale_db(text, settings.game_language, mut loc_cache)
+    let check = match build_active_check_with_locale(text, settings, db, item_db, loc_db, anoint, vein_core.SmartRuleSet.default_rules(), .None, .None, 0) {
         .Ok(c) => c
         .Err(err) => {
-            let _ = try { std.sys.Stdio.write_out("error: $err\n")? } catch { std.sys.IoError { .. } => () }
+            std.sys.Stdio.eprintln("error: $err")
             return 1u8
         }
     }
-    let (outcome, ms) = execute_trade_search(creds, settings.league.clone(), check.build_request(), settings.max_fetch_listings, settings.primary_currency.clone())
+    let (outcome, ms) = execute_trade_search(creds, settings.league, check.build_request(), settings.max_fetch_listings, settings.primary_currency)
     let title = check.item.name.clone() ?? (check.item.base_type.clone() ?? check.item.item_class.clone())
     let base = check.item.base_type.clone() ?? ""
     let rarity = if check.item.rarity is .Some(r) { vein_core.rarity_serde_name(r) } else { "" }
@@ -131,9 +133,9 @@ priv fn headless() -> u8 needs { std.sys.Clock, std.sys.Host, std.sys.Stdio, htt
         out.push_str(",\"rarity\":")
         json_str(mut out, rarity)
         out.push_str(",\"league\":")
-        json_str(mut out, settings.league.clone())
+        json_str(mut out, settings.league)
         out.push_str(",\"search_ms\":${ms},\"error\":")
-        json_str(mut out, err_text.clone())
+        json_str(mut out, err_text)
         out.push_str(",\"url\":")
         json_str(mut out, check.browser_url())
         match outcome {
@@ -144,11 +146,11 @@ priv fn headless() -> u8 needs { std.sys.Clock, std.sys.Host, std.sys.Stdio, htt
                     if i > 0 { out.push_byte(',') }
                     let l = result.listings[i]
                     out.push_str("{\"account\":")
-                    json_str(mut out, l.account_name.clone())
+                    json_str(mut out, l.account_name)
                     out.push_str(",\"price\":")
                     json_str(mut out, "${vein_overlay.format_amount(l.amount)} ${vein_overlay.short_currency(l.currency)}")
                     out.push_str(",\"age\":")
-                    json_str(mut out, vein_trade.format_relative_age(l.indexed.clone(), now))
+                    json_str(mut out, vein_trade.format_relative_age(l.indexed, now))
                     out.push_str(",\"buyout\":")
                     out.push_str(if l.has_buyout { "true" } else { "false" })
                     out.push_byte('}')
@@ -170,7 +172,9 @@ priv fn headless() -> u8 needs { std.sys.Clock, std.sys.Host, std.sys.Stdio, htt
         out.push_str("url: ${check.browser_url()}\n")
     }
     let written = (try out.to_str()).ok() ?? ""
-    let _ = try { std.sys.Stdio.write_out(written)? } catch { std.sys.IoError { .. } => () }
+    if (try std.sys.Stdio.write_out(written)) is .Err(err) {
+        std.sys.Stdio.eprintln("vein: stdout write failed: ${std.text.show(err)}")
+    }
     if err_text.is_empty() { 0u8 } else { 1u8 }
 }
 
@@ -318,9 +322,9 @@ priv fn run_app() -> u8 needs {
         .None
     }
     if win_hotkeys is .Some(wh) {
-        sync_windows_hook_hotkeys(wh, settings.clone())
+        sync_windows_hook_hotkeys(wh, settings)
     } else {
-        register_windows_hotkeys(mut sh, settings.clone())
+        register_windows_hotkeys(mut sh, settings)
     }
     let is_visible = !start_hidden
 
@@ -337,7 +341,7 @@ priv fn run_app() -> u8 needs {
         .None
     }
     let system_tray: Option<vein_platform.SystemTray> = if !has_arg("--no-tray") {
-        vein_platform.SystemTray.start(settings.league.clone())
+        vein_platform.SystemTray.start(settings.league)
     } else {
         .None
     }
@@ -399,7 +403,7 @@ priv fn run_app() -> u8 needs {
     let last_tray_league = settings.league.clone()
     let last_tray_zone: Option<str> = .None
     let linux_evdev: Option<vein_platform.EvdevHotkeyListener> = if std.os.target() is .Linux && settings.hotkey_backend != "manual" && !(vein_platform.detect_compositor() is .Hyprland) {
-        let cfg = vein_platform.HotkeyConfig.from_settings(settings.clone())
+        let cfg = vein_platform.HotkeyConfig.from_settings(settings)
         vein_platform.EvdevHotkeyListener.open(cfg).ok()
     } else if std.os.target() is .Linux && settings.stash_scroll_enabled {
         // Passive Ctrl-state listener on Hyprland so Ctrl+MWheel stash scroll works without duplicate binds.
@@ -435,7 +439,7 @@ priv fn run_app() -> u8 needs {
         }
     }
     let linux_gamepad: Option<vein_platform.LinuxGamepadListener> = if std.os.target() is .Linux && settings.gamepad_enabled {
-        vein_platform.LinuxGamepadListener.open(settings.gamepad_deadzone, settings.gamepad_chord.clone()).ok()
+        vein_platform.LinuxGamepadListener.open(settings.gamepad_deadzone, settings.gamepad_chord).ok()
     } else {
         .None
     }
@@ -451,7 +455,7 @@ priv fn run_app() -> u8 needs {
         }
     }
     let win_gamepad: Option<vein_platform.WindowsGamepadListener> = if std.os.target() is .Windows && settings.gamepad_enabled {
-        .Some(vein_platform.WindowsGamepadListener.new(settings.gamepad_deadzone, settings.gamepad_chord.clone()))
+        .Some(vein_platform.WindowsGamepadListener.new(settings.gamepad_deadzone, settings.gamepad_chord))
     } else {
         .None
     }
@@ -493,7 +497,7 @@ priv fn run_app() -> u8 needs {
     }
 
     let now = vein_trade.now_unix_secs()
-    let cached_economy = vein_trade.EconomyCacheStore.load_for_league(settings.league.clone()).ok() ?? .None
+    let cached_economy = vein_trade.EconomyCacheStore.load_for_league(settings.league).ok() ?? .None
     let econ_status = if cached_economy is .Some(snap) {
         format_economy_status(snap, now)
     } else {
@@ -591,16 +595,16 @@ priv fn run_app() -> u8 needs {
     }
     let init_item_db = load_item_database()
     let init_anoint = load_anointment_database()
-    let (init_rules, init_rules_status) = load_smart_rules_for_preset(settings.rules_preset.clone())
+    let (init_rules, init_rules_status) = load_smart_rules_for_preset(settings.rules_preset)
     model.smart_rules_status = init_rules_status
     model.market_rules = init_rules.market_analysis.clone()
-    let (init_filter, init_filter_status) = load_loot_filter(settings.loot_filter_path.clone())
+    let (init_filter, init_filter_status) = load_loot_filter(settings.loot_filter_path)
     model.loot_filter_status = init_filter_status
     if initial_text_opt is .Some(initial_text) {
         if init_stat_db is .Some(db) {
             let init_loc_cache: Map<str, vein_core.LocaleDb> = Map.new()
-            let init_loc_db = resolve_locale_db(initial_text, settings.game_language.clone(), mut init_loc_cache)
-            if build_active_check_with_locale(initial_text, settings.clone(), db, init_item_db, init_loc_db, init_anoint, init_rules, init_filter, cached_economy.clone(), 0) is .Ok(chk) {
+            let init_loc_db = resolve_locale_db(initial_text, settings.game_language, mut init_loc_cache)
+            if build_active_check_with_locale(initial_text, settings, db, init_item_db, init_loc_db, init_anoint, init_rules, init_filter, cached_economy, 0) is .Ok(chk) {
                 let hist_chk = chk.clone()
                 model.phase = .Active { check: chk }
                 record_check_history(mut model, hist_chk)
@@ -638,7 +642,7 @@ priv fn run_app() -> u8 needs {
     let last_screen = model.screen
     let requested_icon_urls: Map<str, bool> = Map.new()
     let missing_startup_urls = collect_missing_startup_icons(model.icons, startup_urls.view_of(), mut requested_icon_urls)
-    let init_update_mode = vein_platform.normalize_update_mode(settings.update_mode.clone())
+    let init_update_mode = vein_platform.normalize_update_mode(settings.update_mode)
 
     let handle = match std.hot.try_box_new<Model>(move model) {
         .Ok(h) => h
@@ -880,7 +884,7 @@ priv fn run_app() -> u8 needs {
                 if cur.settings.league != last_tray_league || cur.current_zone != last_tray_zone {
                     last_tray_league = cur.settings.league.clone()
                     last_tray_zone = cur.current_zone.clone()
-                    tr.update(last_tray_league.clone(), last_tray_zone.clone())
+                    tr.update(last_tray_league, last_tray_zone)
                 }
                 system_tray = .Some(tr)
             }
@@ -1017,7 +1021,7 @@ priv fn run_app() -> u8 needs {
                 }
                 cur.pending_effects = kept_eff
             }
-            let (quit_req, scroll_dragged) = drain_effects(mut cur, cmd_tx, bg_tx, mut sh, mut scene, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight, hypr_client.clone(), .None, mut win_x, mut win_y)
+            let (quit_req, scroll_dragged) = drain_effects(mut cur, cmd_tx, bg_tx, mut sh, mut scene, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight, hypr_client, .None, mut win_x, mut win_y)
             let now_unix_tick = vein_trade.now_unix_secs()
             if now_unix_tick > last_telemetry_sec {
                 last_telemetry_sec = now_unix_tick
@@ -1095,7 +1099,7 @@ priv fn run_app() -> u8 needs {
             if worker_changed || cur.screen != last_screen || search_key != last_search_key {
                 last_screen = cur.screen
                 last_search_key = search_key
-                queue_visible_search_icons(cur, mut requested_icon_urls, bg_tx)
+                queue_visible_search_icons(mut cur, mut requested_icon_urls, bg_tx)
             }
             let next_scrolls = collect_scroll_metrics(scene)
             let scrolls_changed = scroll_dragged || scroll_metrics_differ(cur.scroll_metrics.view_of(), next_scrolls.view_of())

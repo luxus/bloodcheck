@@ -149,7 +149,7 @@ priv fn dispatch_trigger_command(
                 let entry = model.settings.chat_commands[i]
                 if entry.id == id {
                     let resolved = if model.recent_whisper is .Some(w) {
-                        let sender = vein_core.clean_whisper_sender(w.from.clone())
+                        let sender = vein_core.clean_whisper_sender(w.from)
                         entry.command.replace("@last", sender)
                     } else {
                         entry.command.clone()
@@ -166,7 +166,7 @@ priv fn dispatch_trigger_command(
                     if entry.paste {
                         let _ = cmd_tx.try_send(.InjectPaste { text: entry.pattern.clone(), label: entry.label.clone() })
                     } else {
-                        let _ = sh.clipboard_write(entry.pattern.clone())
+                        let _ = sh.clipboard_write(entry.pattern)
                         model.toast = "Copied regex: ${entry.label}"
                     }
                     break
@@ -274,7 +274,7 @@ priv fn drain_effects(
                 }
             }
             .DispatchHotkey(id) => {
-                if hotkey_id_to_trigger(id, model.settings.clone()) is .Some(cmd) {
+                if hotkey_id_to_trigger(id, model.settings) is .Some(cmd) {
                     if dispatch_trigger_command(cmd, [], mut model, cmd_tx, bg_tx, mut sh, is_resident, mut is_visible, mut pending_deadline_ms, mut mini_toast_deadline_ms, mut copy_in_flight) {
                         should_quit = true
                     }
@@ -426,7 +426,7 @@ pub fn desired_window_size(model: Model) -> (f32, f32) {
                 } else if !is_results_expanded(check) {
                     if check.economy is .Some(_) { (620.0, 580.0) } else { (560.0, 560.0) }
                 } else {
-                    let pos = vein_platform.normalize_results_position(model.settings.results_position.clone())
+                    let pos = vein_platform.normalize_results_position(model.settings.results_position)
                     if pos == "bottom" {
                         (620.0, 780.0)
                     } else if check.economy is .Some(_) {
@@ -470,13 +470,13 @@ priv fn apply_worker_events(
                             let fetch_urls: Vec<str> = []
                             if check.economy is .Some(econ) {
                                 if econ.icon_url is .Some(u) {
-                                    if u.starts_with("https://") && model.icons.get(u.clone()) is .None {
+                                    if u.starts_with("https://") && model.icons.get(u) is .None {
                                         fetch_urls.push(u.clone())
                                     }
                                 }
                             }
                             if check.db_icon_url is .Some(du) {
-                                if du.starts_with("https://") && model.icons.get(du.clone()) is .None && !fetch_urls.contains(du) {
+                                if du.starts_with("https://") && model.icons.get(du) is .None && !fetch_urls.contains(du) {
                                     fetch_urls.push(du.clone())
                                 }
                             }
@@ -576,7 +576,7 @@ priv fn apply_worker_events(
                         }
                     }
                     .EconomyLoaded { snapshot, status } => {
-                        let urls = collect_economy_icon_urls(snapshot.clone())
+                        let urls = collect_economy_icon_urls(snapshot)
                         let missing: Vec<str> = []
                         for i in 0..urls.len() {
                             if model.icons.get(urls[i].clone()) is .None {

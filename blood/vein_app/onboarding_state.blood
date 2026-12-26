@@ -53,13 +53,8 @@ pub fn onboarding_stage_progress(stage: OnboardingStage) -> f32 {
 
 /// Returns the short step pill label shown in the ritual chrome header.
 pub fn onboarding_step_label(stage: OnboardingStage) -> str {
-    match stage {
-        .Awakening { .. } => ""
-        .StepSession => "STEP 1 OF 4"
-        .StepLeague => "STEP 2 OF 4"
-        .StepBehavior => "STEP 3 OF 4"
-        .StepShortcuts => "STEP 4 OF 4"
-    }
+    let idx = onboarding_stage_index(stage)
+    if idx == 0u8 { "" } else { "STEP $idx OF 4" }
 }
 
 /// Returns the headline for the given onboarding stage.
@@ -232,8 +227,9 @@ pub fn close_onboarding_state(mut model: Model) {
 
 /// Skips `Awakening` directly to `StepSession` with a smooth arterial progress tween.
 pub fn skip_awakening_state(mut model: Model) {
-    if model.onboarding_stage is .Awakening { .. } {
-        set_onboarding_progress_target(mut model, .StepSession)
+    let next = onboarding_skip_stage(model.onboarding_stage)
+    if next != model.onboarding_stage {
+        set_onboarding_progress_target(mut model, next)
     }
 }
 

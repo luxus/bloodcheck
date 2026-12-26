@@ -155,6 +155,7 @@ function jsonResponse(body: unknown, cacheControl: string, status = 200): Respon
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": cacheControl,
       "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
     },
   });
 }
@@ -345,12 +346,14 @@ async function handleLatestRelease(): Promise<Response> {
     }
     const raw = JSON.parse(bodyText) as GitHubRelease;
     const assets: NormalizedAsset[] = Array.isArray(raw.assets)
-      ? raw.assets.map((a) => ({
-          name: a.name,
-          size: a.size,
-          url: a.browser_download_url,
-          platform: classifyPlatform(a.name),
-        }))
+      ? raw.assets
+          .filter((a) => typeof a.browser_download_url === "string" && a.browser_download_url.startsWith("https://github.com/"))
+          .map((a) => ({
+            name: a.name,
+            size: a.size,
+            url: a.browser_download_url,
+            platform: classifyPlatform(a.name),
+          }))
       : [];
     const payload: ReleaseResponse = {
       tag: raw.tag_name || FALLBACK_RELEASE.tag,
@@ -386,18 +389,20 @@ async function handleEconomy(): Promise<Response> {
     if (!Array.isArray(raw) || raw.length === 0) {
       return jsonResponse(FALLBACK_ECONOMY, "public, max-age=180");
     }
+    const isPosFinite = (v: unknown): v is number =>
+      typeof v === "number" && Number.isFinite(v) && v > 0;
     const selected =
-      raw.find((l) => l.IsCurrent === true && typeof l.Value === "string" && !l.Value.startsWith("HC ") && typeof l.DivinePrice === "number" && l.DivinePrice > 0) ??
-      raw.find((l) => l.IsCurrent === true && typeof l.DivinePrice === "number" && l.DivinePrice > 0) ??
-      raw.find((l) => typeof l.DivinePrice === "number" && l.DivinePrice > 0);
-    if (!selected || typeof selected.DivinePrice !== "number" || selected.DivinePrice <= 0) {
+      raw.find((l) => l.IsCurrent === true && typeof l.Value === "string" && !l.Value.startsWith("HC ") && isPosFinite(l.DivinePrice)) ??
+      raw.find((l) => l.IsCurrent === true && isPosFinite(l.DivinePrice)) ??
+      raw.find((l) => isPosFinite(l.DivinePrice));
+    if (!selected || !isPosFinite(selected.DivinePrice)) {
       return jsonResponse(FALLBACK_ECONOMY, "public, max-age=180");
     }
 
     const league = selected.Value || FALLBACK_ECONOMY.league;
     const divineInExalts = Math.round(selected.DivinePrice * 10) / 10;
     const chaosInExalts =
-      typeof selected.ChaosDivinePrice === "number" && selected.ChaosDivinePrice > 0
+      isPosFinite(selected.ChaosDivinePrice)
         ? Math.round((selected.DivinePrice / selected.ChaosDivinePrice) * 100) / 100
         : 14.5;
     const cleanIcon = (u?: string): string =>
@@ -490,8 +495,12 @@ async function handleReport(
     return jsonResponse({ ok: false, error: "unsupported_media_type" }, "no-store", 415);
   }
 
+  const contentLength = Number(request.headers.get("Content-Length") ?? "0");
+  if (Number.isFinite(contentLength) && contentLength > MAX_REPORT_BYTES) {
+    return jsonResponse({ ok: false, error: "payload_too_large" }, "no-store", 413);
+  }
   const rawBody = await request.text();
-  if (rawBody.length > MAX_REPORT_BYTES) {
+  if (new TextEncoder().encode(rawBody).byteLength > MAX_REPORT_BYTES) {
     return jsonResponse({ ok: false, error: "payload_too_large" }, "no-store", 413);
   }
 

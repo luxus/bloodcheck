@@ -11,12 +11,14 @@ struct ParsedMod {
     fixed: bool
 }
 
+@derive(Copy)
 struct ParsedDefences {
     armour: i64
     evasion: i64
     energy_shield: i64
 }
 
+@derive(Copy)
 struct ParsedWeapon {
     pdps: f32
     edps: f32
@@ -105,7 +107,9 @@ priv fn parse_first_int(s: str) -> i64 {
         if ch < '0' || ch > '9' {
             break
         }
-        acc = acc * 10 + (ch - '0').to_i64()
+        if acc < 1_000_000_000_000_000 {
+            acc = acc * 10 + (ch - '0').to_i64()
+        }
         i += 1
     }
     if neg { -acc } else { acc }
@@ -661,6 +665,10 @@ priv fn push_json_str(mut b: std.bytes.Bytes, s: str) {
 }
 
 priv fn push_f32_1(mut b: std.bytes.Bytes, v: f32) {
+    if !std.f32.is_finite(v) || v <= 0.0 {
+        b.push_str("0.0")
+        return
+    }
     let tenths = (v * 10.0 + 0.5).to_i64()
     let whole = tenths / 10
     let frac = tenths % 10

@@ -81,11 +81,11 @@ pub fn run_bg_worker_loop(
             }
             .RefreshEconomy { league, force } => {
                 let now = vein_trade.now_unix_secs()
-                if refresh_stats_cache_if_stale(creds.clone(), now, force) is .Some(fresh_db) {
+                if refresh_stats_cache_if_stale(creds, now, force) is .Some(fresh_db) {
                     let _ = ev_tx.try_send(.StatDbUpdated { db: fresh_db })
                 }
                 if !force {
-                    if vein_trade.EconomyCacheStore.load_for_league(league.clone()) is .Ok(.Some(cached)) {
+                    if vein_trade.EconomyCacheStore.load_for_league(league) is .Ok(.Some(cached)) {
                         if !cached.is_stale(now, vein_trade.DEFAULT_ECONOMY_TTL_SECS) {
                             let status = format_economy_status(cached, now)
                             let _ = ev_tx.try_send(.EconomyLoaded { snapshot: cached, status })
@@ -95,9 +95,9 @@ pub fn run_bg_worker_loop(
                 }
                 let _ = ev_tx.try_send(.EconomyStatus { status: "Fetching poe.ninja & poe2scout..." })
                 let client = vein_trade.EconomyClient.new()
-                match client.fetch_league_snapshot(league.clone()) {
+                match client.fetch_league_snapshot(league) {
                     .Ok(snap) => {
-                        let _ = vein_trade.EconomyCacheStore.save(snap.clone())
+                        let _ = vein_trade.EconomyCacheStore.save(snap)
                         let status = format_economy_status(snap, now)
                         let _ = ev_tx.try_send(.EconomyLoaded { snapshot: snap, status })
                     }
@@ -114,11 +114,11 @@ pub fn run_bg_worker_loop(
                 let limit = if urls.len() > 128 { 128u64 } else { urls.len() }
                 for i in 0..limit {
                     let url = urls[i]
-                    let bytes_opt: Option<Vec<u8>> = match vein_trade.IconCacheStore.load_cached(url.clone()) {
+                    let bytes_opt: Option<Vec<u8>> = match vein_trade.IconCacheStore.load_cached(url) {
                         .Some(cached) => .Some(move cached)
-                        .None => match vein_trade.fetch_icon_bytes_cached(mut icon_mem, url.clone(), now) {
+                        .None => match vein_trade.fetch_icon_bytes_cached(mut icon_mem, url, now) {
                             .Ok(fetched) => {
-                                let _ = vein_trade.IconCacheStore.save_cached(url.clone(), fetched.view_of())
+                                let _ = vein_trade.IconCacheStore.save_cached(url, fetched.view_of())
                                 .Some(move fetched)
                             }
                             .Err(err) => {
@@ -167,7 +167,7 @@ pub fn run_bg_worker_loop(
             .SaveSettings { settings } => {
                 let saved = vein_platform.SettingsStore.save_default(settings.clone())
                 let ok = saved is .Ok(_)
-                let next_preset = vein_platform.normalize_rules_preset(settings.rules_preset.clone())
+                let next_preset = vein_platform.normalize_rules_preset(settings.rules_preset)
                 if next_preset != active_preset {
                     active_preset = next_preset.clone()
                     let (reloaded, _st) = load_smart_rules_for_preset(next_preset)
@@ -183,7 +183,7 @@ pub fn run_bg_worker_loop(
             }
             .SaveCredentials { creds: next } => {
                 next.source = .Some("manual")
-                match vein_trade.save_default(next.clone()) {
+                match vein_trade.save_default(next) {
                     .Ok(_) => {
                         creds = next.clone()
                         let has = if next.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
@@ -208,7 +208,7 @@ pub fn run_bg_worker_loop(
                 match vein_trade.parse_curl_credentials(raw) {
                     .Ok(parsed) => {
                         parsed.source = .Some("manual")
-                        let _ = vein_trade.save_default(parsed.clone())
+                        let _ = vein_trade.save_default(parsed)
                         creds = parsed.clone()
                         let has = if parsed.poesessid is .Some(s) { !s.trim().is_empty() } else { false }
                         let _ = ev_tx.try_send(.CredentialsUpdated {
@@ -254,7 +254,7 @@ pub fn run_bg_worker_loop(
                                 sig_url: sig_url.clone()
                             }
                             let _ = ev_tx.try_send(.UpdateChecked { status: .Downloading { version: v.clone() } })
-                            let dl_status = run_download_update(v, asset, notes_url.clone())
+                            let dl_status = run_download_update(v, asset, notes_url)
                             let _ = ev_tx.try_send(.UpdateChecked { status: dl_status })
                             continue
                         }
@@ -297,7 +297,7 @@ pub fn run_bg_worker_loop(
             }
             .SyncAccount { league } => {
                 let _ = league
-                let state = vein_trade.AccountState.from_credentials(creds.clone(), .None)
+                let state = vein_trade.AccountState.from_credentials(creds, .None)
                 if !state.is_connected() {
                     let _ = ev_tx.try_send(.AccountSynced {
                         state
@@ -308,8 +308,8 @@ pub fn run_bg_worker_loop(
                 }
                 match vein_trade.TradeClient.new(creds.clone()) {
                     .Ok(client) => {
-                        let chars_res = vein_trade.fetch_poe2_characters(mut client, creds.clone())
-                        let filters_res = vein_trade.fetch_account_filters(mut client, creds.clone())
+                        let chars_res = vein_trade.fetch_poe2_characters(mut client, creds)
+                        let filters_res = vein_trade.fetch_account_filters(mut client, creds)
                         let err_msg = ""
                         match chars_res {
                             .Ok(chars) => state.characters = chars
@@ -340,7 +340,7 @@ pub fn run_bg_worker_loop(
                 }
             }
             .LoadWealth { league } => {
-                match vein_trade.WealthStore.load_league(league.clone()) {
+                match vein_trade.WealthStore.load_league(league) {
                     .Ok(history) => {
                         let _ = ev_tx.try_send(.WealthLoaded { history, status: "" })
                     }

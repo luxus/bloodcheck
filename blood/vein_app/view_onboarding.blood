@@ -383,7 +383,7 @@ priv fn render_stage_league(model: Model, p: Palette, mut v: ui.View<Msg>) {
     }
 
     // Game Language selector (auto-detect or pin any of the 10 PoE 2 locales)
-    let cur_lang = vein_platform.normalize_game_language(model.settings.game_language.clone())
+    let cur_lang = vein_platform.normalize_game_language(model.settings.game_language)
     let cur_lang_lbl = vein_core.lang_label(vein_core.lang_from_code(cur_lang))
     let lang_opts: [(str, str); 6] = [
         ("auto", "Auto"),
@@ -520,7 +520,7 @@ priv fn render_stage_behavior(model: Model, p: Palette, mut v: ui.View<Msg>) {
     }
 
     // Card 2: Smart Rules Preset (Vein Smart default vs EE2 Parity)
-    let is_ee2 = vein_platform.normalize_rules_preset(s.rules_preset.clone()) == "ee2"
+    let is_ee2 = vein_platform.normalize_rules_preset(s.rules_preset) == "ee2"
     v.col("sb_preset", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
         v.text("lbl", "Modifier pre-selection preset", text_style(mut v, font_ui(13.0, ui.FACE_SEMIBOLD, .Left), ui.Color.from_rgb(BONE_TEXT, 1.0)))
         v.row("sb_rp_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>

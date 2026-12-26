@@ -5,7 +5,7 @@ namespace vein_app
 pub fn render(move model: Model, mut v: ui.View<Msg>) -> Model {
     // Track active hover FX strictly per frame (prevents permanent 60 FPS idle redraw).
     model.hovered_fx_active = false
-    let p = active_palette(model.settings.theme.clone(), model.settings.dark_mode)
+    let p = active_palette(model.settings.theme, model.settings.dark_mode)
     let is_settings = model.screen is .Settings
     let is_modal_screen = model.screen is .Guide || model.screen is .Themes
     let is_mini_toast = model.screen is .Popup && model.phase is .NoItem { .. }

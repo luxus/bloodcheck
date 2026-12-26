@@ -148,7 +148,7 @@ pub fn render_listing_item_preview(
     p: Palette,
     mut v: ui.View<Msg>,
 ) {
-    let rarity_opt = preview_rarity_enum(item.rarity.clone())
+    let rarity_opt = preview_rarity_enum(item.rarity)
     let title_col = p.rarity_color(rarity_opt)
     let rim_col = p.rarity_edge(rarity_opt)
     let card_bg = ui.Color.from_rgb(0x0B0709u32, 1.0)

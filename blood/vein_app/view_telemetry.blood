@@ -20,7 +20,7 @@ pub fn whisper_hud_templates(raw_sender: str) -> Vec<(str, str)> {
     if clean.trim().is_empty() {
         return []
     }
-    let out = vein_core.whisper_reply_templates(clean.clone())
+    let out = vein_core.whisper_reply_templates(clean)
     if out.is_empty() {
         return out
     }
@@ -108,7 +108,7 @@ pub fn render_whisper_mini_hud(model: Model, p: Palette, mut v: ui.View<Msg>) {
         return
     }
     let newest = model.telemetry.whispers[0]
-    let clean_sender = vein_core.clean_whisper_sender(newest.from.clone())
+    let clean_sender = vein_core.clean_whisper_sender(newest.from)
     let display_sender = if clean_sender.is_empty() { newest.from.clone() } else { clean_sender.clone() }
     let templates = whisper_hud_templates(clean_sender)
     let strip_st = v.style(ui.Style {

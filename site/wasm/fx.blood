@@ -174,15 +174,14 @@ pub fn vein_web_drips_step(elapsed_ms: u64, cx: f32, reduced: u32, mut out: [f32
         return 0u32
     }
     let period_ms: f32 = 5600.0
+    let period_u64: u64 = 5600
     let anchor_x = cx + 1.0
     let anchor_y: f32 = 165.8
     let is_reduced = reduced != 0u32
-    let e_f = elapsed_ms.to_f32()
     let cycle_u = if is_reduced {
         0.58
     } else {
-        let k = (e_f / period_ms).to_i64().to_f32()
-        clamp01((e_f - k * period_ms) / period_ms)
+        clamp01((elapsed_ms % period_u64).to_f32() / period_ms)
     }
 
     let start_dxs: [f32; 4] = [-31.0, 29.0, -21.0, 22.0]
@@ -371,16 +370,16 @@ pub fn vein_web_embers_step(elapsed_ms: u64, beat: f32, reduced: u32, mut out: [
     ]
 
     let is_reduced = reduced != 0u32
-    let e_f = elapsed_ms.to_f32()
     let beat_c = clamp01(beat)
     let k: u64 = 0
     for i in 0..18 {
         let p = periods[i]
+        let p_u64 = p.to_u64()
         let u = if is_reduced {
             phases[i]
         } else {
-            let raw = e_f / p + phases[i]
-            raw - raw.to_i64().to_f32()
+            let raw = (elapsed_ms % p_u64).to_f32() / p + phases[i]
+            if raw >= 1.0 { raw - 1.0 } else { raw }
         }
         let seed = (i.to_f32() + 1.0) * 2.17
         let curl = perlin2(733u32, seed, u * 3.1) * 18.0

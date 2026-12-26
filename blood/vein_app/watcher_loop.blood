@@ -32,7 +32,7 @@ pub fn run_watcher_loop(
         }
     }
     let active_override: Option<str> = settings.client_txt_path.clone()
-    let active_log_path: Option<str> = resolve_client_txt_path(settings.clone())
+    let active_log_path: Option<str> = resolve_client_txt_path(settings)
     let tailer: Option<vein_platform.ClientLogTailer> = if active_log_path is .Some(lp) {
         vein_platform.ClientLogTailer.open_at_end(lp).ok()
     } else {
@@ -44,7 +44,7 @@ pub fn run_watcher_loop(
             if vein_platform.HyprlandClient.from_env() is .Ok(client) {
                 let exe = (try std.sys.Fs.read_link("/proc/self/exe")).ok() ?? "vein"
                 if vein_platform.HyprlandHotkeyManager.new(client, exe) is .Ok(mgr) {
-                    let _ = mgr.apply_settings(settings.clone())
+                    let _ = mgr.apply_settings(settings)
                     hypr_mgr = .Some(mgr)
                 }
             }
@@ -65,7 +65,7 @@ pub fn run_watcher_loop(
         if hotkey_rx.try_recv() is .Ok(next_settings) {
             if std.mem.replace(mut hypr_mgr, .None) is .Some(mgr) {
                 if next_settings.hotkey_backend != "manual" {
-                    let _ = mgr.apply_settings(next_settings.clone())
+                    let _ = mgr.apply_settings(next_settings)
                 } else {
                     mgr.unbind_all()
                 }
@@ -73,7 +73,7 @@ pub fn run_watcher_loop(
             }
             if next_settings.client_txt_path != active_override {
                 active_override = next_settings.client_txt_path.clone()
-                active_log_path = resolve_client_txt_path(next_settings.clone())
+                active_log_path = resolve_client_txt_path(next_settings)
                 tailer = if active_log_path is .Some(lp) {
                     vein_platform.ClientLogTailer.open_at_end(lp).ok()
                 } else {
