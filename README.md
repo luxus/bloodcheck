@@ -13,7 +13,7 @@ Live Blood-WASM demo & downloads: **https://vein.luxus.ai**
 conservative `trade2` query, fetches listings, and shows a compact overlay HUD
 with the price distribution and the cheapest sellers.
 
-## Status (`v0.8.0`)
+## Status (`v0.8.1`)
 
 Vein is a native overlay HUD with:
 
@@ -61,7 +61,7 @@ A portable `vein-<version>-windows-x86_64.zip` archive is also published on ever
 
 ```nix
 # In your NixOS flake inputs:
-vein.url = "github:luxus/vein/v0.8.0";
+vein.url = "github:luxus/vein/v0.8.1";
 
 # In environment.systemPackages or home.packages:
 inputs.vein.packages.${pkgs.system}.default

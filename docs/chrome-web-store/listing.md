@@ -7,7 +7,7 @@ Copy-paste reference for the Chrome Web Store Developer Console.
 - **Extension ID:** `lcnekehdhkmfnioohbhekggfigppkkej` (pinned via `extensions/chrome-sync/manifest.json` `"key"` for unpacked dev installs; stripped by `just chrome-store-zip` for store upload)
 - **Store URL (once approved):** `https://chromewebstore.google.com/detail/vein-sync/lcnekehdhkmfnioohbhekggfigppkkej`
 - **Name:** `Vein Sync`
-- **Extension Version:** `0.1.0` (`extensions/chrome-sync/manifest.json`, companion to desktop `vein v0.8.0`)
+- **Extension Version:** `0.1.0` (`extensions/chrome-sync/manifest.json`, companion to desktop `vein v0.8.1`)
 - **Summary (131 / 132 chars):**
   `Syncs Path of Exile 2 session cookies locally to the Vein desktop price checker via Chrome Native Messaging. 100% local, zero servers.`
 - **Category:** `Tools` (or `Workflow & Planning`)

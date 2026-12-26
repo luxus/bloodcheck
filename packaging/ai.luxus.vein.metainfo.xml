@@ -36,6 +36,11 @@
   </keywords>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.8.1" date="2026-12-26">
+      <description>
+        <p>Full Blood 0.0.23 optimization pass, zero-suppression lint policy, hardened C shims and repository guards, 20 upstream pkg/ui backports with 1/64 pt text scaling, mock-HTTP trade tests, UTF-8 parser fixes, and updated blood-nix toolchain.</p>
+      </description>
+    </release>
     <release version="0.8.0" date="2026-12-26">
       <description>
         <p>Performance and security overhaul, gamepad/controller support (Linux evdev and Windows XInput), Sidekick Ctrl+MWheel and Ctrl+Alt+F shortcuts, opt-in right-click mod exclude, PoE 2 Client.txt telemetry and Whisper mini-HUD, live account characters and online filters, Wealth Tracker foundation, and Waystone regex checks.</p>

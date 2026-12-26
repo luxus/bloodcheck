@@ -1,7 +1,7 @@
 # Screens, Controls, and `Msg` Handler Map
 
 Verified against `blood/vein_app/model.blood`, `blood/vein_app/view_*.blood`,
-`blood/vein_app/main.blood`, and `blood/vein_platform/tray.blood` (`v0.8.0`).
+`blood/vein_app/main.blood`, and `blood/vein_platform/tray.blood` (`v0.8.1`).
 All UI state transitions run purely in `apply(model, msg)` and emit `Effect`
 variants drained off the UI event loop by `worker.blood` / `worker_bg.blood`.
 

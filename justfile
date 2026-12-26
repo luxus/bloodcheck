@@ -50,7 +50,7 @@ vein-chrome-sync:
     cd blood && BLOOD_HOST_CC="${BLOOD_HOST_CC:-${BLOOD_CC:-clang}}" BLOOD_CC="$PWD/cc.sh" blood build vein_chrome_sync.main -o target/vein-chrome-sync
 
 # Build the Linux x86_64 single-file Flatpak bundle in dist/.
-flatpak version="0.8.0":
+flatpak version="0.8.1":
     bash packaging/build-flatpak.sh "{{version}}"
 
 # Build the Chrome Web Store upload ZIP (strips pinned dev "key" and README.md).

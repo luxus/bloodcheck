@@ -697,5 +697,11 @@ Nay, villain, a man never bleeds alone."
         let relic = "Item Class: Relics\nRarity: Unique\nTest Relic\nAmphora Relic\n--------\nItem Level: 80\n--------\nPlace this item onto the Relic Altar at the start of the Trial of the Sekhemas."
         let .Ok(ri) = parse_item(relic, db) else { assert false; return }
         assert ri.modifiers.len() == 0 && ri.unparsed.len() == 0
+
+        // Merged property + Item Level section (without `--------` separator) must parse both.
+        let merged = "Item Class: Body Armours\nRarity: Rare\nBrood Coat\nSlipstrike Vest\n--------\nQuality: +20% (augmented)\nItem Level: 79\n--------\n+112(100-119) to maximum Life"
+        let .Ok(mi) = parse_item(merged, db) else { assert false; return }
+        assert mi.item_level is .Some(79u32)
+        assert mi.quality is .Some(20u32)
     }
 }

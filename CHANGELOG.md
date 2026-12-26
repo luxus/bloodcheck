@@ -4,6 +4,24 @@ All notable changes to `vein` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-26
+
+### Added
+
+- **Hermetic `vein_trade` Mock-HTTP Tests & Zero-Alloc Budgets:** Added `blood/vein_trade/mock_http_tests.blood` (`401`/`403`/`429`/`auto_retry_429`/`302`/transport/economy-cache tests via `http.Client.Stub` + `Clock.Test` + `MemFs`), `blood/vein_overlay/budget_tests.blood`, and expanded `@budget(max_heap_allocs: 0)` wrappers in `vein_core/verify_tests.blood` and `vein_app/onboarding_tests.blood`.
+- **Zero-Suppression Lint Policy & Hardened Guardrails:** Cleared `blood/blood-lint.json` to `"allow": []` (plus `"affine"` for the 4 platform handle structs), added `vein_web_ui` to `blood lint` in `justfile` and `ci.yml`, added `just blood-dead`, compiled private-string regexes once in `vein_tool/guards.blood`, and added 5 new guards (lockfile rev parity, lint allowlist guard, expanded UI event-loop guard incl. `widgets`/`palette`/`scroll_follow` & FFI/net needles, expanded private-string scan, and CI/justfile lint coverage).
+
+### Changed
+
+- **Upstream `blood-nix` & `pkg/ui` Sync:** Updated `flake.nix`/`flake.lock` to `grisetio/blood-nix` `40f6e6e`; backported 20 `v0.0.23`-compatible `anomalyco/blood` fixes (`f3fc22cb..50ed22310`) into `blood/vendor/{ui,abi}` (incl. `1/64 pt` `size_milli` quantization, 64-line wrap cap removal on Linux & Windows, `field_edit` in-place append, Linux Insert/keypad mapping, WGSL shadow interior masking, deferred `Cmds.focus`, and GPU/overscroll guards); synced `site/src/ui-web/render.js`, `vendor/ui/web/js/render.js`, and smoke tests to `sizeMilli / 64`; rebuilt zero-import `vein-web.wasm` and `vein-ui.wasm`.
+- **Blood `0.0.23` Speed & Memory Optimizations:** Zero-alloc paths for `waystone`, `parse_first_u32_any`, `rate_limit` prune/wait, `stat_id_suffix_view`, and O(1) circular eviction in `telemetry.blood`; `[u8]` byte scans, `Bytes`/`Vec.with_capacity`, `get_view`, and `@derive(Copy)`/`@inline` across `vein_core`, `vein_trade`, `vein_overlay`, `vein_platform`, `vein_app`, and `promo_video`; removed 18 dead legacy FFI functions from `vein_core`; wired `search_cache` into `window_ops`/`model_settings`.
+- **Documentation & `AGENTS.md` Overhaul:** Refreshed all Markdown docs for `v0.8.1`, Blood `v0.0.23`, `blood-nix` `40f6e6e`, accurate `button-logic.md`, Blood-native `engineering-core.md`, and the `v0.0.24` upstream sync checklist in `docs/blood-ui-gaps.md`.
+
+### Fixed
+
+- **Security, C-Shim & Platform Safety:** Hardened `vein_trade/fs_private.c`, `vein_platform/fs_private.c`, `vein_chrome_sync/unix_ipc.c`, `linux_native.c`, `linux_tray.c` (`sd_bus_error_free` leak fix, `pipe2`), `win_native.c` (pipe timeout stack-UAF fix after `CancelIoEx`, `>64 KiB` clipboard truncation fix), and `win_hotkeys.c` (`WaitForSingleObject` timeout guard); checked HTTP status/CF headers before `resp.text()?`; tightened `credentials.has_forbidden_ctl` and `days_from_civil`; serialized MV3 `syncNow` in `extensions/chrome-sync/background.js`.
+- **UTF-8, Parser, FX & Web Fixes:** Fixed UTF-8 slice-boundary traps in `diagnostics.blood` and `format_relative_age`, UTF-8-safe truncation in `settings.blood`, merged `Quality:` + `Item Level:` section parsing without `--------` in `vein_core/item.blood`, `economy_rev` cache invalidation in `vein_web_ui`, integer-mod periodic FX (eliminating `f32` drift), `site/wasm/build.sh` running checks inside `nix develop`, and `site/src/{wasm,fx-canvas,playground,worker}.ts` hardening.
+
 ## [0.8.0] - 2026-12-26
 
 ### Added

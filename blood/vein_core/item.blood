@@ -50,10 +50,16 @@ priv fn parse_item_core(
         if (lines.len() == 1 && ls.match_flag(lines[0], mut item))
             || parse_price_note_locale(lines, ls, mut item)
             || parse_requirements_locale(lines, ls, mut item)
-            || parse_item_level_locale(lines, ls, mut item)
             || parse_sockets_locale(lines, ls, mut item)
             || parse_granted_skill_section_locale(lines, stats, active_locale_db, ls, mut item)
         {
+            continue
+        }
+        if parse_item_level_locale(lines, ls, mut item) {
+            // Synthetic or merged sections can combine `Quality:`/`Armour:` with `Item Level:` without `--------`.
+            if !in_modifiers && lines.len() > 1 {
+                let _ = parse_property_locale(lines, ls, mut item)
+            }
             continue
         }
         if !in_modifiers && parse_property_locale(lines, ls, mut item) {

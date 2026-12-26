@@ -61,7 +61,7 @@ function buildIssueMarkdown(
   if (report.unparsed.length > 0) {
     lines.push(`- **Unparsed lines:** ${report.unparsed.map((s) => `\`${s}\``).join(", ")}`);
   }
-  lines.push(`- **Parser DB:** \`vein-ui.wasm\` (${report.stats_templates} stat templates) · \`v0.8.0\``);
+  lines.push(`- **Parser DB:** \`vein-ui.wasm\` (${report.stats_templates} stat templates) · \`v0.8.1\``);
 
   if (selectedCategories.size > 0) {
     lines.push("", "### Issue Categories", ...Array.from(selectedCategories).map((c) => `- [x] ${c}`));

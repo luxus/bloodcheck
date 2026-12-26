@@ -1,6 +1,6 @@
 # Blood Rewrite Ledger and `pkg/ui` Platform Gaps
 
-Live status of `vein` in pure Blood (`.blood`). Updated for **`v0.8.0`** +
+Live status of `vein` in pure Blood (`.blood`). Updated for **`v0.8.1`** +
 Blood **`v0.0.23`** (`f3fc22cb`) + `grisetio/blood-nix` **`40f6e6e`**
 (2026-12-26): signature Vein Bloody obsidian-crimson UI, transparent
 click-through startup splash HUD, Awakening ritual + 4-step onboarding wizard,
@@ -115,14 +115,29 @@ git -C ../blood fetch origin dev && git -C ../blood log --oneline f3fc22cb0beab5
 > `site/src/ui-web/render.js` must divide `RUN.sizeMilli` by `64` (updated by Wave 2
 > `guards-hardener`) instead of the old `/ 16`.
 
-**Skipped upstream commits (and why):**
+**Skipped upstream commits — Next Release (`v0.0.24`) Sync Checklist:**
 
-- `3582db74e`, `c07fba1e2`, `d6822a0b1`, `f7dfc9372`, `e60038ddd` — out of scope or incompatible with the `v0.0.23` vendored baseline.
-- `c2cac4f5b` (Windows DXIL half) — deferred alongside the larger Windows DXIL rewrite series.
-- `acf376f79`, `8a9d5c0f0`, `699bd57f1`, `622245efc`, `b61bc6fb7`, `9f145d3d2`, `c9a59eb35` — large Windows ABI/DXIL rewrites reserved for a full `v0.0.24` sync.
-- `e03d95cc5`, `1cf058c12`, `a83ada0ec`, `00fd0c8d2`, `226908d78`, `3634d4f3a` — `v0.0.24` `pkg/abi` & package-split refactors (`ui.motion` → `motion`, `gpu` dep split).
+1. **Blocked on `v0.0.24` `pkg/ui` / `pkg/abi` package splits & compiler APIs** (re-evaluate as soon as `grisetio/blood-nix` ships `v0.0.24` and we bump `package.blood` pins):
+   - `3582db74e` — `ui/app`: route `ui.QUIT_APP` once past `on_close` and `ClosePolicy` (touches `pkg/ui/app/runner.blood`; `v0.0.23` vendor has `app.blood`).
+   - `c07fba1e2` — `ui,ui.web`: reuse `ui.Wakeup` and `std.i64` bounds (requires `ui.Wakeup`, absent in `v0.0.23`).
+   - `d6822a0b1` — `ui`: remove 1023-byte IME cap and 16-slot commit queue drop (1,767-line ABI rewrite across `ui_ime.h`, `wayland_linux.c`, `shell_linux.c`, `shell_win.c`, `field/host.blood`, `host/abi.blood`, `window/shell.blood`).
+   - `f7dfc9372` — `ui`: block controls behind a modal when they cross window edge (requires `FrameSpan` / `backdrop_covers` / `shown.style[i].overlay` refactors in `a11y.blood` & `projection.blood`).
+   - `e60038ddd` — `ui`: clear stale non-Scroll vertical stretch and guard scroll edges (depends on `7aced19aa` horizontal overscroll + `458d17afc` vertical overscroll outset).
+   - `e03d95cc5` — `ui`: reuse `pkg/motion` springs and tokens directly (`ui.motion` → `motion`).
+   - `1cf058c12` — `ui,gpu`: back `ui.render_plan.LeaseTracker` with `gpu.LeaseTracker` (new `gpu` dep).
+   - `a83ada0ec`, `00fd0c8d2`, `226908d78`, `3634d4f3a` — `pkg/abi` fixes depending on earlier `v0.0.24` `pkg/abi` refactors (`9bb45dd63` / `b96dc0b42` / `eb59945a0`).
+2. **Deferred Windows ABI / DXIL rewrite series** (require full vendor sync + Windows CI verification + DXIL shader recompile; no MinGW/MSVC locally):
+   - `c2cac4f5b` (Windows DXIL half only; Linux WGSL half is already backported) — `win/shaders.hlsl` + `shaders_dxil.inc` diverged due to `6545` / `6649`.
+   - `acf376f79` — `ui/win`: multi-window poll, wake, HUD lifecycle, and window chrome.
+   - `8a9d5c0f0` — `ui/win`: wheel scroll lines, live-resize on DPI change, OS appearance.
+   - `699bd57f1` — `ui/win`: Segoe UI Variable optical sizing, `field_offsets`, growable text buffers.
+   - `622245efc` — `ui/win`: snap 1:1 images and fractional-DPI hairlines, Mica sidebar.
+   - `b61bc6fb7` — `ui/win`: Segoe Fluent Icons, true `wght=500`, UIA/clipboard polish.
+   - `9f145d3d2` — `ui/win`: DirectWrite ClearType 3x1 with D3D12 dual-source blending.
+   - `c9a59eb35` — `ui/win`: live screenshot readback, DComp alpha fix, HLSL shader reload.
+3. **Note when syncing `v0.0.24`:** Re-apply our 3 local patches (`wgpu_linux.c` `WGPUInstanceExtras` + `BLOODCHECK_WGPU_LOG`, `text_linux.c` 16-slot Fontconfig fallback, `web/surface.blood` `Surface.invalidate`), verify `site/src/ui-web/render.js` still matches `vendor/ui/web/js/render.js` (`sizeMilli / 64`), and run `bash site/wasm/build.sh` + `just ci` + Windows CI before tagging.
 
-## Progress (`v0.8.0`)
+## Progress (`v0.8.1`)
 
 | Area | Target | Status | Notes |
 |---|---|---|---|
