@@ -282,4 +282,49 @@ test "updater selects platform assets, validates filenames, verifies signatures,
         assert (try std.text.from_utf8_slice(loaded)).ok() is .Some("MZbin")
         assert stage_update_in_dir("/cache", "v0.5.0", "../evil.exe", "MZbin").is_err()
     }
+
+    // Updater enforces /luxus/vein/ path prefix on GitHub release URLs.
+    let wrong_repo: Vec<GitHubAssetDto> = [
+        GitHubAssetDto { name: "vein-0.5.0-x86_64.AppImage", browser_download_url: "https://github.com/attacker/vein/releases/download/v0.5.0/vein-0.5.0-x86_64.AppImage" }
+        GitHubAssetDto { name: "vein-0.5.0-x86_64.AppImage.sha256", browser_download_url: "https://github.com/attacker/vein/releases/download/v0.5.0/vein-0.5.0-x86_64.AppImage.sha256" }
+    ]
+    assert select_release_asset(wrong_repo.view_of(), false).is_none()
+    assert is_allowed_release_url("https://github.com/luxus/vein/releases/download/v0.7.1/vein.AppImage")
+    assert is_allowed_release_url("https://objects.githubusercontent.com/some/signed/asset")
+    assert !is_allowed_release_url("https://github.com/other/repo/releases/download/v0.7.1/vein.AppImage")
+    assert !is_allowed_release_url("https://api.github.com/repos/other/repo/releases/latest")
+}
+
+test "economy snapshot index lookup and circuit breaker classification" {
+    let entries: Vec<EconomyEntry> = [
+        EconomyEntry { name: "Divine Orb", category: "Currency", source: .PoeNinja, chaos_value: 25.0, exalted_value: 100.0, divine_value: 1.0 },
+        EconomyEntry { name: "Prism Guardian", base_type: .Some("Archon Kite Shield"), category: "Unique armour", source: .Poe2Scout, chaos_value: 25.0, exalted_value: 100.0, divine_value: 1.0 },
+        EconomyEntry { name: "Prism Guardian", base_type: .Some("Spirit Shield"), category: "Unique armour", source: .Poe2Scout, chaos_value: 50.0, exalted_value: 200.0, divine_value: 2.0 },
+    ]
+    let snap = EconomySnapshot {
+        league: "Standard"
+        updated_at_unix: 100
+        divine_to_exalted: 100.0
+        divine_to_chaos: 25.0
+        ninja_count: 1
+        scout_count: 2
+        entries: entries
+    }
+    snap.rebuild_index()
+    assert !snap.name_index.is_empty()
+    let .Some(hit) = snap.lookup("PRISM GUARDIAN", .Some("spirit shield")) else { assert false }
+    assert approx_eq(hit.divine_value, 2.0, 0.0001)
+    assert snap.lookup("Nonexistent", .None).is_none()
+
+    assert is_circuit_breaker_error(.Network("timeout"))
+    assert is_circuit_breaker_error(.ApiError { status: 503, code: .None, message: "unavailable" })
+    assert !is_circuit_breaker_error(.ApiError { status: 404, code: .None, message: "not found" })
+    assert !is_circuit_breaker_error(.SessionExpired)
+
+    provide { std.sys.MemFs } {
+        let _ = try std.sys.Fs.make_dir_all("/cache")
+        let _ = try std.sys.Fs.write_atomic("/cache/big.json", "0123456789abcdef")
+        assert read_text_bounded("/cache/big.json", 8, "economy cache").is_err()
+        assert read_text_bounded("/cache/big.json", 16, "economy cache").is_ok()
+    }
 }

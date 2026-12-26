@@ -1,0 +1,324 @@
+namespace vein_trade
+
+priv const SHA256_K: [u32; 64] = [
+    0x428a_2f98u32, 0x7137_4491u32, 0xb5c0_fbcfu32, 0xe9b5_dba5u32,
+    0x3956_c25bu32, 0x59f1_11f1u32, 0x923f_82a4u32, 0xab1c_5ed5u32,
+    0xd807_aa98u32, 0x1283_5b01u32, 0x2431_85beu32, 0x550c_7dc3u32,
+    0x72be_5d74u32, 0x80de_b1feu32, 0x9bdc_06a7u32, 0xc19b_f174u32,
+    0xe49b_69c1u32, 0xefbe_4786u32, 0x0fc1_9dc6u32, 0x240c_a1ccu32,
+    0x2de9_2c6fu32, 0x4a74_84aau32, 0x5cb0_a9dcu32, 0x76f9_88dau32,
+    0x983e_5152u32, 0xa831_c66du32, 0xb003_27c8u32, 0xbf59_7fc7u32,
+    0xc6e0_0bf3u32, 0xd5a7_9147u32, 0x06ca_6351u32, 0x1429_2967u32,
+    0x27b7_0a85u32, 0x2e1b_2138u32, 0x4d2c_6dfcu32, 0x5338_0d13u32,
+    0x650a_7354u32, 0x766a_0abbu32, 0x81c2_c92eu32, 0x9272_2c85u32,
+    0xa2bf_e8a1u32, 0xa81a_664bu32, 0xc24b_8b70u32, 0xc76c_51a3u32,
+    0xd192_e819u32, 0xd699_0624u32, 0xf40e_3585u32, 0x106a_a070u32,
+    0x19a4_c116u32, 0x1e37_6c08u32, 0x2748_774cu32, 0x34b0_bcb5u32,
+    0x391c_0cb3u32, 0x4ed8_aa4au32, 0x5b9c_ca4fu32, 0x682e_6ff3u32,
+    0x748f_82eeu32, 0x78a5_636fu32, 0x84c8_7814u32, 0x8cc7_0208u32,
+    0x90be_fffau32, 0xa450_6cebu32, 0xbef9_a3f7u32, 0xc671_78f2u32,
+]
+
+priv const BASE64URL_ALPHA: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+/// Streaming FIPS 180-4 SHA-256 hasher processing 64-byte blocks with zero full-payload copy.
+pub struct Sha256 {
+    priv state: [u32; 8]
+    priv block: [u8; 64]
+    priv block_len: u64
+    priv total_bytes: u64
+}
+
+pub fn Sha256.new() -> Sha256 {
+    Sha256 {
+        state: [
+            0x6a09_e667u32,
+            0xbb67_ae85u32,
+            0x3c6e_f372u32,
+            0xa54f_f53au32,
+            0x510e_527fu32,
+            0x9b05_688cu32,
+            0x1f83_d9abu32,
+            0x5be0_cd19u32,
+        ]
+        block: [0u8; 64]
+        block_len: 0u64
+        total_bytes: 0u64
+    }
+}
+
+pub fn Sha256.update(mut hasher: Sha256, bytes: [u8]) {
+    if bytes.is_empty() {
+        return
+    }
+    hasher.total_bytes = std.u64.wrapping_add(hasher.total_bytes, bytes.len())
+    let offset: u64 = 0
+    if hasher.block_len > 0 {
+        while hasher.block_len < 64 && offset < bytes.len() {
+            hasher.block[hasher.block_len] = bytes[offset]
+            hasher.block_len += 1
+            offset += 1
+        }
+        if hasher.block_len == 64 {
+            compress_sha256_block(mut hasher.state, hasher.block)
+            hasher.block_len = 0
+        }
+    }
+    while offset + 64 <= bytes.len() {
+        compress_sha256_block(mut hasher.state, bytes[offset..offset + 64])
+        offset += 64
+    }
+    while offset < bytes.len() {
+        hasher.block[hasher.block_len] = bytes[offset]
+        hasher.block_len += 1
+        offset += 1
+    }
+}
+
+pub fn Sha256.finish(mut hasher: Sha256) -> [u8; 32] {
+    let bit_len = std.u64.wrapping_mul(hasher.total_bytes, 8u64)
+    hasher.block[hasher.block_len] = 0x80u8
+    hasher.block_len += 1
+    if hasher.block_len > 56 {
+        while hasher.block_len < 64 {
+            hasher.block[hasher.block_len] = 0u8
+            hasher.block_len += 1
+        }
+        compress_sha256_block(mut hasher.state, hasher.block)
+        hasher.block_len = 0
+    }
+    while hasher.block_len < 56 {
+        hasher.block[hasher.block_len] = 0u8
+        hasher.block_len += 1
+    }
+    hasher.block[56] = ((bit_len >> 56) & 0xffu64).to_u8()
+    hasher.block[57] = ((bit_len >> 48) & 0xffu64).to_u8()
+    hasher.block[58] = ((bit_len >> 40) & 0xffu64).to_u8()
+    hasher.block[59] = ((bit_len >> 32) & 0xffu64).to_u8()
+    hasher.block[60] = ((bit_len >> 24) & 0xffu64).to_u8()
+    hasher.block[61] = ((bit_len >> 16) & 0xffu64).to_u8()
+    hasher.block[62] = ((bit_len >> 8) & 0xffu64).to_u8()
+    hasher.block[63] = (bit_len & 0xffu64).to_u8()
+    compress_sha256_block(mut hasher.state, hasher.block)
+
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..8 {
+        let word = hasher.state[i]
+        out[i * 4] = ((word >> 24) & 0xffu32).to_u8()
+        out[i * 4 + 1] = ((word >> 16) & 0xffu32).to_u8()
+        out[i * 4 + 2] = ((word >> 8) & 0xffu32).to_u8()
+        out[i * 4 + 3] = (word & 0xffu32).to_u8()
+    }
+    out
+}
+
+pub fn Sha256.finish_hex(mut hasher: Sha256) -> str {
+    let digest = hasher.finish()
+    hex_encode_lower(digest)
+}
+
+/// Computes raw 32-byte SHA-256 digest per FIPS 180-4 using streaming 64-byte blocks.
+pub fn sha256_bytes(bytes: [u8]) -> [u8; 32] {
+    let h = Sha256.new()
+    h.update(bytes)
+    h.finish()
+}
+
+/// Computes lowercase hex SHA-256 digest per FIPS 180-4 using streaming 64-byte blocks.
+pub fn sha256_hex(bytes: [u8]) -> str {
+    let h = Sha256.new()
+    h.update(bytes)
+    h.finish_hex()
+}
+
+priv fn hex_lower_nibble(n: u8) -> u8 {
+    if n < 10u8 { '0' + n } else { 'a' + (n - 10u8) }
+}
+
+/// Encodes `bytes` as lowercase hexadecimal.
+pub fn hex_encode_lower(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        out.push_byte(hex_lower_nibble((b >> 4) & 0xfu8))
+        out.push_byte(hex_lower_nibble(b & 0xfu8))
+    }
+    (try out.to_str()).ok() ?? ""
+}
+
+/// Encodes `bytes` using RFC 4648 Section 5 URL-safe base64 without padding.
+pub fn base64url_encode(bytes: [u8]) -> str {
+    let n = bytes.len()
+    if n == 0 {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(((n + 2) / 3) * 4)
+    let i: u64 = 0
+    while i + 3 <= n {
+        let b0 = bytes[i].to_u32()
+        let b1 = bytes[i + 1].to_u32()
+        let b2 = bytes[i + 2].to_u32()
+        let triple = (b0 << 16) | (b1 << 8) | b2
+        out.push_byte(BASE64URL_ALPHA.byte(((triple >> 18) & 0x3fu32).to_u64()))
+        out.push_byte(BASE64URL_ALPHA.byte(((triple >> 12) & 0x3fu32).to_u64()))
+        out.push_byte(BASE64URL_ALPHA.byte(((triple >> 6) & 0x3fu32).to_u64()))
+        out.push_byte(BASE64URL_ALPHA.byte((triple & 0x3fu32).to_u64()))
+        i += 3
+    }
+    let rem = n - i
+    if rem == 1 {
+        let b0 = bytes[i].to_u32()
+        out.push_byte(BASE64URL_ALPHA.byte(((b0 >> 2) & 0x3fu32).to_u64()))
+        out.push_byte(BASE64URL_ALPHA.byte(((b0 << 4) & 0x3fu32).to_u64()))
+    } else if rem == 2 {
+        let b0 = bytes[i].to_u32()
+        let b1 = bytes[i + 1].to_u32()
+        let pair = (b0 << 8) | b1
+        out.push_byte(BASE64URL_ALPHA.byte(((pair >> 10) & 0x3fu32).to_u64()))
+        out.push_byte(BASE64URL_ALPHA.byte(((pair >> 4) & 0x3fu32).to_u64()))
+        out.push_byte(BASE64URL_ALPHA.byte(((pair << 2) & 0x3fu32).to_u64()))
+    }
+    (try out.to_str()).ok() ?? ""
+}
+
+priv fn read_u32_be(chunk: [u8], at: u64) -> u32 {
+    (chunk[at].to_u32() << 24)
+        | (chunk[at + 1].to_u32() << 16)
+        | (chunk[at + 2].to_u32() << 8)
+        | chunk[at + 3].to_u32()
+}
+
+priv fn compress_sha256_block(mut state: [u32; 8], chunk: [u8]) {
+    let w: [u32; 64] = [0u32; 64]
+    for i in 0..16 {
+        w[i] = read_u32_be(chunk, i * 4)
+    }
+    for i in 16..64 {
+        let x = w[i - 15]
+        let s0 = std.u32.rotate_right(x, 7u32)
+            ^ std.u32.rotate_right(x, 18u32)
+            ^ (x >> 3)
+        let y = w[i - 2]
+        let s1 = std.u32.rotate_right(y, 17u32)
+            ^ std.u32.rotate_right(y, 19u32)
+            ^ (y >> 10)
+        w[i] = std.u32.wrapping_add(
+            std.u32.wrapping_add(w[i - 16], s0),
+            std.u32.wrapping_add(w[i - 7], s1),
+        )
+    }
+
+    let a = state[0]
+    let b = state[1]
+    let c = state[2]
+    let d = state[3]
+    let e = state[4]
+    let f = state[5]
+    let g = state[6]
+    let h = state[7]
+
+    for i in 0..64 {
+        let s1 = std.u32.rotate_right(e, 6u32)
+            ^ std.u32.rotate_right(e, 11u32)
+            ^ std.u32.rotate_right(e, 25u32)
+        let ch = (e & f) ^ ((e ^ 0xffff_ffffu32) & g)
+        let t1 = std.u32.wrapping_add(
+            std.u32.wrapping_add(
+                std.u32.wrapping_add(h, s1),
+                std.u32.wrapping_add(ch, SHA256_K[i]),
+            ),
+            w[i],
+        )
+        let s0 = std.u32.rotate_right(a, 2u32)
+            ^ std.u32.rotate_right(a, 13u32)
+            ^ std.u32.rotate_right(a, 22u32)
+        let maj = (a & b) ^ (a & c) ^ (b & c)
+        let t2 = std.u32.wrapping_add(s0, maj)
+
+        h = g
+        g = f
+        f = e
+        e = std.u32.wrapping_add(d, t1)
+        d = c
+        c = b
+        b = a
+        a = std.u32.wrapping_add(t1, t2)
+    }
+
+    state[0] = std.u32.wrapping_add(state[0], a)
+    state[1] = std.u32.wrapping_add(state[1], b)
+    state[2] = std.u32.wrapping_add(state[2], c)
+    state[3] = std.u32.wrapping_add(state[3], d)
+    state[4] = std.u32.wrapping_add(state[4], e)
+    state[5] = std.u32.wrapping_add(state[5], f)
+    state[6] = std.u32.wrapping_add(state[6], g)
+    state[7] = std.u32.wrapping_add(state[7], h)
+}
+
+priv fn is_ascii_hex_digit(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn hex_nibble_value(b: u8) -> u8 {
+    if b >= '0' && b <= '9' { b - '0' }
+    else if b >= 'a' && b <= 'f' { 10u8 + (b - 'a') }
+    else { 10u8 + (b - 'A') }
+}
+
+/// Extracts a 64-character hex SHA-256 digest from standard `sha256sum` output.
+pub fn parse_sha256_file(contents: str) -> Option<str> {
+    let trimmed = contents.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let end: u64 = 0
+    while end < trimmed.len() {
+        let b = trimmed.byte(end)
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+            break
+        }
+        end += 1
+    }
+    if end != 64 {
+        return .None
+    }
+    let token = trimmed[0..64].clone()
+    for i in 0..64 {
+        if !is_ascii_hex_digit(token.byte(i)) {
+            return .None
+        }
+    }
+    .Some(std.text.ascii_lower_str(token))
+}
+
+/// Returns `true` when `bytes` matches `expected_hex` (case-insensitive SHA-256).
+pub fn verify_sha256(bytes: [u8], expected_hex: str) -> bool {
+    let expected = std.text.ascii_lower_str(expected_hex.trim())
+    expected.len() == 64 && sha256_hex(bytes) == expected
+}
+
+priv fn decode_hex32(raw: str) -> Option<[u8; 32]> {
+    let trimmed = raw.trim()
+    if trimmed.len() != 64 {
+        return .None
+    }
+    for i in 0..64 {
+        if !is_ascii_hex_digit(trimmed.byte(i)) {
+            return .None
+        }
+    }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 {
+        out[i] = (hex_nibble_value(trimmed.byte(i * 2)) << 4) | hex_nibble_value(trimmed.byte(i * 2 + 1))
+    }
+    .Some(out)
+}
+
+/// Verifies a raw 64-byte Ed25519 signature over the `.sha256` sidecar bytes using a 64-hex public key.
+pub fn verify_ed25519_checksum(pubkey_hex: str, checksum_bytes: [u8], sig_bytes: [u8]) -> bool {
+    if sig_bytes.len() != 64 {
+        return false
+    }
+    let .Some(key) = decode_hex32(pubkey_hex) else { return false }
+    std.crypto.ed25519_verify_bytes(key, checksum_bytes, sig_bytes) is std.crypto.SignatureCheck.Valid
+}

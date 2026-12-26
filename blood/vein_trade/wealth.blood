@@ -1,0 +1,318 @@
+namespace vein_trade
+
+pub const MAX_WEALTH_SNAPSHOTS: u64 = 200
+pub const MAX_WEALTH_FILE_BYTES: u64 = 8 * 1024 * 1024
+pub const POE2_STASH_API_PENDING_REASON: str =
+    "GGG has not enabled account:stashes for PoE 2 yet; use ManualSnapshot instead."
+
+/// Data source backing a wealth snapshot or sync attempt.
+@derive(Eq, Copy, std.Json)
+pub enum StashSource {
+    ManualSnapshot
+    OAuthStashApi
+}
+
+pub fn StashSource.label(source: StashSource) -> str {
+    match source {
+        .ManualSnapshot => "Manual Snapshot"
+        .OAuthStashApi => "OAuth Stash API"
+    }
+}
+
+/// Valued item entry inside a wealth snapshot tab.
+@derive(std.Json)
+pub struct WealthItemEntry {
+    pub name: str
+    @std.Json(omit_empty: true) pub base_type: Option<str> = .None
+    pub quantity: u64 = 1
+    pub unit_divine_value: f64 = 0.0
+    pub unit_exalted_value: f64 = 0.0
+    pub unit_chaos_value: f64 = 0.0
+    pub total_divine_value: f64 = 0.0
+    pub total_exalted_value: f64 = 0.0
+    pub total_chaos_value: f64 = 0.0
+    pub valued: bool = false
+}
+
+/// Per-tab wealth rollup.
+@derive(std.Json)
+pub struct WealthTabSummary {
+    pub tab_name: str
+    pub item_count: u64 = 0
+    pub total_divine_value: f64 = 0.0
+    pub total_exalted_value: f64 = 0.0
+    pub total_chaos_value: f64 = 0.0
+    pub items: Vec<WealthItemEntry> = []
+}
+
+/// Point-in-time valuation snapshot for a league.
+@derive(std.Json)
+pub struct WealthSnapshot {
+    pub league: str
+    pub captured_at_unix: u64
+    pub source: StashSource
+    pub total_divine_value: f64 = 0.0
+    pub total_exalted_value: f64 = 0.0
+    pub total_chaos_value: f64 = 0.0
+    pub unvalued_item_count: u64 = 0
+    pub tabs: Vec<WealthTabSummary> = []
+}
+
+/// Bounded chronological history of wealth snapshots for a single league.
+@derive(std.Json)
+pub struct WealthHistory {
+    pub league: str
+    pub snapshots: Vec<WealthSnapshot> = []
+}
+
+/// Result of attempting to sync stash wealth from a `StashSource`.
+pub enum StashSyncOutcome {
+    Snapshot(WealthSnapshot)
+    PoE2StashApiPending { reason: str }
+}
+
+/// Returns the difference in Divine value between the newest two snapshots (`0.0` if fewer than 2).
+pub fn WealthHistory.delta_divine(history: WealthHistory) -> f64 {
+    let n = history.snapshots.len()
+    if n < 2 {
+        return 0.0
+    }
+    let delta = history.snapshots[n - 1].total_divine_value - history.snapshots[n - 2].total_divine_value
+    if std.f64.is_finite(delta) { delta } else { 0.0 }
+}
+
+/// Evaluates a raw list of `(tab_name, [(item_name, base_type, quantity)])` against `economy`.
+pub fn value_wealth_snapshot(
+    league: str,
+    captured_at_unix: u64,
+    source: StashSource,
+    raw_tabs: [(str, Vec<(str, Option<str>, u64)>)],
+    economy: EconomySnapshot,
+) -> WealthSnapshot {
+    let tabs: Vec<WealthTabSummary> = []
+    let grand_div = 0.0
+    let grand_ex = 0.0
+    let grand_chaos = 0.0
+    let unvalued_count: u64 = 0
+
+    for t in 0..raw_tabs.len() {
+        let (tab_name, raw_items) = raw_tabs[t]
+        let items: Vec<WealthItemEntry> = []
+        let tab_div = 0.0
+        let tab_ex = 0.0
+        let tab_chaos = 0.0
+        let tab_count: u64 = 0
+
+        for i in 0..raw_items.len() {
+            let (item_name, base_type, qty) = raw_items[i]
+            let trimmed = item_name.trim()
+            if trimmed.is_empty() || qty == 0 {
+                continue
+            }
+            tab_count += qty
+            let qty_f = qty.to_f64()
+            match economy.lookup(trimmed, base_type.clone()) {
+                .Some(entry) => {
+                    let u_div = finite_pos_or_zero(entry.divine_value)
+                    let u_ex = finite_pos_or_zero(entry.exalted_value)
+                    let u_chaos = finite_pos_or_zero(entry.chaos_value)
+                    let t_div = finite_pos_or_zero(u_div * qty_f)
+                    let t_ex = finite_pos_or_zero(u_ex * qty_f)
+                    let t_chaos = finite_pos_or_zero(u_chaos * qty_f)
+                    tab_div += t_div
+                    tab_ex += t_ex
+                    tab_chaos += t_chaos
+                    items.push(WealthItemEntry {
+                        name: trimmed.clone()
+                        base_type: base_type.clone()
+                        quantity: qty
+                        unit_divine_value: u_div
+                        unit_exalted_value: u_ex
+                        unit_chaos_value: u_chaos
+                        total_divine_value: t_div
+                        total_exalted_value: t_ex
+                        total_chaos_value: t_chaos
+                        valued: true
+                    })
+                }
+                .None => {
+                    unvalued_count += qty
+                    items.push(WealthItemEntry {
+                        name: trimmed.clone()
+                        base_type: base_type.clone()
+                        quantity: qty
+                        valued: false
+                    })
+                }
+            }
+        }
+
+        tab_div = finite_pos_or_zero(tab_div)
+        tab_ex = finite_pos_or_zero(tab_ex)
+        tab_chaos = finite_pos_or_zero(tab_chaos)
+        grand_div += tab_div
+        grand_ex += tab_ex
+        grand_chaos += tab_chaos
+        tabs.push(WealthTabSummary {
+            tab_name: tab_name.clone()
+            item_count: tab_count
+            total_divine_value: tab_div
+            total_exalted_value: tab_ex
+            total_chaos_value: tab_chaos
+            items: items
+        })
+    }
+
+    WealthSnapshot {
+        league: league.clone()
+        captured_at_unix: captured_at_unix
+        source: source
+        total_divine_value: finite_pos_or_zero(grand_div)
+        total_exalted_value: finite_pos_or_zero(grand_ex)
+        total_chaos_value: finite_pos_or_zero(grand_chaos)
+        unvalued_item_count: unvalued_count
+        tabs: tabs
+    }
+}
+
+/// Re-values an existing snapshot's items against a newer `EconomySnapshot`.
+pub fn WealthSnapshot.revalue(
+    snapshot: WealthSnapshot,
+    economy: EconomySnapshot,
+) -> WealthSnapshot {
+    let raw_tabs: Vec<(str, Vec<(str, Option<str>, u64)>)> = []
+    for t in 0..snapshot.tabs.len() {
+        let tab = snapshot.tabs[t]
+        let items: Vec<(str, Option<str>, u64)> = []
+        for i in 0..tab.items.len() {
+            let item = tab.items[i]
+            items.push((item.name.clone(), item.base_type.clone(), item.quantity))
+        }
+        raw_tabs.push((tab.tab_name.clone(), items))
+    }
+    value_wealth_snapshot(
+        snapshot.league,
+        snapshot.captured_at_unix,
+        snapshot.source,
+        raw_tabs.view_of(),
+        economy,
+    )
+}
+
+/// Syncs wealth from `source`.
+/// `ManualSnapshot` values immediately against `economy`; `OAuthStashApi` returns typed
+/// `PoE2StashApiPending` until GGG enables `account:stashes` for PoE 2.
+pub fn sync_stash_source(
+    source: StashSource,
+    league: str,
+    captured_at_unix: u64,
+    manual_tabs: [(str, Vec<(str, Option<str>, u64)>)],
+    economy: EconomySnapshot,
+) -> StashSyncOutcome {
+    match source {
+        .ManualSnapshot => .Snapshot(value_wealth_snapshot(
+            league,
+            captured_at_unix,
+            .ManualSnapshot,
+            manual_tabs,
+            economy,
+        ))
+        .OAuthStashApi => .PoE2StashApiPending { reason: POE2_STASH_API_PENDING_REASON }
+    }
+}
+
+/// Appends `snapshot` while keeping only the newest `max_snapshots` entries.
+pub fn append_bounded_snapshots(
+    existing: [WealthSnapshot],
+    move snapshot: WealthSnapshot,
+    max_snapshots: u64,
+) -> Vec<WealthSnapshot> {
+    if max_snapshots == 0 {
+        return []
+    }
+    let total_after = existing.len() + 1
+    let drop_count = if total_after > max_snapshots { total_after - max_snapshots } else { 0 }
+    let out: Vec<WealthSnapshot> = Vec.with_capacity(total_after - drop_count)
+    for i in drop_count..existing.len() {
+        out.push(existing[i].clone())
+    }
+    out.push(move snapshot)
+    out
+}
+
+/// Bounded JSON snapshot store under `~/.local/state/vein/wealth/{league_slug}.json`.
+pub struct WealthStore {}
+
+pub fn WealthStore.default_dir() -> Result<str, TradeError> needs { std.sys.Env } {
+    let state_dir = default_state_dir() ?? {
+        return .Err(.CacheIo(state_dir_missing_error()))
+    }
+    .Ok(std.path.join(state_dir, "wealth"))
+}
+
+pub fn WealthStore.path_for_league(league: str) -> Result<str, TradeError> needs { std.sys.Env } {
+    let dir = WealthStore.default_dir()?
+    let slug = league_cache_slug(league)
+    .Ok(std.path.join(dir, "$slug.json"))
+}
+
+pub fn WealthStore.load_from_path(path: str) -> Result<WealthHistory, TradeError> needs { std.sys.Fs } {
+    let .Some((raw, _updated_at)) = read_text_bounded(path, MAX_WEALTH_FILE_BYTES, "wealth history")? else {
+        return .Ok(WealthHistory { league: "", snapshots: [] })
+    }
+    try {
+        .Ok(std.json.decode<WealthHistory>(raw)?)
+    } catch {
+        std.json.Bad { .. } => .Err(.CacheIo("parse wealth history $path failed"))
+    }
+}
+
+pub fn WealthStore.load_league(league: str) -> Result<WealthHistory, TradeError> needs { std.sys.Env, std.sys.Fs } {
+    let path = WealthStore.path_for_league(league)?
+    let history = WealthStore.load_from_path(path)?
+    if history.league.is_empty() {
+        history.league = league.clone()
+    }
+    .Ok(history)
+}
+
+/// Persists `history` atomically via `NativeFs` (`0700` dir, `0600` file, unique temp name).
+pub fn WealthStore.save_to_path_private(
+    path: str,
+    history: WealthHistory,
+) -> Result<(), TradeError> needs { NativeFs } {
+    let dir = try {
+        std.path.parent(path)?
+    } catch {
+        NotFound { .. } => return .Err(.CacheIo("wealth history path has no parent"))
+    }
+    let body = std.json.encode(history)
+    if body.len() > MAX_WEALTH_FILE_BYTES {
+        return .Err(.CacheIo("wealth history exceeds ${MAX_WEALTH_FILE_BYTES} byte limit"))
+    }
+    let rc: i32 = provide { std.mem.Arena } {
+        let cdir = (try std.ffi.CStr.from_str(dir)).ok() ?? return .Err(.CacheIo("invalid wealth dir path"))
+        let cfile = (try std.ffi.CStr.from_str(path)).ok() ?? return .Err(.CacheIo("invalid wealth file path"))
+        NativeFs.write_atomic_private(cdir, cfile, body)
+    }
+    if rc != 0 {
+        return .Err(.CacheIo("failed to write wealth history atomically"))
+    }
+    .Ok(())
+}
+
+/// Loads, appends (bounded to `MAX_WEALTH_SNAPSHOTS`), and saves atomically via `NativeFs`.
+pub fn WealthStore.append_league_private(
+    league: str,
+    move snapshot: WealthSnapshot,
+) -> Result<WealthHistory, TradeError> needs { std.sys.Env, std.sys.Fs, NativeFs } {
+    let path = WealthStore.path_for_league(league)?
+    let existing = WealthStore.load_from_path(path)?
+    let bounded = append_bounded_snapshots(existing.snapshots.view_of(), move snapshot, MAX_WEALTH_SNAPSHOTS)
+    let updated = WealthHistory {
+        league: league.clone()
+        snapshots: bounded
+    }
+    WealthStore.save_to_path_private(path, updated.clone())?
+    .Ok(updated)
+}

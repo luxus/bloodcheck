@@ -1,9 +1,9 @@
 namespace vein_trade
 
-pub const APP_VERSION: str = "0.7.1"
 pub const UPDATE_ED25519_PUBKEY_HEX: str = ""
 pub const GITHUB_REPO: str = "luxus/vein"
 pub const RELEASES_URL: str = "https://github.com/luxus/vein/releases"
+pub const GITHUB_REPO_PATH_PREFIX: str = "/luxus/vein/"
 pub const GITHUB_API_LATEST_URL: str =
     "https://api.github.com/repos/luxus/vein/releases/latest"
 pub const MAX_UPDATE_ASSET_BYTES: u64 = 128 * 1024 * 1024
@@ -171,225 +171,25 @@ priv fn parse_semver_triplet(raw: str) -> Option<(u64, u64, u64)> {
     .Some((major, minor, patch))
 }
 
-/// Builds the GitHub release notes URL for a given release tag.
+/// Builds the GitHub release notes URL for a given release tag (URL-encoded).
 pub fn release_notes_url(tag: str) -> str {
     let trimmed = tag.trim()
     if trimmed.is_empty() {
         return RELEASES_URL
     }
-    "${RELEASES_URL}/tag/$trimmed"
+    "${RELEASES_URL}/tag/${encode_path_segment(trimmed)}"
 }
 
-priv const SHA256_K: [u32; 64] = [
-    0x428a_2f98u32, 0x7137_4491u32, 0xb5c0_fbcfu32, 0xe9b5_dba5u32,
-    0x3956_c25bu32, 0x59f1_11f1u32, 0x923f_82a4u32, 0xab1c_5ed5u32,
-    0xd807_aa98u32, 0x1283_5b01u32, 0x2431_85beu32, 0x550c_7dc3u32,
-    0x72be_5d74u32, 0x80de_b1feu32, 0x9bdc_06a7u32, 0xc19b_f174u32,
-    0xe49b_69c1u32, 0xefbe_4786u32, 0x0fc1_9dc6u32, 0x240c_a1ccu32,
-    0x2de9_2c6fu32, 0x4a74_84aau32, 0x5cb0_a9dcu32, 0x76f9_88dau32,
-    0x983e_5152u32, 0xa831_c66du32, 0xb003_27c8u32, 0xbf59_7fc7u32,
-    0xc6e0_0bf3u32, 0xd5a7_9147u32, 0x06ca_6351u32, 0x1429_2967u32,
-    0x27b7_0a85u32, 0x2e1b_2138u32, 0x4d2c_6dfcu32, 0x5338_0d13u32,
-    0x650a_7354u32, 0x766a_0abbu32, 0x81c2_c92eu32, 0x9272_2c85u32,
-    0xa2bf_e8a1u32, 0xa81a_664bu32, 0xc24b_8b70u32, 0xc76c_51a3u32,
-    0xd192_e819u32, 0xd699_0624u32, 0xf40e_3585u32, 0x106a_a070u32,
-    0x19a4_c116u32, 0x1e37_6c08u32, 0x2748_774cu32, 0x34b0_bcb5u32,
-    0x391c_0cb3u32, 0x4ed8_aa4au32, 0x5b9c_ca4fu32, 0x682e_6ff3u32,
-    0x748f_82eeu32, 0x78a5_636fu32, 0x84c8_7814u32, 0x8cc7_0208u32,
-    0x90be_fffau32, 0xa450_6cebu32, 0xbef9_a3f7u32, 0xc671_78f2u32,
-]
-
-priv fn hex_lower_nibble(n: u8) -> u8 {
-    if n < 10u8 { '0' + n } else { 'a' + (n - 10u8) }
-}
-
-priv fn push_u32_hex_lower(mut out: std.bytes.Bytes, word: u32) {
-    out.push_byte(hex_lower_nibble(((word >> 28) & 0xfu32).to_u8()))
-    out.push_byte(hex_lower_nibble(((word >> 24) & 0xfu32).to_u8()))
-    out.push_byte(hex_lower_nibble(((word >> 20) & 0xfu32).to_u8()))
-    out.push_byte(hex_lower_nibble(((word >> 16) & 0xfu32).to_u8()))
-    out.push_byte(hex_lower_nibble(((word >> 12) & 0xfu32).to_u8()))
-    out.push_byte(hex_lower_nibble(((word >> 8) & 0xfu32).to_u8()))
-    out.push_byte(hex_lower_nibble(((word >> 4) & 0xfu32).to_u8()))
-    out.push_byte(hex_lower_nibble((word & 0xfu32).to_u8()))
-}
-
-/// Computes lowercase hex SHA-256 digest per FIPS 180-4 with zero external dependencies.
-pub fn sha256_hex(bytes: [u8]) -> str {
-    let state: [u32; 8] = [
-        0x6a09_e667u32,
-        0xbb67_ae85u32,
-        0x3c6e_f372u32,
-        0xa54f_f53au32,
-        0x510e_527fu32,
-        0x9b05_688cu32,
-        0x1f83_d9abu32,
-        0x5be0_cd19u32,
-    ]
-
-    let bit_len = std.u64.wrapping_mul(bytes.len(), 8u64)
-    let padded = std.bytes.Bytes.with_capacity(bytes.len() + 72)
-    padded.push_bytes(bytes)
-    padded.push_byte(0x80u8)
-    while (padded.len() % 64) != 56 {
-        padded.push_byte(0u8)
+/// Validates that a release URL belongs to the `luxus/vein` repository when hosted on GitHub.
+pub fn is_allowed_release_url(raw_url: str) -> bool {
+    let .Some((host, _)) = extract_https_host_and_path(raw_url) else { return false }
+    if host == "github.com" {
+        return url_has_path_prefix(raw_url, "github.com", GITHUB_REPO_PATH_PREFIX)
     }
-    padded.push_u64_be(bit_len)
-
-    let padded_view = padded.view_of()
-    let offset: u64 = 0
-    while offset < padded_view.len() {
-        compress_sha256_block(mut state, padded_view[offset..offset + 64])
-        offset += 64
+    if host == "api.github.com" {
+        return url_has_path_prefix(raw_url, "api.github.com", "/repos/luxus/vein/")
     }
-
-    let hex = std.bytes.Bytes.with_capacity(64)
-    for i in 0..8 {
-        push_u32_hex_lower(mut hex, state[i])
-    }
-    (try hex.to_str()).ok() ?? ""
-}
-
-priv fn read_u32_be(chunk: [u8], at: u64) -> u32 {
-    (chunk[at].to_u32() << 24)
-        | (chunk[at + 1].to_u32() << 16)
-        | (chunk[at + 2].to_u32() << 8)
-        | chunk[at + 3].to_u32()
-}
-
-priv fn compress_sha256_block(mut state: [u32; 8], chunk: [u8]) {
-    let w: [u32; 64] = [0u32; 64]
-    for i in 0..16 {
-        w[i] = read_u32_be(chunk, i * 4)
-    }
-    for i in 16..64 {
-        let x = w[i - 15]
-        let s0 = std.u32.rotate_right(x, 7u32)
-            ^ std.u32.rotate_right(x, 18u32)
-            ^ (x >> 3)
-        let y = w[i - 2]
-        let s1 = std.u32.rotate_right(y, 17u32)
-            ^ std.u32.rotate_right(y, 19u32)
-            ^ (y >> 10)
-        w[i] = std.u32.wrapping_add(
-            std.u32.wrapping_add(w[i - 16], s0),
-            std.u32.wrapping_add(w[i - 7], s1),
-        )
-    }
-
-    let a = state[0]
-    let b = state[1]
-    let c = state[2]
-    let d = state[3]
-    let e = state[4]
-    let f = state[5]
-    let g = state[6]
-    let h = state[7]
-
-    for i in 0..64 {
-        let s1 = std.u32.rotate_right(e, 6u32)
-            ^ std.u32.rotate_right(e, 11u32)
-            ^ std.u32.rotate_right(e, 25u32)
-        let ch = (e & f) ^ ((e ^ 0xffff_ffffu32) & g)
-        let t1 = std.u32.wrapping_add(
-            std.u32.wrapping_add(
-                std.u32.wrapping_add(h, s1),
-                std.u32.wrapping_add(ch, SHA256_K[i]),
-            ),
-            w[i],
-        )
-        let s0 = std.u32.rotate_right(a, 2u32)
-            ^ std.u32.rotate_right(a, 13u32)
-            ^ std.u32.rotate_right(a, 22u32)
-        let maj = (a & b) ^ (a & c) ^ (b & c)
-        let t2 = std.u32.wrapping_add(s0, maj)
-
-        h = g
-        g = f
-        f = e
-        e = std.u32.wrapping_add(d, t1)
-        d = c
-        c = b
-        b = a
-        a = std.u32.wrapping_add(t1, t2)
-    }
-
-    state[0] = std.u32.wrapping_add(state[0], a)
-    state[1] = std.u32.wrapping_add(state[1], b)
-    state[2] = std.u32.wrapping_add(state[2], c)
-    state[3] = std.u32.wrapping_add(state[3], d)
-    state[4] = std.u32.wrapping_add(state[4], e)
-    state[5] = std.u32.wrapping_add(state[5], f)
-    state[6] = std.u32.wrapping_add(state[6], g)
-    state[7] = std.u32.wrapping_add(state[7], h)
-}
-
-priv fn is_ascii_hex_digit(b: u8) -> bool {
-    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
-}
-
-/// Extracts a 64-character hex SHA-256 digest from standard `sha256sum` output.
-pub fn parse_sha256_file(contents: str) -> Option<str> {
-    let trimmed = contents.trim()
-    if trimmed.is_empty() {
-        return .None
-    }
-    let end: u64 = 0
-    while end < trimmed.len() {
-        let b = trimmed.byte(end)
-        if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
-            break
-        }
-        end += 1
-    }
-    if end != 64 {
-        return .None
-    }
-    let token = trimmed[0..64].clone()
-    for i in 0..64 {
-        if !is_ascii_hex_digit(token.byte(i)) {
-            return .None
-        }
-    }
-    .Some(std.text.ascii_lower_str(token))
-}
-
-/// Returns `true` when `bytes` matches `expected_hex` (case-insensitive SHA-256).
-pub fn verify_sha256(bytes: [u8], expected_hex: str) -> bool {
-    let expected = std.text.ascii_lower_str(expected_hex.trim())
-    expected.len() == 64 && sha256_hex(bytes) == expected
-}
-
-priv fn hex_nibble_value(b: u8) -> u8 {
-    if b >= '0' && b <= '9' { b - '0' }
-    else if b >= 'a' && b <= 'f' { 10u8 + (b - 'a') }
-    else { 10u8 + (b - 'A') }
-}
-
-priv fn decode_hex32(raw: str) -> Option<[u8; 32]> {
-    let trimmed = raw.trim()
-    if trimmed.len() != 64 {
-        return .None
-    }
-    for i in 0..64 {
-        if !is_ascii_hex_digit(trimmed.byte(i)) {
-            return .None
-        }
-    }
-    let out: [u8; 32] = [0u8; 32]
-    for i in 0..32 {
-        out[i] = (hex_nibble_value(trimmed.byte(i * 2)) << 4) | hex_nibble_value(trimmed.byte(i * 2 + 1))
-    }
-    .Some(out)
-}
-
-/// Verifies a raw 64-byte Ed25519 signature over the `.sha256` sidecar bytes using a 64-hex public key.
-pub fn verify_ed25519_checksum(pubkey_hex: str, checksum_bytes: [u8], sig_bytes: [u8]) -> bool {
-    if sig_bytes.len() != 64 {
-        return false
-    }
-    let .Some(key) = decode_hex32(pubkey_hex) else { return false }
-    std.crypto.ed25519_verify_bytes(key, checksum_bytes, sig_bytes) is std.crypto.SignatureCheck.Valid
+    host == "objects.githubusercontent.com" || host == "release-assets.githubusercontent.com"
 }
 
 /// Returns `true` when `name` is a safe single-component release asset filename.
@@ -433,6 +233,9 @@ priv fn find_asset_with_sidecars(assets: [GitHubAssetDto], idx: u64) -> Option<R
     if !is_safe_asset_name(asset.name) {
         return .None
     }
+    if !is_allowed_release_url(asset.browser_download_url) {
+        return .None
+    }
     let sidecar_name = "${asset.name}.sha256"
     let sig_name = "${asset.name}.sha256.sig"
     let sha_url: Option<str> = .None
@@ -440,9 +243,13 @@ priv fn find_asset_with_sidecars(assets: [GitHubAssetDto], idx: u64) -> Option<R
     for j in 0..assets.len() {
         let candidate = assets[j]
         if candidate.name == sidecar_name {
-            sha_url = .Some(candidate.browser_download_url.clone())
+            if is_allowed_release_url(candidate.browser_download_url) {
+                sha_url = .Some(candidate.browser_download_url.clone())
+            }
         } else if candidate.name == sig_name {
-            sig_url = .Some(candidate.browser_download_url.clone())
+            if is_allowed_release_url(candidate.browser_download_url) {
+                sig_url = .Some(candidate.browser_download_url.clone())
+            }
         }
     }
     let .Some(resolved_sha) = sha_url else { return .None }
@@ -516,6 +323,9 @@ priv fn fetch_update_bytes(
 ) -> Result<Vec<u8>, TradeError> needs { http.Client } {
     let hosts = allowed_update_hosts()
     let url = validate_url(raw_url, hosts.clone(), false)?
+    if !is_allowed_release_url(url) {
+        return .Err(.InvalidUrl("update URL must target ${GITHUB_REPO}: $raw_url"))
+    }
     let headers: Vec<(str, str)> = [
         ("User-Agent", user_agent.clone()),
         ("Accept", "application/vnd.github+json"),
@@ -554,9 +364,13 @@ pub fn fetch_latest_release(current_version: str, is_windows: bool) -> Result<Op
         return .Ok(.None)
     }
     let notes_url = match release.html_url {
-        .Some(u) => match validate_url(u, ["github.com"], false) {
-            .Ok(valid) => valid
-            .Err(_) => release_notes_url(release.tag_name)
+        .Some(u) => if url_has_path_prefix(u, "github.com", GITHUB_REPO_PATH_PREFIX) {
+            match validate_url(u, ["github.com"], false) {
+                .Ok(valid) => valid
+                .Err(_) => release_notes_url(release.tag_name)
+            }
+        } else {
+            release_notes_url(release.tag_name)
         }
         .None => release_notes_url(release.tag_name)
     }
@@ -568,34 +382,43 @@ pub fn fetch_latest_release(current_version: str, is_windows: bool) -> Result<Op
     }))
 }
 
-/// Downloads a release asset, verifies its `.sha256` sidecar, and (when `pubkey_hex` is non-empty)
-/// requires and verifies a detached 64-byte Ed25519 `.sha256.sig` signature over the sidecar bytes.
+/// Downloads a release asset, verifies its `.sha256` sidecar, and (when `pubkey_hex` or
+/// `UPDATE_ED25519_PUBKEY_HEX` is non-empty) requires and verifies a detached 64-byte Ed25519
+/// `.sha256.sig` signature over the sidecar bytes. Fails closed with `TradeError.IntegrityFailed`.
 pub fn download_and_verify_release(
     asset: ReleaseAssetInfo,
     pubkey_hex: str,
 ) -> Result<Vec<u8>, TradeError> needs { http.Client } {
-    let ua = "vein/updater"
+    if !is_allowed_release_url(asset.download_url) || !is_allowed_release_url(asset.sha256_url) {
+        return .Err(.InvalidUrl("release asset URL must target ${GITHUB_REPO}"))
+    }
+    let ua = DEFAULT_USER_AGENT
     let checksum_bytes = fetch_update_bytes(ua, asset.sha256_url, MAX_CHECKSUM_BYTES)?
-    let trimmed_key = pubkey_hex.trim()
-    if !trimmed_key.is_empty() {
+    let pinned_key = UPDATE_ED25519_PUBKEY_HEX.trim()
+    let caller_key = pubkey_hex.trim()
+    let effective_key = if !caller_key.is_empty() { caller_key } else { pinned_key }
+    if !effective_key.is_empty() {
         let .Some(sig_url) = asset.sig_url else {
-            return .Err(.Network("release is missing required Ed25519 signature sidecar"))
+            return .Err(.IntegrityFailed("release is missing required Ed25519 signature sidecar"))
+        }
+        if !is_allowed_release_url(sig_url) {
+            return .Err(.InvalidUrl("signature sidecar URL must target ${GITHUB_REPO}"))
         }
         let sig_bytes = fetch_update_bytes(ua, sig_url, MAX_SIG_BYTES)?
-        if !verify_ed25519_checksum(trimmed_key, checksum_bytes.view_of(), sig_bytes.view_of()) {
-            return .Err(.Network("release checksum failed Ed25519 signature verification"))
+        if !verify_ed25519_checksum(effective_key, checksum_bytes.view_of(), sig_bytes.view_of()) {
+            return .Err(.IntegrityFailed("release checksum failed Ed25519 signature verification"))
         }
     }
     let checksum_text = match (try std.text.from_utf8_slice(checksum_bytes)) {
         .Ok(text) => text
-        .Err(_) => return .Err(.Network("checksum file is not valid UTF-8"))
+        .Err(_) => return .Err(.IntegrityFailed("checksum file is not valid UTF-8"))
     }
     let expected = parse_sha256_file(checksum_text) ?? {
-        return .Err(.Network("invalid SHA-256 sidecar format"))
+        return .Err(.IntegrityFailed("invalid SHA-256 sidecar format"))
     }
     let asset_bytes = fetch_update_bytes(ua, asset.download_url, MAX_UPDATE_ASSET_BYTES)?
     if !verify_sha256(asset_bytes, expected) {
-        return .Err(.Network("downloaded update failed SHA-256 verification"))
+        return .Err(.IntegrityFailed("downloaded update failed SHA-256 verification"))
     }
     .Ok(asset_bytes)
 }
@@ -614,6 +437,7 @@ pub fn download_and_verify_asset(asset_url: str, sha256_url: str) -> Result<Vec<
 }
 
 /// Atomically writes a verified update binary under `<base_dir>/updates/<version>/<asset_name>`.
+/// Uses a `0700` directory and executable (`0700`) mode for the staged binary on Unix.
 pub fn stage_update_in_dir(
     base_dir: str,
     version: str,
@@ -628,17 +452,10 @@ pub fn stage_update_in_dir(
     }
     let ver_seg = sanitize_version_segment(version)
     let dir = std.path.join(std.path.join(base_dir, "updates"), ver_seg)
-    try {
-        std.sys.Fs.make_dir_all(dir)?
-    } catch {
-        std.sys.IoError { .. } => return .Err(.CacheIo("mkdir $dir failed"))
-    }
+    ensure_private_dir_fs(dir)?
     let target = std.path.join(dir, asset_name)
-    try {
-        std.sys.Fs.write_atomic(target, bytes)?
-    } catch {
-        std.sys.IoError { .. } => return .Err(.CacheIo("write staged update $target failed"))
-    }
+    let file_mode = if std.os.target_os() == 2u8 { 0o644u32 } else { 0o700u32 }
+    write_atomic_with_mode(target, bytes, file_mode, "staged update")?
     .Ok(target)
 }
 

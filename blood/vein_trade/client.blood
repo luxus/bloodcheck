@@ -6,9 +6,21 @@ priv const DATA_MAX_BODY_BYTES: u64 = 16 * 1024 * 1024
 priv const FETCH_CHUNK_SIZE: u64 = 10
 priv const CONNECT_TIMEOUT_MS: u64 = 10_000
 priv const TOTAL_TIMEOUT_MS: u64 = 20_000
+pub const MAX_RETRY_AFTER_SECS: u64 = 60
 
 priv fn allowed_trade_hosts() -> Vec<str> {
     ["www.pathofexile.com"]
+}
+
+priv fn wait_ms_to_duration(wait_ms: u64) -> std.time.Duration {
+    let cap_ms = (std.i64.MAX / 1_000_000i64).to_u64()
+    let clamped = if wait_ms > cap_ms { cap_ms } else { wait_ms }
+    std.time.Duration { ns: clamped.to_i64() * 1_000_000i64 }
+}
+
+priv fn retry_secs_to_duration(wait_secs: u64) -> std.time.Duration {
+    let clamped = if wait_secs > MAX_RETRY_AFTER_SECS { MAX_RETRY_AFTER_SECS } else { wait_secs }
+    std.time.Duration { ns: clamped.to_i64() * 1_000_000_000i64 }
 }
 
 /// Detects whether an HTTP response is a Cloudflare challenge page.
@@ -34,6 +46,7 @@ pub struct TradeClient {
     priv base_url: str
     priv allow_loopback_http: bool
     priv limiter: vein_core.RateLimiter
+    priv policy_aliases: Map<str, str>
     priv auto_retry_429: bool
     priv last_response_authenticated: bool
 }
@@ -58,9 +71,15 @@ pub fn TradeClient.with_auto_retry_429(client: TradeClient, enabled: bool) -> Tr
         base_url: client.base_url.clone()
         allow_loopback_http: client.allow_loopback_http
         limiter: client.limiter.clone()
+        policy_aliases: client.policy_aliases.clone()
         auto_retry_429: enabled
         last_response_authenticated: client.last_response_authenticated
     }
+}
+
+/// Returns the resolved server rate-limit policy key currently mapped for an endpoint alias.
+pub fn TradeClient.resolved_policy_for(client: TradeClient, endpoint: str) -> str {
+    client.policy_aliases.lookup(endpoint) ?? endpoint.clone()
 }
 
 
@@ -83,6 +102,7 @@ priv fn TradeClient.build(
         base_url: base_url.clone()
         allow_loopback_http: allow_loopback_http
         limiter: vein_core.RateLimiter.new()
+        policy_aliases: Map.new<str, str>()
         auto_retry_429: false
         last_response_authenticated: false
     })
@@ -121,8 +141,9 @@ pub fn TradeClient.search(
     request: TradeSearchRequest,
 ) -> Result<TradeSearchResponse, TradeError> needs { http.Client, std.sys.Clock } {
     let url = "${client.base_url}/api/trade2/search/${encode_path_segment(league)}"
-    let browser_url = trade2_browser_url_with_query(league, .None, .Some(request.clone()))
-    let text = send_text(mut client, "POST", url, "search", .Some(std.json.encode(request)), DEFAULT_MAX_BODY_BYTES, .Some(browser_url))?
+    let encoded_body = std.json.encode(request)
+    let browser_url = trade2_browser_url_with_encoded_query(league, .None, .Some(encoded_body.clone()))
+    let text = send_text(mut client, "POST", url, "search", .Some(encoded_body), DEFAULT_MAX_BODY_BYTES, .Some(browser_url))?
     decode_text<TradeSearchResponse>(text, 200)
 }
 
@@ -245,10 +266,12 @@ pub fn TradeClient.travel_to_hideout(
         ("X-Requested-With", "XMLHttpRequest"),
         ("Origin", client.base_url.clone()),
     ]
+    let validated_referer: Option<str> = .None
     if referer_url is .Some(referer) {
-        if validate_url(referer, allowed_trade_hosts(), client.allow_loopback_http) is .Ok(_) {
-            if validate_header_value("Referer", referer) is .Ok(_) {
-                extra.push(("Referer", referer.clone()))
+        if validate_url(referer, allowed_trade_hosts(), client.allow_loopback_http) is .Ok(valid_ref) {
+            if validate_header_value("Referer", valid_ref) is .Ok(_) {
+                extra.push(("Referer", valid_ref.clone()))
+                validated_referer = .Some(valid_ref)
             }
         }
     }
@@ -256,8 +279,14 @@ pub fn TradeClient.travel_to_hideout(
     payload.push_str("{\"token\":")
     std.json.push_str_with(mut payload, token, std.json.PutStrOptions {})
     payload.push_byte('}')
-    let body = (try payload.to_str()).ok() ?? "{}"
-    let _ = send_text_with_headers(mut client, "POST", url, "whisper", .Some(body), DEFAULT_MAX_BODY_BYTES, referer_url.clone(), extra.view_of())?
+    let body = (try payload.to_str()).ok() ?? {
+        return .Err(.ApiError {
+            status: 400
+            code: .None
+            message: "hideout token produced invalid UTF-8 payload"
+        })
+    }
+    let _ = send_text_with_headers(mut client, "POST", url, "whisper", .Some(body), DEFAULT_MAX_BODY_BYTES, validated_referer, extra.view_of())?
     .Ok(())
 }
 
@@ -283,15 +312,42 @@ priv fn send_text_with_headers(
     browser_url: Option<str>,
     extra_headers: [(str, str)],
 ) -> Result<str, TradeError> needs { http.Client, std.sys.Clock } {
-    let url = validate_url(raw_url, allowed_trade_hosts(), client.allow_loopback_http)?
+    send_text_with_hosts(
+        mut client,
+        method,
+        raw_url,
+        policy,
+        body_json,
+        max_bytes,
+        browser_url,
+        extra_headers,
+        allowed_trade_hosts(),
+    )
+}
+
+priv fn send_text_with_hosts(
+    mut client: TradeClient,
+    method: str,
+    raw_url: str,
+    policy: str,
+    body_json: Option<str>,
+    max_bytes: u64,
+    browser_url: Option<str>,
+    extra_headers: [(str, str)],
+    allowed_hosts: Vec<str>,
+) -> Result<str, TradeError> needs { http.Client, std.sys.Clock } {
+    let url = validate_url(raw_url, allowed_hosts.clone(), client.allow_loopback_http)?
     for attempt in 0..=1u8 {
+        let policy_key = client.resolved_policy_for(policy)
         let now_ms = std.sys.Clock.now() / 1_000_000
-        let wait = client.limiter.wait_duration_ms(policy, now_ms)
+        let wait = client.limiter.wait_duration_ms(policy_key, now_ms)
         if wait > 0 {
-            std.sys.Clock.sleep(std.time.Duration { ns: (wait * 1_000_000).to_i64() })
+            let max_wait_ms = MAX_RETRY_AFTER_SECS * 1000
+            let sleep_ms = if wait > max_wait_ms { max_wait_ms } else { wait }
+            std.sys.Clock.sleep(wait_ms_to_duration(sleep_ms))
         }
         let record_at = std.sys.Clock.now() / 1_000_000
-        client.limiter.record_request(policy, record_at)
+        client.limiter.record_request(policy_key, record_at)
 
         let has_body = body_json is .Some(_)
         let body = if body_json is .Some(text) { text.clone() } else { "" }
@@ -305,7 +361,7 @@ priv fn send_text_with_headers(
             connect_ms: CONNECT_TIMEOUT_MS
             total_ms: TOTAL_TIMEOUT_MS
             max_bytes: max_bytes
-            allowed_hosts: allowed_trade_hosts()
+            allowed_hosts: allowed_hosts.clone()
             allow_loopback_http: client.allow_loopback_http
         })?
         let status = resp.status
@@ -313,18 +369,30 @@ priv fn send_text_with_headers(
         if resp.header("x-rate-limit-rules").is_some() {
             client.last_response_authenticated = has_account_rate_limit_rule(resp.headers.view_of())
         }
+        let resolved_key = policy_key
+        if resp.header("x-rate-limit-policy") is .Some(server_policy) {
+            let trimmed = server_policy.trim()
+            if !trimmed.is_empty() {
+                resolved_key = trimmed.clone()
+                client.policy_aliases.insert(policy.clone(), resolved_key.clone())
+            }
+        }
         let cf_mitigated = resp.header("cf-mitigated")
         let retry_after = parse_retry_after(resp.header("retry-after"))
-        client.limiter.update_from_headers(policy, resp.headers.view_of(), now)
+        client.limiter.update_from_headers(resolved_key, resp.headers.view_of(), now)
 
         if status == 429 {
             let wait_secs = retry_after ?? 5
-            client.limiter.record_429(policy, wait_secs, now)
-            if client.auto_retry_429 && attempt == 0 {
-                std.sys.Clock.sleep(std.time.Duration { ns: (wait_secs * 1_000_000_000).to_i64() })
+            if wait_secs == 0 {
+                wait_secs = 1
+            }
+            let record_secs = if wait_secs > 3600 { 3600u64 } else { wait_secs }
+            client.limiter.record_429(resolved_key, record_secs, now)
+            if client.auto_retry_429 && attempt == 0 && wait_secs <= MAX_RETRY_AFTER_SECS {
+                std.sys.Clock.sleep(retry_secs_to_duration(wait_secs))
                 continue
             }
-            return .Err(.RateLimited { retry_after_secs: wait_secs, rule: .None })
+            return .Err(.RateLimited { retry_after_secs: wait_secs, rule: .Some(resolved_key) })
         }
 
         let is_redir = resp.is_redirection()

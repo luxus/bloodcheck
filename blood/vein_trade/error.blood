@@ -19,6 +19,8 @@ pub enum TradeError {
     CredentialsIo(str)
     /// Local economy cache read, write, or serialization failure.
     CacheIo(str)
+    /// Update hash, sidecar format, or Ed25519 signature verification failure.
+    IntegrityFailed(str)
     /// Transport-level failure: DNS, TLS, connection reset, or timeout.
     Network(str)
 }
@@ -77,6 +79,10 @@ impl std.Show for TradeError {
             }
             .CacheIo(detail) => {
                 s.push("economy cache error: ")
+                s.push(detail)
+            }
+            .IntegrityFailed(detail) => {
+                s.push("integrity verification failed: ")
                 s.push(detail)
             }
             .Network(detail) => {

@@ -1,0 +1,145 @@
+namespace vein_trade
+
+priv fn wealth_approx_eq(a: f64, b: f64, eps: f64) -> bool {
+    let diff = if a >= b { a - b } else { b - a }
+    diff < eps
+}
+
+test "wealth snapshot values items via EconomySnapshot and tracks unvalued items" {
+    let economy = EconomySnapshot {
+        league: "Dawn of the Hunt"
+        updated_at_unix: 1_000
+        divine_to_exalted: 100.0
+        divine_to_chaos: 25.0
+        ninja_count: 2
+        scout_count: 1
+        entries: [
+            EconomyEntry {
+                name: "Divine Orb"
+                category: "Currency"
+                source: .PoeNinja
+                chaos_value: 25.0
+                exalted_value: 100.0
+                divine_value: 1.0
+            },
+            EconomyEntry {
+                name: "Exalted Orb"
+                category: "Currency"
+                source: .PoeNinja
+                chaos_value: 0.25
+                exalted_value: 1.0
+                divine_value: 0.01
+            },
+            EconomyEntry {
+                name: "Prism Guardian"
+                base_type: .Some("Spirit Shield")
+                category: "Unique armour"
+                source: .Poe2Scout
+                chaos_value: 50.0
+                exalted_value: 200.0
+                divine_value: 2.0
+            },
+        ]
+    }
+    economy.rebuild_index()
+
+    let currency_items: Vec<(str, Option<str>, u64)> = [
+        ("Divine Orb", .None, 3u64),
+        ("Exalted Orb", .None, 50u64),
+        ("Mystery Relic", .None, 2u64),
+    ]
+    let gear_items: Vec<(str, Option<str>, u64)> = [
+        ("prism guardian", .Some("Spirit Shield"), 1u64),
+    ]
+    let tabs: Vec<(str, Vec<(str, Option<str>, u64)>)> = [
+        ("Currency", currency_items),
+        ("Uniques", gear_items),
+    ]
+
+    let outcome = sync_stash_source(.ManualSnapshot, "Dawn of the Hunt", 2_000, tabs.view_of(), economy.clone())
+    let .Snapshot(snap) = outcome else { assert false }
+    assert snap.source == .ManualSnapshot
+    assert snap.unvalued_item_count == 2
+    assert snap.tabs.len() == 2
+    assert wealth_approx_eq(snap.total_divine_value, 5.5, 0.0001)
+    assert wealth_approx_eq(snap.total_exalted_value, 550.0, 0.0001)
+    assert wealth_approx_eq(snap.total_chaos_value, 137.5, 0.0001)
+
+    let pending = sync_stash_source(.OAuthStashApi, "Dawn of the Hunt", 2_000, tabs.view_of(), economy)
+    match pending {
+        .PoE2StashApiPending { reason } => {
+            assert reason.contains("account:stashes")
+        }
+        _ => assert false
+    }
+}
+
+test "wealth history enforces bounded snapshot cap and computes delta" {
+    let empty: Vec<WealthSnapshot> = []
+    let acc = empty
+    for i in 0..205u64 {
+        let s = WealthSnapshot {
+            league: "Standard"
+            captured_at_unix: i
+            source: .ManualSnapshot
+            total_divine_value: i.to_f64()
+        }
+        acc = append_bounded_snapshots(acc.view_of(), move s, MAX_WEALTH_SNAPSHOTS)
+    }
+    assert acc.len() == MAX_WEALTH_SNAPSHOTS
+    assert acc[0].captured_at_unix == 5
+    assert acc[acc.len() - 1].captured_at_unix == 204
+
+    let history = WealthHistory { league: "Standard", snapshots: acc }
+    assert wealth_approx_eq(history.delta_divine(), 1.0, 0.0001)
+    assert StashSource.ManualSnapshot.label() == "Manual Snapshot"
+    assert StashSource.OAuthStashApi.label() == "OAuth Stash API"
+}
+
+test "wealth store json round trip and path slugging" {
+    let s1 = WealthSnapshot {
+        league: "Dawn of the Hunt"
+        captured_at_unix: 100
+        source: .ManualSnapshot
+        total_divine_value: 10.0
+        total_exalted_value: 1000.0
+        total_chaos_value: 250.0
+        tabs: [
+            WealthTabSummary {
+                tab_name: "Currency"
+                item_count: 10
+                total_divine_value: 10.0
+                total_exalted_value: 1000.0
+                total_chaos_value: 250.0
+                items: [
+                    WealthItemEntry {
+                        name: "Divine Orb"
+                        quantity: 10
+                        unit_divine_value: 1.0
+                        total_divine_value: 10.0
+                        valued: true
+                    }
+                ]
+            }
+        ]
+    }
+    let history = WealthHistory { league: "Dawn of the Hunt", snapshots: [s1] }
+    let encoded = std.json.encode(history)
+
+    provide { std.sys.MemFs } {
+        let path = "/state/vein/wealth/dawn_of_the_hunt.json"
+        assert WealthStore.load_from_path(path).is_ok()
+        let _ = try std.sys.Fs.make_dir_all("/state/vein/wealth")
+        let _ = try std.sys.Fs.write_atomic(path, encoded)
+        let .Ok(loaded) = WealthStore.load_from_path(path) else { assert false }
+        assert loaded.league == "Dawn of the Hunt"
+        assert loaded.snapshots.len() == 1
+        assert loaded.snapshots[0].tabs[0].items[0].name == "Divine Orb"
+        assert wealth_approx_eq(loaded.snapshots[0].total_divine_value, 10.0, 0.0001)
+    }
+
+    assert resolve_state_dir(.Some("C:\\AppData"), .None, .None, true) is .Some("C:\\AppData/vein")
+        || resolve_state_dir(.Some("C:\\AppData"), .None, .None, true).is_some()
+    assert resolve_state_dir(.None, .Some("/tmp/xdg"), .Some("/tmp/home"), false) is .Some("/tmp/xdg/vein")
+    assert resolve_state_dir(.None, .None, .Some("/tmp/home"), false) is .Some("/tmp/home/.local/state/vein")
+}

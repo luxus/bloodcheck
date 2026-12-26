@@ -339,6 +339,19 @@ pub fn trade2_browser_url_with_query(
     query_id: Option<str>,
     request: Option<TradeSearchRequest>,
 ) -> str {
+    let encoded: Option<str> = match request {
+        .Some(req) => .Some(std.json.encode(req))
+        .None => .None
+    }
+    trade2_browser_url_with_encoded_query(league, query_id, encoded)
+}
+
+/// Builds the browser fallback URL using an already-encoded JSON query string (avoids double encode).
+pub fn trade2_browser_url_with_encoded_query(
+    league: str,
+    query_id: Option<str>,
+    encoded_json: Option<str>,
+) -> str {
     let encoded_league = encode_path_segment(league)
     if query_id is .Some(id) {
         if !id.is_empty() {
@@ -346,8 +359,7 @@ pub fn trade2_browser_url_with_query(
         }
     }
     let base = "https://www.pathofexile.com/trade2/search/poe2/$encoded_league"
-    if request is .Some(req) {
-        let json = std.json.encode(req)
+    if encoded_json is .Some(json) {
         if json.len() <= 4096 {
             return "$base?q=${encode_path_segment(json)}"
         }
@@ -379,47 +391,6 @@ pub fn craft_of_exile_poe2_url(raw_item_text: str) -> str {
         return base
     }
     "$base&eimport=$encoded"
-}
-
-priv fn hex_digit(nibble: u8) -> str {
-    match nibble {
-        0 => "0"
-        1 => "1"
-        2 => "2"
-        3 => "3"
-        4 => "4"
-        5 => "5"
-        6 => "6"
-        7 => "7"
-        8 => "8"
-        9 => "9"
-        10 => "A"
-        11 => "B"
-        12 => "C"
-        13 => "D"
-        14 => "E"
-        _ => "F"
-    }
-}
-
-priv fn is_unreserved(b: u8) -> bool {
-    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
-        || b == 45 || b == 95 || b == 46 || b == 126
-}
-
-pub fn encode_path_segment(raw: str) -> str {
-    let out = ""
-    for i in 0..raw.len() {
-        let b = raw.byte(i)
-        if is_unreserved(b) {
-            out.push((try std.text.from_utf8_slice([b])).ok() ?? "")
-        } else {
-            out.push("%")
-            out.push(hex_digit(b >> 4))
-            out.push(hex_digit(b & 15))
-        }
-    }
-    out
 }
 
 priv fn opt_f64_to_u64(v: Option<f64>) -> u64 {
@@ -796,7 +767,7 @@ pub fn summarize_listings_preferred(
     }
     let prices: Vec<f64> = []
     for i in 0..listings.len() {
-        if listings[i].currency == dominant {
+        if listings[i].currency == dominant && std.f64.is_finite(listings[i].amount) {
             prices.push(listings[i].amount)
         }
     }
@@ -818,34 +789,46 @@ pub fn summarize_listings_preferred(
 }
 
 /// Estimates the realistic asking price near the lower market cluster, skipping single lowball
-/// outliers and avoiding high-end median skew.
+/// outliers and avoiding high-end median skew. Runs in O(N) via a sliding two-pointer window.
 pub fn compute_typical_price(sorted: [f64]) -> f64 {
-    let n = sorted.len()
+    let clean: Vec<f64> = Vec.with_capacity(sorted.len())
+    for i in 0..sorted.len() {
+        if std.f64.is_finite(sorted[i]) {
+            clean.push(sorted[i])
+        }
+    }
+    let n = clean.len()
     if n == 0 {
         return 0.0
     }
     if n <= 2 {
-        return sorted[0]
+        return clean[0]
     }
-    let start: u64 = if n >= 4 && sorted[0] < sorted[1] * 0.65 { 1u64 } else { 0u64 }
+    let start: u64 = if n >= 4 && clean[0] < clean[1] * 0.65 { 1u64 } else { 0u64 }
     let end: u64 = (n * 65 + 99) / 100
     if end < 2 { end = 2 }
     if end > n { end = n }
     if start >= end { start = 0 }
 
     let best_count: u64 = 0
-    let best_price: f64 = sorted[start]
+    let best_price: f64 = clean[start]
+    let lo_idx: u64 = start
+    let hi_idx: u64 = start
     for i in start..end {
-        let anchor = sorted[i]
+        let anchor = clean[i]
         let tol = if anchor > 0.0 { anchor * 0.08 } else { 0.0 }
         let lo = anchor - tol
         let hi = anchor + tol
-        let cnt: u64 = 0
-        for j in start..n {
-            if sorted[j] >= lo && sorted[j] <= hi {
-                cnt += 1
-            }
+        while lo_idx < n && clean[lo_idx] < lo {
+            lo_idx += 1
         }
+        if hi_idx < lo_idx {
+            hi_idx = lo_idx
+        }
+        while hi_idx < n && clean[hi_idx] <= hi {
+            hi_idx += 1
+        }
+        let cnt = hi_idx - lo_idx
         if cnt > best_count {
             best_count = cnt
             best_price = anchor
@@ -854,7 +837,7 @@ pub fn compute_typical_price(sorted: [f64]) -> f64 {
     if best_count >= 2 {
         return best_price
     }
-    percentile(sorted, 0.25)
+    percentile(clean.view_of(), 0.25)
 }
 
 priv fn count_currency(listings: [TradeListing], currency: str) -> u64 {
@@ -892,6 +875,18 @@ priv fn dominant_currency(listings: [TradeListing]) -> Option<str> {
     best
 }
 
+priv fn f64_gt_nan_last(a: f64, b: f64) -> bool {
+    let a_nan = std.f64.is_nan(a)
+    let b_nan = std.f64.is_nan(b)
+    if a_nan {
+        return !b_nan
+    }
+    if b_nan {
+        return false
+    }
+    a > b
+}
+
 priv fn sort_f64(mut xs: Vec<f64>) {
     if xs.len() < 2 {
         return
@@ -899,7 +894,7 @@ priv fn sort_f64(mut xs: Vec<f64>) {
     for i in 1..xs.len() {
         let value = xs[i]
         let j: u64 = i
-        while j > 0 && xs[j - 1] > value {
+        while j > 0 && f64_gt_nan_last(xs[j - 1], value) {
             xs[j] = xs[j - 1]
             j -= 1
         }
