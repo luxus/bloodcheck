@@ -1,0 +1,312 @@
+namespace vein_overlay
+
+/// Toggleable item-level filters shown above the modifier list.
+pub struct ItemFilterToggles {
+    pub listing_status: str = "securable"
+    pub rarity_filter: RarityFilter = .Any
+    pub match_base_type: bool = true
+    pub omit_category_when_exact_base: bool = false
+    pub q20_normalized: bool = false
+    pub ilvl: NumericFilterField = NumericFilterField {}
+    pub quality_filter: Option<vein_trade.FilterRange> = .None
+    pub req_lvl: NumericFilterField = NumericFilterField {}
+    pub armour: NumericFilterField = NumericFilterField {}
+    pub evasion: NumericFilterField = NumericFilterField {}
+    pub energy_shield: NumericFilterField = NumericFilterField {}
+    pub ward_filter: Option<vein_trade.FilterRange> = .None
+    pub total_dps: NumericFilterField = NumericFilterField {}
+    pub phys_dps: NumericFilterField = NumericFilterField {}
+    pub ele_dps: NumericFilterField = NumericFilterField {}
+    pub aps: NumericFilterField = NumericFilterField {}
+    pub crit: NumericFilterField = NumericFilterField {}
+    pub reload_time: NumericFilterField = NumericFilterField {}
+    pub block: NumericFilterField = NumericFilterField {}
+    pub rune_sockets: NumericFilterField = NumericFilterField {}
+    pub map_tier: NumericFilterField = NumericFilterField {}
+    pub map_packsize: NumericFilterField = NumericFilterField {}
+    pub map_iir: NumericFilterField = NumericFilterField {}
+    pub map_revives: NumericFilterField = NumericFilterField {}
+    pub waystone_bonus: Option<vein_trade.FilterRange> = .None
+    pub waystone_magic_monsters: Option<vein_trade.FilterRange> = .None
+    pub waystone_rare_monsters: Option<vein_trade.FilterRange> = .None
+    pub match_spirit: bool = false
+    pub corrupted_filter: CorruptedFilter = .Any
+    pub twice_corrupted_false: bool = false
+    pub identified_false: bool = false
+    pub fractured_false: bool = false
+    pub unidentified_tier_filter: Option<vein_trade.FilterRange> = .None
+    pub gem_level_filter: Option<vein_trade.FilterRange> = .None
+    pub area_level_filter: Option<vein_trade.FilterRange> = .None
+    pub collapse_sellers: bool = true
+    pub indexed_age: Option<str> = .None
+    pub exact_values: bool = false
+    pub range_tolerance: f64 = 0.9
+    pub min_roll_tolerance: f64 = 0.9
+}
+
+priv fn normalize_status_local(raw: str) -> str {
+    match raw {
+        "available" => "available"
+        "onlineleague" => "onlineleague"
+        "online" => "online"
+        "any" => "any"
+        _ => "securable"
+    }
+}
+
+priv fn is_base_type_rarity(rarity: Option<vein_core.Rarity>) -> bool {
+    match rarity {
+        .Some(.Unique) | .Some(.Normal) | .Some(.Currency) | .Some(.Gem) => true
+        _ => false
+    }
+}
+
+/// Picks conservative default toggles for a freshly copied PoE 2 item.
+pub fn ItemFilterToggles.from_item(
+    item: vein_core.ParsedItem,
+    tolerance: f64,
+    listing_status: str,
+) -> ItemFilterToggles {
+    let tol = clamp_tolerance(tolerance)
+    let exact_values = tol >= 1.0 - 0.000001
+    let range_tolerance = if exact_values { 0.9 } else { tol }
+    let modifiable = item.is_modifiable()
+    let q = item.quality
+    let ar_q20 = item.armour.armour_q20(q, modifiable)
+    let ev_q20 = item.armour.evasion_q20(q, modifiable)
+    let es_q20 = item.armour.energy_shield_q20(q, modifiable)
+    let pdps_q20 = item.weapon.physical_dps_q20(q, modifiable)
+    let total_dps_q20 = item.weapon.total_dps_q20(q, modifiable)
+    let has_scalable = ar_q20.is_some() || ev_q20.is_some() || es_q20.is_some() || pdps_q20.is_some()
+    let q20_normalized = modifiable && (q ?? 0) < 20 && has_scalable
+
+    let map_tier = NumericFilterField.new_level(item.waystone.tier, true)
+    if item.waystone.tier is .Some(tier) {
+        map_tier.max_text = "$tier"
+    }
+
+    ItemFilterToggles {
+        listing_status: normalize_status_local(listing_status)
+        rarity_filter: RarityFilter.default_for_rarity(item.rarity)
+        match_base_type: is_base_type_rarity(item.rarity)
+        q20_normalized: q20_normalized
+        ilvl: NumericFilterField.new_level(item.item_level, true)
+        req_lvl: NumericFilterField.new_level(item.requirements.level, false)
+        armour: NumericFilterField.new_defence(ar_q20, tol)
+        evasion: NumericFilterField.new_defence(ev_q20, tol)
+        energy_shield: NumericFilterField.new_defence(es_q20, tol)
+        total_dps: NumericFilterField.new_numeric(total_dps_q20, NumericFieldOptions { tolerance: tol, start_enabled: true })
+        phys_dps: NumericFilterField.new_numeric(pdps_q20, NumericFieldOptions { tolerance: tol })
+        ele_dps: NumericFilterField.new_numeric(item.weapon.elemental_dps(), NumericFieldOptions { tolerance: tol })
+        aps: NumericFilterField.new_numeric(item.weapon.attacks_per_second, NumericFieldOptions { tolerance: tol, is_decimal: true })
+        crit: NumericFilterField.new_numeric(item.weapon.crit_chance, NumericFieldOptions { tolerance: tol, is_decimal: true })
+        reload_time: NumericFilterField.new_numeric(item.weapon.reload_time, NumericFieldOptions { tolerance: tol, is_decimal: true, invert_include_as_max: true })
+        block: NumericFilterField.new_numeric(item.armour.block_chance, NumericFieldOptions { tolerance: tol, is_decimal: true })
+        rune_sockets: NumericFilterField.new_numeric(item.augment_sockets.map { move v => v.to_f64() }, NumericFieldOptions { tolerance: 1.0 })
+        map_tier: map_tier
+        map_packsize: NumericFilterField.new_numeric(item.waystone.pack_size.map { move v => v.to_f64() }, NumericFieldOptions { tolerance: tol })
+        map_iir: NumericFilterField.new_numeric(item.waystone.item_rarity.map { move v => v.to_f64() }, NumericFieldOptions { tolerance: tol })
+        map_revives: NumericFilterField.new_numeric(item.waystone.revives.map { move v => v.to_f64() }, NumericFieldOptions { tolerance: 1.0 })
+        match_spirit: item.armour.spirit.is_some()
+        corrupted_filter: if item.flags.corrupted { .Yes } else { .Any }
+        collapse_sellers: true
+        indexed_age: .None
+        exact_values: exact_values
+        range_tolerance: range_tolerance
+        min_roll_tolerance: tol
+    }
+}
+
+/// Returns the numeric chip field matching `kind`.
+pub fn ItemFilterToggles.field(toggles: ItemFilterToggles, kind: NumericFilterKind) -> NumericFilterField {
+    match kind {
+        .Ilvl => toggles.ilvl.clone()
+        .ReqLevel => toggles.req_lvl.clone()
+        .Armour => toggles.armour.clone()
+        .Evasion => toggles.evasion.clone()
+        .EnergyShield => toggles.energy_shield.clone()
+        .TotalDps => toggles.total_dps.clone()
+        .PhysDps => toggles.phys_dps.clone()
+        .EleDps => toggles.ele_dps.clone()
+        .Aps => toggles.aps.clone()
+        .Crit => toggles.crit.clone()
+        .ReloadTime => toggles.reload_time.clone()
+        .Block => toggles.block.clone()
+        .RuneSockets => toggles.rune_sockets.clone()
+        .MapTier => toggles.map_tier.clone()
+        .MapPacksize => toggles.map_packsize.clone()
+        .MapIir => toggles.map_iir.clone()
+        .MapRevives => toggles.map_revives.clone()
+    }
+}
+
+/// Replaces the numeric chip field matching `kind`.
+pub fn ItemFilterToggles.set_field(
+    mut toggles: ItemFilterToggles,
+    kind: NumericFilterKind,
+    field: NumericFilterField,
+) {
+    match kind {
+        .Ilvl => { toggles.ilvl = field.clone() }
+        .ReqLevel => { toggles.req_lvl = field.clone() }
+        .Armour => { toggles.armour = field.clone() }
+        .Evasion => { toggles.evasion = field.clone() }
+        .EnergyShield => { toggles.energy_shield = field.clone() }
+        .TotalDps => { toggles.total_dps = field.clone() }
+        .PhysDps => { toggles.phys_dps = field.clone() }
+        .EleDps => { toggles.ele_dps = field.clone() }
+        .Aps => { toggles.aps = field.clone() }
+        .Crit => { toggles.crit = field.clone() }
+        .ReloadTime => { toggles.reload_time = field.clone() }
+        .Block => { toggles.block = field.clone() }
+        .RuneSockets => { toggles.rune_sockets = field.clone() }
+        .MapTier => { toggles.map_tier = field.clone() }
+        .MapPacksize => { toggles.map_packsize = field.clone() }
+        .MapIir => { toggles.map_iir = field.clone() }
+        .MapRevives => { toggles.map_revives = field.clone() }
+    }
+}
+
+/// Returns the relative tolerance percentage shown on the `±X%` / `Exact` toggle chip.
+pub fn ItemFilterToggles.range_percent(toggles: ItemFilterToggles) -> u32 {
+    let pct = std.f64.round((1.0 - toggles.range_tolerance) * 100.0)
+    if pct < 0.0 {
+        0u32
+    } else if pct > 50.0 {
+        50u32
+    } else {
+        pct.to_u32()
+    }
+}
+
+/// Cycles the tri-state corrupted filter (`Any -> Yes -> No -> Any`).
+pub fn ItemFilterToggles.cycle_corrupted(mut toggles: ItemFilterToggles) {
+    toggles.corrupted_filter = match toggles.corrupted_filter {
+        .Any => .Yes
+        .Yes => .No
+        .No => .Any
+    }
+}
+
+/// Cycles listing age filter (`None -> 1day -> 3days -> 1week -> None`).
+pub fn ItemFilterToggles.cycle_indexed_age(mut toggles: ItemFilterToggles) {
+    toggles.indexed_age = match toggles.indexed_age {
+        .None => .Some("1day")
+        .Some("1day") => .Some("3days")
+        .Some("3days") => .Some("1week")
+        .Some(_) => .None
+    }
+}
+
+/// Updates tolerance-respecting numeric chips for a new tolerance multiplier.
+pub fn ItemFilterToggles.apply_tolerance(mut toggles: ItemFilterToggles, tolerance: f64) {
+    let tol = clamp_tolerance(tolerance)
+    toggles.exact_values = tol >= 1.0 - 0.000001
+    if !toggles.exact_values {
+        toggles.range_tolerance = tol
+    }
+    toggles.min_roll_tolerance = tol
+    toggles.armour.apply_tolerance(tol)
+    toggles.evasion.apply_tolerance(tol)
+    toggles.energy_shield.apply_tolerance(tol)
+    toggles.total_dps.apply_tolerance(tol)
+    toggles.phys_dps.apply_tolerance(tol)
+    toggles.ele_dps.apply_tolerance(tol)
+    toggles.aps.apply_tolerance(tol)
+    toggles.crit.apply_tolerance(tol)
+    toggles.reload_time.apply_tolerance(tol)
+    toggles.block.apply_tolerance(tol)
+    toggles.map_packsize.apply_tolerance(tol)
+    toggles.map_iir.apply_tolerance(tol)
+}
+
+/// Converts interactive toggle state to an `ItemFilterSpec` for `query_builder`.
+pub fn ItemFilterToggles.to_item_filter_spec(toggles: ItemFilterToggles) -> ItemFilterSpec {
+    ItemFilterSpec {
+        listing_status: toggles.listing_status.clone()
+        rarity_filter: toggles.rarity_filter
+        match_base_type: toggles.match_base_type
+        omit_category_when_exact_base: toggles.omit_category_when_exact_base
+        ilvl_filter: toggles.ilvl.to_filter_range()
+        quality_filter: toggles.quality_filter
+        req_lvl_filter: toggles.req_lvl.to_filter_range()
+        armour_filter: toggles.armour.to_filter_range()
+        evasion_filter: toggles.evasion.to_filter_range()
+        energy_shield_filter: toggles.energy_shield.to_filter_range()
+        ward_filter: toggles.ward_filter
+        match_spirit: toggles.match_spirit
+        dps_filter: toggles.total_dps.to_filter_range()
+        pdps_filter: toggles.phys_dps.to_filter_range()
+        edps_filter: toggles.ele_dps.to_filter_range()
+        aps_filter: toggles.aps.to_filter_range()
+        crit_filter: toggles.crit.to_filter_range()
+        reload_filter: toggles.reload_time.to_filter_range()
+        block_filter: toggles.block.to_filter_range()
+        rune_sockets_filter: toggles.rune_sockets.to_filter_range()
+        waystone_tier: toggles.map_tier.to_filter_range()
+        waystone_packsize: toggles.map_packsize.to_filter_range()
+        waystone_iir: toggles.map_iir.to_filter_range()
+        waystone_revives: toggles.map_revives.to_filter_range()
+        waystone_bonus: toggles.waystone_bonus
+        waystone_magic_monsters: toggles.waystone_magic_monsters
+        waystone_rare_monsters: toggles.waystone_rare_monsters
+        corrupted_filter: toggles.corrupted_filter
+        twice_corrupted_false: toggles.twice_corrupted_false
+        identified_false: toggles.identified_false
+        fractured_false: toggles.fractured_false
+        unidentified_tier_filter: toggles.unidentified_tier_filter
+        gem_level_filter: toggles.gem_level_filter
+        gem_sockets_filter: .None
+        area_level_filter: toggles.area_level_filter
+        collapse_sellers: toggles.collapse_sellers
+        indexed_age: toggles.indexed_age.clone()
+        min_roll_tolerance: toggles.min_roll_tolerance
+    }
+}
+
+/// Converts toggle state to an `ItemFilterSpec` with `rarity_filter` clamped for included mods.
+pub fn ItemFilterToggles.to_spec_for_mods(
+    toggles: ItemFilterToggles,
+    mods: [ModFilterRow],
+) -> ItemFilterSpec {
+    let spec = toggles.to_item_filter_spec()
+    spec.rarity_filter = effective_rarity_filter(spec.rarity_filter, mods)
+    spec
+}
+
+/// Returns `(allow_normal, allow_magic)` based on included explicit affix modifiers.
+/// Implicit, Enchant, Corrupted, Rune, and Pseudo rows do not occupy explicit affix slots.
+pub fn allowed_non_unique_rarities(mods: [ModFilterRow]) -> (bool, bool) {
+    let total: u64 = 0
+    let prefixes: u64 = 0
+    let suffixes: u64 = 0
+    for i in 0..mods.len() {
+        let row = mods[i]
+        if !(row.mode is .Include) {
+            continue
+        }
+        match row.origin {
+            .Implicit | .Enchant | .Corrupted | .Rune | .Pseudo | .Skill => { continue }
+            _ => {}
+        }
+        total += 1
+        if row.affix_slot is .Some(.Prefix) || row.origin is .Prefix {
+            prefixes += 1
+        } else if row.affix_slot is .Some(.Suffix) || row.origin is .Suffix {
+            suffixes += 1
+        }
+    }
+    let allow_normal = total == 0
+    let allow_magic = prefixes < 2 && suffixes < 2 && total < 3
+    (allow_normal, allow_magic)
+}
+
+/// Clamps `Normal` / `Magic` back to `NonUnique` when incompatible with included modifiers.
+pub fn effective_rarity_filter(current: RarityFilter, mods: [ModFilterRow]) -> RarityFilter {
+    let (allow_normal, allow_magic) = allowed_non_unique_rarities(mods)
+    if (current is .Normal && !allow_normal) || (current is .Magic && !allow_magic) {
+        .NonUnique
+    } else {
+        current
+    }
+}

@@ -1,0 +1,473 @@
+namespace vein_overlay
+
+/// Interactive modifier filter row displayed inside the price-check popup.
+pub struct ModFilterRow {
+    pub stat_id: Option<str> = .None
+    pub alt_stat_ids: Vec<str> = []
+    pub origin: vein_core.ModOrigin = .Explicit
+    pub affix_slot: Option<vein_core.AffixSlot> = .None
+    pub tier: Option<u32> = .None
+    pub danger_tag: Option<(str, vein_core.WaystoneDanger)> = .None
+    pub anoint_summary: Option<str> = .None
+    pub text: str = ""
+    pub mode: ModFilterMode = .Off
+    pub is_unique: bool = false
+    pub fixed_roll: bool = false
+    pub exact_pseudo: bool = false
+    pub has_value: bool = false
+    pub lower_is_better: bool = false
+    pub filter_chase: bool = false
+    pub match_exact_origin: bool = false
+    pub hidden: bool = false
+    pub base_value: Option<f64> = .None
+    pub roll_min: Option<f64> = .None
+    pub roll_max: Option<f64> = .None
+    pub roll_percentile: Option<f64> = .None
+    pub min_text: str = ""
+    pub max_text: str = ""
+    pub pseudo_group_label: Option<str> = .None
+    pub pseudo_group_chip: str = "Any Ele"
+    pub pseudo_group_active_chip: str = "Any×3"
+    pub pseudo_group_ids: Vec<str> = []
+    pub use_pseudo_group: bool = false
+}
+
+/// Computes normalized `[0.0, 1.0]` roll percentile within `[roll_min, roll_max]`.
+/// Returns `.None` when bounds are missing, non-finite, or degenerate (`hi <= lo + 1e-9`).
+pub fn compute_roll_percentile(
+    base_value: Option<f64>,
+    roll_min: Option<f64>,
+    roll_max: Option<f64>,
+    lower_is_better: bool,
+) -> Option<f64> {
+    let (.Some(val), .Some(rmin), .Some(rmax)) = (base_value, roll_min, roll_max) else {
+        return .None
+    }
+    if !std.f64.is_finite(val) || !std.f64.is_finite(rmin) || !std.f64.is_finite(rmax) {
+        return .None
+    }
+    let lo = if rmin <= rmax { rmin } else { rmax }
+    let hi = if rmin <= rmax { rmax } else { rmin }
+    if hi <= lo + 1e-9 {
+        return .None
+    }
+    let raw = (val - lo) / (hi - lo)
+    if !std.f64.is_finite(raw) {
+        return .None
+    }
+    let clamped = if raw < 0.0 { 0.0 } else if raw > 1.0 { 1.0 } else { raw }
+    .Some(if lower_is_better { 1.0 - clamped } else { clamped })
+}
+
+priv fn round_step_value(value: f64, is_decimal: bool) -> f64 {
+    if is_decimal {
+        std.f64.round(value * 100.0) / 100.0
+    } else {
+        std.f64.round(value)
+    }
+}
+
+/// Builds a filter row from a synthetic pseudo modifier candidate.
+pub fn ModFilterRow.from_pseudo(
+    pseudo: vein_core.PseudoModCandidate,
+    tolerance: f64,
+) -> ModFilterRow {
+    let suggested = if pseudo.exact_value {
+        format_amount(pseudo.value)
+    } else {
+        format_amount(vein_core.suggest_min_value_bounded(
+            pseudo.value,
+            tolerance,
+            .None,
+            .None,
+        ))
+    }
+    ModFilterRow {
+        stat_id: .Some(pseudo.stat_id.clone())
+        alt_stat_ids: []
+        origin: .Pseudo
+        affix_slot: pseudo.affix_slot
+        tier: .None
+        danger_tag: .None
+        anoint_summary: .None
+        text: pseudo.text.clone()
+        mode: if pseudo.preselected { .Include } else { .Off }
+        is_unique: false
+        fixed_roll: false
+        exact_pseudo: pseudo.exact_value
+        has_value: true
+        lower_is_better: false
+        match_exact_origin: false
+        hidden: pseudo.hidden
+        base_value: .Some(pseudo.value)
+        roll_min: .None
+        roll_max: .None
+        min_text: suggested
+        max_text: ""
+    }
+}
+
+/// Options controlling how a parsed modifier is converted into a `ModFilterRow`.
+@derive(Copy)
+pub struct ModFilterBuildOptions {
+    pub is_unique: bool = false
+    pub has_advanced_mods: bool = false
+    pub initial_selected: bool = false
+    pub tolerance: f64 = 0.9
+}
+
+/// Builds a filter row from a parsed modifier using the default `count_groups` rules.
+pub fn ModFilterRow.from_parsed(
+    modifier: vein_core.ParsedModifier,
+    opts: ModFilterBuildOptions,
+    danger_tag: Option<(str, vein_core.WaystoneDanger)>,
+    anoint_summary: Option<str>,
+) -> ModFilterRow {
+    let defaults = vein_core.default_count_groups()
+    ModFilterRow.from_parsed_with_groups(
+        modifier,
+        opts,
+        danger_tag,
+        anoint_summary,
+        defaults.view_of(),
+    )
+}
+
+/// Builds a filter row from a parsed modifier using caller-supplied declarative `count_groups`.
+pub fn ModFilterRow.from_parsed_with_groups(
+    modifier: vein_core.ParsedModifier,
+    opts: ModFilterBuildOptions,
+    danger_tag: Option<(str, vein_core.WaystoneDanger)>,
+    anoint_summary: Option<str>,
+    count_groups: [vein_core.CountGroupRuleDef],
+) -> ModFilterRow {
+    let is_unique = opts.is_unique
+    let has_advanced_mods = opts.has_advanced_mods
+    let tolerance = opts.tolerance
+    let initial_selected = opts.initial_selected
+    let eff_opt = vein_core.mod_effective_value(modifier.values.view_of())
+    let has_value = eff_opt is .Some(_)
+    let fixed_roll = is_unique
+        && ((has_advanced_mods && !vein_core.mod_has_variable_roll(modifier))
+            || modifier.unscalable
+            || !has_value)
+    let base_value: Option<f64> = match eff_opt {
+        .Some(ev) => .Some(ev.value)
+        .None => .None
+    }
+    let roll_min: Option<f64> = match eff_opt {
+        .Some(ev) => ev.min
+        .None => .None
+    }
+    let roll_max: Option<f64> = match eff_opt {
+        .Some(ev) => ev.max
+        .None => .None
+    }
+    let lower_is_better = match eff_opt {
+        .Some(ev) => modifier.lower_is_better || vein_core.is_negative_better_mod(modifier.text, ev.value)
+        .None => modifier.lower_is_better
+    }
+
+    let mode: ModFilterMode = .Off
+    let min_text = ""
+    let max_text = ""
+    if fixed_roll {
+        mode = .Off
+        if eff_opt is .Some(ev) {
+            if lower_is_better {
+                max_text = format_amount(ev.value)
+            } else {
+                min_text = format_amount(ev.value)
+            }
+        }
+    } else {
+        mode = if initial_selected && modifier.stat_id is .Some(_) {
+            .Include
+        } else {
+            .Off
+        }
+        if eff_opt is .Some(v) {
+            if lower_is_better {
+                max_text = format_amount(suggest_max_bound(v.value, tolerance, v.min, v.max))
+            } else if is_unique {
+                min_text = format_amount(vein_core.suggest_unique_min_value(
+                    v.value,
+                    tolerance,
+                    v.min,
+                    v.max,
+                ))
+            } else {
+                min_text = format_amount(vein_core.suggest_min_value_bounded(
+                    v.value,
+                    tolerance,
+                    v.min,
+                    v.max,
+                ))
+            }
+        }
+    }
+    let (pseudo_group_label, pseudo_group_chip, pseudo_group_active_chip, pseudo_group_ids): (Option<str>, str, str, Vec<str>) = match modifier.stat_id {
+        .Some(sid) => match match_count_group_for_stat(sid, modifier.text, count_groups) {
+            .Some(m) => (.Some(m.label), m.chip_label, m.active_label, m.stat_ids)
+            .None => (.None, "Any Ele", "Any×3", [])
+        }
+        .None => (.None, "Any Ele", "Any×3", [])
+    }
+    let roll_percentile = compute_roll_percentile(base_value, roll_min, roll_max, lower_is_better)
+    ModFilterRow {
+        stat_id: modifier.stat_id.clone()
+        alt_stat_ids: modifier.alt_stat_ids.clone()
+        origin: modifier.origin
+        affix_slot: modifier.affix_slot
+        tier: modifier.tier
+        danger_tag: danger_tag.clone()
+        anoint_summary: anoint_summary.clone()
+        text: modifier.text.clone()
+        mode: mode
+        is_unique: is_unique
+        fixed_roll: fixed_roll
+        exact_pseudo: false
+        has_value: has_value
+        lower_is_better: lower_is_better
+        match_exact_origin: false
+        base_value: base_value
+        roll_min: roll_min
+        roll_max: roll_max
+        roll_percentile: roll_percentile
+        min_text: min_text
+        max_text: max_text
+        pseudo_group_label: pseudo_group_label
+        pseudo_group_chip: pseudo_group_chip
+        pseudo_group_active_chip: pseudo_group_active_chip
+        pseudo_group_ids: pseudo_group_ids
+        use_pseudo_group: false
+    }
+}
+
+/// Cycles this modifier filter through `Off -> Include -> Exclude -> Off`.
+pub fn ModFilterRow.cycle_mode(mut row: ModFilterRow) {
+    if row.stat_id.is_none() {
+        return
+    }
+    row.mode = match row.mode {
+        .Off => .Include
+        .Include => .Exclude
+        .Exclude => .Off
+    }
+}
+
+/// Toggles directly between `Exclude` and `Off` (right-click shortcut).
+pub fn ModFilterRow.toggle_exclude(mut row: ModFilterRow) {
+    if row.stat_id.is_none() {
+        return
+    }
+    row.mode = if row.mode is .Exclude { .Off } else { .Exclude }
+}
+
+/// Steps the `min` or `max` bound by `steps` increments. Returns `true` when changed.
+pub fn ModFilterRow.step_bound(mut row: ModFilterRow, is_min: bool, steps: i32) -> bool {
+    if steps == 0 || row.stat_id.is_none() || !row.has_value {
+        return false
+    }
+    let current = if is_min {
+        parse_optional_f64(row.min_text)
+    } else {
+        parse_optional_f64(row.max_text)
+    }
+    let seed: f64 = if current is .Some(val) {
+        val
+    } else if !is_min && parse_optional_f64(row.min_text) is .Some(min_val) {
+        min_val
+    } else {
+        row.base_value ?? 0.0
+    }
+    if !std.f64.is_finite(seed) {
+        return false
+    }
+    let base_dec = if row.base_value is .Some(bv) {
+        std.f64.is_finite(bv) && std.f64.abs(bv - std.f64.round(bv)) > 0.000001
+    } else {
+        false
+    }
+    let cur_dec = if current is .Some(cv) {
+        std.f64.is_finite(cv) && std.f64.abs(cv - std.f64.round(cv)) > 0.000001
+    } else {
+        false
+    }
+    let is_decimal = base_dec || cur_dec
+    let step_size = if is_decimal { 0.1 } else { 1.0 }
+
+    let next = round_step_value(seed + steps.to_f64() * step_size, is_decimal)
+    if !std.f64.is_finite(next) {
+        return false
+    }
+    if row.roll_min is .Some(a) && row.roll_max is .Some(b) {
+        if std.f64.is_finite(a) && std.f64.is_finite(b) {
+            let lo = if a <= b { a } else { b }
+            let hi = if a <= b { b } else { a }
+            if next < lo { next = lo }
+            if next > hi { next = hi }
+        }
+    } else if row.base_value is .Some(bv) && bv >= 0.0 && next < 0.0 {
+        next = 0.0
+    }
+
+    let formatted = format_amount(next)
+    if is_min {
+        row.min_text = formatted
+    } else {
+        row.max_text = formatted
+    }
+    if row.mode is .Off {
+        row.mode = .Include
+    }
+    true
+}
+
+/// Returns `true` when this row came from a fractured mod with a `fractured.*` stat ID.
+pub fn ModFilterRow.is_fractured_toggleable(row: ModFilterRow) -> bool {
+    if !(row.origin is .Fractured) {
+        return false
+    }
+    if row.stat_id is .Some(id) {
+        id.starts_with("fractured.")
+    } else {
+        false
+    }
+}
+
+/// Returns `true` when this row can switch between its special tag (`fractured.*`, `desecrated.*`,
+/// `crafted.*`) and normalized `explicit.*`.
+pub fn ModFilterRow.is_origin_toggleable(row: ModFilterRow) -> bool {
+    let .Some(id) = row.stat_id else { return false }
+    match row.origin {
+        .Fractured => id.starts_with("fractured.")
+        .Desecrated => id.starts_with("desecrated.")
+        .Crafted => id.starts_with("crafted.")
+        _ => false
+    }
+}
+
+priv fn strip_origin_prefix(id: str) -> str {
+    if id.starts_with("fractured.") {
+        return "explicit.${id[10..]}"
+    }
+    if id.starts_with("desecrated.") {
+        return "explicit.${id[11..]}"
+    }
+    if id.starts_with("crafted.") {
+        return "explicit.${id[8..]}"
+    }
+    id.clone()
+}
+
+priv fn normalize_stat_id_for_origin(row: ModFilterRow, id: str) -> str {
+    if row.is_origin_toggleable() && !row.match_exact_origin {
+        return strip_origin_prefix(id)
+    }
+    id.clone()
+}
+
+/// Returns the effective stat ID sent to `trade2`.
+pub fn ModFilterRow.effective_stat_id(row: ModFilterRow) -> Option<str> {
+    let .Some(id) = row.stat_id else { return .None }
+    .Some(normalize_stat_id_for_origin(row, id))
+}
+
+/// Toggles exact-origin filtering (`fractured.*`, `desecrated.*`, `crafted.*`) on this row.
+pub fn ModFilterRow.toggle_origin_only(mut row: ModFilterRow) -> bool {
+    if !row.is_origin_toggleable() {
+        return false
+    }
+    row.match_exact_origin = !row.match_exact_origin
+    if row.match_exact_origin && row.mode is .Off {
+        row.mode = .Include
+    }
+    true
+}
+
+/// Recomputes `min_text` (or `max_text` for lower-is-better stats) for a new tolerance multiplier.
+pub fn ModFilterRow.apply_tolerance(mut row: ModFilterRow, tolerance: f64) {
+    if !row.has_value || row.fixed_roll || row.exact_pseudo {
+        return
+    }
+    let .Some(val) = row.base_value else { return }
+    if row.lower_is_better {
+        let suggested = suggest_max_bound(val, tolerance, row.roll_min, row.roll_max)
+        row.min_text = ""
+        row.max_text = format_amount(suggested)
+        return
+    }
+    let suggested = if row.is_unique {
+        vein_core.suggest_unique_min_value(val, tolerance, row.roll_min, row.roll_max)
+    } else {
+        vein_core.suggest_min_value_bounded(val, tolerance, row.roll_min, row.roll_max)
+    }
+    row.min_text = format_amount(suggested)
+}
+
+/// Returns `true` when this row supports toggling a `count: 1` elemental pseudo group.
+pub fn ModFilterRow.has_pseudo_group(row: ModFilterRow) -> bool {
+    row.pseudo_group_ids.len() >= 2
+}
+
+/// Returns the display text for this row (`Any Ele` label when pseudo-group mode is active).
+pub fn ModFilterRow.display_text(row: ModFilterRow) -> str {
+    if row.use_pseudo_group {
+        if row.pseudo_group_label is .Some(lbl) {
+            return lbl.clone()
+        }
+    }
+    row.text.clone()
+}
+
+/// Toggles `count: 1` elemental pseudo-group matching on this row.
+pub fn ModFilterRow.toggle_pseudo_group(mut row: ModFilterRow) -> bool {
+    if !row.has_pseudo_group() {
+        return false
+    }
+    row.use_pseudo_group = !row.use_pseudo_group
+    if row.use_pseudo_group {
+        row.match_exact_origin = false
+        if row.mode is .Off {
+            row.mode = .Include
+        }
+    }
+    true
+}
+
+/// Converts this interactive modifier row into a `ModFilterSpec` for `query_builder`.
+pub fn ModFilterRow.to_mod_filter_spec(row: ModFilterRow) -> Option<ModFilterSpec> {
+    let min: Option<f64> = if row.has_value { parse_optional_f64(row.min_text) } else { .None }
+    let max: Option<f64> = if row.has_value { parse_optional_f64(row.max_text) } else { .None }
+    if row.use_pseudo_group && row.pseudo_group_ids.len() >= 2 {
+        let alts: Vec<str> = []
+        for i in 1..row.pseudo_group_ids.len() {
+            alts.push(row.pseudo_group_ids[i].clone())
+        }
+        return .Some(ModFilterSpec {
+            stat_id: row.pseudo_group_ids[0].clone()
+            alt_stat_ids: alts
+            mode: row.mode
+            min: min
+            max: max
+            match_exact_origin: false
+        })
+    }
+    let .Some(id) = row.effective_stat_id() else { return .None }
+    let alt_stat_ids: Vec<str> = []
+    for i in 0..row.alt_stat_ids.len() {
+        let norm = normalize_stat_id_for_origin(row, row.alt_stat_ids[i])
+        if !norm.is_empty() && norm != id && !alt_stat_ids.contains(norm) {
+            alt_stat_ids.push(norm)
+        }
+    }
+    .Some(ModFilterSpec {
+        stat_id: id
+        alt_stat_ids: alt_stat_ids
+        mode: row.mode
+        min: min
+        max: max
+        match_exact_origin: row.match_exact_origin
+    })
+}

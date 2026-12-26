@@ -53,7 +53,13 @@ priv fn format_fixed0(value: f64) -> str {
 }
 
 priv fn format_fixed1(value: f64) -> str {
+    if !std.f64.is_finite(value) {
+        return ""
+    }
     let scaled = std.f64.round(value * 10.0)
+    if !std.f64.is_finite(scaled) || std.f64.abs(scaled) > 9000000000000000.0 {
+        return ""
+    }
     if scaled == 0.0 {
         return "0.0"
     }
@@ -109,12 +115,15 @@ pub fn format_compact_count(value: f64) -> str {
         return ""
     }
     let abs_val = std.f64.abs(value)
-    if abs_val >= 1000000.0 {
+    if abs_val > 9.0e20 {
+        return ""
+    }
+    if abs_val >= 999950.0 {
         let scaled = format_fixed1(value / 1000000.0)
-        "${scaled}M"
-    } else if abs_val >= 1000.0 {
+        if scaled.is_empty() { "" } else { "${scaled}M" }
+    } else if abs_val >= 999.995 {
         let scaled = format_fixed1(value / 1000.0)
-        "${scaled}k"
+        if scaled.is_empty() { "" } else { "${scaled}k" }
     } else {
         format_amount(value)
     }
@@ -251,25 +260,26 @@ priv fn strip_paren_roll_ranges(raw: str) -> str {
     out
 }
 
+priv const MOD_TAG_SUFFIXES: [str; 10] = [
+    " (rune)",
+    " (implicit)",
+    " (enchant)",
+    " (crafted)",
+    " (fractured)",
+    " (desecrated)",
+    " (augmented)",
+    " (local)",
+    " — unscalable value",
+    " - unscalable value",
+]
+
 priv fn strip_trailing_mod_tag(raw: str) -> str {
     let cur = raw.trim().clone()
     let changed = true
     while changed {
         changed = false
-        let tags = [
-            " (rune)",
-            " (implicit)",
-            " (enchant)",
-            " (crafted)",
-            " (fractured)",
-            " (desecrated)",
-            " (augmented)",
-            " (local)",
-            " — unscalable value",
-            " - unscalable value",
-        ]
-        for ti in 0..tags.len() {
-            let tag = tags[ti]
+        for ti in 0..MOD_TAG_SUFFIXES.len() {
+            let tag = MOD_TAG_SUFFIXES[ti]
             if cur.ends_with(tag) {
                 cur = cur[0..cur.len() - tag.len()].trim().clone()
                 changed = true

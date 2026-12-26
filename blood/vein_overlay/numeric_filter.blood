@@ -1,0 +1,339 @@
+namespace vein_overlay
+
+/// Numeric item-level / defence / weapon / waystone filter fields supporting editable `+`/`−`.
+@derive(Copy, Eq)
+pub enum NumericFilterKind {
+    Ilvl
+    ReqLevel
+    Armour
+    Evasion
+    EnergyShield
+    TotalDps
+    PhysDps
+    EleDps
+    Aps
+    Crit
+    ReloadTime
+    Block
+    RuneSockets
+    MapTier
+    MapPacksize
+    MapIir
+    MapRevives
+}
+
+/// Interactive numeric chip (`Off`, `Include`, `Exclude`) with editable `min`/`max` text bounds.
+pub struct NumericFilterField {
+    pub mode: ModFilterMode = .Off
+    pub is_range: bool = false
+    pub base_value: Option<f64> = .None
+    pub min_text: str = ""
+    pub max_text: str = ""
+    pub invert_include_as_max: bool = false
+    pub respects_tolerance: bool = true
+    pub is_decimal: bool = false
+    pub include_default: f64 = 0.0
+    pub exclude_default: f64 = 0.0
+}
+
+priv fn clamp_tolerance(tolerance: f64) -> f64 {
+    if !std.f64.is_finite(tolerance) {
+        return 0.9
+    }
+    if tolerance < 0.5 {
+        0.5
+    } else if tolerance > 1.0 {
+        1.0
+    } else {
+        tolerance
+    }
+}
+
+priv fn numeric_include_default(nonzero: Option<f64>, tolerance: f64, is_decimal: bool) -> f64 {
+    let .Some(v) = nonzero else { return 1.0 }
+    if is_decimal {
+        let tol = clamp_tolerance(tolerance)
+        let scaled = v * tol
+        if scaled < 0.0 { scaled = 0.0 }
+        std.f64.round(scaled * 100.0) / 100.0
+    } else {
+        let s = vein_core.suggest_min_value(v, tolerance)
+        if s < 0.0 { s = 0.0 }
+        std.f64.round(s)
+    }
+}
+
+priv fn numeric_inverted_default(nonzero: Option<f64>, tolerance: f64, is_decimal: bool) -> f64 {
+    let .Some(v) = nonzero else { return 1.0 }
+    let tol = clamp_tolerance(tolerance)
+    let scaled = v * (2.0 - tol)
+    if is_decimal {
+        std.f64.round(scaled * 100.0) / 100.0
+    } else {
+        std.f64.round(scaled)
+    }
+}
+
+priv fn nonzero_u32_f64(value: Option<u32>) -> Option<f64> {
+    let .Some(v) = value else { return .None }
+    if v > 0 { .Some(v.to_f64()) } else { .None }
+}
+
+priv fn nonzero_pos_f64(value: Option<f64>) -> Option<f64> {
+    let .Some(v) = value else { return .None }
+    if v > 0.0 && std.f64.is_finite(v) { .Some(v) } else { .None }
+}
+
+/// Creates an `AR`/`EV`/`ES` min-max range chip starting `Include` when non-zero, or `Off` with `max = 0`.
+pub fn NumericFilterField.new_defence(item_value: Option<u32>, tolerance: f64) -> NumericFilterField {
+    let nonzero = nonzero_u32_f64(item_value)
+    let include_default = numeric_include_default(nonzero, tolerance, false)
+    let mode: ModFilterMode = .Off
+    let min_text = ""
+    let max_text = "0"
+    if nonzero is .Some(_) {
+        mode = .Include
+        min_text = format_amount(include_default)
+        max_text = ""
+    }
+    NumericFilterField {
+        mode: mode
+        is_range: true
+        base_value: item_value.map { move v => v.to_f64() }
+        min_text: min_text
+        max_text: max_text
+        invert_include_as_max: false
+        respects_tolerance: true
+        is_decimal: false
+        include_default: include_default
+        exclude_default: 0.0
+    }
+}
+
+/// Options controlling how a generic numeric filter chip is initialized.
+@derive(Copy)
+pub struct NumericFieldOptions {
+    pub tolerance: f64 = 0.9
+    pub start_enabled: bool = false
+    pub is_decimal: bool = false
+    pub invert_include_as_max: bool = false
+}
+
+/// Creates a generic numeric filter chip with optional auto-enable, decimal formatting, or inverted bound.
+pub fn NumericFilterField.new_numeric(
+    item_value: Option<f64>,
+    opts: NumericFieldOptions,
+) -> NumericFilterField {
+    let tolerance = opts.tolerance
+    let start_enabled = opts.start_enabled
+    let is_decimal = opts.is_decimal
+    let invert_include_as_max = opts.invert_include_as_max
+    let nonzero = nonzero_pos_f64(item_value)
+    let include_default = if invert_include_as_max {
+        numeric_inverted_default(nonzero, tolerance, is_decimal)
+    } else {
+        numeric_include_default(nonzero, tolerance, is_decimal)
+    }
+    let exclude_default = nonzero ?? 0.0
+    let mode: ModFilterMode = .Off
+    let initial_text = "0"
+    if start_enabled && nonzero is .Some(_) {
+        mode = .Include
+        initial_text = format_amount(include_default)
+    } else if nonzero is .Some(val) {
+        mode = .Off
+        initial_text = format_amount(val)
+    }
+    NumericFilterField {
+        mode: mode
+        is_range: false
+        base_value: item_value
+        min_text: initial_text
+        max_text: ""
+        invert_include_as_max: invert_include_as_max
+        respects_tolerance: true
+        is_decimal: is_decimal
+        include_default: include_default
+        exclude_default: exclude_default
+    }
+}
+
+/// Creates an `ilvl` / `Req Lvl` chip starting with `min = item_value` and empty `max`.
+pub fn NumericFilterField.new_level(item_value: Option<u32>, start_enabled: bool) -> NumericFilterField {
+    let val = (item_value ?? 0).to_f64()
+    let mode: ModFilterMode = if start_enabled && item_value is .Some(_) { .Include } else { .Off }
+    NumericFilterField {
+        mode: mode
+        is_range: true
+        base_value: item_value.map { move v => v.to_f64() }
+        min_text: format_amount(val)
+        max_text: ""
+        invert_include_as_max: false
+        respects_tolerance: false
+        is_decimal: false
+        include_default: val
+        exclude_default: val
+    }
+}
+
+/// Updates a numeric field's default bound for a new tolerance multiplier.
+pub fn NumericFilterField.apply_tolerance(mut field: NumericFilterField, tolerance: f64) {
+    if !field.respects_tolerance {
+        return
+    }
+    let nonzero = nonzero_pos_f64(field.base_value)
+    if nonzero.is_none() {
+        return
+    }
+    if field.invert_include_as_max {
+        field.include_default = numeric_inverted_default(nonzero, tolerance, field.is_decimal)
+    } else {
+        field.include_default = numeric_include_default(nonzero, tolerance, field.is_decimal)
+    }
+    if field.mode is .Include {
+        field.min_text = format_amount(field.include_default)
+    }
+}
+
+/// Cycles mode on left-click (`Off <-> active` for range chips, 3-state for single-bound chips).
+pub fn NumericFilterField.toggle(mut field: NumericFilterField, zero_prefers_exclude: bool) {
+    if field.is_range {
+        if field.mode is .Off {
+            let base_zero = (field.base_value ?? 0.0) <= 0.0
+            if zero_prefers_exclude && base_zero {
+                field.min_text = ""
+                field.max_text = format_amount(field.exclude_default)
+                field.mode = .Exclude
+            } else {
+                if field.min_text.trim().is_empty() && field.max_text.trim().is_empty() {
+                    field.min_text = format_amount(field.include_default)
+                }
+                field.mode = .Include
+            }
+        } else {
+            field.mode = .Off
+        }
+        return
+    }
+    let has_nonzero = !zero_prefers_exclude || (field.base_value ?? 0.0) > 0.0
+    field.mode = if has_nonzero {
+        match field.mode {
+            .Include => .Off
+            .Off => .Exclude
+            .Exclude => .Include
+        }
+    } else {
+        match field.mode {
+            .Off => .Exclude
+            .Exclude => .Include
+            .Include => .Off
+        }
+    }
+    match field.mode {
+        .Include => { field.min_text = format_amount(field.include_default) }
+        .Exclude => { field.min_text = format_amount(field.exclude_default) }
+        .Off => {}
+    }
+}
+
+/// Directly toggles `Exclude` / `Off` on right-click.
+pub fn NumericFilterField.toggle_exclude(mut field: NumericFilterField) {
+    if field.is_range && !field.respects_tolerance {
+        field.mode = .Off
+        return
+    }
+    field.mode = if field.mode is .Exclude { .Off } else { .Exclude }
+    if field.mode is .Exclude {
+        if field.is_range {
+            field.min_text = ""
+            field.max_text = format_amount(field.exclude_default)
+        } else {
+            field.min_text = format_amount(field.exclude_default)
+        }
+    }
+}
+
+/// Adjusts the primary numeric bound by `steps` increments.
+pub fn NumericFilterField.step(mut field: NumericFilterField, steps: i32) -> bool {
+    field.step_bound(true, steps)
+}
+
+/// Adjusts either the `min` (`is_min == true`) or `max` bound by `steps` increments.
+/// Single-bound chips (`!is_range`) always read and write `min_text` so updates never land in a dead field.
+pub fn NumericFilterField.step_bound(mut field: NumericFilterField, is_min: bool, steps: i32) -> bool {
+    if steps == 0 {
+        return false
+    }
+    let write_min = !field.is_range || is_min
+    let fallback = if field.mode is .Exclude { field.exclude_default } else { field.include_default }
+    let seed: f64 = if write_min {
+        parse_optional_f64(field.min_text) ?? fallback
+    } else if parse_optional_f64(field.max_text) is .Some(mv) {
+        mv
+    } else if parse_optional_f64(field.min_text) is .Some(lv) {
+        lv
+    } else {
+        fallback
+    }
+    if !std.f64.is_finite(seed) {
+        return false
+    }
+    let step_size = if field.is_decimal { 0.1 } else { 1.0 }
+    let raw = seed + steps.to_f64() * step_size
+    if raw < 0.0 { raw = 0.0 }
+    let next = round_step_value(raw, field.is_decimal)
+    if !std.f64.is_finite(next) {
+        return false
+    }
+    let formatted = format_amount(next)
+    if write_min {
+        field.min_text = formatted
+    } else {
+        field.max_text = formatted
+    }
+    if field.mode is .Off {
+        field.mode = .Include
+    }
+    true
+}
+
+/// Converts the active chip state into a `trade2` `FilterRange`.
+/// Honors `invert_include_as_max` for both single-bound and range chips (e.g. `req_lvl`).
+pub fn NumericFilterField.to_filter_range(field: NumericFilterField) -> Option<vein_trade.FilterRange> {
+    if field.mode is .Off {
+        return .None
+    }
+    if field.invert_include_as_max {
+        let val_opt: Option<f64> = match field.mode {
+            .Include => match parse_optional_f64(field.max_text) {
+                .Some(v) => .Some(v)
+                .None => parse_optional_f64(field.min_text)
+            }
+            .Exclude => match parse_optional_f64(field.min_text) {
+                .Some(v) => .Some(v)
+                .None => parse_optional_f64(field.max_text)
+            }
+            .Off => .None
+        }
+        let .Some(val) = val_opt else { return .None }
+        return match field.mode {
+            .Include => .Some(vein_trade.FilterRange { min: .None, max: .Some(val) })
+            .Exclude => .Some(vein_trade.FilterRange { min: .Some(val), max: .None })
+            .Off => .None
+        }
+    }
+    if field.is_range {
+        let min = parse_optional_f64(field.min_text)
+        let max = parse_optional_f64(field.max_text)
+        if min.is_none() && max.is_none() {
+            return .None
+        }
+        return .Some(vein_trade.FilterRange { min: min, max: max })
+    }
+    let .Some(val) = parse_optional_f64(field.min_text) else { return .None }
+    match field.mode {
+        .Off => .None
+        .Include => .Some(vein_trade.FilterRange { min: .Some(val), max: .None })
+        .Exclude => .Some(vein_trade.FilterRange { min: .None, max: .Some(val) })
+    }
+}

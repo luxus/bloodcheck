@@ -1,0 +1,157 @@
+namespace vein_overlay
+
+/// Maximum Unicode scalar length allowed for a `Ctrl+Alt+F` stash/tree search term.
+pub const MAX_FIND_TERM_CHARS: u64 = 64
+
+priv fn sanitize_find_term(raw: str) -> Option<str> {
+    let out = ""
+    let prev_space = true
+    let count: u64 = 0
+    for c in raw.chars() {
+        let is_ctrl_ws = c == '\r' || c == '\n' || c == '\t' || c == ' '
+        if is_ctrl_ws {
+            if !prev_space && count < MAX_FIND_TERM_CHARS {
+                out.push(" ")
+                prev_space = true
+                count += 1
+            }
+            continue
+        }
+        // Drop other ASCII control characters.
+        if c < 32 || c == 127 {
+            continue
+        }
+        if count >= MAX_FIND_TERM_CHARS {
+            break
+        }
+        out.push_char(c)
+        prev_space = false
+        count += 1
+    }
+    let trimmed = out.trim().clone()
+    if trimmed.is_empty() {
+        .None
+    } else {
+        .Some(trimmed)
+    }
+}
+
+priv fn strip_superior_prefix(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.len() >= 9 && trimmed[0..9].eq_ignore_ascii_case("Superior ") {
+        trimmed[9..].trim().clone()
+    } else {
+        trimmed.clone()
+    }
+}
+
+priv fn is_find_base_type_item(item: vein_core.ParsedItem) -> bool {
+    match item.rarity {
+        .Some(.Currency) | .Some(.Gem) | .Some(.DivinationCard) => return true
+        _ => {}
+    }
+    match item.category {
+        .Some(.Currency)
+        | .Some(.SkillGem)
+        | .Some(.SupportGem)
+        | .Some(.MetaGem)
+        | .Some(.UncutGem)
+        | .Some(.Waystone)
+        | .Some(.Tablet)
+        | .Some(.MapFragment)
+        | .Some(.Rune)
+        | .Some(.SoulCore) => true
+        _ => false
+    }
+}
+
+priv fn is_non_english(item: vein_core.ParsedItem) -> bool {
+    let lang = item.detected_lang.trim()
+    !lang.is_empty() && !lang.eq_ignore_ascii_case("en")
+}
+
+/// Extracts the passive-tree search term (notable name) from an anointed Amulet.
+/// When `anoint_db` is supplied, validates that the enchant line matches a known anointment.
+pub fn extract_anoint_find_term(
+    item: vein_core.ParsedItem,
+    anoint_db: Option<vein_core.AnointmentDb>,
+) -> Option<str> {
+    if !(item.category is .Some(.Amulet)) {
+        return .None
+    }
+    for i in 0..item.modifiers.len() {
+        let m = item.modifiers[i]
+        if !(m.origin is .Enchant) && !m.text.starts_with("Allocates ") && !m.text.starts_with("allocates ") {
+            continue
+        }
+        let trimmed = m.text.trim()
+        let no_tag = (vein_core.str_strip_suffix(trimmed, " (enchant)") ?? trimmed).trim()
+        let notable_opt: Option<str> = match vein_core.str_strip_prefix(no_tag, "Allocates ") {
+            .Some(s) => .Some(s)
+            .None => vein_core.str_strip_prefix(no_tag, "allocates ")
+        }
+        let .Some(notable) = notable_opt else { continue }
+        if anoint_db is .Some(db) {
+            if vein_core.decode_anointment_ids(db, m.text).is_none() {
+                continue
+            }
+        }
+        if sanitize_find_term(notable) is .Some(clean) {
+            return .Some(clean)
+        }
+    }
+    .None
+}
+
+/// Extracts a sanitized, length-capped (`<= 64` chars) `Ctrl+Alt+F` stash/passive-tree search term.
+/// Prefers `localized_name` when `item.detected_lang` is non-English.
+pub fn extract_find_term(
+    item: vein_core.ParsedItem,
+    anoint_db: Option<vein_core.AnointmentDb>,
+) -> Option<str> {
+    let non_en = is_non_english(item)
+
+    if item.rarity is .Some(.Unique) {
+        if non_en {
+            if item.localized_name is .Some(loc) {
+                if sanitize_find_term(loc) is .Some(clean) {
+                    return .Some(clean)
+                }
+            }
+        }
+        if item.name is .Some(n) {
+            if sanitize_find_term(n) is .Some(clean) {
+                return .Some(clean)
+            }
+        }
+        if item.base_type is .Some(bt) {
+            if sanitize_find_term(bt) is .Some(clean) {
+                return .Some(clean)
+            }
+        }
+        return .None
+    }
+
+    if is_find_base_type_item(item) {
+        if non_en {
+            if item.localized_name is .Some(loc) {
+                if sanitize_find_term(strip_superior_prefix(loc)) is .Some(clean) {
+                    return .Some(clean)
+                }
+            }
+        }
+        if item.base_type is .Some(bt) {
+            if sanitize_find_term(strip_superior_prefix(bt)) is .Some(clean) {
+                return .Some(clean)
+            }
+        }
+        if item.name is .Some(n) {
+            if sanitize_find_term(strip_superior_prefix(n)) is .Some(clean) {
+                return .Some(clean)
+            }
+        }
+        return .None
+    }
+
+    extract_anoint_find_term(item, anoint_db)
+}

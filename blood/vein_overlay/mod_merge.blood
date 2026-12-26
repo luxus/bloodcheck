@@ -37,6 +37,10 @@ priv fn same_str_list(a: [str], b: [str]) -> bool {
     true
 }
 
+priv fn modes_conflict(a: ModFilterMode, b: ModFilterMode) -> bool {
+    (a is .Include && b is .Exclude) || (a is .Exclude && b is .Include)
+}
+
 priv fn combine_mode(a: ModFilterMode, b: ModFilterMode) -> ModFilterMode {
     if a is .Include || b is .Include {
         return .Include
@@ -75,13 +79,18 @@ priv fn replace_first_number_in_text(raw: str, new_val_text: str) -> str {
                     i += 1
                 }
             }
-            // Also skip an optional parenthesized roll range right after the first number.
+            // Only skip a parenthesized numeric roll range (e.g. "(10-15)"), preserving non-roll "(...)".
             if i < n && raw.byte(i) == 40 {
                 let j: u64 = i + 1
+                let all_range = true
                 while j < n && raw.byte(j) != 41 {
+                    if !is_range_paren_byte(raw.byte(j)) {
+                        all_range = false
+                        break
+                    }
                     j += 1
                 }
-                if j < n && raw.byte(j) == 41 {
+                if all_range && j > i + 1 && j < n && raw.byte(j) == 41 {
                     i = j + 1
                 }
             }
@@ -105,9 +114,12 @@ priv fn replace_first_number_in_text(raw: str, new_val_text: str) -> str {
 
 /// Sums duplicate/hybrid explicit-family modifier rows sharing the same normalized `trade2` stat ID
 /// (mirroring GGG server-side stat summation and EE2's `sumStatsByModType`).
+/// Never merges conflicting `Include` and `Exclude` modes.
 pub fn merge_duplicate_explicit_rows(rows: Vec<ModFilterRow>, tolerance: f64) -> Vec<ModFilterRow> {
     let out: Vec<ModFilterRow> = []
     let merge_counts: Vec<u64> = []
+    let key_buckets: Map<str, Vec<u64>> = Map.new()
+
     for i in 0..rows.len() {
         let row = rows[i]
         if !can_merge_row(row) {
@@ -117,19 +129,26 @@ pub fn merge_duplicate_explicit_rows(rows: Vec<ModFilterRow>, tolerance: f64) ->
         }
         let key = normalized_merge_key(row)
         let target: Option<u64> = .None
-        for j in 0..out.len() {
-            if can_merge_row(out[j])
-                && normalized_merge_key(out[j]) == key
-                && same_str_list(out[j].alt_stat_ids.view_of(), row.alt_stat_ids.view_of())
-                && out[j].lower_is_better == row.lower_is_better
-            {
-                target = .Some(j)
-                break
+        if key_buckets.get_view(key) is .Some(bucket) {
+            for bi in 0..bucket.len() {
+                let idx = bucket[bi]
+                let cand = out[idx]
+                if same_str_list(cand.alt_stat_ids.view_of(), row.alt_stat_ids.view_of())
+                    && cand.lower_is_better == row.lower_is_better
+                    && !modes_conflict(cand.mode, row.mode)
+                {
+                    target = .Some(idx)
+                    break
+                }
             }
         }
         let .Some(idx) = target else {
+            let new_idx = out.len()
             out.push(row.clone())
             merge_counts.push(1u64)
+            let bucket = key_buckets.remove(key.clone()) ?? []
+            bucket.push(new_idx)
+            key_buckets.insert(key, move bucket)
             continue
         }
         let merged = out[idx].clone()
@@ -140,6 +159,7 @@ pub fn merge_duplicate_explicit_rows(rows: Vec<ModFilterRow>, tolerance: f64) ->
         merged.mode = combine_mode(merged.mode, row.mode)
         merged.filter_chase = merged.filter_chase || row.filter_chase
         merged.hidden = merged.hidden && row.hidden
+        merged.match_exact_origin = merged.match_exact_origin || row.match_exact_origin
         if row.origin is .Fractured {
             merged.origin = .Fractured
             if row.stat_id is .Some(fid) {
@@ -151,6 +171,12 @@ pub fn merge_duplicate_explicit_rows(rows: Vec<ModFilterRow>, tolerance: f64) ->
             (.None, .Some(b)) => { merged.tier = .Some(b) }
             _ => ()
         }
+        merged.roll_percentile = compute_roll_percentile(
+            merged.base_value,
+            merged.roll_min,
+            merged.roll_max,
+            merged.lower_is_better,
+        )
         merged.apply_tolerance(tolerance)
         out[idx] = merged
         merge_counts[idx] = next_count

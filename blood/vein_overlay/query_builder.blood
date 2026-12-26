@@ -116,7 +116,18 @@ pub fn suggest_max_bound(
     min_bound: Option<f64>,
     max_bound: Option<f64>,
 ) -> f64 {
-    let clamped = if tolerance < 0.0 { 0.0 } else if tolerance > 1.0 { 1.0 } else { tolerance }
+    if !std.f64.is_finite(value) {
+        return 0.0
+    }
+    let clamped = if !std.f64.is_finite(tolerance) {
+        0.9
+    } else if tolerance < 0.0 {
+        0.0
+    } else if tolerance > 1.0 {
+        1.0
+    } else {
+        tolerance
+    }
     let frac = 1.0 - clamped
     let is_decimal = std.f64.abs(value - std.f64.round(value)) > 0.000001
     let raw = if value >= 0.0 {
@@ -124,22 +135,34 @@ pub fn suggest_max_bound(
     } else {
         value * (1.0 - frac)
     }
+    if !std.f64.is_finite(raw) {
+        return value
+    }
+    // Subtract a tiny epsilon before ceil so IEEE-754 overshoot (e.g. 50.0 * 1.1 = 55.00000000000001)
+    // does not bump exact results up by 1.
     let suggested = if is_decimal {
-        std.f64.ceil(raw * 100.0) / 100.0
+        std.f64.ceil(raw * 100.0 - 1e-9) / 100.0
     } else {
-        std.f64.ceil(raw)
+        std.f64.ceil(raw - 1e-9)
+    }
+    if !std.f64.is_finite(suggested) {
+        return value
     }
     let (norm_lo, norm_hi): (Option<f64>, Option<f64>) = match (min_bound, max_bound) {
         (.Some(a), .Some(b)) => if a <= b { (.Some(a), .Some(b)) } else { (.Some(b), .Some(a)) }
         _ => (min_bound, max_bound)
     }
-    if norm_lo is .Some(lo) && suggested < lo {
+    if norm_lo is .Some(lo) && std.f64.is_finite(lo) && suggested < lo {
         suggested = lo
     }
-    if norm_hi is .Some(hi) && suggested > hi {
+    if norm_hi is .Some(hi) && std.f64.is_finite(hi) && suggested > hi {
         suggested = hi
     }
-    suggested
+    if suggested == 0.0 {
+        0.0
+    } else {
+        suggested
+    }
 }
 
 /// Builds a conservative `trade2` search request from a parsed PoE 2 item.

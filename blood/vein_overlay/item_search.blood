@@ -23,6 +23,54 @@ pub struct ItemSearchState {
     pub confirm_league: bool = false
 }
 
+/// Single-slot memoization cache for `search_economy_entry_indices`,
+/// keyed on `(snapshot_rev, query, category_index)`.
+pub struct SearchIndexCache {
+    pub snapshot_rev: u64 = 0
+    pub query: str = ""
+    pub category_index: u64 = 0
+    pub valid: bool = false
+    pub indices: Vec<u64> = []
+}
+
+/// Returns an empty `SearchIndexCache`.
+pub fn SearchIndexCache.new() -> SearchIndexCache {
+    SearchIndexCache {}
+}
+
+/// Invalidates any cached search results.
+pub fn SearchIndexCache.clear(mut cache: SearchIndexCache) {
+    cache.valid = false
+    cache.query = ""
+    cache.indices = []
+}
+
+/// Returns cached indices when `(snapshot_rev, query.trim(), category_index)` matches;
+/// otherwise recomputes via `search_economy_entry_indices`.
+pub fn SearchIndexCache.get_or_search(
+    mut cache: SearchIndexCache,
+    snapshot: vein_trade.EconomySnapshot,
+    snapshot_rev: u64,
+    query: str,
+    category_index: u64,
+) -> Vec<u64> {
+    let key_query = query.trim()
+    if cache.valid
+        && cache.snapshot_rev == snapshot_rev
+        && cache.category_index == category_index
+        && cache.query == key_query
+    {
+        return cache.indices.clone()
+    }
+    let computed = search_economy_entry_indices(snapshot, key_query, category_index)
+    cache.snapshot_rev = snapshot_rev
+    cache.category_index = category_index
+    cache.query = key_query.clone()
+    cache.indices = computed.clone()
+    cache.valid = true
+    computed
+}
+
 priv fn is_unique_entry(entry: vein_trade.EconomyEntry) -> bool {
     if entry.source is .Poe2Scout {
         return true
@@ -65,7 +113,7 @@ priv fn match_score(mut matcher: fuzzy.Matcher, entry: vein_trade.EconomyEntry, 
 
 /// Returns all matching entry indices into `snapshot.entries`, ranked by match tier (0..3),
 /// Smith-Waterman fuzzy score descending (`pkg/fuzzy`), descending value (`divine_value` else
-/// `exalted_value * 0.001`), then alphabetical `name`.
+/// `exalted_value / snapshot.divine_to_exalted`), then alphabetical `name`.
 pub fn search_economy_entry_indices(
     snapshot: vein_trade.EconomySnapshot,
     query: str,
@@ -73,6 +121,11 @@ pub fn search_economy_entry_indices(
 ) -> Vec<u64> {
     let needle_raw = query.trim()
     let needle_lower = vein_core.ascii_lower_str(needle_raw)
+    let ex_to_div = if std.f64.is_finite(snapshot.divine_to_exalted) && snapshot.divine_to_exalted > 1e-12 {
+        1.0 / snapshot.divine_to_exalted
+    } else {
+        0.0
+    }
     let matcher = fuzzy.Matcher.new(.Smart)
     let ranked: Vec<(u8, i64, f64, u64, str)> = []
     for i in 0..snapshot.entries.len() {
@@ -86,10 +139,12 @@ pub fn search_economy_entry_indices(
             let .Some(pair) = match_score(mut matcher, entry, needle_raw, needle_lower) else { continue }
             pair
         }
-        let sort_val = if entry.divine_value > 0.0 {
+        let sort_val = if std.f64.is_finite(entry.divine_value) && entry.divine_value > 0.0 {
             entry.divine_value
+        } else if std.f64.is_finite(entry.exalted_value) && entry.exalted_value > 0.0 {
+            entry.exalted_value * ex_to_div
         } else {
-            entry.exalted_value * 0.001
+            0.0
         }
         ranked.push((tier, fscore, sort_val, i, entry.name.clone()))
     }
@@ -101,8 +156,16 @@ pub fn search_economy_entry_indices(
         if a.1 != b.1 {
             return b.1.cmp(a.1)
         }
-        if a.2 != b.2 {
-            return b.2.cmp(a.2)
+        let a_fin = std.f64.is_finite(a.2)
+        let b_fin = std.f64.is_finite(b.2)
+        if a_fin && b_fin {
+            if a.2 != b.2 {
+                return b.2.cmp(a.2)
+            }
+        } else if a_fin {
+            return .Less
+        } else if b_fin {
+            return .Greater
         }
         a.4.cmp(b.4)
     }

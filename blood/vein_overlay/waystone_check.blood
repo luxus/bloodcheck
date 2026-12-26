@@ -1,0 +1,165 @@
+namespace vein_overlay
+
+/// Summary status produced by evaluating a map/waystone filter pattern against an item's mods.
+@derive(Copy, Eq)
+pub enum WaystoneRegexStatus {
+    Good
+    Bad
+    Neutral
+}
+
+/// Verdict returned by `evaluate_waystone_regex`.
+pub struct WaystoneRegexVerdict {
+    pub status: WaystoneRegexStatus = .Neutral
+    pub matched_positive_indices: Vec<u64> = []
+    pub offending_mod_indices: Vec<u64> = []
+    pub missing_positive_tokens: Vec<str> = []
+}
+
+priv struct RegexToken {
+    pub negated: bool
+    pub text: str
+}
+
+priv fn is_pattern_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+priv fn parse_waystone_tokens(pattern: str) -> Vec<RegexToken> {
+    let tokens: Vec<RegexToken> = []
+    let n = pattern.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && is_pattern_ws(pattern.byte(i)) {
+            i += 1
+        }
+        if i >= n {
+            break
+        }
+        let negated = false
+        if pattern.byte(i) == 33 {
+            negated = true
+            i += 1
+            if i >= n || is_pattern_ws(pattern.byte(i)) {
+                continue
+            }
+        }
+        let out = ""
+        if pattern.byte(i) == 34 {
+            i += 1
+            while i < n {
+                let b = pattern.byte(i)
+                if b == 92 && i + 1 < n {
+                    let nb = pattern.byte(i + 1)
+                    if nb == 34 || nb == 92 {
+                        out.push(pattern[i + 1..i + 2])
+                        i += 2
+                        continue
+                    }
+                }
+                if b == 34 {
+                    i += 1
+                    break
+                }
+                let seg = i
+                i += 1
+                while i < n && pattern.byte(i) != 34 && pattern.byte(i) != 92 {
+                    i += 1
+                }
+                out.push(pattern[seg..i])
+            }
+        } else {
+            let seg = i
+            while i < n && !is_pattern_ws(pattern.byte(i)) {
+                i += 1
+            }
+            out.push(pattern[seg..i])
+        }
+        let trimmed = out.trim().clone()
+        if !trimmed.is_empty() {
+            tokens.push(RegexToken { negated, text: trimmed })
+        }
+    }
+    tokens
+}
+
+priv fn mod_matches_token(raw_lower: str, clean_lower: str, token_text: str) -> bool {
+    let lower_tok = vein_core.ascii_lower_str(token_text)
+    if lower_tok.is_empty() {
+        return false
+    }
+    let parts = lower_tok.split("|")
+    for i in 0..parts.len() {
+        let alt = parts[i].trim()
+        if alt.is_empty() {
+            continue
+        }
+        if raw_lower.contains(alt) || clean_lower.contains(alt) {
+            return true
+        }
+    }
+    false
+}
+
+/// Evaluates a PoE-style waystone regex filter containing `!negated` and positive
+/// quoted/space-separated tokens (with optional `|` alternation) against `item.modifiers`.
+pub fn evaluate_waystone_regex(
+    item: vein_core.ParsedItem,
+    pattern: str,
+) -> WaystoneRegexVerdict {
+    let tokens = parse_waystone_tokens(pattern)
+    if tokens.is_empty() {
+        return WaystoneRegexVerdict { status: .Neutral }
+    }
+
+    let raw_mods: Vec<str> = []
+    let clean_mods: Vec<str> = []
+    for i in 0..item.modifiers.len() {
+        let raw_low = vein_core.ascii_lower_str(item.modifiers[i].text)
+        let stripped_low = strip_paren_roll_ranges(raw_low)
+        raw_mods.push(raw_low)
+        clean_mods.push(stripped_low)
+    }
+
+    let matched_positive: Vec<u64> = []
+    let offending: Vec<u64> = []
+    let missing_positive: Vec<str> = []
+
+    for ti in 0..tokens.len() {
+        let tok = tokens[ti]
+        if tok.negated {
+            for mi in 0..raw_mods.len() {
+                if mod_matches_token(raw_mods[mi], clean_mods[mi], tok.text) {
+                    if !offending.contains(mi) {
+                        offending.push(mi)
+                    }
+                }
+            }
+        } else {
+            let hit = false
+            for mi in 0..raw_mods.len() {
+                if mod_matches_token(raw_mods[mi], clean_mods[mi], tok.text) {
+                    hit = true
+                    if !matched_positive.contains(mi) {
+                        matched_positive.push(mi)
+                    }
+                }
+            }
+            if !hit {
+                missing_positive.push(tok.text.clone())
+            }
+        }
+    }
+
+    let status: WaystoneRegexStatus = if !offending.is_empty() || !missing_positive.is_empty() {
+        .Bad
+    } else {
+        .Good
+    }
+    WaystoneRegexVerdict {
+        status
+        matched_positive_indices: matched_positive
+        offending_mod_indices: offending
+        missing_positive_tokens: missing_positive
+    }
+}

@@ -1,0 +1,330 @@
+namespace vein_overlay
+
+test "P0 req_lvl invert_include_as_max emits max bound even when is_range is true" {
+    let item = vein_core.ParsedItem {
+        item_class: "Body Armours"
+        category: .Some(.BodyArmour)
+        rarity: .Some(.Rare)
+        item_level: .Some(65)
+        requirements: vein_core.Requirements { level: .Some(60) }
+    }
+    let rules = vein_core.SmartRuleSet.ee2_parity_rules()
+    let toggles = ItemFilterToggles.from_item_with_rules(item, 0.9, "securable", rules, false)
+    assert toggles.req_lvl.is_range
+    assert toggles.req_lvl.invert_include_as_max
+    assert toggles.req_lvl.mode is .Off
+    assert toggles.req_lvl.min_text == "60"
+
+    // Turning it on must emit max: 60 (never min: 60).
+    toggles.req_lvl.mode = .Include
+    let .Some(r_inc) = toggles.req_lvl.to_filter_range() else { assert false; return }
+    assert r_inc.min.is_none()
+    let .Some(max_v) = r_inc.max else { assert false; return }
+    assert std.f64.abs(max_v - 60.0) < 1e-6
+
+    // Explicit max_text overrides fallback min_text when included.
+    toggles.req_lvl.max_text = "55"
+    let .Some(r_override) = toggles.req_lvl.to_filter_range() else { assert false; return }
+    assert r_override.min.is_none()
+    let .Some(max_ov) = r_override.max else { assert false; return }
+    assert std.f64.abs(max_ov - 55.0) < 1e-6
+
+    // Exclude flips back to min bound.
+    toggles.req_lvl.mode = .Exclude
+    toggles.req_lvl.max_text = ""
+    let .Some(r_exc) = toggles.req_lvl.to_filter_range() else { assert false; return }
+    assert r_exc.max.is_none()
+    let .Some(min_e) = r_exc.min else { assert false; return }
+    assert std.f64.abs(min_e - 60.0) < 1e-6
+}
+
+test "P0 single-bound NumericFilterField.step_bound(false, ...) writes min_text and preserves 0.01 rounding" {
+    let reload = NumericFilterField.new_numeric(
+        .Some(1.25),
+        NumericFieldOptions {
+            tolerance: 1.0
+            start_enabled: true
+            is_decimal: true
+            invert_include_as_max: true
+        },
+    )
+    assert !reload.is_range
+    assert reload.min_text == "1.25"
+    assert reload.step_bound(false, 1)
+    assert reload.min_text == "1.35"
+    assert reload.max_text.is_empty()
+    let .Some(r) = reload.to_filter_range() else { assert false; return }
+    let .Some(max_v) = r.max else { assert false; return }
+    assert std.f64.abs(max_v - 1.35) < 1e-6
+}
+
+test "P0 fixed lower-is-better mod stores max_text, NaN roll_percentile is None, decimal step keeps 0.01" {
+    let fixed_inv = vein_core.ParsedModifier {
+        origin: .Explicit
+        text: "12% reduced Mana Cost of Skills"
+        stat_id: .Some("explicit.stat_mana_cost")
+        lower_is_better: true
+        unscalable: true
+        values: [vein_core.ModValue { value: 12.0 }]
+    }
+    let frow = ModFilterRow.from_parsed(
+        fixed_inv,
+        ModFilterBuildOptions { is_unique: true, has_advanced_mods: true },
+        .None,
+        .None,
+    )
+    assert frow.fixed_roll
+    assert frow.min_text.is_empty()
+    assert frow.max_text == "12"
+
+    let nan_val = 0.0 / 0.0
+    assert compute_roll_percentile(.Some(nan_val), .Some(0.0), .Some(10.0), false).is_none()
+    assert compute_roll_percentile(.Some(5.0), .Some(nan_val), .Some(10.0), false).is_none()
+    assert compute_roll_percentile(.Some(5.0), .Some(0.0), .Some(nan_val), false).is_none()
+
+    let dec_mod = vein_core.ParsedModifier {
+        origin: .Explicit
+        text: "1.25% increased Attack Speed"
+        stat_id: .Some("explicit.stat_aps")
+        values: [vein_core.ModValue { value: 1.25, min: .Some(1.0), max: .Some(2.0) }]
+    }
+    let drow = ModFilterRow.from_parsed(
+        dec_mod,
+        ModFilterBuildOptions { initial_selected: true, tolerance: 1.0 },
+        .None,
+        .None,
+    )
+    drow.min_text = "1.25"
+    assert drow.step_bound(true, 1)
+    assert drow.min_text == "1.35"
+}
+
+test "query_builder suggest_max_bound avoids IEEE-754 ceil off-by-one and guards non-finite" {
+    assert suggest_max_bound(50.0, 0.9, .None, .None) == 55.0
+    assert suggest_max_bound(100.0, 0.9, .None, .None) == 110.0
+    assert suggest_max_bound(50.0, 1.0, .None, .None) == 50.0
+    assert suggest_max_bound(-65.0, 0.9, .None, .None) == -58.0
+    assert suggest_max_bound(0.0 / 0.0, 0.9, .None, .None) == 0.0
+    assert suggest_max_bound(1.0 / 0.0, 0.9, .None, .None) == 0.0
+    assert suggest_max_bound(50.0, 0.0 / 0.0, .None, .None) == 55.0
+}
+
+test "mod_merge keeps conflicting Include/Exclude separate, preserves match_exact_origin, recomputes percentile, keeps non-roll parens" {
+    let r_inc = ModFilterRow.from_parsed(
+        vein_core.ParsedModifier {
+            origin: .Prefix
+            stat_id: .Some("explicit.stat_3299347043")
+            text: "+80(70-90) to maximum Life (local)"
+            values: [vein_core.ModValue { value: 80.0, min: .Some(70.0), max: .Some(90.0) }]
+        },
+        ModFilterBuildOptions { initial_selected: true, tolerance: 0.9 },
+        .None,
+        .None,
+    )
+    let r_exc = r_inc.clone()
+    r_exc.mode = .Exclude
+    let separated = merge_duplicate_explicit_rows([r_inc, r_exc], 0.9)
+    assert separated.len() == 2
+    assert separated[0].mode is .Include
+    assert separated[1].mode is .Exclude
+
+    // Non-roll parenthesized text directly after first number must be preserved.
+    let p1 = ModFilterRow.from_parsed(
+        vein_core.ParsedModifier {
+            origin: .Explicit
+            stat_id: .Some("explicit.stat_test_paren")
+            text: "+10(local) to Strength"
+            values: [vein_core.ModValue { value: 10.0, min: .Some(10.0), max: .Some(20.0) }]
+        },
+        ModFilterBuildOptions { initial_selected: true, tolerance: 1.0 },
+        .None,
+        .None,
+    )
+    let p2 = ModFilterRow.from_parsed(
+        vein_core.ParsedModifier {
+            origin: .Fractured
+            stat_id: .Some("fractured.stat_test_paren")
+            text: "+15(local) to Strength"
+            values: [vein_core.ModValue { value: 15.0, min: .Some(10.0), max: .Some(20.0) }]
+        },
+        ModFilterBuildOptions { initial_selected: false, tolerance: 1.0 },
+        .None,
+        .None,
+    )
+    p2.match_exact_origin = true
+    let merged = merge_duplicate_explicit_rows([p1, p2], 1.0)
+    assert merged.len() == 1
+    assert merged[0].match_exact_origin
+    assert merged[0].origin is .Fractured
+    assert merged[0].text.contains("(local)")
+    assert merged[0].text.contains("+25")
+    // Summed value 25 within [20, 40] -> percentile 0.25.
+    let .Some(pct) = merged[0].roll_percentile else { assert false; return }
+    assert std.f64.abs(pct - 0.25) < 1e-6
+}
+
+test "market_analysis guards FX rates, aligns unnormalized mode, handles future ts, and caches" {
+    let bad_snap = vein_trade.EconomySnapshot {
+        league: "Standard"
+        updated_at_unix: 1000
+        divine_to_exalted: 0.0 / 0.0
+        divine_to_chaos: 1e-20
+        ninja_count: 0
+        scout_count: 0
+        entries: []
+    }
+    assert currency_to_exalted("divine", 2.0, .Some(bad_snap.clone())).is_none()
+    assert currency_to_exalted("chaos", 2.0, .Some(bad_snap)).is_none()
+
+    // Unconvertible listings must be excluded from valid_count.
+    let res_unconv = vein_trade.PriceCheckResult {
+        query_id: "q-unconv"
+        total: 4
+        browser_url: ""
+        listings: [
+            vein_trade.TradeListing { id: "1", account_name: "a", amount: 10.0, currency: "unknown_orb", indexed: .Some("2099-01-01T00:00:00Z"), listed_times: 1 },
+            vein_trade.TradeListing { id: "2", account_name: "b", amount: 12.0, currency: "unknown_orb", indexed: .None, listed_times: 1 },
+            vein_trade.TradeListing { id: "3", account_name: "c", amount: 14.0, currency: "exalted", indexed: .Some("2099-01-01T00:00:00Z"), listed_times: 1 },
+            vein_trade.TradeListing { id: "4", account_name: "d", amount: 100.0, currency: "exalted", indexed: .Some("2099-01-01T00:00:00Z"), listed_times: 1 },
+        ]
+        distribution: .None
+    }
+    let rules = vein_core.MarketAnalysisRules {}
+    let a = analyze_market(res_unconv.clone(), .None, 1_760_000_000, rules)
+    // Dominant currency is tied (2 unknown_orb vs 2 exalted); only the 2 dominant listings count as valid.
+    assert a.valid_count == 2
+    assert a.fixer_count == 0
+    assert a.normalized_amount.is_some()
+
+    // Cache hit within same minute bucket and miss when bucket/rev changes.
+    let cache = MarketAnalysisCache.new()
+    let c1 = cache.get_or_compute_with_rev(res_unconv.clone(), .None, 1u64, 1_760_000_010, rules)
+    assert cache.valid
+    assert cache.snapshot_rev == 1u64
+    let c2 = cache.get_or_compute_with_rev(res_unconv.clone(), .None, 1u64, 1_760_000_050, rules)
+    assert c2.valid_count == c1.valid_count
+    let _ = cache.get_or_compute_with_rev(res_unconv, .None, 2u64, 1_760_000_050, rules)
+    assert cache.snapshot_rev == 2u64
+}
+
+test "item_search uses divine_to_exalted fallback, guards NaN sort, and caches results" {
+    let snap = vein_trade.EconomySnapshot {
+        league: "Standard"
+        updated_at_unix: 1_760_000_000
+        divine_to_exalted: 10.0
+        divine_to_chaos: 5.0
+        ninja_count: 3
+        scout_count: 0
+        entries: [
+            vein_trade.EconomyEntry { name: "NanItem", category: "Currency", source: .PoeNinja, chaos_value: 0.0, divine_value: 0.0 / 0.0, exalted_value: 0.0 },
+            vein_trade.EconomyEntry { name: "ExItem", category: "Currency", source: .PoeNinja, chaos_value: 0.0, divine_value: 0.0, exalted_value: 50.0 },
+            vein_trade.EconomyEntry { name: "DivItem", category: "Currency", source: .PoeNinja, chaos_value: 0.0, divine_value: 2.0, exalted_value: 20.0 },
+        ]
+    }
+    // With divine_to_exalted = 10, ExItem (50 ex = 5 div) ranks above DivItem (2 div), and NanItem last.
+    let cache = SearchIndexCache.new()
+    let idx = cache.get_or_search(snap.clone(), 42u64, "", 0)
+    assert idx.len() == 3
+    assert snap.entries[idx[0]].name == "ExItem"
+    assert snap.entries[idx[1]].name == "DivItem"
+    assert snap.entries[idx[2]].name == "NanItem"
+
+    // Repeated call hits cache cleanly.
+    let idx2 = cache.get_or_search(snap.clone(), 42u64, "  ", 0)
+    assert idx2.len() == 3
+    assert cache.snapshot_rev == 42u64
+
+    let idx3 = cache.get_or_search(snap, 43u64, "ex", 0)
+    assert idx3.len() == 1
+    assert cache.snapshot_rev == 43u64
+}
+
+test "format_compact_count boundary promotion and huge value clamp" {
+    assert format_compact_count(999999.96) == "1.0M"
+    assert format_compact_count(999950.0) == "1.0M"
+    assert format_compact_count(999949.0) == "999.9k"
+    assert format_compact_count(999.996) == "1.0k"
+    assert format_compact_count(1.0e25) == ""
+    assert format_compact_count(0.0 / 0.0) == ""
+}
+
+test "extract_find_term and extract_anoint_find_term handle unique, currency, localized, superior, sanitize, length cap" {
+    let uniq = vein_core.ParsedItem {
+        rarity: .Some(.Unique)
+        name: .Some("Astramentis\r\nBad")
+        base_type: .Some("Stellar Amulet")
+    }
+    assert extract_find_term(uniq, .None) is .Some("Astramentis Bad")
+
+    let uniq_de = vein_core.ParsedItem {
+        rarity: .Some(.Unique)
+        detected_lang: "de"
+        name: .Some("Headhunter")
+        localized_name: .Some("Kopfjäger")
+    }
+    assert extract_find_term(uniq_de, .None) is .Some("Kopfjäger")
+
+    let gem = vein_core.ParsedItem {
+        rarity: .Some(.Gem)
+        category: .Some(.SkillGem)
+        base_type: .Some("Superior Spark")
+    }
+    assert extract_find_term(gem, .None) is .Some("Spark")
+
+    let ws = vein_core.ParsedItem {
+        rarity: .Some(.Normal)
+        category: .Some(.Waystone)
+        base_type: .Some("Superior Waystone (Tier 15)")
+    }
+    assert extract_find_term(ws, .None) is .Some("Waystone (Tier 15)")
+
+    let long_name = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_EXTRA_TEXT_LONG"
+    let long_item = vein_core.ParsedItem {
+        rarity: .Some(.Unique)
+        name: .Some(long_name)
+    }
+    let .Some(capped) = extract_find_term(long_item, .None) else { assert false; return }
+    assert capped.len() <= MAX_FIND_TERM_CHARS
+
+    let anoint_json = "{\"test notable\": [0, 3, 7]}"
+    let .Some(db) = vein_core.load_anointment_db(anoint_json) else { assert false; return }
+    let amu = vein_core.ParsedItem {
+        rarity: .Some(.Rare)
+        category: .Some(.Amulet)
+        modifiers: [
+            vein_core.ParsedModifier { origin: .Enchant, text: "Allocates Test Notable (enchant)" }
+        ]
+    }
+    assert extract_anoint_find_term(amu.clone(), .Some(db.clone())) is .Some("Test Notable")
+    assert extract_find_term(amu, .Some(db)) is .Some("Test Notable")
+}
+
+test "evaluate_waystone_regex checks positive, negated, quoted, and alternation tokens" {
+    let ws = vein_core.ParsedItem {
+        category: .Some(.Waystone)
+        modifiers: [
+            vein_core.ParsedModifier { text: "Monsters reflect 15(10-20)% of Physical Damage" }
+            vein_core.ParsedModifier { text: "+35% Pack Size" }
+            vein_core.ParsedModifier { text: "Players are cursed with Temporal Chains" }
+        ]
+    }
+    let good = evaluate_waystone_regex(ws.clone(), "\"pack size\" !\"no regen\"")
+    assert good.status is .Good
+    assert good.matched_positive_indices.len() == 1
+    assert good.matched_positive_indices[0] == 1
+    assert good.offending_mod_indices.is_empty()
+
+    let bad_neg = evaluate_waystone_regex(ws.clone(), "!\"reflect|no regen\" \"pack size\"")
+    assert bad_neg.status is .Bad
+    assert bad_neg.offending_mod_indices.len() == 1
+    assert bad_neg.offending_mod_indices[0] == 0
+    assert bad_neg.matched_positive_indices.len() == 1
+
+    let bad_miss = evaluate_waystone_regex(ws.clone(), "delirium")
+    assert bad_miss.status is .Bad
+    assert bad_miss.missing_positive_tokens.len() == 1
+    assert bad_miss.missing_positive_tokens[0] == "delirium"
+
+    let neutral = evaluate_waystone_regex(ws, "   ")
+    assert neutral.status is .Neutral
+}
