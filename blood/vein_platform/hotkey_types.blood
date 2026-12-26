@@ -455,24 +455,24 @@ pub fn HotkeyConfig.from_settings(settings: AppSettings) -> HotkeyConfig {
     let macros: Vec<(HotkeyBinding, MacroAction)> = []
     for i in 0..settings.chat_commands.len() {
         let command = settings.chat_commands[i]
-        if optional_binding(command.hotkey.clone()) is .Some(binding) {
+        if optional_binding(command.hotkey) is .Some(binding) {
             macros.push((binding, .ChatCommand(command.id.clone())))
         }
     }
     for i in 0..settings.regex_hotkeys.len() {
         let entry = settings.regex_hotkeys[i]
-        if optional_binding(entry.hotkey.clone()) is .Some(binding) {
+        if optional_binding(entry.hotkey) is .Some(binding) {
             macros.push((binding, .RegexHotkey(entry.id.clone())))
         }
     }
     HotkeyConfig {
-        price_check_hold: optional_binding(settings.hotkey_hold.clone())
-        price_check_locked: optional_binding(settings.hotkey_locked.clone())
-        open_settings: optional_binding(settings.hotkey_settings.clone())
-        item_search: optional_binding(settings.hotkey_item_search.clone())
-        find_item: parse_hotkey_spec(settings.hotkey_find_item.clone())
-        open_wiki: parse_hotkey_spec(settings.hotkey_open_wiki.clone())
-        open_coe: parse_hotkey_spec(settings.hotkey_open_coe.clone())
+        price_check_hold: optional_binding(settings.hotkey_hold)
+        price_check_locked: optional_binding(settings.hotkey_locked)
+        open_settings: optional_binding(settings.hotkey_settings)
+        item_search: optional_binding(settings.hotkey_item_search)
+        find_item: parse_hotkey_spec(settings.hotkey_find_item)
+        open_wiki: parse_hotkey_spec(settings.hotkey_open_wiki)
+        open_coe: parse_hotkey_spec(settings.hotkey_open_coe)
         macros: macros
     }
 }

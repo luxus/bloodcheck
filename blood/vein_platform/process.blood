@@ -323,10 +323,11 @@ priv fn read_limited_bytes(path: str, limit: u64) -> Option<Vec<u8>> needs { std
 }
 
 priv fn rfind_byte(s: str, target: u8) -> Option<u64> {
-    let i = s.len()
+    let b: [u8] = s
+    let i = b.len()
     while i > 0 {
         i -= 1
-        if s.byte(i) == target {
+        if b[i] == target {
             return .Some(i)
         }
     }
@@ -346,14 +347,15 @@ priv fn parse_u32(s: str) -> Option<u32> {
 
 priv fn split_ascii_whitespace(s: str) -> Vec<str> {
     let out: Vec<str> = []
-    let n = s.len()
+    let b: [u8] = s
+    let n = b.len()
     let i: u64 = 0
     while i < n {
-        while i < n && is_ascii_ws(s.byte(i)) {
+        while i < n && is_ascii_ws(b[i]) {
             i += 1
         }
         let start = i
-        while i < n && !is_ascii_ws(s.byte(i)) {
+        while i < n && !is_ascii_ws(b[i]) {
             i += 1
         }
         if i > start {

@@ -41,7 +41,7 @@ pub struct SystemTray {
 
 /// Registers the OS system tray icon, returning `.None` if no tray host or D-Bus session is available.
 pub fn SystemTray.start(league: str) -> Option<SystemTray> needs { LinuxNative, WindowsNative } {
-    let tip = format_tray_tooltip(league.clone(), .None)
+    let tip = format_tray_tooltip(league, .None)
     let is_win = std.os.target() is .Windows
     let handle: i64 = provide { std.mem.Arena } {
         let c_league = (try std.ffi.CStr.from_str(league)).ok() ?? return .None

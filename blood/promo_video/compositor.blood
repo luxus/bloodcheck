@@ -61,7 +61,7 @@ pub fn scene_list() -> Vec<SceneMeta> {
             pill: "NATIVE"
             title: "47 THEMES"
             sub1: "WAYLAND + HYPRLAND"
-            sub2: "RUST + BLOOD POWERED"
+            sub2: "PURE BLOOD POWERED"
         },
     ]
 }
@@ -141,6 +141,7 @@ priv fn blit_rgba_alpha(
 ) {
     if !(opacity > 0.001) { return }
     let op = if opacity > 1.0 { 1.0 } else { opacity }
+    let op_scale = op / 255.0
     for sy in 0..src_h {
         let py = dst_y + sy.to_i64()
         if py < 0 || py >= fb_h.to_i64() { continue }
@@ -150,7 +151,9 @@ priv fn blit_rgba_alpha(
             let px = dst_x + sx.to_i64()
             if px < 0 || px >= fb_w.to_i64() { continue }
             let si = src_row + sx * 4
-            let sa = (src[si + 3].to_f32() / 255.0) * op
+            let sa_raw = src[si + 3]
+            if sa_raw == 0 { continue }
+            let sa = sa_raw.to_f32() * op_scale
             if sa <= 0.001 { continue }
             let di = fb_row + px.to_u64() * 4
             if sa >= 0.999 {
@@ -185,6 +188,9 @@ priv fn fill_rect_alpha(
     if !(alpha > 0.001) { return }
     let a = if alpha > 1.0 { 1.0 } else { alpha }
     let inv = 1.0 - a
+    let rf = r.to_f32() * a
+    let gf = g.to_f32() * a
+    let bf = b.to_f32() * a
     let xs = if x0 < 0 { 0u64 } else { x0.to_u64() }
     let ys = if y0 < 0 { 0u64 } else { y0.to_u64() }
     let xe_i = x0 + rw.to_i64()
@@ -197,9 +203,9 @@ priv fn fill_rect_alpha(
         let row = py * fb_w * 4
         for px in xs..xe {
             let i = row + px * 4
-            fb[i] = (fb[i].to_f32() * inv + r.to_f32() * a).to_u8()
-            fb[i + 1] = (fb[i + 1].to_f32() * inv + g.to_f32() * a).to_u8()
-            fb[i + 2] = (fb[i + 2].to_f32() * inv + b.to_f32() * a).to_u8()
+            fb[i] = (fb[i].to_f32() * inv + rf).to_u8()
+            fb[i + 1] = (fb[i + 1].to_f32() * inv + gf).to_u8()
+            fb[i + 2] = (fb[i + 2].to_f32() * inv + bf).to_u8()
             fb[i + 3] = 255
         }
     }

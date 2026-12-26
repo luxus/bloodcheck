@@ -56,6 +56,7 @@ typedef struct SdBusApi {
     int (*msg_enter_container)(sd_bus_message *m, char type, const char *contents);
     int (*msg_exit_container)(sd_bus_message *m);
     int (*msg_skip)(sd_bus_message *m, const char *types);
+    void (*error_free)(sd_bus_error *e);
 } SdBusApi;
 
 static int load_sdbus(SdBusApi *api) {
@@ -98,6 +99,7 @@ static int load_sdbus(SdBusApi *api) {
     LOAD_SYM(msg_enter_container, "sd_bus_message_enter_container");
     LOAD_SYM(msg_exit_container, "sd_bus_message_exit_container");
     LOAD_SYM(msg_skip, "sd_bus_message_skip");
+    LOAD_SYM(error_free, "sd_bus_error_free");
 #undef LOAD_SYM
     return 0;
 }
@@ -300,12 +302,7 @@ static void push_action(LinuxTray *t, uint8_t code) {
 }
 
 static int make_nb_pipe(int fds[2]) {
-    if (pipe(fds) != 0) return -1;
-    for (int i = 0; i < 2; i++) {
-        int fl = fcntl(fds[i], F_GETFL, 0);
-        if (fl >= 0) fcntl(fds[i], F_SETFL, fl | O_NONBLOCK);
-        fcntl(fds[i], F_SETFD, FD_CLOEXEC);
-    }
+    if (pipe2(fds, O_NONBLOCK | O_CLOEXEC) != 0) return -1;
     return 0;
 }
 
@@ -317,20 +314,6 @@ static int append_dict_str(SdBusApi *api, sd_bus_message *m, const char *k, cons
     r = api->msg_open_container(m, 'v', "s");
     if (r < 0) return r;
     r = api->msg_append_basic(m, 's', v ? v : "");
-    if (r < 0) return r;
-    r = api->msg_close_container(m);
-    if (r < 0) return r;
-    return api->msg_close_container(m);
-}
-
-static int append_dict_obj(SdBusApi *api, sd_bus_message *m, const char *k, const char *v) {
-    int r = api->msg_open_container(m, 'e', "sv");
-    if (r < 0) return r;
-    r = api->msg_append_basic(m, 's', k);
-    if (r < 0) return r;
-    r = api->msg_open_container(m, 'v', "o");
-    if (r < 0) return r;
-    r = api->msg_append_basic(m, 'o', v);
     if (r < 0) return r;
     r = api->msg_close_container(m);
     if (r < 0) return r;
@@ -849,6 +832,7 @@ int64_t vein_platform_linux_tray_start(const char *league, const char *tooltip) 
         t->bus_name
     );
     if (reply) t->api.msg_unref(reply);
+    t->api.error_free(&err);
     t->api.flush(t->bus);
 
     if (pthread_create(&t->thread, NULL, tray_thread_main, t) != 0) goto fail;
@@ -878,7 +862,10 @@ int32_t vein_platform_linux_tray_poll(int64_t handle) {
     if (handle == 0) return 0;
     LinuxTray *t = (LinuxTray *)(intptr_t)handle;
     uint8_t b = 0;
-    ssize_t n = read(t->action_pipe[0], &b, 1);
+    ssize_t n;
+    do {
+        n = read(t->action_pipe[0], &b, 1);
+    } while (n < 0 && errno == EINTR);
     return n == 1 ? (int32_t)b : 0;
 }
 

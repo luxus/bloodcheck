@@ -16,6 +16,12 @@ function formatTime(iso) {
 }
 
 function renderStatus(status) {
+  if (!status || typeof status !== "object") {
+    const msgEl = document.getElementById("status-msg");
+    msgEl.textContent = "No response from extension background worker.";
+    msgEl.className = "msg error";
+    return;
+  }
   setPill(
     "poesessid",
     status.has_poesessid ? "present" : "missing",
@@ -82,6 +88,9 @@ document.getElementById("sync-btn").addEventListener("click", async () => {
       msgEl.className = "msg error";
     }
     await refresh();
+  } catch (err) {
+    msgEl.textContent = err instanceof Error ? err.message : String(err);
+    msgEl.className = "msg error";
   } finally {
     btn.disabled = false;
   }

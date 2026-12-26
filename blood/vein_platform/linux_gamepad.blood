@@ -209,10 +209,7 @@ priv fn query_abs_ranges(fd: i32) -> GamepadAbsRanges needs { LinuxNative } {
 }
 
 priv fn open_gamepad_fds() -> Vec<i32> needs { LinuxNative } {
-    let buf: Vec<i32> = Vec.with_capacity(MAX_GAMEPAD_FDS)
-    for _ in 0..MAX_GAMEPAD_FDS {
-        buf.push(-1i32)
-    }
+    let buf: Vec<i32> = Vec.filled(MAX_GAMEPAD_FDS, -1i32)
     let count = LinuxNative.evdev_open_gamepads(mut buf.items.slice_mut(0, MAX_GAMEPAD_FDS))
     if count <= 0 {
         return []

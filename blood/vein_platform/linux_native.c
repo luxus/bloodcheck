@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
 #include <stddef.h>
@@ -18,6 +19,7 @@
 #include <sys/time.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef MSG_NOSIGNAL
@@ -76,6 +78,9 @@ static int write_all_sock(int fd, const uint8_t *buf, size_t len) {
             }
             return -1;
         }
+        if (n == 0) {
+            return -1;
+        }
         off += (size_t)n;
     }
     return 0;
@@ -103,7 +108,7 @@ int vein_platform_unix_request(
     size_t out_cap,
     int timeout_ms
 ) {
-    if (!sock_path || (req_len > 0 && !req) || (out_cap > 0 && !out_buf)) {
+    if (!sock_path || (req_len > 0 && !req) || (out_cap > 0 && !out_buf) || out_cap > (size_t)INT_MAX) {
         return -1;
     }
     struct sockaddr_un addr;
@@ -166,6 +171,9 @@ int vein_platform_unix_server_bind(const char *sock_path) {
 
     struct stat st;
     if (lstat(sock_path, &st) == 0) {
+        if (!S_ISSOCK(st.st_mode)) {
+            return -1;
+        }
         int probe = socket(AF_UNIX, SOCK_STREAM, 0);
         if (probe < 0) {
             return -1;
@@ -353,6 +361,9 @@ static int write_all_fd(int fd, const uint8_t *buf, size_t len) {
             if (errno == EINTR) {
                 continue;
             }
+            return -1;
+        }
+        if (n == 0) {
             return -1;
         }
         off += (size_t)n;
@@ -816,6 +827,7 @@ static int write_all_clip(int fd, const uint8_t *buf, size_t len) {
             if (errno == EINTR) continue;
             return -1;
         }
+        if (n == 0) return -1;
         off += (size_t)n;
     }
     return 0;
@@ -870,7 +882,7 @@ int32_t vein_platform_linux_clip_write(const uint8_t *data, size_t len, const ch
 }
 
 int32_t vein_platform_linux_clip_read(uint8_t *out_buf, size_t out_cap, const char *x11_display) {
-    if (!out_buf || out_cap == 0) return -1;
+    if (!out_buf || out_cap == 0 || out_cap > (size_t)INT_MAX) return -1;
     int out_pipe[2];
     if (pipe(out_pipe) != 0) return -1;
     set_fd_cloexec(out_pipe[0]);
@@ -906,14 +918,14 @@ int32_t vein_platform_linux_clip_read(uint8_t *out_buf, size_t out_cap, const ch
 
     close(out_pipe[1]);
     size_t total = 0;
-    struct timeval start, now;
-    gettimeofday(&start, NULL);
+    struct timespec start, now;
+    (void)clock_gettime(CLOCK_MONOTONIC, &start);
     int timed_out = 0;
 
     for (;;) {
         if (total >= out_cap) break;
-        gettimeofday(&now, NULL);
-        long elapsed_ms = (now.tv_sec - start.tv_sec) * 1000L + (now.tv_usec - start.tv_usec) / 1000L;
+        (void)clock_gettime(CLOCK_MONOTONIC, &now);
+        long elapsed_ms = (now.tv_sec - start.tv_sec) * 1000L + (now.tv_nsec - start.tv_nsec) / 1000000L;
         if (elapsed_ms >= 400L) {
             timed_out = 1;
             break;
@@ -990,11 +1002,16 @@ int32_t vein_platform_linux_apply_update_and_restart(const char *staged_path, co
     if (n <= 0 || (size_t)n >= sizeof(tmp_path)) {
         return -1;
     }
-    int src_fd = open(staged_path, O_RDONLY | O_CLOEXEC);
+    int src_fd = open(staged_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (src_fd < 0) {
         return -1;
     }
-    int dst_fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0755);
+    struct stat src_st;
+    if (fstat(src_fd, &src_st) != 0 || !S_ISREG(src_st.st_mode)) {
+        close(src_fd);
+        return -1;
+    }
+    int dst_fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0755);
     if (dst_fd < 0) {
         close(src_fd);
         return -1;
@@ -1013,6 +1030,10 @@ int32_t vein_platform_linux_apply_update_and_restart(const char *staged_path, co
             ssize_t wr = write(dst_fd, buf + off, (size_t)(rd - off));
             if (wr < 0) {
                 if (errno == EINTR) continue;
+                copy_ok = 0;
+                break;
+            }
+            if (wr == 0) {
                 copy_ok = 0;
                 break;
             }

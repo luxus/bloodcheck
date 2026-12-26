@@ -1,12 +1,16 @@
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+static atomic_ulong g_tmp_seq = 0;
 
 static int ensure_private_dir(const char *path) {
     char buf[4096];
@@ -27,6 +31,10 @@ static int ensure_private_dir(const char *path) {
     if (mkdir(buf, 0700) != 0 && errno != EEXIST) {
         return -1;
     }
+    struct stat st;
+    if (lstat(buf, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        return -1;
+    }
     if (chmod(buf, 0700) != 0) {
         return -1;
     }
@@ -41,10 +49,10 @@ int vein_platform_fs_mkdir_private(const char *path) {
 }
 
 int vein_platform_fs_read_private(const char *path, uint8_t *out_buf, size_t max_len) {
-    if (!path || !out_buf || max_len == 0) {
+    if (!path || !out_buf || max_len == 0 || max_len > (size_t)INT_MAX) {
         return -1;
     }
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         if (errno == ENOENT) {
             return 0;
@@ -73,7 +81,10 @@ int vein_platform_fs_read_private(const char *path, uint8_t *out_buf, size_t max
     }
     uint8_t extra = 0;
     if (total == max_len) {
-        ssize_t probe = read(fd, &extra, 1);
+        ssize_t probe;
+        do {
+            probe = read(fd, &extra, 1);
+        } while (probe < 0 && errno == EINTR);
         if (probe > 0) {
             close(fd);
             return -2;
@@ -91,11 +102,12 @@ int vein_platform_fs_write_atomic_private(const char *dir_path, const char *file
         return -1;
     }
     char tmp_path[4096];
-    int written = snprintf(tmp_path, sizeof(tmp_path), "%s/.settings.tmp.%ld", dir_path, (long)getpid());
+    unsigned long seq = atomic_fetch_add(&g_tmp_seq, 1UL) + 1UL;
+    int written = snprintf(tmp_path, sizeof(tmp_path), "%s/.settings.tmp.%ld.%lu", dir_path, (long)getpid(), seq);
     if (written <= 0 || (size_t)written >= sizeof(tmp_path)) {
         return -1;
     }
-    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) {
         return -1;
     }
@@ -106,6 +118,11 @@ int vein_platform_fs_write_atomic_private(const char *dir_path, const char *file
             if (errno == EINTR) {
                 continue;
             }
+            close(fd);
+            unlink(tmp_path);
+            return -1;
+        }
+        if (n == 0) {
             close(fd);
             unlink(tmp_path);
             return -1;
@@ -159,10 +176,10 @@ int vein_platform_fs_stat(const char *path, uint64_t *out_len, uint64_t *out_dev
 
 // Reads at most `cap` bytes at `offset`; returns bytes read, or a negative value on error.
 int vein_platform_fs_read_at(const char *path, uint64_t offset, uint8_t *out_buf, size_t cap) {
-    if (!path || !out_buf || cap == 0) {
+    if (!path || !out_buf || cap == 0 || cap > (size_t)INT_MAX) {
         return -1;
     }
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         return -1;
     }
@@ -199,8 +216,13 @@ int vein_platform_fs_append(const char *path, const uint8_t *data, size_t data_l
     if (!path || !data) {
         return -1;
     }
-    int fd = open(path, O_WRONLY | O_APPEND | O_NOFOLLOW);
+    int fd = open(path, O_WRONLY | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
         return -1;
     }
     size_t off = 0;
@@ -210,6 +232,10 @@ int vein_platform_fs_append(const char *path, const uint8_t *data, size_t data_l
             if (errno == EINTR) {
                 continue;
             }
+            close(fd);
+            return -1;
+        }
+        if (n == 0) {
             close(fd);
             return -1;
         }
