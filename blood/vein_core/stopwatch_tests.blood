@@ -1,0 +1,160 @@
+namespace vein_core
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_compute_xp_penalty(char_level: u32, area_level: u32) -> XpPenaltyInfo {
+    compute_xp_penalty(char_level, area_level)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_stopwatch_tick(mut s: StopwatchState, now_secs: u64) -> bool {
+    s.tick(now_secs)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_stopwatch_lap(s: StopwatchState) -> u64 {
+    s.current_lap_secs()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_stopwatch_avg(s: StopwatchState) -> u64 {
+    s.avg_split_secs()
+}
+
+test "xp penalty guards, safe zone, buckets, labels, and SessionTelemetry area level" {
+    let z1 = compute_xp_penalty(0u32, 50u32)
+    assert z1.percent == 100u32 && z1.multiplier == 1.0 && z1.status == .Optimal
+    assert z1.short_label() == "XP 100%"
+    assert XpZoneStatus.label(z1.status) == "Optimal"
+
+    let z2 = compute_xp_penalty(50u32, 0u32)
+    assert z2.percent == 100u32 && z2.multiplier == 1.0 && z2.status == .Optimal
+
+    // Safe zone at level 50 is 3 + 50 / 16 = 6 (areas 44..=56 are optimal).
+    let opt_low = compute_xp_penalty(50u32, 44u32)
+    assert opt_low.safe_zone == 6u32 && opt_low.percent == 100u32 && opt_low.status == .Optimal
+    let opt_high = compute_xp_penalty(50u32, 56u32)
+    assert opt_high.safe_zone == 6u32 && opt_high.percent == 100u32 && opt_high.status == .Optimal
+
+    // 1 level outside safe zone is slightly reduced (>= 90%).
+    let slight = compute_xp_penalty(50u32, 43u32)
+    assert slight.status == .SlightlyLow && slight.percent >= 90u32 && slight.percent < 100u32
+    assert XpZoneStatus.label(slight.status) == "Slightly reduced"
+    assert slight.short_label() == "XP ${slight.percent}%"
+
+    // Over-leveled penalty bucket: level 80 in area 65 (diff 15, safe 8, ed 7, c 85 -> ~25%).
+    let over = compute_xp_penalty(80u32, 65u32)
+    assert over.safe_zone == 8u32 && over.status == .PenaltyLow
+    assert over.percent >= 24u32 && over.percent <= 26u32
+    assert over.short_label() == "XP ${over.percent}% (over)"
+    assert XpZoneStatus.label(over.status) == "Over-leveled"
+
+    // Under-leveled penalty bucket: level 65 in area 82 (diff 17, safe 7, ed 10, c 70 -> ~8%).
+    let under = compute_xp_penalty(65u32, 82u32)
+    assert under.safe_zone == 7u32 && under.status == .PenaltyHigh
+    assert under.percent >= 7u32 && under.percent <= 9u32
+    assert under.short_label() == "XP ${under.percent}% (under)"
+    assert XpZoneStatus.label(under.status) == "Under-leveled"
+
+    // Extreme spread clamps to [0.01, 1.0] / [1, 100] and stays finite.
+    let clamp_over = compute_xp_penalty(100u32, 1u32)
+    assert clamp_over.multiplier == 0.01 && clamp_over.percent == 1u32 && clamp_over.status == .PenaltyLow
+    let clamp_under = compute_xp_penalty(1u32, 100u32)
+    assert clamp_under.multiplier == 0.01 && clamp_under.percent == 1u32 && clamp_under.status == .PenaltyHigh
+    let max_lvl = compute_xp_penalty(std.u32.MAX, 1u32)
+    assert std.f64.is_finite(max_lvl.multiplier) && max_lvl.percent >= 1u32 && max_lvl.percent <= 100u32
+
+    // SessionTelemetry populates current_area_level on ZoneGenerating + InstanceIdAssigned.
+    let tel = SessionTelemetry.new()
+    assert tel.current_area_level == 0u32
+    tel.apply_event(.ZoneGenerating { area_id: "MapOasis", level: 82u32, seed: 42, ts: .None })
+    tel.apply_event(.InstanceIdAssigned { instance_id: "oasis_1", ts: .None })
+    assert tel.current_area_level == 82u32
+}
+
+test "stopwatch FSM toggle, tick monotonicity, splits cap, auto-split, reset, and HMS formatting" {
+    let sw = StopwatchState.new()
+    assert !sw.running && sw.elapsed_secs == 0 && sw.auto_split_on_zone
+    assert sw.current_lap_secs() == 0 && sw.avg_split_secs() == 0 && sw.last_split_secs() == 0
+    assert !sw.tick(100)
+
+    // Starting sets last_tick_secs without jumping elapsed_secs.
+    sw.toggle(100)
+    assert sw.running && sw.elapsed_secs == 0 && sw.last_tick_secs == 100
+    assert !sw.tick(95)
+    assert !sw.tick(100)
+    assert sw.tick(145)
+    assert sw.elapsed_secs == 45 && sw.current_lap_secs() == 45
+
+    // Pausing ticks up to now_secs first; advancing while paused does not change elapsed.
+    sw.toggle(160)
+    assert !sw.running && sw.elapsed_secs == 60
+    assert !sw.tick(200)
+    assert sw.elapsed_secs == 60
+
+    // Resuming at 200 does not count paused time (160..200).
+    sw.toggle(200)
+    assert sw.tick(215)
+    assert sw.elapsed_secs == 75 && sw.current_lap_secs() == 75
+
+    // Manual split ticks first if running and resets lap_start_secs.
+    sw.record_split("  Map Oasis  ", false, 230)
+    assert sw.elapsed_secs == 90 && sw.lap_start_secs == 90
+    assert sw.splits.len() == 1
+    assert sw.splits[0].label == "Map Oasis" && sw.splits[0].duration_secs == 90 && !sw.splits[0].is_boss
+    assert sw.last_split_secs() == 90 && sw.avg_split_secs() == 90
+
+    // Auto-split ignores blank names, zero-duration laps, and disabled auto_split_on_zone.
+    assert !sw.on_zone_change("   ", false, 230)
+    assert !sw.on_zone_change("Hideout", false, 230)
+    assert sw.on_zone_change("Arbiter", true, 260)
+    assert sw.splits.len() == 2
+    assert sw.splits[1].label == "Arbiter" && sw.splits[1].duration_secs == 30 && sw.splits[1].is_boss
+    assert sw.last_split_secs() == 30 && sw.avg_split_secs() == 60
+
+    sw.auto_split_on_zone = false
+    assert !sw.on_zone_change("Map Crypt", false, 290)
+    assert sw.splits.len() == 2
+    sw.auto_split_on_zone = true
+
+    // Split history caps at STOPWATCH_MAX_SPLITS keeping newest entries in order.
+    let cap_sw = StopwatchState.new()
+    cap_sw.toggle(0)
+    for i in 1..=30 {
+        cap_sw.record_split("split-$i", i % 5 == 0, i * 10)
+    }
+    assert cap_sw.splits.len() == STOPWATCH_MAX_SPLITS
+    assert cap_sw.splits[0].label == "split-7"
+    assert cap_sw.splits[STOPWATCH_MAX_SPLITS - 1].label == "split-30"
+    assert cap_sw.splits[STOPWATCH_MAX_SPLITS - 1].is_boss
+    assert cap_sw.avg_split_secs() == 10 && cap_sw.last_split_secs() == 10
+
+    // Reset preserves auto_split_on_zone while clearing state and splits.
+    sw.auto_split_on_zone = false
+    sw.reset(500)
+    assert !sw.running && sw.elapsed_secs == 0 && sw.lap_start_secs == 0 && sw.last_tick_secs == 500
+    assert sw.splits.len() == 0 && !sw.auto_split_on_zone
+
+    // HMS formatting.
+    assert format_stopwatch_hms(0) == "00:00"
+    assert format_stopwatch_hms(9) == "00:09"
+    assert format_stopwatch_hms(252) == "04:12"
+    assert format_stopwatch_hms(3599) == "59:59"
+    assert format_stopwatch_hms(3600) == "1:00:00"
+    assert format_stopwatch_hms(3852) == "1:04:12"
+    assert format_stopwatch_hms(36005) == "10:00:05"
+}
+
+test "xp penalty and stopwatch hot paths allocate zero heap bytes" {
+    let xp_ok = zero_alloc_compute_xp_penalty(50u32, 48u32)
+    let xp_pen = zero_alloc_compute_xp_penalty(80u32, 65u32)
+    assert xp_ok.percent == 100u32 && xp_pen.status == .PenaltyLow
+
+    let sw = StopwatchState.new()
+    sw.splits.push(StopwatchSplit { label: "s1", duration_secs: 40, is_boss: false })
+    sw.splits.push(StopwatchSplit { label: "s2", duration_secs: 60, is_boss: true })
+    sw.running = true
+    sw.last_tick_secs = 100
+    assert zero_alloc_stopwatch_tick(mut sw, 125)
+    assert zero_alloc_stopwatch_lap(sw) == 25
+    assert zero_alloc_stopwatch_avg(sw) == 50
+}

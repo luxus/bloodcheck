@@ -576,3 +576,106 @@ pub fn SessionTelemetry.div_per_hour(t: SessionTelemetry) -> f64 {
     if t.session_active_secs == 0 { return 0.0 }
     t.total_earnings_div() * 3600.0 / t.session_active_secs.to_f64()
 }
+
+/// Classification of the player's current XP multiplier relative to an area's level.
+@derive(Copy, Eq)
+pub enum XpZoneStatus {
+    Optimal
+    SlightlyLow
+    PenaltyLow
+    PenaltyHigh
+}
+
+pub fn XpZoneStatus.label(s: XpZoneStatus) -> str {
+    match s {
+        .Optimal => "Optimal"
+        .SlightlyLow => "Slightly reduced"
+        .PenaltyLow => "Over-leveled"
+        .PenaltyHigh => "Under-leveled"
+    }
+}
+
+/// Result of the PoE 2 character-vs-area XP level penalty formula.
+@derive(Copy, Eq)
+pub struct XpPenaltyInfo {
+    pub char_level: u32
+    pub area_level: u32
+    pub safe_zone: u32
+    pub multiplier: f64
+    pub percent: u32
+    pub status: XpZoneStatus
+}
+
+pub fn XpPenaltyInfo.short_label(info: XpPenaltyInfo) -> str {
+    match info.status {
+        .Optimal | .SlightlyLow => "XP ${info.percent}%"
+        .PenaltyLow => "XP ${info.percent}% (over)"
+        .PenaltyHigh => "XP ${info.percent}% (under)"
+    }
+}
+
+/// Computes the PoE 2 XP gain multiplier and penalty bucket for `(char_level, area_level)`.
+pub fn compute_xp_penalty(char_level: u32, area_level: u32) -> XpPenaltyInfo {
+    let safe_zone = 3u32 + char_level / 16u32
+    if char_level == 0u32 || area_level == 0u32 {
+        return XpPenaltyInfo {
+            char_level
+            area_level
+            safe_zone
+            multiplier: 1.0
+            percent: 100u32
+            status: .Optimal
+        }
+    }
+    let diff = if char_level >= area_level {
+        char_level - area_level
+    } else {
+        area_level - char_level
+    }
+    if diff <= safe_zone {
+        return XpPenaltyInfo {
+            char_level
+            area_level
+            safe_zone
+            multiplier: 1.0
+            percent: 100u32
+            status: .Optimal
+        }
+    }
+    let ed = (diff - safe_zone).to_f64()
+    let c = (char_level.to_u64() + 5).to_f64()
+    let denom = c + std.f64.pow(ed, 2.5)
+    let raw_mult = if std.f64.is_finite(denom) && denom > 0.0 {
+        std.f64.pow(c / denom, 1.5)
+    } else {
+        0.01
+    }
+    let mult = if std.f64.is_finite(raw_mult) {
+        std.f64.clamp(raw_mult, 0.01, 1.0)
+    } else {
+        0.01
+    }
+    let pct_raw = std.f64.round(mult * 100.0).to_u32_sat()
+    let percent = if pct_raw < 1u32 {
+        1u32
+    } else if pct_raw > 100u32 {
+        100u32
+    } else {
+        pct_raw
+    }
+    let status = if percent >= 90u32 {
+        XpZoneStatus.SlightlyLow
+    } else if char_level > area_level {
+        XpZoneStatus.PenaltyLow
+    } else {
+        XpZoneStatus.PenaltyHigh
+    }
+    XpPenaltyInfo {
+        char_level
+        area_level
+        safe_zone
+        multiplier: mult
+        percent
+        status
+    }
+}

@@ -1,0 +1,140 @@
+namespace vein_core
+
+// Pure stopwatch and map/boss split timer state machine.
+// Monotonic clock handling never decreases elapsed time; split history is capped
+// at `STOPWATCH_MAX_SPLITS`, retaining the newest entries in chronological order.
+
+pub const STOPWATCH_MAX_SPLITS: u64 = 24
+
+@derive(Eq)
+pub struct StopwatchSplit {
+    pub label: str
+    pub duration_secs: u64
+    pub is_boss: bool
+}
+
+pub struct StopwatchState {
+    pub running: bool = false
+    pub elapsed_secs: u64 = 0
+    pub lap_start_secs: u64 = 0
+    pub last_tick_secs: u64 = 0
+    pub auto_split_on_zone: bool = true
+    pub splits: Vec<StopwatchSplit> = []
+}
+
+pub fn StopwatchState.new() -> StopwatchState {
+    StopwatchState {}
+}
+
+/// Advances `elapsed_secs` when running; safely ignores backwards or equal timestamps.
+pub fn StopwatchState.tick(mut s: StopwatchState, now_secs: u64) -> bool {
+    if !s.running || now_secs <= s.last_tick_secs {
+        return false
+    }
+    let dt = now_secs - s.last_tick_secs
+    s.last_tick_secs = now_secs
+    let prev = s.elapsed_secs
+    s.elapsed_secs = s.elapsed_secs.saturating_add(dt)
+    s.elapsed_secs > prev
+}
+
+/// Starts without jumping `elapsed_secs`, or ticks up to `now_secs` before pausing.
+pub fn StopwatchState.toggle(mut s: StopwatchState, now_secs: u64) {
+    if s.running {
+        let _ = s.tick(now_secs)
+        s.running = false
+    } else {
+        s.running = true
+        s.last_tick_secs = now_secs
+    }
+}
+
+/// Stops the timer, zeroes elapsed/lap counters, and clears recorded splits.
+pub fn StopwatchState.reset(mut s: StopwatchState, now_secs: u64) {
+    s.running = false
+    s.elapsed_secs = 0
+    s.lap_start_secs = 0
+    s.last_tick_secs = now_secs
+    s.splits.clear()
+}
+
+pub fn StopwatchState.current_lap_secs(s: StopwatchState) -> u64 {
+    if s.elapsed_secs >= s.lap_start_secs {
+        s.elapsed_secs - s.lap_start_secs
+    } else {
+        0
+    }
+}
+
+/// Ticks if running, appends a split capped at `STOPWATCH_MAX_SPLITS`, and starts a new lap.
+pub fn StopwatchState.record_split(mut s: StopwatchState, label: str, is_boss: bool, now_secs: u64) {
+    if s.running {
+        let _ = s.tick(now_secs)
+    }
+    let duration_secs = s.current_lap_secs()
+    if s.splits.len() >= STOPWATCH_MAX_SPLITS {
+        let start = s.splits.len() - STOPWATCH_MAX_SPLITS + 1
+        let trimmed: Vec<StopwatchSplit> = Vec.with_capacity(STOPWATCH_MAX_SPLITS)
+        for i in start..s.splits.len() {
+            let moved = std.mem.replace(
+                mut s.splits[i],
+                StopwatchSplit { label: "", duration_secs: 0, is_boss: false },
+            )
+            trimmed.push(move moved)
+        }
+        s.splits = move trimmed
+    }
+    s.splits.push(StopwatchSplit {
+        label: label.trim()
+        duration_secs
+        is_boss
+    })
+    s.lap_start_secs = s.elapsed_secs
+}
+
+/// Auto-records a split for `prev_zone` when running with auto-split enabled and lap time > 0.
+pub fn StopwatchState.on_zone_change(mut s: StopwatchState, prev_zone: str, is_boss: bool, now_secs: u64) -> bool {
+    if !s.running || !s.auto_split_on_zone {
+        return false
+    }
+    let clean = prev_zone.trim()
+    if clean.is_empty() {
+        return false
+    }
+    let _ = s.tick(now_secs)
+    if s.current_lap_secs() == 0 {
+        return false
+    }
+    s.record_split(clean, is_boss, now_secs)
+    true
+}
+
+pub fn StopwatchState.avg_split_secs(s: StopwatchState) -> u64 {
+    let n = s.splits.len()
+    if n == 0 { return 0 }
+    let sum: u64 = 0
+    for i in 0..n {
+        sum = sum.saturating_add(s.splits[i].duration_secs)
+    }
+    sum / n
+}
+
+pub fn StopwatchState.last_split_secs(s: StopwatchState) -> u64 {
+    let n = s.splits.len()
+    if n == 0 { return 0 }
+    s.splits[n - 1].duration_secs
+}
+
+/// Formats elapsed seconds as `MM:SS` under one hour or `H:MM:SS` at one hour and above.
+pub fn format_stopwatch_hms(secs: u64) -> str {
+    let h = secs / 3600
+    let m = (secs % 3600) / 60
+    let s = secs % 60
+    let mm = if m < 10 { "0$m" } else { "$m" }
+    let ss = if s < 10 { "0$s" } else { "$s" }
+    if h > 0 {
+        "$h:$mm:$ss"
+    } else {
+        "$mm:$ss"
+    }
+}
