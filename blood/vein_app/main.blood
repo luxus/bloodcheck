@@ -597,7 +597,7 @@ priv fn run_app() -> u8 needs {
     let init_anoint = load_anointment_database()
     let (init_rules, init_rules_status) = load_smart_rules_for_preset(settings.rules_preset)
     model.smart_rules_status = init_rules_status
-    model.market_rules = init_rules.market_analysis.clone()
+    model.market_rules = init_rules.market_analysis
     let (init_filter, init_filter_status) = load_loot_filter(settings.loot_filter_path)
     model.loot_filter_status = init_filter_status
     if initial_text_opt is .Some(initial_text) {

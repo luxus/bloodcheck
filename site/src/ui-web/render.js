@@ -1340,11 +1340,13 @@ export function readRuns(buffer, r, nr, text, nt, clips = null, clipCount = 0) {
     const runScale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1
     const rawScaleY = banded ? data.getFloat32(p + RUN.clip + 12, true) : 0
     const runScaleY = Number.isFinite(rawScaleY) && rawScaleY > 0 ? rawScaleY : runScale
+    const sizeMilli = data.getUint16(p + RUN.sizeMilli, true)
+    if (sizeMilli === 0) continue
     const face = data.getUint8(p + RUN.face)
     runs.push({
       x: x + data.getFloat32(p + RUN.shift, true), y: y + data.getFloat32(p + RUN.shift + 4, true), w, h,
       bounds, radii, band,
-      size: (data.getUint16(p + RUN.sizeMilli, true) / 16) * runScale,
+      size: (sizeMilli / 64) * runScale,
       scaleY: runScaleY / runScale,
       face,
       weight: face === 1 ? 500 : face === 2 ? 600 : face === 3 ? 700 : face === 5 ? 300 : 400,

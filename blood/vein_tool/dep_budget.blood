@@ -34,13 +34,13 @@ pub fn strip_ansi(raw: str) -> str {
     (try out.to_str()).ok() ?? ""
 }
 
-priv fn extract_quoted_after(line: str, key: str) -> Option<str> {
+priv fn extract_quoted_after(line: str, key: str) -> Option<view str> {
     let pos = match (try line.find(key)) {
         .Ok(p) => p
         .Err(_) => return .None
     }
     let after: view str = line[(pos + key.len())..line.len()]
-    let trimmed = after.trim()
+    let trimmed = after.trim_view()
     if !trimmed.starts_with("\"") {
         return .None
     }
@@ -49,8 +49,7 @@ priv fn extract_quoted_after(line: str, key: str) -> Option<str> {
         .Ok(e) => e
         .Err(_) => return .None
     }
-    let val: view str = rest[0..end]
-    .Some(val.to_owned())
+    .Some(rest[0..end])
 }
 
 priv fn is_forbidden_package(name: str) -> bool {

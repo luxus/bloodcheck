@@ -77,7 +77,7 @@ jobs:
           blood --version
           blood pkg fetch
           blood check
-          blood lint vein_tool vein_core vein_trade vein_platform vein_overlay vein_app vein_chrome_sync promo_video
+          blood lint vein_tool vein_core vein_trade vein_platform vein_overlay vein_app vein_chrome_sync promo_video vein_web_ui
 
       - name: Run Blood tests (including pkg/verify proofs)
         working-directory: blood
