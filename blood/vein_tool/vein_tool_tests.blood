@@ -63,7 +63,60 @@ test "blood rev pin guard detects mismatch and untrusted url" {
     }
 }
 
-test "view event loop guard blocks fs and http in view modules" {
+test "blood lock rev parity guard detects mismatch and multiple commits" {
+    provide { std.sys.MemFs } {
+        make_clean_repo()?
+        write_mem(
+            "blood/vein_tool/package.blood",
+            "Package { name: \"vein_tool\", deps: [Dep { name: \"regex\", source: .Git { url: \"https://github.com/anomalyco/blood.git\", rev: \"$REV_A\", path: \"pkg/regex\" } }] }\n",
+        )?
+        write_mem(
+            "blood/package.lock",
+            "Lock { deps: [\n  LockedDep {\n    name: \"regex\"\n    commit: \"$REV_A\"\n  }\n] }\n",
+        )?
+        assert check_blood_lock_rev_parity(".").len() == 0
+
+        write_mem(
+            "blood/package.lock",
+            "Lock { deps: [\n  LockedDep {\n    name: \"regex\"\n    commit: \"$REV_B\"\n  }\n] }\n",
+        )?
+        assert check_blood_lock_rev_parity(".").len() == 1
+
+        write_mem(
+            "blood/package.lock",
+            "Lock { deps: [\n  LockedDep { name: \"regex\"\n    commit: \"$REV_A\"\n  }\n  LockedDep { name: \"http\"\n    commit: \"$REV_B\"\n  }\n] }\n",
+        )?
+        assert check_blood_lock_rev_parity(".").len() == 1
+
+        write_mem(
+            "blood/package.lock",
+            "Lock { deps: [\n  LockedDep { name: \"regex\"\n    commit: \"not-a-sha\"\n  }\n] }\n",
+        )?
+        assert check_blood_lock_rev_parity(".").len() == 1
+    }
+}
+
+test "blood lint config guard rejects forbidden suppressions and bad json" {
+    provide { std.sys.MemFs } {
+        make_clean_repo()?
+        write_mem(
+            "blood/blood-lint.json",
+            "{\"allow\": [], \"affine\": [\"vein_platform.SystemTray\"]}\n",
+        )?
+        assert check_blood_lint_config(".").len() == 0
+
+        write_mem(
+            "blood/blood-lint.json",
+            "{\"allow\": [\"clone_in_loop\", \"needless_clone\", \"silent_catch\", \"empty_catch_swallow\", \"manual_for_else\", \"unwired_export\"]}\n",
+        )?
+        assert check_blood_lint_config(".").len() == 6
+
+        write_mem("blood/blood-lint.json", "{not json")?
+        assert check_blood_lint_config(".").len() == 1
+    }
+}
+
+test "view event loop guard blocks fs http net ffi and sleep across ui modules" {
     provide { std.sys.MemFs } {
         make_clean_repo()?
         write_mem(
@@ -75,23 +128,70 @@ test "view event loop guard blocks fs and http in view modules" {
             "fn fx() { std.sys.Clock.sleep(10) }\n",
         )?
         write_mem(
+            "blood/vein_app/widgets.blood",
+            "fn w() { let _ = vein_platform_fs_read(\"bad\") }\n",
+        )?
+        write_mem(
+            "blood/vein_app/palette.blood",
+            "fn p() { let _ = vein_platform_unix_connect(\"bad\") }\n",
+        )?
+        write_mem(
+            "blood/vein_app/scroll_follow.blood",
+            "fn s() { let _ = vein_platform_win_pipe_open(\"bad\")\n  let _ = std.sys.Net.dial(\"bad\") }\n",
+        )?
+        write_mem(
             "blood/vein_app/worker.blood",
             "fn bg() { let _ = std.sys.Fs.read_text(\"ok\") }\n",
         )?
         let errors = check_view_event_loop_guards(".")
-        assert errors.len() == 3
+        assert errors.len() == 7
     }
 }
 
-test "private strings detect personal path tailnet and cgnat and skip tests" {
+test "lint coverage guard verifies justfile and ci workflow lint all packages" {
+    provide { std.sys.MemFs } {
+        make_clean_repo()?
+        let all_pkgs = "vein_tool vein_core vein_trade vein_platform vein_overlay vein_app vein_chrome_sync promo_video vein_web_ui"
+        write_mem(
+            "justfile",
+            "blood-check:\n    cd blood && blood check && blood lint $all_pkgs\nblood-dead:\n    cd blood && blood lint --dead --entry vein_app.main vein_app\n",
+        )?
+        write_mem(
+            ".github/workflows/ci.yml",
+            "      - name: Check and lint\n        run: |\n          blood lint $all_pkgs\n",
+        )?
+        assert check_lint_coverage(".").len() == 0
+
+        write_mem(
+            "justfile",
+            "blood-check:\n    cd blood && blood check && blood lint vein_tool vein_core\nblood-dead:\n    cd blood && blood lint --dead --entry vein_app.main $all_pkgs\n",
+        )?
+        write_mem(
+            ".github/workflows/ci.yml",
+            "      - name: Check and lint\n        run: |\n          blood lint vein_tool vein_core vein_trade vein_platform vein_overlay vein_app vein_chrome_sync promo_video\n",
+        )?
+        let errors = check_lint_coverage(".")
+        assert errors.len() == 8
+    }
+}
+
+test "private strings detect personal path tailnet and cgnat across repo dirs and skip tests" {
     provide { std.sys.MemFs } {
         make_clean_repo()?
         write_mem("blood/vein_core/foo.blood", "let p = \"/home/alice/key\"\nlet h = \"box.internal.ts.net\"\nlet ip = \"100.64.1.2\"\nlet ok = \"/home/player/demo\"\n")?
         write_mem("blood/vein_chrome_sync/foo.c", "const char *h = \"box.internal.ts.net\";\n")?
         write_mem("blood/vein_core/foo_tests.blood", "let p = \"/home/alice/test\"\n")?
         write_mem("blood/target/gen.blood", "let p = \"/home/alice/gen\"\n")?
+        write_mem("site/src/a.ts", "const x = \"/home/alice/site\";\n")?
+        write_mem("site/src/node_modules/pkg/index.js", "const x = \"/home/alice/dep\";\n")?
+        write_mem("site/wasm/x.blood", "let p = \"/home/alice/wasm\"\n")?
+        write_mem("extensions/chrome-sync/bg.js", "const h = \"100.65.0.1\";\n")?
+        write_mem("extensions/chrome-sync/icons/a.png", "/home/alice/bin")?
+        write_mem("packaging/build.sh", "echo /home/alice/pkg\n")?
+        write_mem("packaging/vein.png", "/home/alice/bin")?
+        write_mem(".github/workflows/ci.yml", "env: HOST=box.internal.ts.net\n")?
         let errors = check_private_strings(".")
-        assert errors.len() == 4
+        assert errors.len() == 9
     }
 }
 

@@ -1,11 +1,9 @@
 {
-  "allow": [
-    "silent_catch",
-    "empty_catch_swallow",
-    "clone_in_loop",
-    "needless_clone",
-    "manual_for_else",
-    "unmarked_copy",
-    "unwired_export"
+  "allow": [],
+  "affine": [
+    "vein_platform.SystemTray",
+    "vein_platform.UinputInjector",
+    "vein_platform.WindowsHotkeyListener",
+    "vein_platform.WindowsTriggerServer"
   ]
 }

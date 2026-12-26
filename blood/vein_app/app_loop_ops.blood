@@ -605,7 +605,7 @@ priv fn apply_worker_events(
                         let _ = cmd_tx.try_send(.UpdateStatDb { db })
                     }
                     .RulesUpdated { rules } => {
-                        model.market_rules = rules.market_analysis.clone()
+                        model.market_rules = rules.market_analysis
                         let _ = cmd_tx.try_send(.UpdateRules { rules })
                     }
                     .IconDecoded { url, rgba, w, h } => {

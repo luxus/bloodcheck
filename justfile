@@ -9,7 +9,11 @@ scripts: blood-check blood-test blood-guards
 
 # Type-check and lint the Blood workspace.
 blood-check:
-    cd blood && blood check && blood lint vein_tool vein_core vein_trade vein_platform vein_overlay vein_app vein_chrome_sync promo_video
+    cd blood && blood check && blood lint vein_tool vein_core vein_trade vein_platform vein_overlay vein_app vein_chrome_sync promo_video vein_web_ui
+
+# Report dead definitions across Blood workspace packages (advisory).
+blood-dead:
+    cd blood && blood lint --dead --entry vein_app.main --entry vein_tool.main --entry vein_chrome_sync.main --entry promo_video.main vein_tool vein_core vein_trade vein_platform vein_overlay vein_app vein_chrome_sync promo_video vein_web_ui
 
 # Run all Blood workspace tests (including pkg/verify model proofs).
 blood-test:
