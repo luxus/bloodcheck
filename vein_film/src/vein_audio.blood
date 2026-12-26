@@ -1,0 +1,457 @@
+/// Soundtrack, dark cinema score, and foley master for "VEIN — Forged in Blood"
+/// (24.0s, 120 BPM, 48 beats, D minor, 48 kHz stereo).
+///
+/// Key timing anchors on `BeatGrid.new(120.0)` (0.5 s / beat, 2.0 s / bar):
+/// - Act 1 (beats 0..10,  0.0-5.0s):  THE FISSURE — cardiac lub-dub (b2/4/6), bowed strings, fracture @ b8 (4.0s)
+/// - Act 2 (beats 10..20, 5.0-10.0s): INSTANT INTELLIGENCE — CTRL+D thock @ b10, Reese groove, scan @ b11, lock @ b12, confirm @ b16
+/// - Act 3 (beats 20..28, 10.0-14.0s): BEAT PRICE-FIXERS — cut @ b20, syncopated FM arp, currency swoosh @ b24
+/// - Act 4 (beats 28..38, 14.0-19.0s): LIVE ECONOMY & NATIVE POWER — full groove + dark brass @ b28, 4 metric ticks @ b33-36, riser b37-38
+/// - Act 5 (beats 38..48, 19.0-24.0s): THE MONOLITH REBORN — climactic impact + D-minor/D5 cathedral chord @ b38, final lub-dub @ b44
+namespace bloodshot.vein_legend
+
+priv const AUDIO_SR: u32 = 48000u32
+priv const TARGET_LUFS: f32 = -16.5
+priv const CEILING_DBTP: f32 = -1.6
+priv const DUB_OFFSET_S: f64 = 0.190
+priv const SILENCE_HEAD_END_S: f64 = 0.34
+priv const FADE_IN_END_S: f64 = 0.44
+priv const TAIL_FADE_START_S: f64 = 22.40
+priv const SILENCE_TAIL_START_S: f64 = 23.85
+
+priv fn cardiac_tanh(x: f64) -> f64 {
+    let xc = if x < -20.0 { -20.0 } else if x > 20.0 { 20.0 } else { x }
+    let e = std.f64.exp(2.0 * xc)
+    (e - 1.0) / (e + 1.0)
+}
+
+/// Procedural visceral cardiac `lub-dub` sub-bass pulse centered in stereo.
+/// `dub_offset_s` (~190 ms) matches the systolic/diastolic spacing of `cardiac_pulse`.
+priv fn add_cardiac_lub_dub(mut tr: audio.sfx.Track, lub_s: f64, gain_db: f32) {
+    let sr = AUDIO_SR.to_f64()
+    let lub_start = (lub_s * sr + 0.5).to_u64()
+    let dub_start = ((lub_s + DUB_OFFSET_S) * sr + 0.5).to_u64()
+    let total = tr.frames()
+
+    // Systolic `lub`: deep warm chest thump (64 -> 34 Hz pitch drop, ~165 ms).
+    let g_lub = bloodshot.db_to_linear(gain_db).to_f64()
+    let lub_len = (0.20 * sr + 0.5).to_u64()
+    let ph_lub: f64 = 0.0
+    for i in 0..lub_len {
+        let fi = lub_start + i
+        if fi >= total { break }
+        let t = i.to_f64() / sr
+        let f = 34.0 + 30.0 * std.f64.exp(-t / 0.032)
+        let att = if t < 0.008 { 0.5 - 0.5 * std.f64.cos(std.f64.PI * t / 0.008) } else { 1.0 }
+        let env = att * std.f64.exp(-t / 0.058)
+        let fund = std.f64.sin(ph_lub)
+        let body = 0.24 * std.f64.sin(2.0 * ph_lub + 0.15)
+        let s = cardiac_tanh(1.35 * (fund + body)) * env * g_lub * 0.85
+        ph_lub += std.f64.TAU * f / sr
+        let idx = fi * 2
+        tr.samples[idx] = tr.samples[idx] + s.to_f32()
+        tr.samples[idx + 1] = tr.samples[idx + 1] + s.to_f32()
+    }
+
+    // Diastolic `dub`: tighter, lower, softer echo (~135 ms, 52 -> 30 Hz).
+    let g_dub = g_lub * 0.60
+    let dub_len = (0.16 * sr + 0.5).to_u64()
+    let ph_dub: f64 = 0.0
+    for i in 0..dub_len {
+        let fi = dub_start + i
+        if fi >= total { break }
+        let t = i.to_f64() / sr
+        let f = 30.0 + 22.0 * std.f64.exp(-t / 0.026)
+        let att = if t < 0.007 { 0.5 - 0.5 * std.f64.cos(std.f64.PI * t / 0.007) } else { 1.0 }
+        let env = att * std.f64.exp(-t / 0.044)
+        let s = cardiac_tanh(1.25 * (std.f64.sin(ph_dub) + 0.18 * std.f64.sin(2.0 * ph_dub))) * env * g_dub * 0.85
+        ph_dub += std.f64.TAU * f / sr
+        let idx = fi * 2
+        tr.samples[idx] = tr.samples[idx] + s.to_f32()
+        tr.samples[idx + 1] = tr.samples[idx + 1] + s.to_f32()
+    }
+}
+
+/// Smooth C1 fade-in (leaving opening head silent) and tail fade-out (exact digital silence at EOF).
+priv fn apply_clean_edges(mut samples: Vec<f32>) {
+    let total = samples.len() / 2
+    let sr = AUDIO_SR.to_f64()
+    let head_zero = std.num.min<u64>((SILENCE_HEAD_END_S * sr + 0.5).to_u64(), total)
+    let fi_end = std.num.min<u64>((FADE_IN_END_S * sr + 0.5).to_u64(), total)
+    let fo_start = std.num.min<u64>((TAIL_FADE_START_S * sr + 0.5).to_u64(), total)
+    let tail_zero = std.num.min<u64>((SILENCE_TAIL_START_S * sr + 0.5).to_u64(), total)
+
+    for i in 0..head_zero {
+        let j = i * 2
+        samples[j] = 0.0
+        samples[j + 1] = 0.0
+    }
+    if fi_end > head_zero {
+        let span = (fi_end - head_zero).to_f64()
+        for i in head_zero..fi_end {
+            let u = (i - head_zero).to_f64() / span
+            let g = (0.5 - 0.5 * std.f64.cos(std.f64.PI * u)).to_f32()
+            let j = i * 2
+            samples[j] = samples[j] * g
+            samples[j + 1] = samples[j + 1] * g
+        }
+    }
+    if tail_zero > fo_start {
+        let span = (tail_zero - fo_start).to_f64()
+        for i in fo_start..tail_zero {
+            let u = (i - fo_start).to_f64() / span
+            let s = 1.0 - u * u * (3.0 - 2.0 * u)
+            let g = (s * std.f64.sqrt(s)).to_f32()
+            let j = i * 2
+            samples[j] = samples[j] * g
+            samples[j + 1] = samples[j + 1] * g
+        }
+    }
+    for i in tail_zero..total {
+        let j = i * 2
+        samples[j] = 0.0
+        samples[j + 1] = 0.0
+    }
+}
+
+/// Builds the unmastered D-minor electronic & cinematic `Score` (Reese, industrial drums,
+/// FM glass arps, sweeps, reverse swells, trailer booms, and Act 4 braam).
+priv fn render_vein_score() -> audio.Buffer {
+    let g = clock()
+    let groove = audio.Groove.straight(BPM)
+    let key = audio.Key.d_minor()
+    let sc = audio.Score.new(groove, key, DURATION_NS)
+    sc.mono_below(120.0)
+    sc.sidechain_pump_db(-4.5)
+    sc.space(2.2, 22.0, 0.56, 1.05)
+
+    let kit_rack = audio.Rack.braun_kit().tight(0.84).punch(0.86).room(0.16)
+    let hat_rack = audio.Rack.braun_kit().tight(0.90).bright(0.62).room(0.18)
+    let rim_rack = audio.Rack.braun_kit().tight(0.86).bright(0.55).room(0.26)
+    let sub_rack = audio.Rack.warm_analog_sub().tight(0.76).warm(0.82).grit(0.32).punch(0.72)
+    let arp_rack = audio.Rack.glass_fm_pluck().tight(0.72).bright(0.62).room(0.38)
+    let arp_warm = audio.Rack.glass_fm_pluck().tight(0.58).warm(0.82).bright(0.24).room(0.52)
+    let arp_hi = audio.Rack.glass_fm_pluck().tight(0.78).bright(0.70).room(0.46)
+    let riser_rack = audio.Rack.tension_riser().bright(0.58).room(0.48)
+
+    let dark_reese = audio.ReeseTone {
+        cutoff_hz: 320.0
+        resonance: 0.24
+        grit: 0.36
+        warm: 0.68
+        detune_cents: 13.0
+        interval_st: -12.0
+        pair_b_mix: 0.28
+        reese_mix: 0.52
+        sub_mix: 1.0
+        env_amt: 0.95
+    }
+    let drive_reese = audio.ReeseTone {
+        cutoff_hz: 520.0
+        resonance: 0.28
+        grit: 0.44
+        warm: 0.62
+        detune_cents: 16.0
+        interval_st: -12.0
+        pair_b_mix: 0.36
+        reese_mix: 0.64
+        sub_mix: 1.0
+        env_amt: 1.15
+    }
+
+    // ── Act 1 (beats 0..10, 0.0-5.0s): shimmer, pre-swell, obsidian fracture boom @ b8 ─────────
+    let d_open = audio.Chord.open_studio(key, 1, 4)
+    sc.glass_chord_ns(arp_warm, g.beat_ns(3), d_open, 0.16, 900.0, 2.6, 8.0, 85.0)
+    sc.swell(audio.SwellCue {
+        end_ns: g.beat_ns(8)
+        len_ns: 1_200_000_000u64
+        midi: 50.0
+        gain_db: -8.5
+        bright: 0.48
+        breath: 0.55
+        t60_s: 2.8
+    })
+    sc.riser_ns(riser_rack, g.beat_ns(7), g.beat_ns(8), -10.0)
+    sc.boom(audio.BoomSpec {
+        at_ns: g.beat_ns(8)
+        midi: 26.0 // D1 (36.7 Hz)
+        vel: 1.08
+        decay_ms: 1050.0
+        punch: 0.92
+        grit: 0.58
+        room: 0.72
+    })
+    sc.sidechain_pulse_ns(g.beat_ns(8), 0.95)
+
+    // ── Act 2 (beats 10..20, 5.0-10.0s): industrial kick + dark Reese + optical scan ───────────
+    // Beats 10..19 straight punchy kick (every beat).
+    for b in 10u64..20u64 {
+        let vel: f32 = if b == 10u64 || b == 16u64 { 0.96 } else { 0.80 }
+        sc.drum_hit(audio.DrumSpec { rack: kit_rack, at_ns: g.beat_ns(b), role: .Kick, vel, pitch_st: -1.0 })
+        sc.sidechain_pulse_ns(g.beat_ns(b), 0.75)
+    }
+    // Minimal surgical hats & rim ticks in bars 4-5 (beats 12..20).
+    sc.drums_panned(hat_rack, .ClosedHat, 4u32, 5u32, "..x...x...x...x.", "..6...5...7...6.", .Some(0.22), 0.0)
+    sc.drums_panned(rim_rack, .Rim, 4u32, 5u32, "....x.......x...", "....4.......5...", .Some(-0.26), -1.5)
+    // Quiet pickup hat on bar 3 second half (beats 10..12).
+    sc.drum_hit(audio.DrumSpec { rack: hat_rack, at_ns: g.beat_ns(10) + 250_000_000u64, role: .ClosedHat, vel: 0.36, pan: .Some(0.20) })
+    sc.drum_hit(audio.DrumSpec { rack: hat_rack, at_ns: g.beat_ns(11) + 250_000_000u64, role: .ClosedHat, vel: 0.42, pan: .Some(-0.20) })
+
+    // Reese progression Act 2: D2 (b10-14) -> Bb1 (b14-16) -> A1 (b16-20).
+    sc.reese_note(audio.ReeseSpec { rack: sub_rack, at_ns: g.beat_ns(10), dur_ns: 1_900_000_000u64, midi: 38.0, vel: 0.82, tone: dark_reese, dive_oct: 0.5 })
+    sc.reese_note(audio.ReeseSpec { rack: sub_rack, at_ns: g.beat_ns(14), dur_ns: 950_000_000u64, midi: 34.0, vel: 0.78, glide_ms: 45.0, tone: dark_reese })
+    sc.reese_note(audio.ReeseSpec { rack: sub_rack, at_ns: g.beat_ns(16), dur_ns: 1_880_000_000u64, midi: 33.0, vel: 0.84, glide_ms: 55.0, tone: dark_reese })
+    sc.automate_ns(.ReeseCutoff, g.beat_ns(10), g.beat_ns(20), 260.0, 680.0, .Exp)
+
+    // Crimson OpticalBeam scan tone @ beat 11 (5.5s).
+    sc.glass(audio.GlassSpec {
+        rack: arp_hi
+        at_ns: g.beat_ns(11)
+        midi: 69.0 // A4
+        vel: 0.46
+        pan: -0.25
+        attack_ms: 35.0
+        decay_mul: 1.8
+        detune_cents: 6.0
+        glide_st: 5.0 // glides up to D5
+        glide_ms: 360.0
+    })
+
+    // Subtle glass pulse @ beat 16 (8.0s) under confirm.wav.
+    sc.glass(audio.GlassSpec { rack: arp_hi, at_ns: g.beat_ns(16), midi: 74.0, vel: 0.40, pan: 0.18, attack_ms: 4.0, decay_mul: 1.4 })
+
+    // ── Act 3 (beats 20..28, 10.0-14.0s): cut boom, syncopated FM arpeggio, currency shimmer ───
+    sc.boom(audio.BoomSpec {
+        at_ns: g.beat_ns(20)
+        midi: 26.0
+        vel: 0.82
+        decay_ms: 540.0
+        punch: 0.88
+        grit: 0.45
+        room: 0.48
+    })
+    for b in 20u64..28u64 {
+        let vel: f32 = if b == 20u64 || b == 24u64 { 0.94 } else { 0.84 }
+        sc.drum_hit(audio.DrumSpec { rack: kit_rack, at_ns: g.beat_ns(b), role: .Kick, vel, pitch_st: -0.5 })
+        sc.sidechain_pulse_ns(g.beat_ns(b), 0.80)
+    }
+    sc.drums_panned(hat_rack, .ClosedHat, 6u32, 7u32, "..x.x.x...x.x.xx", "..6.4.7...6.5.45", .Some(0.28), 0.5)
+    sc.drums_panned(rim_rack, .Rim, 6u32, 7u32, "....x.......x...", "....6.......7...", .Some(-0.22), 0.0)
+    sc.drums_panned(hat_rack, .Clap, 6u32, 7u32, "....x.......x...", "....4.......5...", .Some(0.08), -0.5)
+
+    // Reese progression Act 3: D2 -> F2 -> G1 -> A1.
+    sc.reese_note(audio.ReeseSpec { rack: sub_rack, at_ns: g.beat_ns(20), dur_ns: 940_000_000u64, midi: 38.0, vel: 0.88, tone: drive_reese, dive_oct: 0.5 })
+    sc.reese_note(audio.ReeseSpec { rack: sub_rack, at_ns: g.beat_ns(22), dur_ns: 940_000_000u64, midi: 41.0, vel: 0.84, glide_ms: 40.0, tone: drive_reese })
+    sc.reese_note(audio.ReeseSpec { rack: sub_rack, at_ns: g.beat_ns(24), dur_ns: 940_000_000u64, midi: 31.0, vel: 0.90, glide_ms: 50.0, tone: drive_reese })
+    sc.reese_note(audio.ReeseSpec { rack: sub_rack, at_ns: g.beat_ns(26), dur_ns: 940_000_000u64, midi: 33.0, vel: 0.92, glide_ms: 45.0, tone: drive_reese })
+    sc.automate_ns(.ReeseCutoff, g.beat_ns(20), g.beat_ns(28), 520.0, 1080.0, .Exp)
+
+    // Syncopated dark D-minor FM arp rising in energy (bars 6 & 7).
+    sc.pluck(arp_rack, 6u32, 6u32, "1.5.3.1.6.5.3.1.", "7.6.5.6.8.7.5.4.", 4)
+    sc.pluck(arp_rack, 7u32, 7u32, "1.3.5.7.6.5.3.5.", "8.6.7.8.9.7.6.7.", 4)
+    sc.pluck(arp_hi, 7u32, 7u32, "..5...7...8...5.", "..4...5...6...4.", 5)
+
+    // Crystalline D5 + A5 fifth @ beat 24 (12.0s) as currency.png glides forward.
+    sc.glass(audio.GlassSpec { rack: arp_hi, at_ns: g.beat_ns(24), midi: 74.0, vel: 0.56, pan: -0.45, attack_ms: 14.0, decay_mul: 2.2, detune_cents: 5.0 })
+    sc.glass(audio.GlassSpec { rack: arp_hi, at_ns: g.beat_ns(24) + 18_000_000u64, midi: 81.0, vel: 0.50, pan: 0.45, attack_ms: 18.0, decay_mul: 2.4, detune_cents: -5.0 })
+
+    // ── Act 4 (beats 28..38, 14.0-19.0s): full driving groove, braam, arp pulse, riser ─────────
+    // Stop beat 37.5 onward before Act 5 impact so the cathedral drop hits clean!
+    for b in 28u64..37u64 {
+        let vel: f32 = if b == 28u64 || b == 32u64 { 1.0 } else { 0.88 }
+        sc.drum_hit(audio.DrumSpec { rack: kit_rack, at_ns: g.beat_ns(b), role: .Kick, vel, pitch_st: -0.5 })
+        sc.sidechain_pulse_ns(g.beat_ns(b), 0.85)
+    }
+    sc.drums_panned(hat_rack, .ClosedHat, 8u32, 9u32, "x.xxx.xxx.xxx.xx", "6.457.456.457.56", .Some(0.24), 0.5)
+    sc.drums_panned(hat_rack, .OpenHat, 8u32, 9u32, "..x.......x.....", "..5.......5.....", .Some(-0.30), 0.0)
+    sc.drums_panned(hat_rack, .Clap, 8u32, 9u32, "....x.......x...", "....7.......8...", .Some(0.0), 0.0)
+
+    // Restrained dark octave braam anchoring beat 28 (14.0s).
+    sc.braam(audio.BraamSpec {
+        at_ns: g.beat_ns(28)
+        dur_ns: 1_900_000_000u64
+        midi: 26.0 // D1
+        vel: 0.62
+        swell_ms: 360.0
+        grit: 0.42
+        dissonant_st: 0.0
+        room: 0.66
+    })
+
+    // Reese progression Act 4: D2 -> Bb1 -> C2 -> A1 driving hard.
+    sc.reese_note(audio.ReeseSpec { rack: sub_rack, at_ns: g.beat_ns(28), dur_ns: 1_900_000_000u64, midi: 38.0, vel: 0.94, tone: drive_reese, dive_oct: 0.5 })
+    sc.reese_note(audio.ReeseSpec { rack: sub_rack, at_ns: g.beat_ns(32), dur_ns: 950_000_000u64, midi: 34.0, vel: 0.90, glide_ms: 35.0, tone: drive_reese })
+    sc.reese_note(audio.ReeseSpec { rack: sub_rack, at_ns: g.beat_ns(34), dur_ns: 950_000_000u64, midi: 36.0, vel: 0.92, glide_ms: 35.0, tone: drive_reese })
+    sc.reese_note(audio.ReeseSpec { rack: sub_rack, at_ns: g.beat_ns(36), dur_ns: 860_000_000u64, midi: 33.0, vel: 0.95, glide_ms: 30.0, tone: drive_reese })
+    sc.automate_ns(.ReeseCutoff, g.beat_ns(28), g.beat_ns(37) + 400_000_000u64, 640.0, 1450.0, .Exp)
+
+    // Driving FM arp bars 8-9 (14.0-18.0s).
+    sc.pluck(arp_rack, 8u32, 8u32, "1.3.5.3.1.5.6.5.", "8.6.7.6.8.7.8.7.", 4)
+    sc.pluck(arp_rack, 9u32, 9u32, "1357135813576531", "7567867975678765", 4)
+
+    // Accelerating snare/rim buildup beats 37..38 (18.5-19.0s).
+    sc.drum_hit(audio.DrumSpec { rack: rim_rack, at_ns: g.beat_ns(37), role: .Rim, vel: 0.55, pitch_st: -1.0, pan: .Some(-0.20) })
+    sc.drum_hit(audio.DrumSpec { rack: rim_rack, at_ns: g.beat_ns(37) + 125_000_000u64, role: .Rim, vel: 0.65, pitch_st: 0.0, pan: .Some(0.18) })
+    sc.drum_hit(audio.DrumSpec { rack: rim_rack, at_ns: g.beat_ns(37) + 250_000_000u64, role: .Rim, vel: 0.78, pitch_st: 1.5, pan: .Some(-0.14) })
+    sc.drum_hit(audio.DrumSpec { rack: rim_rack, at_ns: g.beat_ns(37) + 375_000_000u64, role: .Rim, vel: 0.90, pitch_st: 3.0, pan: .Some(0.12) })
+
+    // Climactic riser + reverse pre-swell into beat 38 (19.0s).
+    sc.riser_ns(riser_rack, g.beat_ns(36) + 250_000_000u64, g.beat_ns(38), -5.5)
+    sc.swell(audio.SwellCue {
+        end_ns: g.beat_ns(38)
+        len_ns: 1_100_000_000u64
+        midi: 62.0 // D4
+        gain_db: -6.0
+        bright: 0.62
+        breath: 0.45
+        t60_s: 3.0
+    })
+
+    // ── Act 5 (beats 38..48, 19.0-24.0s): monumental boom + resolving harmonic tail ────────────
+    sc.boom(audio.BoomSpec {
+        at_ns: g.beat_ns(38)
+        midi: 26.0 // D1
+        vel: 1.20
+        decay_ms: 1550.0
+        punch: 0.96
+        grit: 0.62
+        room: 0.85
+    })
+    sc.glass_chord_ns(arp_hi, g.beat_ns(38), d_open, 0.56, 45.0, 3.6, 8.0, 22.0)
+    // Quiet sub pedal supporting D1 resolving under the cathedral chord.
+    sc.reese_note(audio.ReeseSpec {
+        rack: sub_rack
+        at_ns: g.beat_ns(38)
+        dur_ns: 4_400_000_000u64
+        midi: 38.0
+        vel: 0.68
+        tone: audio.ReeseTone { cutoff_hz: 240.0, resonance: 0.14, grit: 0.18, warm: 0.80, detune_cents: 10.0, reese_mix: 0.28, sub_mix: 0.95, env_amt: 0.40 }
+    })
+    sc.automate_ns(.ReeseCutoff, g.beat_ns(38), g.beat_ns(46), 340.0, 120.0, .Exp)
+    sc.tail_fade(g.beat_ns(45))
+
+    sc.bounce_raw(audio.KitBank.empty())
+}
+
+/// Builds the orchestral / cathedral `Ensemble` stem (bowed strings, brass, choir, bronze shimmer)
+/// diffused through one shared hall reverb preserving the exact 24.0s length.
+priv fn render_vein_ensemble() -> audio.sfx.Track {
+    let e = bloodshot.Ensemble.new_at_sr(DURATION_NS, AUDIO_SR)
+
+    // Act 1: ominous rising D-minor bowed strings into the beat-8 obsidian fracture.
+    e.bow(bloodshot.Swell { start_s: 0.42, crest_s: 3.55, end_s: 4.10, hz: 73.42, level_db: -6.5, pan: -0.22 })    // D2
+    e.bow(bloodshot.Swell { start_s: 0.95, crest_s: 3.68, end_s: 4.12, hz: 110.00, level_db: -8.5, pan: 0.24 })    // A2
+    e.bow(bloodshot.Swell { start_s: 1.50, crest_s: 3.75, end_s: 4.12, hz: 87.31, level_db: -10.5, pan: -0.35 })   // F2
+    e.bow(bloodshot.Swell { start_s: 2.00, crest_s: 3.85, end_s: 4.12, hz: 146.83, level_db: -11.5, pan: 0.14, slide_st: -0.15 }) // D3
+
+    // Act 1->2 obsidian bronze shimmer decaying cleanly out of the beat-8 fracture.
+    e.bronze(bloodshot.Swell { start_s: 4.00, crest_s: 4.18, end_s: 6.20, hz: 293.66, level_db: -15.0, pan: -0.20 }) // D4
+    e.bronze(bloodshot.Swell { start_s: 4.02, crest_s: 4.24, end_s: 5.90, hz: 440.00, level_db: -17.5, pan: 0.25 })  // A4
+
+    // Act 4: restrained, noble dark brass chord pad anchoring beats 28..37.5.
+    e.brass(bloodshot.Swell { start_s: 13.86, crest_s: 14.55, end_s: 18.88, hz: 73.42, level_db: -13.5, pan: -0.18 }, 0.0, 0.26)  // D2
+    e.brass(bloodshot.Swell { start_s: 13.90, crest_s: 14.70, end_s: 18.88, hz: 110.00, level_db: -16.0, pan: 0.20 }, 0.0, 0.22)  // A2
+    e.bow(bloodshot.Swell { start_s: 14.00, crest_s: 17.80, end_s: 18.88, hz: 174.61, level_db: -17.5, pan: 0.30 })                // F3 tension
+
+    // Act 5: resolving D-minor / D5 cathedral chord (brass + strings + choir + bronze).
+    e.brass(bloodshot.Swell { start_s: 18.96, crest_s: 19.35, end_s: 23.40, hz: 73.42, level_db: -8.5, pan: -0.16 }, 7.0, 0.32)    // D2 + A2
+    e.brass(bloodshot.Swell { start_s: 18.98, crest_s: 19.45, end_s: 23.25, hz: 110.00, level_db: -11.0, pan: 0.18 }, 0.0, 0.26)   // A2
+    e.bow(bloodshot.Swell { start_s: 18.96, crest_s: 19.50, end_s: 23.55, hz: 73.42, level_db: -9.5, pan: -0.28 })                 // D2
+    e.bow(bloodshot.Swell { start_s: 18.98, crest_s: 19.55, end_s: 23.55, hz: 146.83, level_db: -12.5, pan: 0.26 })                // D3
+    e.bow(bloodshot.Swell { start_s: 19.04, crest_s: 19.75, end_s: 23.45, hz: 174.61, level_db: -15.5, pan: -0.34 })               // F3 (D minor color)
+    e.bow(bloodshot.Swell { start_s: 19.08, crest_s: 19.80, end_s: 23.40, hz: 220.00, level_db: -14.5, pan: 0.34 })                // A3 (luminous fifth)
+    e.sing_part(bloodshot.Swell { start_s: 19.00, crest_s: 19.75, end_s: 23.30, hz: 146.83, level_db: -16.5, pan: -0.22 }, .Tenor, .O, .A)
+    e.sing_part(bloodshot.Swell { start_s: 19.05, crest_s: 19.85, end_s: 23.25, hz: 220.00, level_db: -17.5, pan: 0.22 }, .Alto, .O, .A)
+    e.bronze(bloodshot.Swell { start_s: 19.00, crest_s: 19.20, end_s: 21.85, hz: 293.66, level_db: -15.5, pan: -0.18 })            // D4
+    e.bronze(bloodshot.Swell { start_s: 19.04, crest_s: 19.28, end_s: 21.55, hz: 440.00, level_db: -18.5, pan: 0.22 })             // A4
+
+    // Exact 24.0s length (`keep_tail = false`).
+    e.hall(2.7, -6.5)
+}
+
+/// Composes, synthesizes, mixes, masters (once, to `-16.5 LUFS` / `<= -1.6 dBTP`), and writes
+/// the 24.0s 48 kHz stereo WAV soundtrack for "VEIN — Forged in Blood".
+pub fn build_vein_soundtrack(wav_path: str) -> bloodshot.MixBounce needs { std.sys.Fs } fails { bloodshot.Error } {
+    let g = clock()
+    let kit = bloodshot.SampleKit.load("vein_assets/sfx")?
+
+    let mix = bloodshot.MixGraph.new(DURATION_NS, AUDIO_SR)
+    mix.target_lufs = TARGET_LUFS
+    mix.max_dbtp = CEILING_DBTP
+    mix.room_tone_dbfs = -120.0
+    mix.early_reflections_mix = 0.0
+    mix.reverb = bloodshot.AuxReverbConfig {
+        decay_s: 1.8
+        predelay_ms: 20.0
+        damp: 0.58
+        size: 1.0
+        early_level: 0.20
+        input_hpf_hz: 90.0
+        lf_ratio: 1.05
+        return_db: -10.0
+        flush_tail: false
+    }
+    // Keep music/ensemble un-doubled; send a subtle touch of foley into the shared hall.
+    mix.set_reverb_sends(0.0, 0.0, 0.16)
+
+    // 1. Electronic & dark trailer score bus (unmastered raw render).
+    let score_buf = render_vein_score()
+    mix.add_music(score_buf, 0u64, 0u64, DURATION_NS, -4.5)
+
+    // 2. Cathedral orchestral Ensemble bus (already diffused through `Ensemble.hall`).
+    let ens_tr = render_vein_ensemble()
+    let ens_buf = audio.Buffer { sample_rate: AUDIO_SR, samples: move ens_tr.samples }
+    mix.add_music(ens_buf, 0u64, 0u64, DURATION_NS, -2.5)
+
+    // 3. Foley, cardiac pulses, real SFX hits, risers, and impacts.
+    // Act 1: visceral cardiac lub-dub @ beats 2, 4, 6 (1.0s, 2.0s, 3.0s).
+    add_cardiac_lub_dub(mut mix.foley, g.beat_s(2), -9.0)
+    add_cardiac_lub_dub(mut mix.foley, g.beat_s(4), -6.5)
+    add_cardiac_lub_dub(mut mix.foley, g.beat_s(6), -4.5)
+
+    // Beat 7..8 anticipation riser into beat 8 obsidian fracture impact.
+    mix.foley.add_anticipation_riser(g.beat_s(8), 0.50, -4.5)
+    bloodshot.cinema_impact(mut mix.foley, kit, g.beat_s(8), 0.72, -1.5)
+
+    // Act 2: CTRL+D thock @ b10, scan swoosh @ b11, lock tick @ b12, confirm @ b16.
+    mix.foley.sample_hit(kit.thock, g.beat_ns(10), -3.5, 0.0, 0.96)
+    mix.foley.sample_hit(kit.shutter, g.beat_ns(10) + 12_000_000u64, -15.5, -0.18, 1.08)
+    mix.foley.sample_hit(kit.swoosh, g.beat_ns(11), -14.0, -0.22, 1.18)
+    mix.foley.add_harmonic_tick(g.beat_s(12), audio.sfx.HARMONIC_D5, 0.0, -7.5)
+    mix.foley.sample_hit(kit.click, g.beat_ns(12), -11.5, 0.16, 1.05)
+    mix.foley.sample_hit(kit.confirm, g.beat_ns(16), -4.0, 0.08, 1.0)
+    mix.foley.add_harmonic_tick(g.beat_s(16), audio.sfx.HARMONIC_A5, 0.12, -9.0)
+    mix.foley.add_cinema_impact(g.beat_s(16), 0.88, -11.0)
+
+    // Act 3: hard cut thock @ b20, wide currency swoosh @ b24.
+    mix.foley.sample_hit(kit.thock, g.beat_ns(20), -3.0, -0.05, 0.92)
+    mix.foley.sample_hit(kit.swoosh, g.beat_ns(24), -5.0, 0.0, 0.95)
+
+    // Act 4: precision card lock ticks @ beats 33, 34, 35, 36 (rising pitch + stereo fan).
+    mix.foley.sample_hit(kit.click, g.beat_ns(33), -5.5, -0.36, 0.94)
+    mix.foley.add_harmonic_tick(g.beat_s(33), 587.33, -0.36, -9.0)  // D5
+
+    mix.foley.sample_hit(kit.click, g.beat_ns(34), -5.5, -0.12, 1.02)
+    mix.foley.add_harmonic_tick(g.beat_s(34), 698.46, -0.12, -8.5)  // F5
+
+    mix.foley.sample_hit(kit.click, g.beat_ns(35), -5.5, 0.12, 1.12)
+    mix.foley.add_harmonic_tick(g.beat_s(35), 880.00, 0.12, -8.0)   // A5
+
+    mix.foley.sample_hit(kit.click, g.beat_ns(36), -5.0, 0.36, 1.24)
+    mix.foley.add_harmonic_tick(g.beat_s(36), 1174.66, 0.36, -7.5)  // D6
+
+    // Beat 37..38 climactic anticipation riser into Act 5 monolith impact.
+    mix.foley.add_anticipation_riser(g.beat_s(38), 0.56, -2.5)
+    bloodshot.cinema_impact(mut mix.foley, kit, g.beat_s(38), 0.65, -0.8)
+    mix.foley.sample_hit(kit.send, g.beat_ns(38), -7.5, 0.0, 0.92)
+
+    // Beat 44 (22.0s): final haunting cardiac lub-dub echoing inside dying hall tail.
+    add_cardiac_lub_dub(mut mix.foley, g.beat_s(44), -10.5)
+
+    // Clean edges BEFORE single mastering pass (silent head + tail fade to exact zero).
+    apply_clean_edges(mut mix.music.samples)
+    apply_clean_edges(mut mix.foley.samples)
+
+    let bounce = mix.bounce_report()
+    bloodshot.write_wav_i16(wav_path, bounce.buffer)?
+    bounce
+}

@@ -1,0 +1,73 @@
+/// Unit tests for VEIN — Forged in Blood clock, act cuts, and cardiac pulse invariants.
+namespace bloodshot.vein_legend
+
+priv fn abs_f32(x: f32) -> f32 {
+    if x < 0.0 { -x } else { x }
+}
+
+test "vein_legend: exact beat timestamps and 24s duration" {
+    let g = clock()
+    assert DURATION_NS == 24_000_000_000u64
+    assert TOTAL_BEATS == 48u64
+    assert TOTAL_FRAMES == 1440u64
+    assert BEAT_NS == 500_000_000u64
+    assert g.beat_ns(0) == ACT1_START_NS
+    assert g.beat_ns(10) == ACT2_START_NS
+    assert g.beat_ns(20) == ACT3_START_NS
+    assert g.beat_ns(28) == ACT4A_START_NS
+    assert g.beat_ns(33) == ACT4B_START_NS
+    assert g.beat_ns(38) == ACT5_START_NS
+    assert g.beat_ns(48) == DURATION_NS
+}
+
+test "vein_legend: scene_cuts strictly ascending and aligned to act boundaries" {
+    let cuts = scene_cuts()
+    assert cuts.len() == 5u64
+    assert cuts[0] == ACT2_START_NS
+    assert cuts[1] == ACT3_START_NS
+    assert cuts[2] == ACT4A_START_NS
+    assert cuts[3] == ACT4B_START_NS
+    assert cuts[4] == ACT5_START_NS
+    for i in 1..cuts.len() {
+        assert cuts[i] > cuts[i - 1]
+    }
+    assert cuts[cuts.len() - 1] < DURATION_NS
+}
+
+test "vein_legend: act_index maps every boundary accurately" {
+    assert act_index(0u64) == 0u64
+    assert act_index(ACT2_START_NS - 1u64) == 0u64
+    assert act_index(ACT2_START_NS) == 1u64
+    assert act_index(ACT3_START_NS - 1u64) == 1u64
+    assert act_index(ACT3_START_NS) == 2u64
+    assert act_index(ACT4A_START_NS - 1u64) == 2u64
+    assert act_index(ACT4A_START_NS) == 3u64
+    assert act_index(ACT4B_START_NS - 1u64) == 3u64
+    assert act_index(ACT4B_START_NS) == 4u64
+    assert act_index(ACT5_START_NS - 1u64) == 4u64
+    assert act_index(ACT5_START_NS) == 5u64
+    assert act_index(DURATION_NS - 1u64) == 5u64
+    assert act_index(DURATION_NS) == 5u64
+}
+
+test "vein_legend: cardiac_pulse bounded, lub-dub peaks, and 1.6s periodic" {
+    // Check dense samples across 3 full periods for [0.0, 1.0] bounds and 1.6s periodicity.
+    for i in 0..480u64 {
+        let t = i.to_f32() * 0.01
+        let p = cardiac_pulse(t)
+        assert p >= 0.0 && p <= 1.0
+        let p_next = cardiac_pulse(t + 1.6)
+        assert abs_f32(p - p_next) < 0.002
+    }
+    // Systolic lub peaks at phase 0.20 * 1.6 = 0.32s with amplitude 1.0.
+    let lub = cardiac_pulse(0.32)
+    assert lub > 0.99
+    // Diastolic dub peaks at phase 0.39 * 1.6 = 0.624s with amplitude ~0.56.
+    let dub = cardiac_pulse(0.624)
+    assert abs_f32(dub - 0.56) < 0.02
+    assert lub > dub
+    // Diastolic valley near end of cycle is resting at 0.
+    assert cardiac_pulse(1.40) < 0.01
+    // Negative input clamps safely to t = 0.
+    assert abs_f32(cardiac_pulse(-2.5) - cardiac_pulse(0.0)) < 0.0001
+}

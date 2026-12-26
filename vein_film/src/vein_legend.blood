@@ -1,0 +1,169 @@
+/// VEIN — Forged in Blood (24.0s, 1080p60, 120 BPM, 1,440 frames).
+/// Master integrator pairing path-traced 3D obsidian monolith acts (Acts 1 & 5),
+/// transparent lower-third title & end-card overlays, 2.5D UI showcase acts (Acts 2–4B),
+/// and the mastered D-minor cinema soundtrack.
+namespace bloodshot.vein_legend
+
+@derive(Copy)
+pub struct VeinRig {
+    pub controls: FilmControls
+    pub monolith: MonolithRig
+    pub ui: UiRig
+}
+
+priv fn ui_grade(controls: FilmControls) -> bloodshot.gpu.CinemaGrade {
+    bloodshot.gpu.CinemaGrade {
+        log_contrast: 1.03
+        bloom_threshold: 0.90
+        bloom_radius_px: 22.0
+        bloom_intensity: controls.bloom * 0.65
+        halation_intensity: 0.03
+        ca_px: 0.0
+        vignette: 0.18
+        grain: 0.008
+        grain_seed: 1337u32
+    }
+}
+
+impl bloodshot.Painter for VeinRig {
+    fn draw(r: VeinRig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let act = act_index(sample.t_ns)
+        // Leave root strictly UNFILLED on all acts:
+        // - Acts 1 & 5 render 3D monolith beneath transparent UI overlays.
+        // - Acts 2–4B paint their own Obsidian Void InkWater backdrop.
+        v.stack("root", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            match act {
+                0u64 => {
+                    draw_act1_monolith(r.monolith, r.controls, sample, mut stage)
+                    draw_act1_title_overlay(r.ui, sample, mut stage, mut v)
+                }
+                1u64 => {
+                    draw_act2_preselect(r.ui, sample, mut stage, mut v)
+                    stage.set_cinema_grade(ui_grade(r.controls))
+                }
+                2u64 => {
+                    draw_act3_fixers(r.ui, sample, mut stage, mut v)
+                    stage.set_cinema_grade(ui_grade(r.controls))
+                }
+                3u64 => {
+                    draw_act4a_economy(r.ui, sample, mut stage, mut v)
+                    stage.set_cinema_grade(ui_grade(r.controls))
+                }
+                4u64 => {
+                    draw_act4b_architecture(r.ui, sample, mut stage, mut v)
+                    stage.set_cinema_grade(ui_grade(r.controls))
+                }
+                _ => {
+                    draw_act5_monolith(r.monolith, r.controls, sample, mut stage)
+                    draw_act5_endcard(r.ui, sample, mut stage, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn bind_controls(mut params: bloodshot.FilmParams) -> FilmControls fails { bloodshot.Error } {
+    let spp = params.integer(bloodshot.IntParam {
+        name: "spp", domain: .Look, initial: 24, min: 1, max: 256
+        help: "Path-tracing samples per pixel for Acts 1 & 5"
+    })?
+    let key_x = params.float(bloodshot.FloatParam {
+        name: "key_x", domain: .Look, initial: -2.4, min: -6.0, max: 6.0
+        help: "Upper-left cool slate key offset in scene units"
+    })?
+    let fissure_glow = params.float(bloodshot.FloatParam {
+        name: "fissure_glow", domain: .Look, initial: 1.0, min: 0.2, max: 3.0
+        help: "Molten arterial fissure emissive intensity multiplier"
+    })?
+    let bloom = params.float(bloodshot.FloatParam {
+        name: "bloom", domain: .Look, initial: 0.06, min: 0.0, max: 0.5
+        help: "Cinema grade bloom intensity baseline"
+    })?
+    FilmControls {
+        spp: spp.to_u32()
+        key_x: key_x.to_f32()
+        fissure_glow: fissure_glow.to_f32()
+        bloom: bloom.to_f32()
+    }
+}
+
+priv fn build_scene(wav_path: str, controls: FilmControls)
+    -> bloodshot.Scene<VeinRig> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let g = clock()
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Act I — The Fissure")
+    seq.seek(g.beat_ns(8))
+    let _ = seq.beat("Fracture")
+    seq.seek(ACT2_START_NS)
+    let _ = seq.beat("Act II — Smart Preselect")
+    seq.seek(g.beat_ns(16))
+    let _ = seq.beat("Listing Diff")
+    seq.seek(ACT3_START_NS)
+    let _ = seq.beat("Act III — Zero Guesswork")
+    seq.seek(g.beat_ns(24))
+    let _ = seq.beat("Currency Exchange")
+    seq.seek(ACT4A_START_NS)
+    let _ = seq.beat("Act IV-A — Live Economy")
+    seq.seek(ACT4B_START_NS)
+    let _ = seq.beat("Act IV-B — Pure Blood Engine")
+    seq.seek(ACT5_START_NS)
+    let _ = seq.beat("Act V — The Monolith Reborn")
+    seq.seek(DURATION_NS)
+
+    let _ = build_vein_soundtrack(wav_path)?
+
+    let geo = bloodshot.Geometry3D {}
+    let monolith = build_monolith_geometry(mut geo)?
+    let ui_rig = measure_ui_rig()
+
+    // Keep outer shutter_samples = 1 so 3D acts use native single-trace begin_shutter motion blur
+    // without multiplying 600 path-traced frames by 8x outer subsamples.
+    let spec = bloodshot.CanvasSpec {
+        shutter_samples: bloodshot.SubSamples(1u8)
+        ..bloodshot.CanvasSpec.hd1080p60()
+    }
+
+    bloodshot.Scene<VeinRig> {
+        title: "VEIN — Forged in Blood"
+        duration_ns: DURATION_NS
+        tl: seq.compile_timeline()?
+        cuts: scene_cuts()
+        spec
+        geometry: move geo
+        rig: VeinRig { controls, monolith, ui: ui_rig }
+        auto_glide: true
+        fonts: register_vein_fonts()
+        images: register_vein_images()
+        audio: [bloodshot.AudioClip.single(wav_path)]
+    }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        let controls = bind_controls(mut params)?
+        match params.finish()? {
+            .Some(opts) => {
+                let raw_tmp = std.sys.Env.var("TMPDIR") ?? ""
+                let tmp_dir = if raw_tmp.len() == 0 { "/tmp" } else { raw_tmp }
+                let (pid, nonce) = std.sys.Fs.temp_seed("vein-legend")
+                let wav = std.path.join(tmp_dir, "bloodshot-vein-legend-${pid}-${nonce}.wav")
+                defer { std.sys.Fs.remove(wav) ?? () }
+                bloodshot.run_scene_cli(build_scene(wav, controls)?, opts)
+            }
+            .None => 0u8
+        }
+    } catch {
+        e => { std.sys.Stdio.eprintln("VEIN: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}

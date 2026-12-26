@@ -1,0 +1,138 @@
+/// Shared timing, palette, asset slots, cardiac pulse, and look controls for
+/// "VEIN — Forged in Blood" (24s, 1080p60, 120 BPM, 1,440 frames).
+namespace bloodshot.vein_legend
+
+// ── Clock & Timeline Contract ───────────────────────────────────────────────────────────────────
+
+pub const BPM: f64 = 120.0
+pub const FPS: u32 = 60u32
+pub const TOTAL_BEATS: u64 = 48u64
+pub const TOTAL_FRAMES: u64 = 1440u64
+
+pub const BEAT_NS: u64 = 500_000_000u64 // 120 BPM = 0.5s / beat
+
+pub const ACT1_START_NS: u64 = 0u64              // beat 0,  0.0s, f0
+pub const ACT2_START_NS: u64 = 5_000_000_000u64  // beat 10, 5.0s, f300
+pub const ACT3_START_NS: u64 = 10_000_000_000u64 // beat 20, 10.0s, f600
+pub const ACT4A_START_NS: u64 = 14_000_000_000u64 // beat 28, 14.0s, f840
+pub const ACT4B_START_NS: u64 = 16_500_000_000u64 // beat 33, 16.5s, f990
+pub const ACT5_START_NS: u64 = 19_000_000_000u64 // beat 38, 19.0s, f1140
+pub const DURATION_NS: u64 = 24_000_000_000u64   // beat 48, 24.0s, f1440
+
+pub fn clock() -> bloodshot.BeatGrid {
+    bloodshot.BeatGrid.new(BPM)
+}
+
+pub fn scene_cuts() -> Vec<u64> {
+    let g = clock()
+    [
+        g.beat_ns(10),
+        g.beat_ns(20),
+        g.beat_ns(28),
+        g.beat_ns(33),
+        g.beat_ns(38),
+    ]
+}
+
+@budget(max_heap_allocs: 0)
+pub fn act_index(t_ns: u64) -> u64 {
+    if t_ns < ACT2_START_NS { 0u64 }
+    else if t_ns < ACT3_START_NS { 1u64 }
+    else if t_ns < ACT4A_START_NS { 2u64 }
+    else if t_ns < ACT4B_START_NS { 3u64 }
+    else if t_ns < ACT5_START_NS { 4u64 }
+    else { 5u64 }
+}
+
+// ── Canonical Vein Palette (sRGB ui.Color) ──────────────────────────────────────────────────────
+
+pub const OBSIDIAN_VOID: ui.Color = ui.Color.srgb(10u8, 7u8, 9u8, 1.0)         // #0A0709
+pub const SURFACE: ui.Color = ui.Color.srgb(17u8, 11u8, 14u8, 1.0)             // #110B0E
+pub const RAISED: ui.Color = ui.Color.srgb(23u8, 16u8, 20u8, 1.0)              // #171014
+pub const BORDER: ui.Color = ui.Color.srgb(42u8, 29u8, 35u8, 1.0)              // #2A1D23
+
+pub const ARTERIAL_CRIMSON: ui.Color = ui.Color.srgb(217u8, 30u8, 54u8, 1.0)   // #D91E36
+pub const HOT_CRIMSON: ui.Color = ui.Color.srgb(255u8, 59u8, 82u8, 1.0)        // #FF3B52
+pub const MAGMA_CORE: ui.Color = ui.Color.srgb(255u8, 90u8, 54u8, 1.0)         // #FF5A36
+
+pub const FORGED_GOLD: ui.Color = ui.Color.srgb(229u8, 185u8, 97u8, 1.0)       // #E5B961
+pub const ANTIQUE_GOLD: ui.Color = ui.Color.srgb(212u8, 162u8, 74u8, 1.0)      // #D4A24A
+
+pub const EMERALD_DELTA: ui.Color = ui.Color.srgb(52u8, 211u8, 153u8, 1.0)     // #34D399
+
+pub const BONE_PRIMARY: ui.Color = ui.Color.srgb(239u8, 230u8, 213u8, 1.0)     // #EFE6D5
+pub const ROSE_ASH_MUTED: ui.Color = ui.Color.srgb(178u8, 142u8, 148u8, 1.0)   // #B28E94
+
+// ── Linear V3 Palette Helpers (for Material3D / lights) ─────────────────────────────────────────
+
+pub fn v3_obsidian_void() -> bloodshot.V3 { bloodshot.V3.srgb(10u8, 7u8, 9u8) }
+pub fn v3_surface() -> bloodshot.V3 { bloodshot.V3.srgb(17u8, 11u8, 14u8) }
+pub fn v3_raised() -> bloodshot.V3 { bloodshot.V3.srgb(23u8, 16u8, 20u8) }
+pub fn v3_border() -> bloodshot.V3 { bloodshot.V3.srgb(42u8, 29u8, 35u8) }
+
+pub fn v3_arterial_crimson() -> bloodshot.V3 { bloodshot.V3.srgb(217u8, 30u8, 54u8) }
+pub fn v3_hot_crimson() -> bloodshot.V3 { bloodshot.V3.srgb(255u8, 59u8, 82u8) }
+pub fn v3_magma_core() -> bloodshot.V3 { bloodshot.V3.srgb(255u8, 90u8, 54u8) }
+
+pub fn v3_forged_gold() -> bloodshot.V3 { bloodshot.V3.srgb(229u8, 185u8, 97u8) }
+pub fn v3_antique_gold() -> bloodshot.V3 { bloodshot.V3.srgb(212u8, 162u8, 74u8) }
+
+pub fn v3_emerald_delta() -> bloodshot.V3 { bloodshot.V3.srgb(52u8, 211u8, 153u8) }
+
+pub fn v3_bone_primary() -> bloodshot.V3 { bloodshot.V3.srgb(239u8, 230u8, 213u8) }
+pub fn v3_rose_ash_muted() -> bloodshot.V3 { bloodshot.V3.srgb(178u8, 142u8, 148u8) }
+
+// ── Font & Image Slot Constants ─────────────────────────────────────────────────────────────────
+
+pub const FONT_BOLD: u8 = 16u8
+pub const FONT_SEMIBOLD: u8 = 17u8
+pub const FONT_MEDIUM: u8 = 18u8
+pub const FONT_REGULAR: u8 = 19u8
+pub const FONT_MONO: u8 = 20u8
+
+pub const IMG_RARE: u32 = 1u32
+pub const IMG_LISTING: u32 = 2u32
+pub const IMG_UNIQUE: u32 = 3u32
+pub const IMG_CURRENCY: u32 = 4u32
+pub const IMG_SEARCH: u32 = 5u32
+pub const IMG_ONBOARDING: u32 = 6u32
+pub const IMG_LOGO: u32 = 7u32
+
+// ── Shared Organic Cardiac Pulse (ported from vein_fx.blood) ────────────────────────────────────
+
+priv const PI_F32: f32 = 3.1415927
+priv const CARDIAC_PERIOD_S: f32 = 1.6
+
+priv fn clamp01(x: f32) -> f32 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+priv fn raised_bell(phase: f32, center: f32, half_width: f32) -> f32 {
+    let dist = if phase >= center { phase - center } else { center - phase }
+    if dist >= half_width { return 0.0 }
+    let u = dist / half_width
+    let c = 0.5 + 0.5 * std.f32.cos(PI_F32 * u)
+    c * c
+}
+
+/// Organic double-beat (`lub-dub`) cardiac pulse intensity in `[0.0, 1.0]`, period `1.6s`.
+/// Systolic peak (`lub`) crests at phase `0.20` (`1.0`); diastolic beat (`dub`) at `0.39` (`0.56`).
+pub fn cardiac_pulse(t_s: f32) -> f32 {
+    let wrapped = if t_s >= 0.0 { t_s } else { 0.0 }
+    let cycles = (wrapped / CARDIAC_PERIOD_S).floor()
+    let phase = (wrapped - cycles * CARDIAC_PERIOD_S) / CARDIAC_PERIOD_S
+    let lub = raised_bell(phase, 0.20, 0.11)
+    let dub = 0.56 * raised_bell(phase, 0.39, 0.09)
+    let beat = if lub > dub { lub } else { dub }
+    clamp01(beat)
+}
+
+// ── Shared Film Controls ────────────────────────────────────────────────────────────────────────
+
+@derive(Copy)
+pub struct FilmControls {
+    pub spp: u32 = 32u32
+    pub key_x: f32 = -2.4
+    pub fissure_glow: f32 = 1.0
+    pub bloom: f32 = 0.06
+}
