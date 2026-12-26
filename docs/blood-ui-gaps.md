@@ -20,8 +20,9 @@ Blood-native guardrails, and the `vein.luxus.ai` Blood-WASM showcase site.
   `300×340` transparent startup splash HUD (`OverlayHud`), and a custom
   `StatusNotifierItem` tray implemented in `blood/vein_platform/linux_tray.c` + `tray.blood`
   (wired directly in `main.blood`).
-- **Right click and horizontal scroll are not requirements.** The overlay uses left click,
-  vertical scroll, and keyboard.
+- **Right click is opt-in; horizontal scroll is not a requirement.** The overlay uses
+  left click, vertical scroll, and keyboard/controller cycling as primary input;
+  right-click mod exclusion is exposed opt-in via `right_click_exclude_mod` (default `false`).
 
 ## Pins and toolchain
 
@@ -49,6 +50,7 @@ Blood-native guardrails, and the `vein.luxus.ai` Blood-WASM showcase site.
 | 2026-12-24 | `0d07ddcf89721ce27cff19f8a346029fc0f28937` (`v0.0.22`) | Initial `v0.5.0` pin + manual local patches `033f14b0`, `100ed29d` |
 | 2026-12-25 | `08618a7c632b406c9baa69cd545212b9c7b51a90` (`dev`, `2026-12-24 18:33:48 -0800`, `#4428`) | Full sync of 18 locked deps + `vendor/ui` + `vendor/abi` + `flake.nix`; verified on `blood 0.0.22 (#63304391, store vintage #ce5d0f30)` |
 | 2026-12-25 | `f3fc22cb0beab5bef698feaf274a7d472deb61af` (`v0.0.23`) | Upgraded to official `v0.0.23`, switched `flake.nix` to `grisetio/blood-nix` (`blood` + `blood-ui`), synced `vendor/ui` + `vendor/abi` + CI/Release workflows, added focus-owned `View.on_key` for `#4975` |
+| 2026-12-26 | `c4ef158a0` (`dev`, read-only audit checkpoint) | Audited ahead of upcoming `v0.0.24` upgrade (note `e03d95cc5` `ui.motion` → `motion` and `1cf058c12` `gpu` dep); cherry-picked 4 `pkg/ui` commits (`5e1ab940b`, `a70fa8c62`, `a6cfff92a`, `a79a023c6`) into `vendor/ui` in Wave 1 (`a2669de` / `2147241`) |
 
 To inspect everything new in upstream `anomalyco/blood` since the last sync:
 
@@ -65,7 +67,27 @@ git -C ../blood fetch origin dev && git -C ../blood log --oneline f3fc22cb0beab5
   static fallback face (`DejaVu Sans` / `Noto Sans`) with a 16-slot dynamic
   Fontconfig fallback chain (`FC_CHARSET` + `FC_COLOR = FcFalse`) so CJK, Thai,
   and rare symbols render and measure accurately without `NOGLYPH` boxes.
+- **`blood/vendor/ui/web/surface.blood:198-201`**: local `Surface.invalidate`
+  helper marking `s.win.pending` for a full `draw` rebuild on the next `step`
+  (called 6× by `blood/vein_web_ui/web_ui.blood`).
 - All prior `033f14b0` / `100ed29d` patches are included directly via the `v0.0.23` (`f3fc22cb`) sync.
+
+### Cherry-picked upstream `v0.0.24` `pkg/ui` commits (Wave 1, `a2669de` / `2147241`)
+
+- **`5e1ab940b` (`#299`)**: right/middle-click delivery via `HostEvent.mods`
+  (`UI_BUTTON_LEFT`/`UI_BUTTON_RIGHT`/`UI_BUTTON_MIDDLE`, `UI_BUTTON_SHIFT`,
+  `UI_BUTTON_MASK`) across `ui_host_abi.h`, `shell_linux.{h,c}`,
+  `wayland_linux.c`, `x11_linux.c`, and `win/shell_win.c` (with left-only guard
+  in `field/host.blood`). Vein exposes opt-in `right_click_exclude_mod`
+  (default `false` so left-click/controller cycling remains primary).
+- **`a70fa8c62` (`#6069`)**: Wayland clipboard polling past 50 ms slices via
+  `wl_clip_poll_fd` / `wl_clip_read_fd` / `wl_clip_flush_receive` with monotonic
+  deadline and `EINTR` retry (`wayland_linux.c`).
+- **`a6cfff92a` (`#4250`)**: `wgpuInstanceEnumerateAdapters` guard in
+  `wgpu_linux.c:803` before `wgpuInstanceCreateSurface` (preserving
+  `WGPUInstanceBackend_Vulkan | WGPUInstanceBackend_GL` fallback).
+- **`a79a023c6` (`#5612`)**: dynamic image instance buffer growth past
+  `INITIAL_IMAGE_INSTS` (`1024`) in `wgpu_linux.c` and `win/d3d12_win.c`.
 
 ## Progress (`v0.7.0`)
 
@@ -89,13 +111,15 @@ git -C ../blood fetch origin dev && git -C ../blood log --oneline f3fc22cb0beab5
 5. **Single-line text fields, focused-key priority & Linux scroll** — upstream `033f14b0` (vertical centering), `100ed29d` (Windows Alt chords), `#4975` (focused text-field keys ahead of `View.key` shortcuts), and `#4477` (pointer position before scrolling on Linux) are all synced via `v0.0.23`.
    - *Vein note for `#4975`:* Because focused text fields now claim `Left`/`Right` ahead of window-level `View.key`, `item_search_input` in `blood/vein_app/view_item_search.blood` attaches focus-owned `v.on_key(...)` bindings for empty-query `Left`/`Right` and `Alt+Left`/`Alt+Right`.
 6. **`grisetio/blood-nix` hermetic Nix builds** — `nix build path:.#default` and `nix develop` now consume `blood` (`v0.0.23`) and `blood-ui` (`wgpu-native 29.0.1.1`) directly without manual toolchain/wgpu derivations.
+7. **Right/middle-click delivery across Wayland, X11, and Win32** (`5e1ab940b`, `#299`) — cherry-picked into `vendor/ui` in Wave 1 (`a2669de` / `2147241`); `UI_BUTTON_RIGHT` / `UI_BUTTON_MIDDLE` are delivered in `HostEvent.mods` (`wayland_linux.c:694-695`, `x11_linux.c:1277-1278`, `win/shell_win.c:1448,1473`). Vein keeps `right_click_exclude_mod` opt-in (default `false`).
+8. **Wayland clipboard polling, wgpu adapter guard, and dynamic image buffers** — `a70fa8c62` (`#6069`), `a6cfff92a` (`#4250`), and `a79a023c6` (`#5612`) cherry-picked into `vendor/ui` in Wave 1 (`a2669de` / `2147241`).
 
 ## Planned / Later Improvements (Linux & `pkg/ui`)
 
-1. **Wayland right-click & horizontal scroll** (`wayland_linux.c:576, 585`) — still left click (`0x110u`) and vertical axis (`WL_POINTER_AXIS_VERTICAL_SCROLL`) only at `v0.0.23`. Worth revisiting once upstream adds them so EE2-style right-click mod exclusion becomes possible.
-2. **Per-rect click-through (`blood_ui_set_overlay_hits`)** (`shell_linux.c:2101-2107`) — still a no-op returning `1uLL`; full-surface `ignores_mouse` works. Useful later for non-modal passthrough HUD widgets.
-3. **Full-color BGRA8 icon atlas (`UI_CAP_ICONS`) & blur/frost (`QUAD_FROST`)** — `UI_CAP_GLASS` / `QUAD_FROST` remain macOS-only and `UI_CAP_ICONS` stays unset (`shell_linux.c:1256`). Vein uses `sh.upload_image` for crisp PoE 2 item icons and procedural obsidian-crimson glow in the meantime.
-4. **AT-SPI2 accessibility (`UI_CAP_A11Y`)** — still gated off at `shell_linux.c:1892-1895` (`UI_LINUX_A11Y_ENABLED == 0`) pending a full `org.a11y.Bus` adapter with object registration and `siiva{sv}` signals.
+1. **Wayland horizontal scroll** (`wayland_linux.c:716`) — still vertical axis (`WL_POINTER_AXIS_VERTICAL_SCROLL`) only at `v0.0.23`.
+2. **Per-rect click-through (`blood_ui_set_overlay_hits`)** (`shell_linux.c:2102, 2579`) — still a no-op returning `1uLL`; full-surface `ignores_mouse` works. Useful later for non-modal passthrough HUD widgets.
+3. **Full-color BGRA8 icon atlas (`UI_CAP_ICONS`) & blur/frost (`QUAD_FROST`)** — `UI_CAP_GLASS` / `QUAD_FROST` remain macOS-only and `UI_CAP_ICONS` stays unset (`shell_linux.c:1257`). Vein uses `sh.upload_image` for crisp PoE 2 item icons and procedural obsidian-crimson glow in the meantime.
+4. **AT-SPI2 accessibility (`UI_CAP_A11Y`)** — still gated off at `shell_linux.c:1893-1895` (`UI_LINUX_A11Y_ENABLED == 0`) pending a full `org.a11y.Bus` adapter with object registration and `siiva{sv}` signals.
 
 ## Upstream Blockers & Verification Backlog
 

@@ -662,7 +662,6 @@ pub fn vein_ui_parse_text(handle: u64, data: [u8]) -> bool {
     s.model.popup_hovered_listing = .None
     s.model.popup_listing_cursor = 0
     s.model.popup_mod_cursor = 0
-    s.last_custom_raw = ""
     vein_app.record_check_history(mut s.model, chk.clone())
     s.model.phase = .Active { check: chk }
     s.surface.invalidate()
