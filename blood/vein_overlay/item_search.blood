@@ -127,7 +127,7 @@ pub fn search_economy_entry_indices(
         0.0
     }
     let matcher = fuzzy.Matcher.new(.Smart)
-    let ranked: Vec<(u8, i64, f64, u64, str)> = []
+    let ranked: Vec<(u8, i64, f64, u64, str)> = Vec.with_capacity(snapshot.entries.len())
     for i in 0..snapshot.entries.len() {
         let entry = snapshot.entries[i]
         if !matches_category(entry, category_index) {
@@ -170,7 +170,7 @@ pub fn search_economy_entry_indices(
         a.4.cmp(b.4)
     }
 
-    let indices: Vec<u64> = []
+    let indices: Vec<u64> = Vec.with_capacity(ranked.len())
     for i in 0..ranked.len() {
         indices.push(ranked[i].3)
     }

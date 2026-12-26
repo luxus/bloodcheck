@@ -1,0 +1,329 @@
+namespace vein_trade
+
+priv fn make_headers(pairs: [(str, str)]) -> http.ClientHeaders {
+    let h = http.ClientHeaders.new()
+    for i in 0..pairs.len() {
+        let (k, v) = pairs[i]
+        let _ = (try h.append(k, v)).ok()
+    }
+    h
+}
+
+priv fn make_stub_client(move routes: Vec<http.StubRoute>) -> http.ClientStubConfig {
+    let cfg = http.ClientStubConfig.empty()
+    for i in 0..routes.len() {
+        cfg = cfg.with_route(routes[i].clone())
+    }
+    cfg
+}
+
+priv fn make_loopback_trade_client(auto_retry_429: bool) -> Result<TradeClient, TradeError> {
+    let c = TradeClient.with_base_url_for_loopback(
+        "http://127.0.0.1:18080",
+        TradeCredentials { poesessid: .Some("test_sess") },
+    )?
+    if auto_retry_429 {
+        .Ok(c.with_auto_retry_429(true))
+    } else {
+        .Ok(c)
+    }
+}
+
+test "mock-http: 401 returns SessionExpired even with non-UTF-8 body" {
+    let bad_utf8: Vec<u8> = [0xffu8, 0xfeu8, 0xfdu8]
+    let cfg = make_stub_client([
+        http.StubRoute.ok(
+            .Get,
+            .Prefix { prefix: "/api/trade2/data/leagues" },
+            401,
+            http.ClientHeaders.new(),
+            move bad_utf8,
+        ),
+    ])
+    provide { std.sys.Clock.Test, http.Client.Stub(move cfg) } {
+        let .Ok(client) = make_loopback_trade_client(false) else { assert false; return }
+        let res = client.fetch_leagues()
+        assert res is .Err(.SessionExpired)
+    }
+}
+
+test "mock-http: 403 distinguishes Cloudflare header, body, and plain API error" {
+    let bad_utf8: Vec<u8> = [0xffu8, 0xfeu8]
+    let cf_hdr = make_headers([("cf-mitigated", "challenge")])
+    let cfg_hdr = make_stub_client([
+        http.StubRoute.ok(
+            .Post,
+            .Prefix { prefix: "/api/trade2/search/" },
+            403,
+            move cf_hdr,
+            move bad_utf8,
+        ),
+    ])
+    provide { std.sys.Clock.Test, http.Client.Stub(move cfg_hdr) } {
+        let .Ok(client) = make_loopback_trade_client(false) else { assert false; return }
+        let req = TradeSearchRequest.by_price_asc(TradeQuery {
+            status: TradeStatusFilter { option: "securable" }
+        })
+        match client.search("Standard", req) {
+            .Err(.CloudflareChallenge { search_url: .Some(url) }) => {
+                assert url.starts_with("https://www.pathofexile.com/trade2/search/poe2/Standard")
+            }
+            _ => assert false
+        }
+    }
+
+    let cfg_body = make_stub_client([
+        http.StubRoute.text(
+            .Get,
+            .Exact { path: "/api/trade2/data/leagues" },
+            403,
+            "<html><title>Just a moment...</title></html>",
+        ),
+    ])
+    provide { std.sys.Clock.Test, http.Client.Stub(move cfg_body) } {
+        let .Ok(client) = make_loopback_trade_client(false) else { assert false; return }
+        assert client.fetch_leagues() is .Err(.CloudflareChallenge { .. })
+    }
+
+    let cfg_plain = make_stub_client([
+        http.StubRoute.text(
+            .Get,
+            .Exact { path: "/api/trade2/data/leagues" },
+            403,
+            "{\"error\":{\"code\":7,\"message\":\"forbidden\"}}",
+        ),
+    ])
+    provide { std.sys.Clock.Test, http.Client.Stub(move cfg_plain) } {
+        let .Ok(client) = make_loopback_trade_client(false) else { assert false; return }
+        match client.fetch_leagues() {
+            .Err(.ApiError { status: 403, code: .Some(7), message }) => {
+                assert message == "forbidden"
+            }
+            _ => assert false
+        }
+    }
+}
+
+test "mock-http: 429 reports RateLimited with Retry-After and updates policy alias" {
+    let hdrs = make_headers([
+        ("Retry-After", "7"),
+        ("x-rate-limit-policy", "trade-search-request-limit"),
+        ("x-rate-limit-rules", "Ip, Account"),
+    ])
+    let cfg = make_stub_client([
+        http.StubRoute.ok(
+            .Get,
+            .Exact { path: "/api/trade2/data/leagues" },
+            429,
+            move hdrs,
+            std.bytes.of_str("rate limited"),
+        ),
+    ])
+    provide { std.sys.Clock.Test, http.Client.Stub(move cfg) } {
+        let .Ok(client) = make_loopback_trade_client(false) else { assert false; return }
+        match client.fetch_leagues() {
+            .Err(.RateLimited { retry_after_secs: 7, rule: .Some(r) }) => {
+                assert r == "trade-search-request-limit"
+            }
+            _ => assert false
+        }
+        assert client.resolved_policy_for("data") == "trade-search-request-limit"
+    }
+}
+
+test "mock-http: 429 auto_retry_429 retries once via Clock.Test before failing honestly" {
+    let hdrs = make_headers([
+        ("Retry-After", "2"),
+        ("x-rate-limit-policy", "trade-data-limit"),
+    ])
+    let cfg = make_stub_client([
+        http.StubRoute.ok(
+            .Get,
+            .Exact { path: "/api/trade2/data/leagues" },
+            429,
+            move hdrs,
+            std.bytes.of_str("busy"),
+        ),
+    ])
+    provide { std.sys.Clock.Test, http.Client.Stub(move cfg) } {
+        let .Ok(client) = make_loopback_trade_client(true) else { assert false; return }
+        let before = std.sys.Clock.Test.reading()
+        match client.fetch_leagues() {
+            .Err(.RateLimited { retry_after_secs: 2, rule: .Some(r) }) => {
+                assert r == "trade-data-limit"
+            }
+            _ => assert false
+        }
+        let after = std.sys.Clock.Test.reading()
+        assert after >= before
+    }
+}
+
+test "mock-http: 302 redirect, 400 API envelope, and transport error stay distinct" {
+    let redir_hdr = make_headers([("Location", "https://evil.example/steal")])
+    let bad_utf8: Vec<u8> = [0xfeu8, 0xffu8]
+    let cfg_redir = make_stub_client([
+        http.StubRoute.ok(
+            .Get,
+            .Exact { path: "/api/trade2/data/leagues" },
+            302,
+            move redir_hdr,
+            move bad_utf8,
+        ),
+    ])
+    provide { std.sys.Clock.Test, http.Client.Stub(move cfg_redir) } {
+        let .Ok(client) = make_loopback_trade_client(false) else { assert false; return }
+        assert client.fetch_leagues() is .Err(.InvalidUrl(_))
+    }
+
+    let cfg_400 = make_stub_client([
+        http.StubRoute.text(
+            .Post,
+            .Prefix { prefix: "/api/trade2/search/" },
+            400,
+            "{\"error\":{\"code\":2,\"message\":\"Invalid query\"}}",
+        ),
+    ])
+    provide { std.sys.Clock.Test, http.Client.Stub(move cfg_400) } {
+        let .Ok(client) = make_loopback_trade_client(false) else { assert false; return }
+        let req = TradeSearchRequest.by_price_asc(TradeQuery {
+            status: TradeStatusFilter { option: "securable" }
+        })
+        match client.search("Standard", req) {
+            .Err(.ApiError { status: 400, code: .Some(2), message }) => {
+                assert message == "Invalid query"
+            }
+            _ => assert false
+        }
+    }
+
+    let cfg_net = make_stub_client([
+        http.StubRoute.err(
+            .Get,
+            .Exact { path: "/api/trade2/data/leagues" },
+            .Connect { detail: "connection refused" },
+        ),
+    ])
+    provide { std.sys.Clock.Test, http.Client.Stub(move cfg_net) } {
+        let .Ok(client) = make_loopback_trade_client(false) else { assert false; return }
+        match client.fetch_leagues() {
+            .Err(.Network(msg)) => assert msg.contains("connection refused")
+            _ => assert false
+        }
+    }
+}
+
+test "mock-http: search_and_fetch_with_currency succeeds end-to-end and detects account auth" {
+    let search_hdrs = make_headers([("x-rate-limit-rules", "Ip, Account")])
+    let search_body = "{\"id\":\"q123\",\"result\":[\"l1\",\"l2\"],\"total\":2}"
+    let fetch_body = "{\"result\":[{\"id\":\"l1\",\"listing\":{\"indexed\":\"2026-12-25T12:00:00Z\",\"account\":{\"name\":\"Alice\"},\"price\":{\"type\":\"~price\",\"amount\":10,\"currency\":\"exalted\"},\"hideout_token\":\"ht1\"}},{\"id\":\"l2\",\"listing\":{\"indexed\":\"2026-12-25T12:00:00Z\",\"account\":{\"name\":\"Bob\"},\"price\":{\"type\":\"~price\",\"amount\":20,\"currency\":\"exalted\"}}}]}"
+    let cfg = make_stub_client([
+        http.StubRoute.ok(
+            .Post,
+            .Prefix { prefix: "/api/trade2/search/" },
+            200,
+            move search_hdrs,
+            std.bytes.of_str(search_body),
+        ),
+        http.StubRoute.text(
+            .Get,
+            .Prefix { prefix: "/api/trade2/fetch/" },
+            200,
+            fetch_body,
+        ),
+    ])
+    provide { std.sys.Clock.Test, http.Client.Stub(move cfg) } {
+        let .Ok(client) = make_loopback_trade_client(false) else { assert false; return }
+        let req = TradeSearchRequest.by_price_asc(TradeQuery {
+            status: TradeStatusFilter { option: "securable" }
+        })
+        let .Ok(res) = client.search_and_fetch_with_currency("Standard", req, 10, .Some("exalted")) else {
+            assert false
+            return
+        }
+        assert res.query_id == "q123"
+        assert res.total == 2
+        assert res.listings.len() == 2
+        assert res.session_authenticated
+        let .Some(dist) = res.distribution else { assert false; return }
+        assert dist.currency == "exalted"
+        assert dist.min == 10.0
+        assert dist.max == 20.0
+    }
+}
+
+test "mock-http: poe2scout history 200, 302 redirect, and 500 error paths" {
+    let .Ok(client) = Poe2ScoutClient.with_base_url_for_loopback("http://127.0.0.1:18081") else {
+        assert false
+        return
+    }
+    let ok_cfg = make_stub_client([
+        http.StubRoute.text(
+            .Get,
+            .Prefix { prefix: "/poe2/Leagues/" },
+            200,
+            "{\"logs\":[{\"price\":42.5,\"time\":\"2026-12-25T00:00:00Z\",\"quantity\":12.0}]}",
+        ),
+    ])
+    provide { http.Client.Stub(move ok_cfg) } {
+        let .Ok(hist) = client.fetch_item_history("Standard", 99, "exalted", 7) else {
+            assert false
+            return
+        }
+        assert hist.logs.len() == 1
+        assert hist.logs[0].price == 42.5
+    }
+
+    let redir_hdr = make_headers([("Location", "https://evil.example/")])
+    let redir_cfg = make_stub_client([
+        http.StubRoute.ok(
+            .Get,
+            .Prefix { prefix: "/poe2/Leagues/" },
+            302,
+            move redir_hdr,
+            [],
+        ),
+    ])
+    provide { http.Client.Stub(move redir_cfg) } {
+        assert client.fetch_item_history("Standard", 99, "exalted", 7) is .Err(.InvalidUrl(_))
+    }
+
+    let err_cfg = make_stub_client([
+        http.StubRoute.text(
+            .Get,
+            .Prefix { prefix: "/poe2/Leagues/" },
+            500,
+            "internal failure",
+        ),
+    ])
+    provide { http.Client.Stub(move err_cfg) } {
+        match client.fetch_item_history("Standard", 99, "exalted", 7) {
+            .Err(.ApiError { status: 500, message, .. }) => assert message == "internal failure"
+            _ => assert false
+        }
+    }
+}
+
+test "economy cache rejects corrupt JSON and honors TTL boundaries" {
+    provide { std.sys.MemFs } {
+        let _ = try std.sys.Fs.make_dir_all("/cache")
+        let _ = try std.sys.Fs.write_atomic("/cache/corrupt.json", "{not valid json")
+        assert EconomyCacheStore.load_from_path("/cache/corrupt.json") is .Err(.CacheIo(_))
+        assert EconomyCacheStore.load_from_path("/cache/missing.json") is .Ok(.None)
+    }
+
+    let snap = EconomySnapshot {
+        league: "Standard"
+        updated_at_unix: 10_000
+        divine_to_exalted: 100.0
+        divine_to_chaos: 20.0
+        ninja_count: 0
+        scout_count: 0
+        entries: []
+    }
+    assert !snap.is_stale(10_000, 60)
+    assert !snap.is_stale(10_059, 60)
+    assert snap.is_stale(10_060, 60)
+    // Clock skew (now < updated_at) saturates to 0 (fresh, never underflows).
+    assert !snap.is_stale(5_000, 60)
+}

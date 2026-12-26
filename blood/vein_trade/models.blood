@@ -78,7 +78,7 @@ pub struct TradeQueryFilters {
 }
 
 /// Wrapper for `{ "filters": T }`.
-@derive(std.Json)
+@derive(std.Json, Copy)
 pub struct FilterSection<T: std.Json> {
     pub filters: T
 }
@@ -419,16 +419,17 @@ priv fn rarity_from_fetched_item(rarity_opt: Option<str>, frame_type: Option<u64
 
 /// Strips PoE 2 trade2 bracket markup (`[Key|Display]` → `Display`, `[Display]` → `Display`).
 pub fn clean_trade_mod_markup(raw: str) -> str {
-    let n = raw.len()
-    let out = ""
+    let bytes: [u8] = raw
+    let n = bytes.len()
+    let out = std.bytes.Bytes.with_capacity(n)
     let i: u64 = 0
     while i < n {
-        if raw.byte(i) == 91 {
+        if bytes[i] == 91 {
             let close: Option<u64> = .None
             let last_pipe: Option<u64> = .None
             let j: u64 = i + 1
             while j < n {
-                let b = raw.byte(j)
+                let b = bytes[j]
                 if b == 124 {
                     last_pipe = .Some(j)
                 } else if b == 93 {
@@ -443,22 +444,23 @@ pub fn clean_trade_mod_markup(raw: str) -> str {
                     .None => i + 1
                 }
                 if content_start < end_idx {
-                    out.push(raw[content_start..end_idx])
+                    out.push_bytes(bytes[content_start..end_idx])
                 }
                 i = end_idx + 1
             } else {
-                out.push(raw[i..n])
+                out.push_bytes(bytes[i..n])
                 break
             }
         } else {
             let seg_start = i
-            while i < n && raw.byte(i) != 91 {
+            while i < n && bytes[i] != 91 {
                 i += 1
             }
-            out.push(raw[seg_start..i])
+            out.push_bytes(bytes[seg_start..i])
         }
     }
-    out.trim().clone()
+    let s = (try out.to_str()).ok() ?? ""
+    s.trim().clone()
 }
 
 priv fn json_opt_str(obj: std.json.Value, key: str) -> Option<str> {
@@ -700,20 +702,20 @@ pub fn preview_from_fetched_item(raw_opt: Option<std.json.Value>) -> Option<List
 
 /// Deduplicates repeated identical listings by the same account.
 pub fn group_listings(entries: [TradeFetchEntry]) -> Vec<TradeListing> {
-    let out: Vec<TradeListing> = []
+    let out: Vec<TradeListing> = Vec.with_capacity(entries.len())
     for i in 0..entries.len() {
         let entry = entries[i]
         let .Some(price) = entry.listing.price else { continue }
-        let merged = false
-        for j in 0..out.len() {
+        let merged = for j in 0..out.len() {
             if out[j].account_name == entry.listing.account.name
                 && out[j].currency == price.currency
                 && std.f64.abs(out[j].amount - price.amount) < std.f64.EPSILON
             {
                 out[j].listed_times += 1
-                merged = true
-                break
+                break true
             }
+        } else {
+            false
         }
         if merged {
             continue
@@ -730,7 +732,7 @@ pub fn group_listings(entries: [TradeFetchEntry]) -> Vec<TradeListing> {
             listed_times: 1
             hideout_token: entry.listing.hideout_token.clone()
             has_buyout
-            item: preview_from_fetched_item(entry.item.clone())
+            item: preview_from_fetched_item(entry.item)
         })
     }
     out
@@ -765,7 +767,7 @@ pub fn summarize_listings_preferred(
     } else {
         dominant_currency(listings) ?? return .None
     }
-    let prices: Vec<f64> = []
+    let prices: Vec<f64> = Vec.with_capacity(listings.len())
     for i in 0..listings.len() {
         if listings[i].currency == dominant && std.f64.is_finite(listings[i].amount) {
             prices.push(listings[i].amount)
@@ -859,16 +861,17 @@ priv fn dominant_currency(listings: [TradeListing]) -> Option<str> {
     }
     let best: Option<str> = .None
     let best_count: u64 = 0
-    for i in 0..counts.keys_view().len() {
-        let key = counts.keys_view()[i].clone()
-        let count = counts.get(key) ?? 0
+    let keys = counts.keys_view()
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let count = counts.lookup(key) ?? 0
         if best is .Some(current) {
             if count > best_count || (count == best_count && key < current) {
-                best = .Some(key)
+                best = .Some(key.clone())
                 best_count = count
             }
         } else {
-            best = .Some(key)
+            best = .Some(key.clone())
             best_count = count
         }
     }
@@ -915,7 +918,7 @@ pub fn format_relative_age(indexed: Option<str>, now_unix_secs: u64) -> str {
             plain = plain[0..plain.len() - 1].clone()
         }
         if plain.len() > 16 {
-            return plain[0..16].clone()
+            return plain[0..plain.floor_char_boundary(16)].clone()
         }
         return plain.clone()
     }
@@ -936,12 +939,13 @@ pub fn format_relative_age(indexed: Option<str>, now_unix_secs: u64) -> str {
 }
 
 pub fn parse_iso8601_utc_unix(raw: str) -> Option<u64> {
-    if raw.len() < 19 {
+    let bytes: [u8] = raw
+    if bytes.len() < 19 {
         return .None
     }
-    if raw.byte(4) != 45 || raw.byte(7) != 45
-        || (raw.byte(10) != 84 && raw.byte(10) != 32)
-        || raw.byte(13) != 58 || raw.byte(16) != 58
+    if bytes[4] != 45 || bytes[7] != 45
+        || (bytes[10] != 84 && bytes[10] != 32)
+        || bytes[13] != 58 || bytes[16] != 58
     {
         return .None
     }
@@ -974,7 +978,7 @@ pub fn days_from_civil(year: i64, month: u64, day: u64) -> i64 {
     let m = month.to_i64()
     let d = day.to_i64()
     let y = year - (if m <= 2 { 1 } else { 0 })
-    let era = y / 400
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
     let yoe = y - era * 400
     let mp = if m > 2 { m - 3 } else { m + 9 }
     let doy = (153 * mp + 2) / 5 + d - 1

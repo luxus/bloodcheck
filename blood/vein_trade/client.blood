@@ -158,7 +158,7 @@ pub fn TradeClient.fetch_listings(
         return .Ok(entries)
     }
     let browser_url = trade2_browser_url(league, .Some(query_id.clone()))
-    let encoded_query = encode_path_segment(query_id.clone())
+    let encoded_query = encode_path_segment(query_id)
     let start: u64 = 0
     while start < ids.len() {
         let end = if start + FETCH_CHUNK_SIZE < ids.len() {
@@ -224,9 +224,9 @@ priv fn search_and_fetch_currency(
         max_fetch
     }
     let ids = search_resp.result.slice(0, slice_len)
-    let raw_entries = client.fetch_listings(league, search_resp.id.clone(), ids.view_of())?
+    let raw_entries = client.fetch_listings(league, search_resp.id, ids.view_of())?
     let listings = group_listings(raw_entries)
-    let distribution = summarize_listings_preferred(listings.view_of(), preferred_currency.clone())
+    let distribution = summarize_listings_preferred(listings.view_of(), preferred_currency)
     let browser_url = trade2_browser_url(league, .Some(search_resp.id.clone()))
     let authenticated = client.last_response_authenticated
     for i in 0..listings.len() {
@@ -275,7 +275,7 @@ pub fn TradeClient.travel_to_hideout(
             }
         }
     }
-    let payload = std.bytes.Bytes.new()
+    let payload = std.bytes.Bytes.with_capacity(token.len() + 16)
     payload.push_str("{\"token\":")
     std.json.push_str_with(mut payload, token, std.json.PutStrOptions {})
     payload.push_byte('}')
@@ -336,7 +336,7 @@ priv fn send_text_with_hosts(
     extra_headers: [(str, str)],
     allowed_hosts: Vec<str>,
 ) -> Result<str, TradeError> needs { http.Client, std.sys.Clock } {
-    let url = validate_url(raw_url, allowed_hosts.clone(), client.allow_loopback_http)?
+    let url = validate_url(raw_url, allowed_hosts, client.allow_loopback_http)?
     for attempt in 0..=1u8 {
         let policy_key = client.resolved_policy_for(policy)
         let now_ms = std.sys.Clock.now() / 1_000_000
@@ -397,13 +397,18 @@ priv fn send_text_with_hosts(
 
         let is_redir = resp.is_redirection()
         let is_ok = resp.is_success()
-        let text = resp.text()?
         if is_redir {
             return .Err(.InvalidUrl("refused HTTP redirect ($status) from trade API"))
         }
         if status == 401 {
             return .Err(.SessionExpired)
         }
+        if status == 403 {
+            if cf_mitigated is .Some(value) && value.eq_ignore_ascii_case("challenge") {
+                return .Err(.CloudflareChallenge { search_url: browser_url.clone() })
+            }
+        }
+        let text = resp.text()?
         if detect_cloudflare_challenge(status, cf_mitigated, text) {
             return .Err(.CloudflareChallenge { search_url: browser_url.clone() })
         }

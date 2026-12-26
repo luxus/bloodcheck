@@ -191,7 +191,7 @@ pub fn build_search_request_preselect_with_status(
     tolerance: f64,
     listing_status: str,
 ) -> vein_trade.TradeSearchRequest {
-    let plan = vein_core.build_preselect_plan_full(item.clone(), mode, overrides)
+    let plan = vein_core.build_preselect_plan_full(item, mode, overrides)
     let filters = default_item_filters(item, tolerance, listing_status)
     filters.ilvl_filter = if plan.preselect_ilvl {
         item.item_level.map { move level => range_min_only(level.to_f64()) }
@@ -245,9 +245,9 @@ priv fn all_mod_filters(item: vein_core.ParsedItem, tolerance: f64) -> Vec<ModFi
         let .Some(raw_id) = modifier.stat_id else { continue }
         mod_filters.push(one_mod_filter(
             raw_id,
-            modifier.alt_stat_ids.clone(),
+            modifier.alt_stat_ids.view_of(),
             modifier.text,
-            modifier.values,
+            modifier.values.view_of(),
             modifier.lower_is_better,
             is_unique,
             tolerance,
@@ -290,9 +290,9 @@ priv fn plan_mod_filters(
         let .Some(raw_id) = modifier.stat_id else { continue }
         mod_filters.push(one_mod_filter(
             raw_id,
-            modifier.alt_stat_ids.clone(),
+            modifier.alt_stat_ids.view_of(),
             modifier.text,
-            modifier.values,
+            modifier.values.view_of(),
             modifier.lower_is_better,
             is_unique,
             tolerance,
@@ -303,15 +303,15 @@ priv fn plan_mod_filters(
 
 priv fn one_mod_filter(
     raw_id: str,
-    alt_source: Vec<str>,
+    alt_source: [str],
     mod_text: str,
-    values: Vec<vein_core.ModValue>,
+    values: [vein_core.ModValue],
     lower_is_better: bool,
     is_unique: bool,
     tolerance: f64,
 ) -> ModFilterSpec {
     let stat_id = normalize_explicit(raw_id)
-    let alt_stat_ids: Vec<str> = []
+    let alt_stat_ids: Vec<str> = Vec.with_capacity(alt_source.len())
     for j in 0..alt_source.len() {
         let normalized = normalize_explicit(alt_source[j])
         if !normalized.is_empty() && normalized != stat_id && !alt_stat_ids.contains(normalized) {
@@ -320,7 +320,7 @@ priv fn one_mod_filter(
     }
     let min: Option<f64> = .None
     let max: Option<f64> = .None
-    if vein_core.mod_effective_value(values.view_of()) is .Some(v) {
+    if vein_core.mod_effective_value(values) is .Some(v) {
         if lower_is_better || vein_core.is_negative_better_mod(mod_text, v.value) {
             max = .Some(suggest_max_bound(v.value, tolerance, v.min, v.max))
         } else if is_unique {

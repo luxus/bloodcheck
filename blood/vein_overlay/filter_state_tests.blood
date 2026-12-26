@@ -407,7 +407,7 @@ Monsters have 14(10-15)% increased Effectiveness
 --------
 Can be used in a personal Map Device to add modifiers to a Map.
 """
-    let .Ok(item) = vein_core.parse_item(raw, db.clone()) else { assert false; return }
+    let .Ok(item) = vein_core.parse_item(raw, db) else { assert false; return }
     assert item.base_type is .Some("Breach Tablet")
     let chk = ActiveCheck.new_with_layers(
         item,
@@ -573,7 +573,7 @@ Item Level: 77
 """
     let .Ok(item) = vein_core.parse_item(raw, db) else { assert false; return }
     let chk = ActiveCheck.new(
-        item.clone(),
+        item,
         raw,
         "Standard",
         0,
@@ -734,7 +734,7 @@ Melee Skills have 65(75-25)% reduced Detonation Time
 """
     let .Ok(item) = vein_core.parse_item(raw, db) else { assert false; return }
     let chk_exact = ActiveCheck.new(
-        item.clone(),
+        item,
         raw,
         "Standard",
         0,
@@ -797,7 +797,7 @@ test "EE2 and Sidekick parity: flat damage average, negative downside min, dupli
         text: "-15(-20--10)% to Fire Resistance"
         values: [vein_core.ModValue { value: -15.0, min: .Some(-20.0), max: .Some(-10.0) }]
     }
-    let neg_exact = ModFilterRow.from_parsed(neg_res_mod.clone(), ModFilterBuildOptions { is_unique: true, initial_selected: true, tolerance: 1.0 }, .None, .None)
+    let neg_exact = ModFilterRow.from_parsed(neg_res_mod, ModFilterBuildOptions { is_unique: true, initial_selected: true, tolerance: 1.0 }, .None, .None)
     assert !neg_exact.lower_is_better
     assert neg_exact.min_text == "-15"
     assert neg_exact.max_text == ""

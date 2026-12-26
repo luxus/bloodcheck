@@ -96,9 +96,9 @@ pub fn EconomySnapshot.build_name_index(entries: [EconomyEntry]) -> Map<str, Vec
         if key.is_empty() {
             continue
         }
-        let bucket = idx.get_cloned(key) ?? []
+        let bucket = idx.remove(key.clone()) ?? []
         bucket.push(i)
-        idx.insert(key, bucket)
+        idx.insert(key, move bucket)
     }
     idx
 }
@@ -226,6 +226,7 @@ priv fn is_circuit_breaker_error(err: TradeError) -> bool {
 }
 
 /// Disk-backed cache for per-league `EconomySnapshot` JSON files.
+@derive(Copy)
 pub struct EconomyCacheStore {}
 
 pub fn EconomyCacheStore.cache_dir() -> Option<str> needs { std.sys.Env } {
@@ -308,6 +309,7 @@ pub fn EconomyCacheStore.save_to_path(
 }
 
 /// Disk cache for raw GGG `/api/trade2/data/stats` JSON (updated alongside the 24h economy sync).
+@derive(Copy)
 pub struct StatsCacheStore {}
 
 pub fn StatsCacheStore.default_path() -> Option<str> needs { std.sys.Env } {
@@ -399,7 +401,7 @@ priv fn EconomyClient.get_limited(
     source_label: str,
 ) -> Result<str, TradeError> needs { http.Client } {
     let hosts = allowed_economy_hosts()
-    let url = validate_url(raw_url, hosts.clone(), client.allow_loopback_http)?
+    let url = validate_url(raw_url, hosts, client.allow_loopback_http)?
     let headers: Vec<(str, str)> = [("User-Agent", ECONOMY_USER_AGENT)]
     let resp = send(Request {
         method: "GET"
@@ -669,36 +671,33 @@ pub fn parse_ninja_exchange_overview(
         item_index.insert(dto.items[i].id.clone(), i)
     }
 
-    let entries: Vec<EconomyEntry> = []
+    let entries: Vec<EconomyEntry> = Vec.with_capacity(dto.lines.len())
     for i in 0..dto.lines.len() {
         let line = dto.lines[i]
         if !std.f64.is_finite(line.primary_value) || line.primary_value <= 0.0 {
             continue
         }
-        let meta: Option<NinjaItemDto> = match item_index.lookup(line.id) {
-            .Some(idx) => .Some(dto.items[idx].clone())
-            .None => .None
-        }
-        let name = match meta {
-            .Some(m) => m.name.clone()
+        let meta_idx = item_index.lookup(line.id)
+        let name = match meta_idx {
+            .Some(idx) => dto.items[idx].name.clone()
             .None => line.id.clone()
         }
-        let category = match meta {
-            .Some(m) => match m.category {
+        let category = match meta_idx {
+            .Some(idx) => match dto.items[idx].category {
                 .Some(cat) if !cat.is_empty() => cat.clone()
                 _ => fallback_category.clone()
             }
             .None => fallback_category.clone()
         }
-        let details_url: Option<str> = match meta {
-            .Some(m) => match m.details_id {
+        let details_url: Option<str> = match meta_idx {
+            .Some(idx) => match dto.items[idx].details_id {
                 .Some(d) if !d.is_empty() => .Some("https://poe.ninja/poe2/economy/$league_slug/$d")
                 _ => .None
             }
             .None => .None
         }
-        let icon_url: Option<str> = match meta {
-            .Some(m) => match m.image {
+        let icon_url: Option<str> = match meta_idx {
+            .Some(idx) => match dto.items[idx].image {
                 .Some(img) => normalize_icon_url(img)
                 .None => .None
             }
@@ -770,7 +769,7 @@ priv struct ScoutLeagueDto {
     @std.Json(rename: "ChaosDivinePrice", omit_empty: true) pub chaos_divine_price: Option<f64> = .None
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct ScoutPriceLogDto {
     @std.Json(rename: "Price", omit_empty: true) pub price: Option<f64> = .None
 }
@@ -809,7 +808,7 @@ pub fn parse_scout_uniques(
 
     let safe_div_ex = finite_pos_or_zero(divine_to_exalted)
     let safe_div_chaos = finite_pos_or_zero(divine_to_chaos)
-    let entries: Vec<EconomyEntry> = []
+    let entries: Vec<EconomyEntry> = Vec.with_capacity(dto.items.len())
     for i in 0..dto.items.len() {
         let item = dto.items[i]
         let .Some(ex_val) = item.current_price else { continue }
@@ -836,7 +835,7 @@ pub fn parse_scout_uniques(
                 }
             }
         }
-        let sparkline: Vec<f64> = []
+        let sparkline: Vec<f64> = Vec.with_capacity(newest_first.len())
         let k = newest_first.len()
         while k > 0 {
             k -= 1

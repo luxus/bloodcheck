@@ -1,6 +1,7 @@
 namespace vein_overlay
 
 /// 1-click filter relaxation action offered when a `trade2` search returns 0–2 listings.
+@derive(Copy)
 pub enum RelaxAction {
     EnableAnyElement { mod_index: u64 }
     ReduceMinMatch { target: u64 }

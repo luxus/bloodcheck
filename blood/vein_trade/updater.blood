@@ -194,11 +194,12 @@ pub fn is_allowed_release_url(raw_url: str) -> bool {
 
 /// Returns `true` when `name` is a safe single-component release asset filename.
 pub fn is_safe_asset_name(name: str) -> bool {
-    if name.is_empty() || name.len() > 128 || name.starts_with(".") || name.contains("..") {
+    let bytes: [u8] = name
+    if bytes.is_empty() || bytes.len() > 128 || bytes[0] == '.' || name.contains("..") {
         return false
     }
-    for i in 0..name.len() {
-        let b = name.byte(i)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
         let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
                  (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
         if !ok {
@@ -209,9 +210,10 @@ pub fn is_safe_asset_name(name: str) -> bool {
 }
 
 priv fn sanitize_version_segment(raw: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(raw.len())
-    for i in 0..raw.len() {
-        let b = raw.byte(i)
+    let bytes: [u8] = raw
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    for i in 0..bytes.len() {
+        let b = bytes[i]
         let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
                  (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
         if ok {
@@ -264,47 +266,38 @@ priv fn find_asset_with_sidecars(assets: [GitHubAssetDto], idx: u64) -> Option<R
 /// Selects the best platform release asset that has a matching `.sha256` sidecar.
 pub fn select_release_asset(assets: [GitHubAssetDto], is_windows: bool) -> Option<ReleaseAssetInfo> {
     if is_windows {
+        let best_setup: Option<ReleaseAssetInfo> = .None
+        let best_exe: Option<ReleaseAssetInfo> = .None
+        let best_win: Option<ReleaseAssetInfo> = .None
         for i in 0..assets.len() {
             let lower = std.text.ascii_lower_str(assets[i].name)
-            if lower.ends_with("-windows-x86_64-setup.exe") {
+            if lower.ends_with("-windows-x86_64-setup.exe") && best_setup.is_none() {
                 if find_asset_with_sidecars(assets, i) is .Some(found) {
                     return .Some(found)
                 }
+            } else if lower.ends_with("-windows-x86_64.exe") && best_exe.is_none() {
+                best_exe = find_asset_with_sidecars(assets, i)
+            } else if lower.ends_with(".exe") && lower.contains("windows") && best_win.is_none() {
+                best_win = find_asset_with_sidecars(assets, i)
             }
         }
-        for i in 0..assets.len() {
-            let lower = std.text.ascii_lower_str(assets[i].name)
-            if lower.ends_with("-windows-x86_64.exe") {
-                if find_asset_with_sidecars(assets, i) is .Some(found) {
-                    return .Some(found)
-                }
-            }
+        if best_exe is .Some(found) {
+            return .Some(found)
         }
-        for i in 0..assets.len() {
-            let lower = std.text.ascii_lower_str(assets[i].name)
-            if lower.ends_with(".exe") && lower.contains("windows") {
-                if find_asset_with_sidecars(assets, i) is .Some(found) {
-                    return .Some(found)
-                }
-            }
-        }
-        return .None
+        return best_win
     }
+    let best_appimage: Option<ReleaseAssetInfo> = .None
     for i in 0..assets.len() {
-        if assets[i].name.ends_with("-x86_64.AppImage") {
+        let name = assets[i].name
+        if name.ends_with("-x86_64.AppImage") {
             if find_asset_with_sidecars(assets, i) is .Some(found) {
                 return .Some(found)
             }
+        } else if name.ends_with(".AppImage") && best_appimage.is_none() {
+            best_appimage = find_asset_with_sidecars(assets, i)
         }
     }
-    for i in 0..assets.len() {
-        if assets[i].name.ends_with(".AppImage") {
-            if find_asset_with_sidecars(assets, i) is .Some(found) {
-                return .Some(found)
-            }
-        }
-    }
-    .None
+    best_appimage
 }
 
 @derive(std.Json)
@@ -322,7 +315,7 @@ priv fn fetch_update_bytes(
     max_bytes: u64,
 ) -> Result<Vec<u8>, TradeError> needs { http.Client } {
     let hosts = allowed_update_hosts()
-    let url = validate_url(raw_url, hosts.clone(), false)?
+    let url = validate_url(raw_url, hosts, false)?
     if !is_allowed_release_url(url) {
         return .Err(.InvalidUrl("update URL must target ${GITHUB_REPO}: $raw_url"))
     }

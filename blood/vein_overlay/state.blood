@@ -97,7 +97,7 @@ pub fn ActiveCheck.new_with_layers(
     filter_profile: Option<vein_core.LootFilterProfile>,
     db_icon_url: Option<str>,
 ) -> ActiveCheck {
-    let plan = vein_core.build_preselect_plan_with_rules(item.clone(), mode, overrides, rules, filter_profile)
+    let plan = vein_core.build_preselect_plan_with_rules(item, mode, overrides, rules, filter_profile)
     let eff_tol = if plan.use_exact_mode && (item.category is .Some(.Tablet) || item.category is .Some(.Relic)) && rules.mod_selection.tablet_relic_exact_tolerance {
         1.0
     } else if plan.use_exact_mode && item.rarity is .Some(.Normal) {
@@ -108,7 +108,7 @@ pub fn ActiveCheck.new_with_layers(
     } else {
         tolerance
     }
-    let item_filters = ItemFilterToggles.from_item_with_rules(item.clone(), eff_tol, listing_status, rules, plan.use_exact_mode)
+    let item_filters = ItemFilterToggles.from_item_with_rules(item, eff_tol, listing_status, rules, plan.use_exact_mode)
     if plan.preselect_base_type {
         item_filters.match_base_type = true
     }
@@ -119,7 +119,7 @@ pub fn ActiveCheck.new_with_layers(
     }
     let filter_badge = plan.filter_badge.clone()
     let mods = build_sorted_mod_rows_with_groups(
-        item.clone(),
+        item,
         plan,
         item_filters.min_roll_tolerance,
         anoint_db,
@@ -160,7 +160,7 @@ pub fn ActiveCheck.new_with_layers(
 pub fn ActiveCheck.build_request(a: ActiveCheck) -> vein_trade.TradeSearchRequest {
     let item_spec = a.item_filters.to_spec_for_mods(a.mods.view_of())
     item_spec.min_match_count = a.effective_min_match_count()
-    let mod_specs: Vec<ModFilterSpec> = []
+    let mod_specs: Vec<ModFilterSpec> = Vec.with_capacity(a.mods.len())
     for i in 0..a.mods.len() {
         if a.mods[i].to_mod_filter_spec() is .Some(spec) {
             mod_specs.push(spec)
@@ -238,12 +238,12 @@ pub fn ActiveCheck.apply_mod_pseudo_group_toggle(mut a: ActiveCheck, index: u64)
 
 /// Toggles exact-origin matching across all fractured modifier rows simultaneously.
 pub fn ActiveCheck.toggle_all_fractured(mut a: ActiveCheck) {
-    let any_on = false
-    for i in 0..a.mods.len() {
+    let any_on = for i in 0..a.mods.len() {
         if a.mods[i].is_fractured_toggleable() && a.mods[i].match_exact_origin {
-            any_on = true
-            break
+            break true
         }
+    } else {
+        false
     }
     let next = !any_on
     for i in 0..a.mods.len() {

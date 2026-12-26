@@ -26,33 +26,34 @@ priv fn is_pattern_ws(b: u8) -> bool {
 }
 
 priv fn parse_waystone_tokens(pattern: str) -> Vec<RegexToken> {
+    let bytes: [u8] = pattern
     let tokens: Vec<RegexToken> = []
-    let n = pattern.len()
+    let n = bytes.len()
     let i: u64 = 0
     while i < n {
-        while i < n && is_pattern_ws(pattern.byte(i)) {
+        while i < n && is_pattern_ws(bytes[i]) {
             i += 1
         }
         if i >= n {
             break
         }
         let negated = false
-        if pattern.byte(i) == 33 {
+        if bytes[i] == 33 {
             negated = true
             i += 1
-            if i >= n || is_pattern_ws(pattern.byte(i)) {
+            if i >= n || is_pattern_ws(bytes[i]) {
                 continue
             }
         }
-        let out = ""
-        if pattern.byte(i) == 34 {
+        let out = std.bytes.Bytes.new()
+        if bytes[i] == 34 {
             i += 1
             while i < n {
-                let b = pattern.byte(i)
+                let b = bytes[i]
                 if b == 92 && i + 1 < n {
-                    let nb = pattern.byte(i + 1)
+                    let nb = bytes[i + 1]
                     if nb == 34 || nb == 92 {
-                        out.push(pattern[i + 1..i + 2])
+                        out.push_byte(nb)
                         i += 2
                         continue
                     }
@@ -63,19 +64,20 @@ priv fn parse_waystone_tokens(pattern: str) -> Vec<RegexToken> {
                 }
                 let seg = i
                 i += 1
-                while i < n && pattern.byte(i) != 34 && pattern.byte(i) != 92 {
+                while i < n && bytes[i] != 34 && bytes[i] != 92 {
                     i += 1
                 }
-                out.push(pattern[seg..i])
+                out.push_bytes(bytes[seg..i])
             }
         } else {
             let seg = i
-            while i < n && !is_pattern_ws(pattern.byte(i)) {
+            while i < n && !is_pattern_ws(bytes[i]) {
                 i += 1
             }
-            out.push(pattern[seg..i])
+            out.push_bytes(bytes[seg..i])
         }
-        let trimmed = out.trim().clone()
+        let s = (try out.to_str()).ok() ?? ""
+        let trimmed = s.trim().clone()
         if !trimmed.is_empty() {
             tokens.push(RegexToken { negated, text: trimmed })
         }
@@ -112,8 +114,8 @@ pub fn evaluate_waystone_regex(
         return WaystoneRegexVerdict { status: .Neutral }
     }
 
-    let raw_mods: Vec<str> = []
-    let clean_mods: Vec<str> = []
+    let raw_mods: Vec<str> = Vec.with_capacity(item.modifiers.len())
+    let clean_mods: Vec<str> = Vec.with_capacity(item.modifiers.len())
     for i in 0..item.modifiers.len() {
         let raw_low = vein_core.ascii_lower_str(item.modifiers[i].text)
         let stripped_low = strip_paren_roll_ranges(raw_low)

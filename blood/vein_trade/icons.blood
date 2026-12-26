@@ -153,6 +153,7 @@ pub fn IconMemoryCache.clear(mut cache: IconMemoryCache) {
 }
 
 /// Disk-backed cache for downloaded PoE 2 item and currency icons.
+@derive(Copy)
 pub struct IconCacheStore {}
 
 pub fn IconCacheStore.cache_dir() -> Option<str> needs { std.sys.Env } {
@@ -223,7 +224,7 @@ pub fn IconCacheStore.save_in_dir(
 /// Downloads a single icon from an allowlisted PoE 2 CDN URL with size, MIME, and magic-byte checks.
 pub fn fetch_icon_bytes(raw_url: str) -> Result<Vec<u8>, TradeError> needs { http.Client } {
     let hosts = allowed_icon_hosts()
-    let url = validate_url(raw_url, hosts.clone(), false)?
+    let url = validate_url(raw_url, hosts, false)?
     let headers: Vec<(str, str)> = [("User-Agent", ICON_USER_AGENT)]
     let resp = send(Request {
         method: "GET"
@@ -282,7 +283,7 @@ pub fn fetch_icon_bytes_cached(
     }
     match fetch_icon_bytes(normalized) {
         .Ok(bytes) => {
-            cache.insert_bytes(normalized, bytes.clone())
+            cache.insert_bytes(normalized, bytes)
             .Ok(bytes)
         }
         .Err(err) => {

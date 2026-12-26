@@ -242,12 +242,13 @@ priv fn is_pkce_verifier_char(b: u8) -> bool {
 
 /// Computes an S256 PKCE challenge from an existing RFC 7636 code verifier.
 pub fn pkce_pair_from_verifier(verifier: str) -> Result<PkcePair, TradeError> {
-    let n = verifier.len()
+    let bytes: [u8] = verifier
+    let n = bytes.len()
     if n < 43 || n > 128 {
         return .Err(.CredentialsIo("PKCE verifier length must be between 43 and 128 characters"))
     }
     for i in 0..n {
-        if !is_pkce_verifier_char(verifier.byte(i)) {
+        if !is_pkce_verifier_char(bytes[i]) {
             return .Err(.CredentialsIo("PKCE verifier contains non-unreserved character"))
         }
     }

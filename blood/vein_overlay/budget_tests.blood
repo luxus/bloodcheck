@@ -1,0 +1,41 @@
+namespace vein_overlay
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_step_and_math_check() -> bool {
+    let r1 = round_step_value(12.346, true)
+    let r2 = round_step_value(12.6, false)
+    let p = compute_roll_percentile(.Some(50.0), .Some(40.0), .Some(60.0), false)
+    let p_inv = compute_roll_percentile(.Some(65.0), .Some(25.0), .Some(75.0), true)
+    let m = suggest_max_bound(50.0, 0.9, .None, .None)
+    let t = clamp_tolerance(0.85)
+    let inc = numeric_include_default(.Some(100.0), 0.9, false)
+    let inv = numeric_inverted_default(.Some(1.0), 0.9, true)
+    let p_inv_ok = match p_inv {
+        .Some(v) => std.f64.abs(v - 0.2) < 1e-9
+        .None => false
+    }
+    r1 == 12.35 && r2 == 13.0 && p == .Some(0.5) && p_inv_ok
+        && m == 55.0 && t == 0.85 && inc == 90.0 && inv == 1.1
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_format_and_enum_check() -> bool {
+    let a = format_amount(12.34)
+    let b = format_amount(10.0)
+    let c = format_compact_count(1500.0)
+    let d = short_currency("exalted")
+    let e = listing_status_label("securable")
+    let f = next_listing_status("securable")
+    let (badge, tone) = origin_badge_label(.Fractured, .Some(.Prefix))
+    let rar = RarityFilter.default_for_rarity(.Some(.Rare)).trade_option()
+    let cor = CorruptedFilter.Yes.trade_option()
+    a == "12.34" && b == "10" && c == "1.5k" && d == "ex"
+        && e == "Instant Buyout" && f == "available"
+        && badge == "FRAC·P" && tone == "warning"
+        && rar == .Some("nonunique") && cor == .Some("true")
+}
+
+test "zero-alloc budget holds for numeric stepping, percentile, bound math, and inline formatters" {
+    assert zero_alloc_step_and_math_check()
+    assert zero_alloc_format_and_enum_check()
+}

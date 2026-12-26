@@ -89,7 +89,7 @@ pub fn value_wealth_snapshot(
     raw_tabs: [(str, Vec<(str, Option<str>, u64)>)],
     economy: EconomySnapshot,
 ) -> WealthSnapshot {
-    let tabs: Vec<WealthTabSummary> = []
+    let tabs: Vec<WealthTabSummary> = Vec.with_capacity(raw_tabs.len())
     let grand_div = 0.0
     let grand_ex = 0.0
     let grand_chaos = 0.0
@@ -97,7 +97,7 @@ pub fn value_wealth_snapshot(
 
     for t in 0..raw_tabs.len() {
         let (tab_name, raw_items) = raw_tabs[t]
-        let items: Vec<WealthItemEntry> = []
+        let items: Vec<WealthItemEntry> = Vec.with_capacity(raw_items.len())
         let tab_div = 0.0
         let tab_ex = 0.0
         let tab_chaos = 0.0
@@ -111,7 +111,7 @@ pub fn value_wealth_snapshot(
             }
             tab_count += qty
             let qty_f = qty.to_f64()
-            match economy.lookup(trimmed, base_type.clone()) {
+            match economy.lookup(trimmed, base_type) {
                 .Some(entry) => {
                     let u_div = finite_pos_or_zero(entry.divine_value)
                     let u_ex = finite_pos_or_zero(entry.exalted_value)
@@ -180,10 +180,10 @@ pub fn WealthSnapshot.revalue(
     snapshot: WealthSnapshot,
     economy: EconomySnapshot,
 ) -> WealthSnapshot {
-    let raw_tabs: Vec<(str, Vec<(str, Option<str>, u64)>)> = []
+    let raw_tabs: Vec<(str, Vec<(str, Option<str>, u64)>)> = Vec.with_capacity(snapshot.tabs.len())
     for t in 0..snapshot.tabs.len() {
         let tab = snapshot.tabs[t]
-        let items: Vec<(str, Option<str>, u64)> = []
+        let items: Vec<(str, Option<str>, u64)> = Vec.with_capacity(tab.items.len())
         for i in 0..tab.items.len() {
             let item = tab.items[i]
             items.push((item.name.clone(), item.base_type.clone(), item.quantity))
@@ -241,6 +241,7 @@ pub fn append_bounded_snapshots(
 }
 
 /// Bounded JSON snapshot store under `~/.local/state/vein/wealth/{league_slug}.json`.
+@derive(Copy)
 pub struct WealthStore {}
 
 pub fn WealthStore.default_dir() -> Result<str, TradeError> needs { std.sys.Env } {
@@ -313,6 +314,6 @@ pub fn WealthStore.append_league_private(
         league: league.clone()
         snapshots: bounded
     }
-    WealthStore.save_to_path_private(path, updated.clone())?
+    WealthStore.save_to_path_private(path, updated)?
     .Ok(updated)
 }

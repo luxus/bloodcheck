@@ -67,7 +67,7 @@ test "demo_fixtures parse cleanly and populate expected fields, mods, dangers, a
     let now = 1_760_000_000u64
     let .Some(db) = empty_test_db() else { assert false }
 
-    let rare = sample_demo_rare("Standard", "securable", db.clone(), now)
+    let rare = sample_demo_rare("Standard", "securable", db, now)
     assert rare.item.name is .Some("Brood Coat")
     assert rare.item.base_type is .Some("Slipstrike Vest")
     assert rare.item.modifiers.len() >= 4
@@ -79,14 +79,14 @@ test "demo_fixtures parse cleanly and populate expected fields, mods, dangers, a
     assert rare_res.listings.len() == 6
     assert rare_res.total == 42
 
-    let curr = sample_demo_currency("Standard", db.clone())
+    let curr = sample_demo_currency("Standard", db)
     assert curr.is_pure_currency()
     assert curr.economy is .Some(_)
     let .Some(curr_econ) = curr.economy else { assert false }
     assert curr_econ.name == "Artificer's Orb"
     assert curr_econ.icon_url is .Some("https://assets.poe.ninja/poe2/items/stackablecurrency/currencyaddequipmentsocket.webp")
 
-    let uniq = sample_demo_unique("Standard", "securable", db.clone(), now)
+    let uniq = sample_demo_unique("Standard", "securable", db, now)
     assert uniq.item.name is .Some("Byrnabas")
     assert uniq.item.flags.corrupted
     assert uniq.economy is .Some(_)
@@ -96,11 +96,11 @@ test "demo_fixtures parse cleanly and populate expected fields, mods, dangers, a
     } else { assert false }
     assert uniq_res.listings.len() == 3
 
-    let ws = sample_demo_waystone("Standard", db.clone())
+    let ws = sample_demo_waystone("Standard", db)
     assert ws.item.waystone.tier is .Some(15)
     assert ws.waystone_dangers.len() == 4
 
-    let frac = sample_demo_fractured("Standard", db.clone())
+    let frac = sample_demo_fractured("Standard", db)
     assert frac.item.flags.fractured
     assert frac.item.name is .Some("Fate Shell")
 

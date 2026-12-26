@@ -152,6 +152,7 @@ pub fn base64url_encode(bytes: [u8]) -> str {
     if n == 0 {
         return ""
     }
+    let alpha: [u8] = BASE64URL_ALPHA
     let out = std.bytes.Bytes.with_capacity(((n + 2) / 3) * 4)
     let i: u64 = 0
     while i + 3 <= n {
@@ -159,24 +160,24 @@ pub fn base64url_encode(bytes: [u8]) -> str {
         let b1 = bytes[i + 1].to_u32()
         let b2 = bytes[i + 2].to_u32()
         let triple = (b0 << 16) | (b1 << 8) | b2
-        out.push_byte(BASE64URL_ALPHA.byte(((triple >> 18) & 0x3fu32).to_u64()))
-        out.push_byte(BASE64URL_ALPHA.byte(((triple >> 12) & 0x3fu32).to_u64()))
-        out.push_byte(BASE64URL_ALPHA.byte(((triple >> 6) & 0x3fu32).to_u64()))
-        out.push_byte(BASE64URL_ALPHA.byte((triple & 0x3fu32).to_u64()))
+        out.push_byte(alpha[((triple >> 18) & 0x3fu32).to_u64()])
+        out.push_byte(alpha[((triple >> 12) & 0x3fu32).to_u64()])
+        out.push_byte(alpha[((triple >> 6) & 0x3fu32).to_u64()])
+        out.push_byte(alpha[(triple & 0x3fu32).to_u64()])
         i += 3
     }
     let rem = n - i
     if rem == 1 {
         let b0 = bytes[i].to_u32()
-        out.push_byte(BASE64URL_ALPHA.byte(((b0 >> 2) & 0x3fu32).to_u64()))
-        out.push_byte(BASE64URL_ALPHA.byte(((b0 << 4) & 0x3fu32).to_u64()))
+        out.push_byte(alpha[((b0 >> 2) & 0x3fu32).to_u64()])
+        out.push_byte(alpha[((b0 << 4) & 0x3fu32).to_u64()])
     } else if rem == 2 {
         let b0 = bytes[i].to_u32()
         let b1 = bytes[i + 1].to_u32()
         let pair = (b0 << 8) | b1
-        out.push_byte(BASE64URL_ALPHA.byte(((pair >> 10) & 0x3fu32).to_u64()))
-        out.push_byte(BASE64URL_ALPHA.byte(((pair >> 4) & 0x3fu32).to_u64()))
-        out.push_byte(BASE64URL_ALPHA.byte(((pair << 2) & 0x3fu32).to_u64()))
+        out.push_byte(alpha[((pair >> 10) & 0x3fu32).to_u64()])
+        out.push_byte(alpha[((pair >> 4) & 0x3fu32).to_u64()])
+        out.push_byte(alpha[((pair << 2) & 0x3fu32).to_u64()])
     }
     (try out.to_str()).ok() ?? ""
 }
@@ -271,9 +272,10 @@ pub fn parse_sha256_file(contents: str) -> Option<str> {
     if trimmed.is_empty() {
         return .None
     }
+    let bytes: [u8] = trimmed
     let end: u64 = 0
-    while end < trimmed.len() {
-        let b = trimmed.byte(end)
+    while end < bytes.len() {
+        let b = bytes[end]
         if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
             break
         }
@@ -282,13 +284,12 @@ pub fn parse_sha256_file(contents: str) -> Option<str> {
     if end != 64 {
         return .None
     }
-    let token = trimmed[0..64].clone()
     for i in 0..64 {
-        if !is_ascii_hex_digit(token.byte(i)) {
+        if !is_ascii_hex_digit(bytes[i]) {
             return .None
         }
     }
-    .Some(std.text.ascii_lower_str(token))
+    .Some(ascii_lower_owned(trimmed[0..64]))
 }
 
 /// Returns `true` when `bytes` matches `expected_hex` (case-insensitive SHA-256).
@@ -299,17 +300,18 @@ pub fn verify_sha256(bytes: [u8], expected_hex: str) -> bool {
 
 priv fn decode_hex32(raw: str) -> Option<[u8; 32]> {
     let trimmed = raw.trim()
-    if trimmed.len() != 64 {
+    let bytes: [u8] = trimmed
+    if bytes.len() != 64 {
         return .None
     }
     for i in 0..64 {
-        if !is_ascii_hex_digit(trimmed.byte(i)) {
+        if !is_ascii_hex_digit(bytes[i]) {
             return .None
         }
     }
     let out: [u8; 32] = [0u8; 32]
     for i in 0..32 {
-        out[i] = (hex_nibble_value(trimmed.byte(i * 2)) << 4) | hex_nibble_value(trimmed.byte(i * 2 + 1))
+        out[i] = (hex_nibble_value(bytes[i * 2]) << 4) | hex_nibble_value(bytes[i * 2 + 1])
     }
     .Some(out)
 }

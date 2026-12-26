@@ -53,7 +53,8 @@ pub fn Poe2ScoutClient.fetch_item_history(
     let encoded_league = encode_path_segment(league)
     let encoded_ref = encode_query_component(reference_currency)
     let raw_url = "${client.base_url}/poe2/Leagues/${encoded_league}/Items/${item_id}/History?logCount=${log_count}&referenceCurrency=${encoded_ref}"
-    let url = validate_url(raw_url, allowed_scout_hosts(), client.allow_loopback_http)?
+    let hosts = allowed_scout_hosts()
+    let url = validate_url(raw_url, hosts, client.allow_loopback_http)?
     let headers: Vec<(str, str)> = [("User-Agent", USER_AGENT)]
     let resp = send(Request {
         method: "GET"
@@ -62,14 +63,15 @@ pub fn Poe2ScoutClient.fetch_item_history(
         connect_ms: 5_000
         total_ms: 10_000
         max_bytes: MAX_SCOUT_BYTES
-        allowed_hosts: allowed_scout_hosts()
+        allowed_hosts: hosts
         allow_loopback_http: client.allow_loopback_http
     })?
     if resp.is_redirection() {
         return .Err(.InvalidUrl("refused HTTP redirect (${resp.status}) from poe2scout"))
     }
+    let is_ok = resp.is_success()
     let body = resp.text()?
-    if !resp.is_success() {
+    if !is_ok {
         return .Err(.ApiError {
             status: resp.status
             code: .None

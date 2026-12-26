@@ -225,16 +225,17 @@ priv fn is_range_paren_byte(b: u8) -> bool {
 }
 
 priv fn strip_paren_roll_ranges(raw: str) -> str {
-    let n = raw.len()
-    let out = ""
+    let bytes: [u8] = raw
+    let n = bytes.len()
+    let out = std.bytes.Bytes.with_capacity(n)
     let i: u64 = 0
     while i < n {
-        if raw.byte(i) == 40 {
+        if bytes[i] == 40 {
             let close: Option<u64> = .None
             let all_range = true
             let j: u64 = i + 1
             while j < n {
-                let b = raw.byte(j)
+                let b = bytes[j]
                 if b == 41 {
                     close = .Some(j)
                     break
@@ -252,12 +253,12 @@ priv fn strip_paren_roll_ranges(raw: str) -> str {
         }
         let seg_start = i
         i += 1
-        while i < n && raw.byte(i) != 40 {
+        while i < n && bytes[i] != 40 {
             i += 1
         }
-        out.push(raw[seg_start..i])
+        out.push_bytes(bytes[seg_start..i])
     }
-    out
+    (try out.to_str()).ok() ?? ""
 }
 
 priv const MOD_TAG_SUFFIXES: [str; 10] = [
@@ -290,52 +291,54 @@ priv fn strip_trailing_mod_tag(raw: str) -> str {
 }
 
 priv fn replace_numbers_and_spaces(raw: str) -> str {
-    let n = raw.len()
-    let out = ""
+    let bytes: [u8] = raw
+    let n = bytes.len()
+    let out = std.bytes.Bytes.with_capacity(n)
     let i: u64 = 0
     let prev_space = true
     while i < n {
-        let b = raw.byte(i)
+        let b = bytes[i]
         if b == 32 || b == 9 || b == 10 || b == 13 {
             if !prev_space {
-                out.push(" ")
+                out.push_byte(' ')
                 prev_space = true
             }
             i += 1
             continue
         }
-        let is_signed_num = (b == 43 || b == 45) && i + 1 < n && is_ascii_digit_byte(raw.byte(i + 1))
+        let is_signed_num = (b == 43 || b == 45) && i + 1 < n && is_ascii_digit_byte(bytes[i + 1])
         if is_ascii_digit_byte(b) || is_signed_num {
             if is_signed_num {
                 i += 1
             }
-            while i < n && is_ascii_digit_byte(raw.byte(i)) {
+            while i < n && is_ascii_digit_byte(bytes[i]) {
                 i += 1
             }
-            if i + 1 < n && raw.byte(i) == 46 && is_ascii_digit_byte(raw.byte(i + 1)) {
+            if i + 1 < n && bytes[i] == 46 && is_ascii_digit_byte(bytes[i + 1]) {
                 i += 1
-                while i < n && is_ascii_digit_byte(raw.byte(i)) {
+                while i < n && is_ascii_digit_byte(bytes[i]) {
                     i += 1
                 }
             }
-            out.push("#")
+            out.push_byte('#')
             prev_space = false
             continue
         }
         let seg_start = i
         i += 1
         while i < n {
-            let nb = raw.byte(i)
-            let next_signed = (nb == 43 || nb == 45) && i + 1 < n && is_ascii_digit_byte(raw.byte(i + 1))
+            let nb = bytes[i]
+            let next_signed = (nb == 43 || nb == 45) && i + 1 < n && is_ascii_digit_byte(bytes[i + 1])
             if nb == 32 || nb == 9 || nb == 10 || nb == 13 || is_ascii_digit_byte(nb) || next_signed {
                 break
             }
             i += 1
         }
-        out.push(raw[seg_start..i])
+        out.push_bytes(bytes[seg_start..i])
         prev_space = false
     }
-    out.trim().clone()
+    let s = (try out.to_str()).ok() ?? ""
+    s.trim().clone()
 }
 
 /// Normalizes a PoE 2 modifier line into a value-independent comparison fingerprint.
