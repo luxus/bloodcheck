@@ -3,17 +3,7 @@ namespace vein_core
 // Numeric parsing and item metadata/property section parsers unified via `LocaleStrings`.
 
 priv fn parse_first_u32(raw: str) -> Option<u32> {
-    let bytes: [u8] = raw
-    let out = std.bytes.Bytes.new()
-    let i: u64 = 0
-    while i < bytes.len() && !is_ascii_digit(bytes[i]) { i += 1 }
-    while i < bytes.len() && (is_ascii_digit(bytes[i]) || bytes[i] == ',') {
-        if is_ascii_digit(bytes[i]) { out.push_byte(bytes[i]) }
-        i += 1
-    }
-    if out.len() == 0 { return .None }
-    let s = (try out.to_str()).ok()?
-    parse_u32_quiet(s)
+    parse_first_u32_any(raw)
 }
 
 priv fn parse_first_f64(raw: str) -> Option<f64> {

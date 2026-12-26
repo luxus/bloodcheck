@@ -196,3 +196,54 @@ test "rate limiter header sync and 429 parity" {
     assert lim.wait_duration_ms("search", 5000) == 25000
     assert lim.wait_duration_ms("search", 31000) == 0
 }
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_waystone_checks() -> bool {
+    let c_high = classify_waystone_code("Monsters penetrate 15% Elemental Resistances")
+    let c_med = classify_waystone_code("Area has patches of Chilled Ground")
+    let c_none = classify_waystone_code("24% increased Pack Size in Map")
+    c_high >= 1 && c_high <= 9 && c_med >= 101 && c_med <= 119 && c_none == 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_scanners_and_parsers() -> bool {
+    let ok_ts = parse_log_timestamp("2026/05/01 12:34:56 123 456 [INFO Client 1] hi") is .Some(_)
+    let bad_ts = parse_log_timestamp("not a timestamp") is .None
+    let u1 = parse_first_u32_any("Item Level: 82") is .Some(82u32)
+    let u2 = parse_first_u32_any("Armour: 1,234 (augmented)") is .Some(1234u32)
+    let u_ovf = parse_first_u32_any("999999999999999") is .None
+    let act = campaign_act_from_area_id("G3_1_Town") == 3u8
+    let ci = ascii_eq_ci("Accept-Encoding", "accept-encoding") && !ascii_eq_ci("abc", "abd")
+    let has_ci = contains_ascii_ci("+1 maximum Prefix Modifier allowed", "prefix modifier allowed")
+    ok_ts && bad_ts && u1 && u2 && u_ovf && act && ci && has_ci
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_rate_window_and_prune(mut ts: Vec<u64>, mut lim: RateLimiter) -> bool {
+    let w_fast = window_wait_ms(4u32, 10_000, 0, ts.view_of(), 5_000)
+    prune_expired_ms(mut ts, 5_000, 10_000)
+    let w_empty = lim.wait_duration_ms("missing-policy", 10_000)
+    w_fast == 0 && w_empty == 0 && ts.len() == 2
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_telemetry_tick(mut tel: SessionTelemetry) -> bool {
+    tel.tick(120)
+    tel.paused = true
+    tel.tick(200)
+    tel.session_active_secs == 20 && tel.map_secs == 20
+}
+
+test "hot scanners, waystone classifier, rate-limit fast paths, and telemetry tick allocate zero bytes" {
+    assert zero_alloc_waystone_checks()
+    assert zero_alloc_scanners_and_parsers()
+
+    let ts: Vec<u64> = [1000, 9500, 9800]
+    let lim = RateLimiter.new()
+    assert zero_alloc_rate_window_and_prune(mut ts, mut lim)
+
+    let tel = SessionTelemetry.new()
+    tel.now_secs = 100
+    tel.current_zone_kind = .WaystoneMap
+    assert zero_alloc_telemetry_tick(mut tel)
+}

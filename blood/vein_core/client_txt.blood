@@ -140,12 +140,19 @@ priv fn parse_qty_and_currency(raw: str) -> Option<(f64, str)> {
     if trimmed == "" { return .None }
     let tb: [u8] = trimmed
     let i: u64 = 0
+    let has_comma = false
     while i < tb.len() && (is_ascii_digit(tb[i]) || tb[i] == '.' || tb[i] == ',') {
+        if tb[i] == ',' { has_comma = true }
         i += 1
     }
     if i == 0 { return .None }
-    let num_raw = str_replace_all(str_slice_owned(trimmed, 0, i), ",", "")
-    let qty = parse_f64_quiet(num_raw)?
+    let qty = if has_comma {
+        let num_raw = str_replace_all(str_slice_owned(trimmed, 0, i), ",", "")
+        parse_f64_quiet(num_raw)?
+    } else {
+        let num_slice: view str = trimmed[0..i]
+        parse_f64_quiet(num_slice)?
+    }
     if qty <= 0.0 { return .None }
     let cur = str_slice_owned(trimmed, i, trimmed.len()).trim()
     // Strip trailing Korean particle `(으)로` if attached directly to currency name.
@@ -497,10 +504,13 @@ pub fn parse_client_log_chunk(chunk: str) -> Vec<ClientLogEvent> {
 
 pub fn clean_whisper_sender(raw: str) -> str {
     let trimmed = raw.trim()
-    if trimmed.starts_with("<") {
-        let after_v: view str = trimmed[1..trimmed.len()]
-        if split_once_str(after_v.to_owned(), ">") is .Some((_, rest)) {
-            return rest.trim()
+    let tb: [u8] = trimmed
+    if tb.len() > 0 && tb[0] == '<' {
+        for i in 1..tb.len() {
+            if tb[i] == '>' {
+                let rest: view str = trimmed[(i + 1)..tb.len()]
+                return rest.trim()
+            }
         }
     }
     trimmed

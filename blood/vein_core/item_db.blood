@@ -259,12 +259,13 @@ priv fn contains_whole_word(haystack: str, needle: str) -> bool {
     if needle.is_empty() || needle.len() > haystack.len() {
         return false
     }
+    let hb: [u8] = haystack
     let start: u64 = 0
-    while start + needle.len() <= haystack.len() {
+    while start + needle.len() <= hb.len() {
         let pos = try { haystack.find_from(needle, start)? } catch { NotFound { .. } => return false }
-        let before_ok = pos == 0 || haystack.byte(pos - 1) == ' '
+        let before_ok = pos == 0 || hb[pos - 1] == ' '
         let after = pos + needle.len()
-        let after_ok = after == haystack.len() || haystack.byte(after) == ' '
+        let after_ok = after == hb.len() || hb[after] == ' '
         if before_ok && after_ok {
             return true
         }

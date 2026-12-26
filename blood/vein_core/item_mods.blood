@@ -254,7 +254,7 @@ priv fn parse_modifier_section_locale(
         if trimmed == "" { continue }
         if trimmed.starts_with("{") && trimmed.ends_with("}") {
             flush_mod_lines_locale(pending, current_origin, current_affix_slot, current_tier, clone_opt_str(current_name), stats, locale_db, ls, mut item)
-            pending = []
+            pending.clear()
             item.has_advanced_mods = true
             let (orig, slot, tier, name) = ls.parse_mod_info(trimmed)
             current_origin = orig
@@ -284,13 +284,13 @@ priv fn parse_modifier_section_locale(
         }
         if is_reminder_start(trimmed) {
             flush_mod_lines_locale(pending, current_origin, current_affix_slot, current_tier, clone_opt_str(current_name), stats, locale_db, ls, mut item)
-            pending = []
+            pending.clear()
             if !is_reminder_end(trimmed) { in_reminder = true }
             continue
         }
         if is_non_mod_help_line(trimmed, item) {
             flush_mod_lines_locale(pending, current_origin, current_affix_slot, current_tier, clone_opt_str(current_name), stats, locale_db, ls, mut item)
-            pending = []
+            pending.clear()
             continue
         }
         pending.push(trimmed)

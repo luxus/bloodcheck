@@ -10,14 +10,6 @@ pub enum PreselectMode {
     None
 }
 
-pub fn preselect_mode_from_code(code: i32) -> PreselectMode {
-    match code {
-        1 => .All
-        2 => .None
-        _ => .Smart
-    }
-}
-
 pub struct ModInput {
     pub origin: ModOrigin
     pub text: str
@@ -144,7 +136,7 @@ priv fn plan_preselect_impl(
     cfg: view SmartScoringConfig,
 ) -> PreselectResult {
     let n = inp.mods.len()
-    let selected: Vec<bool> = []
+    let selected: Vec<bool> = Vec.with_capacity(n)
     for _ in 0..n {
         selected.push(false)
     }
@@ -387,9 +379,9 @@ priv fn plan_ee2_preselect(
     filter_match: LootFilterMatch,
 ) -> (Vec<bool>, Vec<bool>, Vec<bool>, bool) {
     let n = mods.len()
-    let selected: Vec<bool> = []
-    let hidden: Vec<bool> = []
-    let exact_orig: Vec<bool> = []
+    let selected: Vec<bool> = Vec.with_capacity(n)
+    let hidden: Vec<bool> = Vec.with_capacity(n)
+    let exact_orig: Vec<bool> = Vec.with_capacity(n)
     for _ in 0..n {
         selected.push(false)
         hidden.push(false)
@@ -625,19 +617,17 @@ pub fn build_preselect_plan_with_rules(
         .Some(fp) => evaluate_loot_filter(fp, item)
         .None => LootFilterMatch {}
     }
-    let mods: Vec<ModInput> = []
-    let roll_percentiles: Vec<Option<f64>> = []
-    for i in 0..item.modifiers.len() {
+    let n_mods = item.modifiers.len()
+    let mods: Vec<ModInput> = Vec.with_capacity(n_mods)
+    let roll_percentiles: Vec<Option<f64>> = Vec.with_capacity(n_mods)
+    for i in 0..n_mods {
         let m = item.modifiers[i]
         let is_skill = m.origin == .Skill || (match m.stat_id {
             .Some(sid) => sid.starts_with("skill.")
             .None => false
         })
         let stat_suffix = match m.stat_id {
-            .Some(sid) => match str_split_once(sid, ".") {
-                .Some((_, rest)) => rest
-                .None => sid.clone()
-            }
+            .Some(sid) => stat_id_suffix_view(sid).to_owned()
             .None => ""
         }
         let filter_chase = i < filter_match.chase_mod_indices.len() && filter_match.chase_mod_indices[i]
@@ -712,24 +702,32 @@ pub fn build_preselect_plan_with_rules(
         selected_indices = res.selected
         preselect_ilvl = res.preselect_ilvl || (mode is .Smart && filter_match.boost_ilvl && item.item_level is .Some(_))
 
-        for i in 0..item.modifiers.len() {
+        let n_m = item.modifiers.len()
+        hidden_indices = Vec.with_capacity(n_m)
+        exact_origin_indices = Vec.with_capacity(n_m)
+        let has_override_checks = mode is .Smart
+            && (rules.mod_selection.magic_normal_auto_select || (is_unique && rules.mod_selection.unique_min_roll_percentile > 0.0))
+        for i in 0..n_m {
             hidden_indices.push(false)
-            let is_frac_exact = rules.mod_selection.exact_origin_for_fractured && item.modifiers[i].origin == .Fractured
+            let pm = item.modifiers[i]
+            let is_frac_exact = rules.mod_selection.exact_origin_for_fractured && pm.origin == .Fractured
             exact_origin_indices.push(is_frac_exact)
+            if !has_override_checks { continue }
+            let lower = ascii_lower_str(pm.text)
             // Auto-select native non-rune, non-pseudo-covered mods on Normal/Magic crafting bases.
-            if mode is .Smart && rules.mod_selection.magic_normal_auto_select
+            if rules.mod_selection.magic_normal_auto_select
                 && (item.rarity is .Some(.Normal) || item.rarity is .Some(.Magic))
-                && item.modifiers[i].stat_id is .Some(_)
-                && item.modifiers[i].origin != .Rune
+                && pm.stat_id is .Some(_)
+                && pm.origin != .Rune
                 && !(i < covered.len() && covered[i])
-                && !matches_any_keyword(ascii_lower_str(item.modifiers[i].text), overrides.always_ignore)
+                && !matches_any_keyword(lower, overrides.always_ignore)
             {
                 selected_indices[i] = true
             }
             // Skip bottom-quartile variable rolls on Uniques unless explicitly pinned by user overrides.
-            if mode is .Smart && is_unique && selected_indices[i]
+            if is_unique && selected_indices[i]
                 && rules.mod_selection.unique_min_roll_percentile > 0.0
-                && !matches_any_keyword(ascii_lower_str(item.modifiers[i].text), overrides.always_include)
+                && !matches_any_keyword(lower, overrides.always_include)
             {
                 if i < roll_percentiles.len() {
                     if roll_percentiles[i] is .Some(pct) && pct < rules.mod_selection.unique_min_roll_percentile {

@@ -7,8 +7,8 @@ pub fn json_push_f64(mut out: std.bytes.Bytes, x: f64) {
     let buf: [u8; 64] = [0; 64]
     let at: u64 = 0
     std.json.put_f64(mut buf, mut at, safe)
-    for i in 0..at {
-        out.push_byte(buf[i])
+    if at > 0 {
+        out.push_bytes(buf[0..at])
     }
 }
 
@@ -63,15 +63,6 @@ pub fn json_push_str_vec(mut out: std.bytes.Bytes, xs: Vec<str>) {
     out.push_byte(']')
 }
 
-pub fn json_push_bool_vec(mut out: std.bytes.Bytes, xs: Vec<bool>) {
-    out.push_byte('[')
-    for i in 0..xs.len() {
-        if i > 0 { out.push_byte(',') }
-        json_push_bool(mut out, xs[i])
-    }
-    out.push_byte(']')
-}
-
 pub fn json_push_mod_value(mut out: std.bytes.Bytes, v: ModValue) {
     out.push_str("{\"value\":")
     json_push_f64(mut out, v.value)
@@ -119,25 +110,6 @@ pub fn json_push_modifier(mut out: std.bytes.Bytes, m: ParsedModifier) {
     json_push_opt_str(mut out, m.stat_text)
     out.push_str(",\"unscalable\":")
     json_push_bool(mut out, m.unscalable)
-    out.push_byte('}')
-}
-
-pub fn json_push_pseudo(mut out: std.bytes.Bytes, p: PseudoModCandidate) {
-    out.push_str("{\"stat_id\":")
-    json_push_str_val(mut out, p.stat_id)
-    out.push_str(",\"text\":")
-    json_push_str_val(mut out, p.text)
-    out.push_str(",\"value\":")
-    json_push_f64(mut out, p.value)
-    out.push_str(",\"preselected\":")
-    json_push_bool(mut out, p.preselected)
-    out.push_str(",\"affix_slot\":")
-    match p.affix_slot {
-        .Some(a) => json_push_str_val(mut out, affix_serde_name(a))
-        .None => out.push_str("null")
-    }
-    out.push_str(",\"exact_value\":")
-    json_push_bool(mut out, p.exact_value)
     out.push_byte('}')
 }
 
@@ -284,162 +256,6 @@ pub fn encode_parsed_item_json(item: ParsedItem) -> str {
     json_push_opt_str(mut out, item.localized_name)
     out.push_byte('}')
     (try out.to_str()).ok() ?? "{}"
-}
-
-pub fn encode_stat_match_json(m: StatMatch) -> str {
-    let out = std.bytes.Bytes.with_capacity(256)
-    out.push_str("{\"id\":")
-    json_push_str_val(mut out, m.id)
-    out.push_str(",\"alt_ids\":")
-    json_push_str_vec(mut out, m.alt_ids)
-    out.push_str(",\"text\":")
-    json_push_str_val(mut out, m.text)
-    out.push_str(",\"template\":")
-    json_push_str_val(mut out, m.template)
-    out.push_str(",\"values\":")
-    json_push_mod_values(mut out, m.values)
-    out.push_str(",\"unscalable\":")
-    json_push_bool(mut out, m.unscalable)
-    out.push_byte('}')
-    (try out.to_str()).ok() ?? "{}"
-}
-
-pub fn encode_extracted_template_json(tpl: str, values: Vec<ModValue>, unscalable: bool) -> str {
-    let out = std.bytes.Bytes.with_capacity(128)
-    out.push_byte('[')
-    json_push_str_val(mut out, tpl)
-    out.push_byte(',')
-    json_push_mod_values(mut out, values)
-    out.push_byte(',')
-    json_push_bool(mut out, unscalable)
-    out.push_byte(']')
-    (try out.to_str()).ok() ?? "[\"\",[],false]"
-}
-
-pub fn encode_pseudo_list_and_covered_json(pseudos: Vec<PseudoModCandidate>, covered: Vec<bool>) -> str {
-    let out = std.bytes.Bytes.with_capacity(256)
-    out.push_str("[[")
-    for i in 0..pseudos.len() {
-        if i > 0 { out.push_byte(',') }
-        json_push_pseudo(mut out, pseudos[i])
-    }
-    out.push_str("],")
-    json_push_bool_vec(mut out, covered)
-    out.push_byte(']')
-    (try out.to_str()).ok() ?? "[[],[]]"
-}
-
-pub fn encode_preselect_plan_json(plan: PreselectPlan) -> str {
-    let out = std.bytes.Bytes.with_capacity(256)
-    out.push_str("{\"selected_indices\":")
-    json_push_bool_vec(mut out, plan.selected_indices)
-    out.push_str(",\"pseudo_mods\":[")
-    for i in 0..plan.pseudo_mods.len() {
-        if i > 0 { out.push_byte(',') }
-        json_push_pseudo(mut out, plan.pseudo_mods[i])
-    }
-    out.push_str("],\"preselect_ilvl\":")
-    json_push_bool(mut out, plan.preselect_ilvl)
-    out.push_byte('}')
-    (try out.to_str()).ok() ?? "{}"
-}
-
-pub fn encode_client_log_event_json(ev: ClientLogEvent) -> str {
-    let out = std.bytes.Bytes.with_capacity(128)
-    match ev {
-        .WindowFocusGained => out.push_str("\"WindowFocusGained\"")
-        .WindowFocusLost => out.push_str("\"WindowFocusLost\"")
-        .AreaEntered { area } => {
-            out.push_str("{\"AreaEntered\":{\"area\":")
-            json_push_str_val(mut out, area)
-            out.push_str("}}")
-        }
-        .IncomingWhisper { from, message } => {
-            out.push_str("{\"IncomingWhisper\":{\"from\":")
-            json_push_str_val(mut out, from)
-            out.push_str(",\"message\":")
-            json_push_str_val(mut out, message)
-            out.push_str("}}")
-        }
-        .OutgoingWhisper { to, message } => {
-            out.push_str("{\"OutgoingWhisper\":{\"to\":")
-            json_push_str_val(mut out, to)
-            out.push_str(",\"message\":")
-            json_push_str_val(mut out, message)
-            out.push_str("}}")
-        }
-        .ZoneGenerating { area_id, level, seed, .. } => {
-            out.push_str("{\"ZoneGenerating\":{\"area_id\":")
-            json_push_str_val(mut out, area_id)
-            out.push_str(",\"level\":$level,\"seed\":$seed}}")
-        }
-        .InstanceIdAssigned { instance_id, .. } => {
-            out.push_str("{\"InstanceIdAssigned\":{\"instance_id\":")
-            json_push_str_val(mut out, instance_id)
-            out.push_str("}}")
-        }
-        .LoadingScreenFinished { area_name, duration_secs, .. } => {
-            out.push_str("{\"LoadingScreenFinished\":{\"area_name\":")
-            json_push_str_val(mut out, area_name)
-            out.push_str(",\"duration_secs\":$duration_secs}}")
-        }
-        .LevelUp { player, level, .. } => {
-            out.push_str("{\"LevelUp\":{\"player\":")
-            json_push_str_val(mut out, player)
-            out.push_str(",\"level\":$level}}")
-        }
-        .PlayerSlain { player, .. } => {
-            out.push_str("{\"PlayerSlain\":{\"player\":")
-            json_push_str_val(mut out, player)
-            out.push_str("}}")
-        }
-        .AfkChanged { enabled, message, .. } => {
-            out.push_str("{\"AfkChanged\":{\"enabled\":")
-            json_push_bool(mut out, enabled)
-            out.push_str(",\"message\":")
-            json_push_str_val(mut out, message)
-            out.push_str("}}")
-        }
-        .DndChanged { enabled, message, .. } => {
-            out.push_str("{\"DndChanged\":{\"enabled\":")
-            json_push_bool(mut out, enabled)
-            out.push_str(",\"message\":")
-            json_push_str_val(mut out, message)
-            out.push_str("}}")
-        }
-        .TradeStatus { accepted, .. } => {
-            out.push_str("{\"TradeStatus\":{\"accepted\":")
-            json_push_bool(mut out, accepted)
-            out.push_str("}}")
-        }
-        .ETradeRpc { action, .. } => {
-            out.push_str("{\"ETradeRpc\":{\"action\":")
-            json_push_str_val(mut out, action)
-            out.push_str("}}")
-        }
-        .PassiveChanged { passive_type, .. } => {
-            out.push_str("{\"PassiveChanged\":{\"passive_type\":")
-            json_push_str_val(mut out, passive_type)
-            out.push_str("}}")
-        }
-        .GamePaused { paused, .. } => {
-            out.push_str("{\"GamePaused\":{\"paused\":")
-            json_push_bool(mut out, paused)
-            out.push_str("}}")
-        }
-        .IncomingTradeWhisper { from, item_name, price_qty, price_currency, tab, .. } => {
-            out.push_str("{\"IncomingTradeWhisper\":{\"from\":")
-            json_push_str_val(mut out, from)
-            out.push_str(",\"item_name\":")
-            json_push_str_val(mut out, item_name)
-            out.push_str(",\"price_qty\":$price_qty,\"price_currency\":")
-            json_push_str_val(mut out, price_currency)
-            out.push_str(",\"tab\":")
-            json_push_str_val(mut out, tab)
-            out.push_str("}}")
-        }
-    }
-    (try out.to_str()).ok() ?? "null"
 }
 
 priv fn cur_opt_u32(c: std.json.Cursor) -> Option<u32> {

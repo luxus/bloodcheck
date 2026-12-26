@@ -51,8 +51,7 @@ priv fn rarity_bit(r: Rarity) -> u8 {
     }
 }
 
-priv fn parse_quoted_tokens(rest: str) -> Vec<str> {
-    let out: Vec<str> = []
+priv fn parse_quoted_tokens_into(rest: str, mut out: Vec<str>) {
     let raw: [u8] = rest
     let i: u64 = 0
     while i < raw.len() {
@@ -73,7 +72,6 @@ priv fn parse_quoted_tokens(rest: str) -> Vec<str> {
             i += 1
         }
     }
-    out
 }
 
 priv fn split_inline_comment(line: str) -> (str, str) {
@@ -94,13 +92,14 @@ priv fn strip_keyword_prefix(line: str, keyword: str) -> Option<str> {
     if !line.starts_with(keyword) {
         return .None
     }
+    let lb: [u8] = line
     let klen = keyword.len()
-    if line.len() == klen {
+    if lb.len() == klen {
         return .Some("")
     }
-    let next = line.byte(klen)
+    let next = lb[klen]
     if is_ascii_ws(next) {
-        .Some(str_slice_owned(line, klen, line.len()))
+        .Some(str_slice_owned(line, klen, lb.len()))
     } else {
         .None
     }
@@ -207,11 +206,11 @@ priv fn classify_base_rule(
 priv fn merge_chase_mod(mut map: Map<str, Vec<ItemCat>>, mod_name: str, cats: Vec<ItemCat>) {
     let key = ascii_lower_str(mod_name.trim())
     if key == "" { return }
-    match map.get_cloned(key.clone()) {
+    match map.get_cloned(key) {
         .Some(existing) => {
             if existing.len() == 0 || cats.len() == 0 {
                 // Empty list means any category.
-                map.insert(key, [])
+                map.insert(move key, [])
                 return
             }
             for i in 0..cats.len() {
@@ -219,10 +218,10 @@ priv fn merge_chase_mod(mut map: Map<str, Vec<ItemCat>>, mod_name: str, cats: Ve
                     existing.push(cats[i])
                 }
             }
-            map.insert(key, existing)
+            map.insert(move key, move existing)
         }
         .None => {
-            map.insert(key, cats.clone())
+            map.insert(move key, cats.clone())
         }
     }
 }
@@ -340,9 +339,9 @@ pub fn parse_loot_filter(content: str, source_name: str) -> LootFilterProfile {
             is_show = code_part == "Show"
             has_continue = false
             header_comment = inline_comment
-            classes = []
-            base_types = []
-            explicit_mods = []
+            classes.clear()
+            base_types.clear()
+            explicit_mods.clear()
             rarities_mask = 0xFF
             min_ilvl = 0
             has_alert_sound = false
@@ -354,14 +353,11 @@ pub fn parse_loot_filter(content: str, source_name: str) -> LootFilterProfile {
         if code_part == "Continue" {
             has_continue = true
         } else if strip_keyword_prefix(code_part, "Class") is .Some(rest) {
-            let toks = parse_quoted_tokens(rest)
-            for ti in 0..toks.len() { classes.push(toks[ti].clone()) }
+            parse_quoted_tokens_into(rest, mut classes)
         } else if strip_keyword_prefix(code_part, "BaseType") is .Some(rest) {
-            let toks = parse_quoted_tokens(rest)
-            for ti in 0..toks.len() { base_types.push(toks[ti].clone()) }
+            parse_quoted_tokens_into(rest, mut base_types)
         } else if strip_keyword_prefix(code_part, "HasExplicitMod") is .Some(rest) {
-            let toks = parse_quoted_tokens(rest)
-            for ti in 0..toks.len() { explicit_mods.push(toks[ti].clone()) }
+            parse_quoted_tokens_into(rest, mut explicit_mods)
         } else if strip_keyword_prefix(code_part, "Rarity") is .Some(rest) {
             rarities_mask = parse_rarity_mask(rest)
         } else if strip_keyword_prefix(code_part, "ItemLevel") is .Some(rest) {
@@ -401,7 +397,7 @@ pub fn evaluate_loot_filter(profile: LootFilterProfile, item: ParsedItem) -> Loo
     let is_craftable_state = !item.flags.corrupted && !item.flags.mirrored
     if item.base_type is .Some(bt) {
         let key = ascii_lower_str(bt.trim())
-        if profile.bases.get_cloned(key) is .Some(rule) {
+        if profile.bases.get_view(key) is .Some(rule) {
             let r_bit = match item.rarity {
                 .Some(r) => rarity_bit(r)
                 .None => 0xFF
@@ -416,7 +412,7 @@ pub fn evaluate_loot_filter(profile: LootFilterProfile, item: ParsedItem) -> Loo
         }
     }
 
-    let chase_mod_indices: Vec<bool> = []
+    let chase_mod_indices: Vec<bool> = Vec.with_capacity(item.modifiers.len())
     for i in 0..item.modifiers.len() {
         let hit = false
         if item.modifiers[i].name is .Some(affix_name) {
