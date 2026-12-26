@@ -466,15 +466,15 @@ pub fn measure_ui_rig() -> UiRig needs { bloodshot.TextHost } {
         vein_50_adv: v50_w
         vein_50_ch: v50_ch
         act1_sub_w: act1_sub_style.width("FORGED IN BLOOD")
-        act5_sub_w: act5_sub_style.width("PATH OF EXILE 2 PRICE CHECKER  ·  WRITTEN IN BLOOD")
+        act5_sub_w: act5_sub_style.width("LINUX & WINDOWS  ·  ALWAYS FREE  ·  WRITTEN IN BLOOD")
         badge_site_w: bloodshot.exact_advance("vein.luxus.ai", 11.0, FONT_SEMIBOLD)
         badge_nix_w: bloodshot.exact_advance("nix run github:luxus/vein", 9.8, FONT_MONO)
 
         ctrl_d_w: bloodshot.exact_advance("CTRL + D", 10.5, FONT_MONO)
         chip_38ms_w: bloodshot.exact_advance("38 ms", 10.5, FONT_MONO)
-        chip_v2_w: bloodshot.exact_advance("V2 ENGINE", 9.5, FONT_MONO)
+        chip_v2_w: bloodshot.exact_advance("EE2 PARITY", 9.5, FONT_MONO)
         mod_diff_w: bloodshot.exact_advance("+8 MOD DIFF", 9.5, FONT_MONO)
-        act2_sub_w: bloodshot.exact_advance("T1/T2 tiers · Roll bars · Open affixes", 11.5, FONT_REGULAR)
+        act2_sub_w: bloodshot.exact_advance("T1/T2 tiers · Roll bars · EE2 & Sidekick parity", 10.6, FONT_REGULAR)
         h_smart_w: bloodshot.exact_advance("SMART", 33.0, FONT_BOLD)
         h_preselect_w: bloodshot.exact_advance("PRESELECT", 33.0, FONT_BOLD)
 
@@ -483,10 +483,10 @@ pub fn measure_ui_rig() -> UiRig needs { bloodshot.TextHost } {
         pill_fixer_w: bloodshot.exact_advance("FIXER? DETECTION", 10.0, FONT_SEMIBOLD)
         pill_match_w: bloodshot.exact_advance("MATCH >= N OF M", 10.0, FONT_SEMIBOLD)
         pill_relax_w: bloodshot.exact_advance("1-CLICK RELAX", 10.0, FONT_SEMIBOLD)
-        pill_scout_w: bloodshot.exact_advance("POE2SCOUT 7D", 10.0, FONT_SEMIBOLD)
+        pill_scout_w: bloodshot.exact_advance("POE2SCOUT + NINJA", 10.0, FONT_SEMIBOLD)
 
         econ_pill_w: bloodshot.exact_advance("LIVE ECONOMY  ·  1,165+ ITEMS", 9.5, FONT_MONO)
-        econ_kicker_w: econ_kicker_style.width("SEARCH & 7D TRENDS")
+        econ_kicker_w: econ_kicker_style.width("INSTANT OFFLINE CACHE")
         callout_astra_v_w: bloodshot.exact_advance("+15% 7D", 15.0, FONT_BOLD)
         callout_astra_s_w: bloodshot.exact_advance("Astramentis", 9.5, FONT_REGULAR)
         callout_div_v_w: bloodshot.exact_advance("250k ex/h", 14.0, FONT_BOLD)
@@ -494,9 +494,9 @@ pub fn measure_ui_rig() -> UiRig needs { bloodshot.TextHost } {
 
         stat_65_w: bloodshot.exact_advance("6.5", 34.0, FONT_BOLD)
         stat_mib_w: bloodshot.exact_advance("MiB", 13.0, FONT_SEMIBOLD)
-        stat_0_w: bloodshot.exact_advance("0", 34.0, FONT_BOLD)
-        stat_10_w: bloodshot.exact_advance("10", 34.0, FONT_BOLD)
-        stat_cross_w: bloodshot.exact_advance("CROSS-OS", 24.0, FONT_BOLD)
+        stat_0_w: bloodshot.exact_advance("FREE", 30.0, FONT_BOLD)
+        stat_10_w: bloodshot.exact_advance("100%", 30.0, FONT_BOLD)
+        stat_cross_w: bloodshot.exact_advance("LINUX", 26.0, FONT_BOLD)
 
         rare_ratio: RARE_RATIO
         listing_ratio: LISTING_RATIO
@@ -668,13 +668,13 @@ pub fn draw_act2_preselect(
     // Concise subtitle.
     let sub_a = bloodshot.ramp(t, ns_ms(5220), ns_ms(220))
     if sub_a > 0.004 {
-        bloodshot.draw_text_spec(mut v, mut stage, "a2_sub", "T1/T2 tiers · Roll bars · Open affixes", bloodshot.TextSpec {
-            x: 48.0, y: 318.0 + (1.0 - copy_in) * 6.0, size_pt: 11.2, face: FONT_REGULAR,
+        bloodshot.draw_text_spec(mut v, mut stage, "a2_sub", "T1/T2 tiers · Roll bars · EE2 & Sidekick parity", bloodshot.TextSpec {
+            x: 48.0, y: 318.0 + (1.0 - copy_in) * 6.0, size_pt: 10.6, face: FONT_REGULAR,
             ink: c_alpha(ROSE_ASH_MUTED, sub_a), loose: 1.0
         })
     }
 
-    // Live mono telemetry chips: 38 ms + V2 ENGINE.
+    // Live mono telemetry chips: 38 ms + EE2 PARITY.
     let chip_a = bloodshot.ramp(t, ns_ms(5240), ns_ms(200))
     let chip_s = ease_snap_01(t, ns_ms(5240), ns_ms(340))
     if chip_a > 0.004 {
@@ -686,7 +686,7 @@ pub fn draw_act2_preselect(
         )
         let c2 = ui.Rect.new(c1.x + c1.w + 10.0, cy, rig.chip_v2_w + 26.0, 28.0)
         draw_obsidian_pill(
-            mut v, mut stage, "a2_c2", c2, "V2 ENGINE", rig.chip_v2_w, 9.5, FONT_MONO,
+            mut v, mut stage, "a2_c2", c2, "EE2 PARITY", rig.chip_v2_w, 9.5, FONT_MONO,
             BONE_PRIMARY, c_alpha(BORDER, 1.0), ui.Color.clear(), chip_a,
         )
     }
@@ -899,7 +899,7 @@ pub fn draw_act3_fixers(
             fill: c_alpha(FORGED_GOLD, kicker_a)
         })
         draw_tracked_left(
-            mut v, mut stage, "a3_kicker", "ACT III  ·  MARKET TRUTH",
+            mut v, mut stage, "a3_kicker", "ACT III  ·  FULL FEATURE PARITY",
             642.0, 110.5, 8.2, FONT_SEMIBOLD, 0.16, c_alpha(ROSE_ASH_MUTED, kicker_a),
         )
     }
@@ -915,7 +915,7 @@ pub fn draw_act3_fixers(
 
     // 4 staggered sculpted obsidian feature pills.
     let p_starts: [u64; 4] = [ns_ms(10220), ns_ms(10480), ns_ms(10740), ns_ms(11000)]
-    let p_labels: [str; 4] = ["FIXER? DETECTION", "MATCH >= N OF M", "1-CLICK RELAX", "POE2SCOUT 7D"]
+    let p_labels: [str; 4] = ["FIXER? DETECTION", "MATCH >= N OF M", "1-CLICK RELAX", "POE2SCOUT + NINJA"]
     let p_widths: [f32; 4] = [rig.pill_fixer_w, rig.pill_match_w, rig.pill_relax_w, rig.pill_scout_w]
     let p_dots: [ui.Color; 4] = [HOT_CRIMSON, FORGED_GOLD, EMERALD_DELTA, FORGED_GOLD]
     let p_borders: [ui.Color; 4] = [ARTERIAL_CRIMSON, ANTIQUE_GOLD, EMERALD_DELTA, BORDER]
@@ -934,8 +934,8 @@ pub fn draw_act3_fixers(
 
     let cap_a = bloodshot.ramp(t, ns_ms(12080), ns_ms(260))
     if cap_a > 0.004 {
-        bloodshot.draw_text_spec(mut v, mut stage, "a3_cap", "Corrupted uniques · Currency exchange", bloodshot.TextSpec {
-            x: 630.0, y: 418.0, size_pt: 10.2, face: FONT_REGULAR,
+        bloodshot.draw_text_spec(mut v, mut stage, "a3_cap", "Uniques · Currency · Waystones · 10 Languages", bloodshot.TextSpec {
+            x: 630.0, y: 418.0, size_pt: 9.8, face: FONT_REGULAR,
             ink: c_alpha(ROSE_ASH_MUTED, cap_a), loose: 1.0
         })
     }
@@ -973,7 +973,7 @@ pub fn draw_act4a_economy(
             rig.econ_pill_w, 9.5, FONT_MONO, BONE_PRIMARY, c_alpha(BORDER, 1.0), EMERALD_DELTA, hdr_a,
         )
         draw_tracked_left(
-            mut v, mut stage, "a4a_kick", "SEARCH & 7D TRENDS",
+            mut v, mut stage, "a4a_kick", "INSTANT OFFLINE CACHE",
             906.0 - rig.econ_kicker_w, 36.0, 9.5, FONT_SEMIBOLD, 0.18, c_alpha(FORGED_GOLD, hdr_a),
         )
     }
@@ -1099,9 +1099,9 @@ priv fn draw_stat_card(
         border_w: 0.9
     })
     // Crisp top accent bar.
-    draw_rule(mut v, "${key}_bar", r.x + 16.0, r.y + 1.0, 38.0, 2.0, accent)
+    draw_rule(mut v, "${key}_bar", r.x + 14.0, r.y + 1.0, 38.0, 2.0, accent)
 
-    let vx = r.x + 18.0
+    let vx = r.x + 14.0
     let vy = r.y + 24.0
     if use_odometer {
         // Exact-width masked vertical snap roll (prevents SF/Inter mismatch overflow).
@@ -1121,10 +1121,10 @@ priv fn draw_stat_card(
 
     draw_tracked_left(
         mut v, mut stage, "${key}_lt", label_top,
-        r.x + 18.0, r.y + 78.0, 8.6, FONT_SEMIBOLD, 0.11, BONE_PRIMARY,
+        r.x + 14.0, r.y + 78.0, 8.0, FONT_SEMIBOLD, 0.085, BONE_PRIMARY,
     )
     bloodshot.draw_text_spec(mut v, mut stage, "${key}_ls", label_sub, bloodshot.TextSpec {
-        x: r.x + 18.0, y: r.y + 96.0, size_pt: 8.8, face: FONT_MONO, ink: ROSE_ASH_MUTED, loose: 1.0
+        x: r.x + 14.0, y: r.y + 96.0, size_pt: 7.8, face: FONT_MONO, ink: ROSE_ASH_MUTED, loose: 1.0
     })
     stage.layer_end(v)
 }
@@ -1173,50 +1173,50 @@ pub fn draw_act4b_architecture(
         },
     )
 
-    // Right column header (x = 520..912).
+    // Right column header (x = 516..922).
     let hdr_a = bloodshot.ramp(t, ns_ms(16500), ns_ms(160))
     if hdr_a > 0.004 {
-        let dot_r = ui.Rect.new(520.0, 106.5, 5.0, 5.0)
+        let dot_r = ui.Rect.new(516.0, 106.5, 5.0, 5.0)
         let _ = bloodshot.draw_panel_spec(mut v, "a4b_kd", dot_r, bloodshot.PanelSpec {
             radius: 2.5
             fill: c_alpha(ARTERIAL_CRIMSON, hdr_a)
         })
         draw_tracked_left(
-            mut v, mut stage, "a4b_kick", "ACT IV  ·  PURE BLOOD ENGINE",
-            532.0, 103.5, 8.2, FONT_SEMIBOLD, 0.16, c_alpha(ROSE_ASH_MUTED, hdr_a),
+            mut v, mut stage, "a4b_kick", "ACT IV  ·  BUILT FOR EXILES",
+            528.0, 103.5, 8.2, FONT_SEMIBOLD, 0.16, c_alpha(ROSE_ASH_MUTED, hdr_a),
         )
         bloodshot.draw_text_spec(mut v, mut stage, "a4b_h", "BUILT WITHOUT COMPROMISE", bloodshot.TextSpec {
-            x: 520.0, y: 124.0, size_pt: 19.0, face: FONT_BOLD, ink: c_alpha(BONE_PRIMARY, hdr_a), loose: 1.0
+            x: 516.0, y: 124.0, size_pt: 19.0, face: FONT_BOLD, ink: c_alpha(BONE_PRIMARY, hdr_a), loose: 1.0
         })
     }
 
     // 2x2 sculpted telemetry cards snapping in on Beats 33, 34, 35, 36.
-    let cw: f32 = 188.0
+    let cw: f32 = 196.0
     let ch: f32 = 128.0
-    let gx: f32 = 16.0
+    let gx: f32 = 14.0
     let gy: f32 = 16.0
-    let x0: f32 = 520.0
+    let x0: f32 = 516.0
     let y0: f32 = 164.0
 
     draw_stat_card(
         mut v, mut stage, "a4b_s1", ui.Rect.new(x0, y0, cw, ch),
         ARTERIAL_CRIMSON, ns_ms(16500), t,
-        "NATIVE GPU BINARY", "ZERO RUNTIME BLOAT", "6.5", "MiB", rig.stat_65_w, 34.0, true,
+        "NATIVE PERFORMANCE", "0 ELECTRON · 38 MS CHECK", "6.5", "MiB", rig.stat_65_w, 34.0, true,
     )
     draw_stat_card(
         mut v, mut stage, "a4b_s2", ui.Rect.new(x0 + cw + gx, y0, cw, ch),
         FORGED_GOLD, ns_ms(17000), t,
-        "ELECTRON · WEBVIEWS", "NO CHROMIUM · NO JS", "0", "", rig.stat_0_w, 34.0, true,
+        "PERFECT LINUX SUPPORT", "HYPRLAND · DECK · NIX · WIN", "LINUX", "", rig.stat_cross_w, 26.0, false,
     )
     draw_stat_card(
         mut v, mut stage, "a4b_s3", ui.Rect.new(x0, y0 + ch + gy, cw, ch),
         EMERALD_DELTA, ns_ms(17500), t,
-        "POE 2 LANGUAGES", "FULL LOCALE ENGINE", "10", "", rig.stat_10_w, 34.0, true,
+        "FEATURE PARITY", "EE2 · SIDEKICK · 10 LANGS", "100%", "", rig.stat_10_w, 30.0, false,
     )
     draw_stat_card(
         mut v, mut stage, "a4b_s4", ui.Rect.new(x0 + cw + gx, y0 + ch + gy, cw, ch),
         BONE_PRIMARY, ns_ms(18000), t,
-        "LINUX · WIN · WASM", "HYPRLAND · GAMEPAD", "CROSS-OS", "", rig.stat_cross_w, 24.0, false,
+        "ALWAYS FREE · MIT", "ZERO PAYWALLS · OPEN SOURCE", "FREE", "", rig.stat_0_w, 30.0, false,
     )
 }
 
@@ -1287,7 +1287,7 @@ pub fn draw_act5_endcard(
         }
         let sub_st = bloodshot.TypeStyle.new(8.2, FONT_MEDIUM, c_alpha(ROSE_ASH_MUTED, card_a)).tracking(0.11)
         bloodshot.draw_text_styled(
-            mut v, mut stage, "a5_sub", "PATH OF EXILE 2 PRICE CHECKER  ·  WRITTEN IN BLOOD",
+            mut v, mut stage, "a5_sub", "LINUX & WINDOWS  ·  ALWAYS FREE  ·  WRITTEN IN BLOOD",
             cx - rig.act5_sub_w * 0.5, 281.0 + (1.0 - lift_u) * 6.0, sub_st, 1.0, 0,
         )
         stage.layer_end(v)
