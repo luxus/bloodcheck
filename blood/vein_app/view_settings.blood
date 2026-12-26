@@ -297,7 +297,7 @@ priv fn render_general_tab(model: Model, p: Palette, mut v: ui.View<Msg>) {
 }
 
 priv fn render_language_section(model: Model, p: Palette, mut v: ui.View<Msg>) {
-    let cur = vein_platform.normalize_game_language(model.settings.game_language.clone())
+    let cur = vein_platform.normalize_game_language(model.settings.game_language)
     let cur_label = vein_core.lang_label(vein_core.lang_from_code(cur))
     let langs: [(str, str); 11] = [
         ("auto", "Auto"),
@@ -668,7 +668,7 @@ priv fn render_integration_section(model: Model, p: Palette, mut v: ui.View<Msg>
 
 priv fn render_updates_section(model: Model, p: Palette, mut v: ui.View<Msg>) {
     let ver = vein_trade.APP_VERSION
-    let cur_mode = vein_platform.normalize_update_mode(model.settings.update_mode.clone())
+    let cur_mode = vein_platform.normalize_update_mode(model.settings.update_mode)
     let (status_desc, busy) = match model.update_status {
         .Idle => ("Current version: v$ver", false)
         .Checking => ("Checking GitHub Releases…", true)

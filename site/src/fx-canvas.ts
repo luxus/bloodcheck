@@ -307,15 +307,24 @@ export function mountHeroSplash(
   const logoImg = new Image();
   let glowMask: HTMLCanvasElement | null = null;
   let logoReady = false;
-  logoImg.onload = () => {
-    glowMask = buildRedFissureGlowMask(logoImg);
-    logoReady = true;
-  };
-  logoImg.src = "/vein-logo.png";
-
   let visible = true;
   let raf = 0;
+  let disposed = false;
   const start = performance.now();
+
+  const schedule = () => {
+    if (!disposed && !raf && visible && !document.hidden) {
+      raf = requestAnimationFrame(render);
+    }
+  };
+
+  logoImg.onload = () => {
+    if (disposed) return;
+    glowMask = buildRedFissureGlowMask(logoImg);
+    logoReady = true;
+    schedule();
+  };
+  logoImg.src = "/vein-logo.png";
 
   const render = (now: number) => {
     raf = 0;
@@ -476,12 +485,6 @@ export function mountHeroSplash(
     }
   };
 
-  const schedule = () => {
-    if (!raf && visible && !document.hidden) {
-      raf = requestAnimationFrame(render);
-    }
-  };
-
   const io = new IntersectionObserver((entries) => {
     visible = Boolean(entries[0]?.isIntersecting);
     if (visible) schedule();
@@ -494,6 +497,7 @@ export function mountHeroSplash(
   schedule();
 
   return () => {
+    disposed = true;
     cancelAnimationFrame(raf);
     io.disconnect();
     document.removeEventListener("visibilitychange", onVis);
@@ -517,14 +521,23 @@ export function mountFissureLine(
   let burstStart = 0;
   let raf = 0;
 
+  let lastW = 0;
+  let lastH = 0;
+  let lastDpr = 0;
+
   const resize = () => {
     const rect = canvas.getBoundingClientRect();
     const w = Math.max(200, Math.floor(rect.width || 600));
     const h = 24;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
-    canvas.style.height = `${h}px`;
+    if (w !== lastW || h !== lastH || dpr !== lastDpr) {
+      lastW = w;
+      lastH = h;
+      lastDpr = dpr;
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+      canvas.style.height = `${h}px`;
+    }
     return { w, h, dpr };
   };
 

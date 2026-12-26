@@ -21,7 +21,9 @@ pub fn maybe_run_cli() -> Option<u8> needs {
 }
 
 priv fn write_line(text: str) needs { std.sys.Stdio } {
-    let _ = try { std.sys.Stdio.write_out("$text\n")? } catch { std.sys.IoError { .. } => () }
+    if (try std.sys.Stdio.write_out("$text\n")) is .Err(err) {
+        std.sys.Stdio.eprintln("vein: stdout write failed: ${std.text.show(err)}")
+    }
 }
 
 priv fn cli_help() -> u8 needs { std.sys.Stdio } {
@@ -101,8 +103,14 @@ priv fn cli_probe() -> u8 needs { std.sys.Host, vein_platform.LinuxNative, vein_
 priv fn read_item_arg(args: [str]) -> str needs { std.sys.Host, std.sys.Stdio, std.sys.Fs } {
     for i in 0..args.len() {
         if args[i] == "--file" && i + 1 < args.len() {
-            let bytes = try { std.sys.Fs.read(args[i + 1])? } catch { _ => return "" }
-            return std.text.from_utf8_lossy(bytes)
+            let res: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(args[i + 1])
+            return match res {
+                .Ok(bytes) => std.text.from_utf8_lossy(bytes)
+                .Err(err) => {
+                    std.sys.Stdio.eprintln("vein: failed to read item file: ${std.text.show(err)}")
+                    ""
+                }
+            }
         }
     }
     let buf = std.bytes.Bytes.new()
@@ -118,7 +126,7 @@ priv fn cli_parse(args: [str]) -> u8 needs { std.sys.Host, std.sys.Stdio, std.sy
     let anoint = load_anointment_database()
     let settings = load_settings_or_default()
     let loc_cache: Map<str, vein_core.LocaleDb> = Map.new()
-    let loc_db = resolve_locale_db(raw, settings.game_language.clone(), mut loc_cache)
+    let loc_db = resolve_locale_db(raw, settings.game_language, mut loc_cache)
     let check = match build_active_check_with_locale(raw, settings, db, item_db, loc_db, anoint, vein_core.SmartRuleSet.default_rules(), .None, .None, 0) {
         .Ok(c) => c
         .Err(err) => {
@@ -159,8 +167,8 @@ priv fn cli_search(args: [str]) -> u8 needs { std.sys.Host, std.sys.Clock, std.s
     let item_db = load_item_database()
     let anoint = load_anointment_database()
     let loc_cache: Map<str, vein_core.LocaleDb> = Map.new()
-    let loc_db = resolve_locale_db(raw, settings.game_language.clone(), mut loc_cache)
-    let check = match build_active_check_with_locale(raw, settings.clone(), db, item_db, loc_db, anoint, vein_core.SmartRuleSet.default_rules(), .None, .None, 0) {
+    let loc_db = resolve_locale_db(raw, settings.game_language, mut loc_cache)
+    let check = match build_active_check_with_locale(raw, settings, db, item_db, loc_db, anoint, vein_core.SmartRuleSet.default_rules(), .None, .None, 0) {
         .Ok(c) => c
         .Err(err) => {
             write_line("parse error: $err")

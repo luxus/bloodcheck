@@ -190,10 +190,7 @@ pub fn HyprlandClient.move_window_relative(
 
 priv fn HyprlandClient.request(client: HyprlandClient, command: str) -> Result<str, PlatformError> needs { LinuxNative } {
     let cap = MAX_HYPRLAND_RESPONSE_BYTES + 1
-    let buf: Vec<u8> = Vec.with_capacity(cap)
-    for _ in 0..cap {
-        buf.push(0u8)
-    }
+    let buf: Vec<u8> = Vec.filled(cap, 0u8)
     let path = client.socket_path.clone()
     let rc: i32 = provide { std.mem.Arena } {
         let cpath = (try std.ffi.CStr.from_str(path)).ok() ?? return .Err(.HyprlandUnavailable("invalid socket path"))

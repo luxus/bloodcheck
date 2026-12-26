@@ -6,12 +6,20 @@ const DEBOUNCE_MS = 500;
 
 let debounceTimer = null;
 let badgeTimer = null;
+let activeSync = null;
+let pendingSync = false;
+let pendingForce = false;
 
 function isWatchedDomain(domain) {
   const normalized = (domain || "").replace(/^\./, "").toLowerCase();
   return WATCHED_DOMAINS.some(
     (d) => normalized === d || normalized.endsWith(`.${d}`),
   );
+}
+
+function isPrimaryDomain(domain) {
+  const normalized = (domain || "").replace(/^\./, "").toLowerCase();
+  return normalized === "pathofexile.com" || normalized.endsWith(".pathofexile.com");
 }
 
 async function getCookieValue(name) {
@@ -33,12 +41,8 @@ async function getCookieValue(name) {
         c.value.trim().length > 0,
     )
     .sort((a, b) => {
-      const aPrimary = (a.domain || "").toLowerCase().includes("pathofexile.com")
-        ? 1
-        : 0;
-      const bPrimary = (b.domain || "").toLowerCase().includes("pathofexile.com")
-        ? 1
-        : 0;
+      const aPrimary = isPrimaryDomain(a.domain) ? 1 : 0;
+      const bPrimary = isPrimaryDomain(b.domain) ? 1 : 0;
       if (aPrimary !== bPrimary) return bPrimary - aPrimary;
       return (b.expirationDate || 0) - (a.expirationDate || 0);
     });
@@ -108,7 +112,7 @@ async function recordStatus(status) {
   await chrome.storage.local.set({ lastSync: status });
 }
 
-async function syncNow(force) {
+async function runSync(force) {
   const cookies = await readSessionCookies();
   if (!cookies.poesessid && !cookies.cf_clearance) {
     const status = {
@@ -178,6 +182,27 @@ async function syncNow(force) {
   }
 }
 
+function syncNow(force) {
+  if (activeSync) {
+    pendingSync = true;
+    pendingForce = pendingForce || Boolean(force);
+    return activeSync;
+  }
+  activeSync = (async () => {
+    let result = await runSync(Boolean(force));
+    while (pendingSync) {
+      const nextForce = pendingForce;
+      pendingSync = false;
+      pendingForce = false;
+      result = await runSync(nextForce);
+    }
+    return result;
+  })().finally(() => {
+    activeSync = null;
+  });
+  return activeSync;
+}
+
 async function getStatus() {
   const [cookies, stored] = await Promise.all([
     readSessionCookies(),
@@ -215,14 +240,32 @@ chrome.cookies.onChanged.addListener((changeInfo) => {
   }, DEBOUNCE_MS);
 });
 
+chrome.runtime.onStartup.addListener(() => {
+  void chrome.action.setBadgeText({ text: "" });
+});
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof message !== "object") return false;
   if (message.type === "sync-now") {
-    void syncNow(true).then(sendResponse);
+    void syncNow(true).then(sendResponse, (err) => {
+      sendResponse({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
     return true;
   }
   if (message.type === "get-status") {
-    void getStatus().then(sendResponse);
+    void getStatus().then(sendResponse, (err) => {
+      sendResponse({
+        has_poesessid: false,
+        has_cf_clearance: false,
+        host_ok: false,
+        daemon_running: false,
+        host_error: err instanceof Error ? err.message : String(err),
+        last_sync: null,
+      });
+    });
     return true;
   }
   return false;

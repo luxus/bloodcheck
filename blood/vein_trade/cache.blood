@@ -10,10 +10,11 @@ priv fn to_ascii_lower_byte(b: u8) -> u8 {
 
 /// Converts a league name into a safe lowercase alphanumeric/underscore slug.
 pub fn league_cache_slug(league: str) -> str {
-    let out = std.bytes.Bytes.new()
+    let bytes: [u8] = league
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
     let last_sep = false
-    for i in 0..league.len() {
-        let b = league.byte(i)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
         if is_ascii_alnum(b) {
             out.push_byte(to_ascii_lower_byte(b))
             last_sep = false
@@ -22,15 +23,15 @@ pub fn league_cache_slug(league: str) -> str {
             last_sep = true
         }
     }
-    let slug = (try out.to_str()).ok() ?? ""
-    while slug.ends_with("_") {
-        slug = slug[0..slug.len() - 1].clone()
+    let view = out.view_of()
+    let end = view.len()
+    while end > 0 && view[end - 1] == '_' {
+        end -= 1
     }
-    if slug.is_empty() {
-        "standard"
-    } else {
-        slug
+    if end == 0 {
+        return "standard"
     }
+    (try std.text.from_utf8_slice(view[0..end])).ok() ?? "standard"
 }
 
 priv fn non_empty_env(raw: Option<str>) -> Option<str> {
@@ -186,11 +187,12 @@ priv fn read_text_bounded(path: str, max_bytes: u64, label: str) -> Result<Optio
     .Ok(.Some((raw, updated_at)))
 }
 
-priv fn remove_temp_quiet(path: std.path.OsPath) needs { std.sys.Fs } {
+priv fn remove_temp_quiet(path: std.path.OsPath) -> bool needs { std.sys.Fs } {
     try {
         std.sys.Fs.remove_os(path)?
+        true
     } catch {
-        std.sys.IoError { .. } => ()
+        std.sys.IoError { .. } => false
     }
 }
 
@@ -215,18 +217,18 @@ priv fn write_fd_and_commit(
         std.sys.IoError { .. } => false
     }
     if write_res.is_err() {
-        remove_temp_quiet(tmp_os)
+        let _ = remove_temp_quiet(tmp_os)
         return write_res
     }
     if !close_ok {
-        remove_temp_quiet(tmp_os)
+        let _ = remove_temp_quiet(tmp_os)
         return .Err(.CacheIo("close temp file for $label $target failed"))
     }
     try {
-        std.sys.Fs.rename_os(tmp_os.clone(), target_os)?
+        std.sys.Fs.rename_os(tmp_os, target_os)?
     } catch {
         std.sys.IoError { .. } => {
-            remove_temp_quiet(tmp_os)
+            let _ = remove_temp_quiet(tmp_os)
             return .Err(.CacheIo("commit $label $target failed"))
         }
     }
@@ -247,7 +249,7 @@ priv fn write_atomic_with_mode(
     let target_os = std.path.OsPath.from_str(target)
 
     let first_open: Result<std.os.Fd, std.sys.IoError> = try {
-        .Ok(std.sys.Fs.open_mode_os(tmp_os.clone(), .CreateNew, mode)?)
+        .Ok(std.sys.Fs.open_mode_os(tmp_os, .CreateNew, mode)?)
     } catch {
         err => .Err(err)
     }
@@ -257,9 +259,9 @@ priv fn write_atomic_with_mode(
             // Fallback retry suffix if an identical seed already exists (e.g. deterministic MemFs).
             let alt_path = "$target.tmp.$pid.$nonce.1"
             let alt_os = std.path.OsPath.from_str(alt_path)
-            remove_temp_quiet(alt_os.clone())
+            let _ = remove_temp_quiet(alt_os)
             let alt_fd = try {
-                std.sys.Fs.open_mode_os(alt_os.clone(), .CreateNew, mode)?
+                std.sys.Fs.open_mode_os(alt_os, .CreateNew, mode)?
             } catch {
                 std.sys.IoError { .. } => return .Err(.CacheIo("create temp file for $label failed"))
             }

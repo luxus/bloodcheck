@@ -185,6 +185,7 @@ pub struct CheckHistoryEntry {
 }
 
 /// One UI pass; the model lives in a hot box keyed by `model`.
+@derive(Copy)
 pub struct AppState {
     pub model: u64
 }
@@ -719,7 +720,7 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
         }
         .OpenBrowser => {
             if model.screen is .Search {
-                let url = selected_search_browser_url(model)
+                let url = selected_search_browser_url(mut model)
                 if !url.is_empty() {
                     model.pending_effects.push(.OpenUrl { url })
                 }
@@ -751,7 +752,7 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
         }
         .OpenCoE => {
             if model.phase is .Active { check } {
-                model.pending_effects.push(.OpenUrl { url: vein_trade.craft_of_exile_poe2_url(check.raw_text.clone()) })
+                model.pending_effects.push(.OpenUrl { url: vein_trade.craft_of_exile_poe2_url(check.raw_text) })
             }
         }
         .OpenNinja(url) => {
@@ -762,7 +763,7 @@ pub fn apply(move model: Model, move msg: Msg) -> Model {
         .CycleListingStatus => {
             if model.phase is .Active { check } {
                 let next = check.clone()
-                let next_status = vein_overlay.next_listing_status(next.item_filters.listing_status.clone())
+                let next_status = vein_overlay.next_listing_status(next.item_filters.listing_status)
                 next.item_filters.listing_status = next_status.clone()
                 if next.outcome is .ManualReady { .. } {
                     next.outcome = .ManualReady { browser_url: next.browser_url() }
@@ -1211,10 +1212,11 @@ priv fn history_entry_title(item: vein_core.ParsedItem) -> str {
 /// Returns a clean display name for a `.filter` path (basename without extension, POSIX & Windows).
 pub fn filter_display_name(path: str) -> str {
     let norm = path.replace("\\", "/")
-    let n = norm.len()
+    let raw: [u8] = norm
+    let n = raw.len()
     let start: u64 = 0
     for i in 0..n {
-        if norm.byte(i) == '/' {
+        if raw[i] == '/' {
             start = i + 1
         }
     }

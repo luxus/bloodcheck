@@ -216,19 +216,21 @@ priv fn render_header_economy_strip(
             font_ui(17.0, ui.FACE_SEMIBOLD, .Left),
             gold_ink(p),
         )
-        let hist_opt = model.item_history.get_cloned(entry.name.clone())
-        let prices_view: Vec<f64> = match hist_opt.clone() {
-            .Some((pr, _)) if pr.len() >= 2 => pr
-            _ => entry.sparkline.clone()
-        }
-        let vols_view: Vec<f64> = match hist_opt {
-            .Some((_, vl)) => vl
-            .None => []
-        }
-        if prices_view.len() >= 2 {
-            v.row("he_graph", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                render_sparkline_with_volume(mut v, "he_spark", prices_view.view_of(), vols_view.view_of(), 56.0, 14.0, trend_positive, p)
-                v.text("he_days", "${days}d", text_style(mut v, font_ui(10.0, ui.FACE_REGULAR, .Left), p.text_faint))
+        match model.item_history.get_view(entry.name) {
+            .Some(hv) if hv.0.len() >= 2 => {
+                v.row("he_graph", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    render_sparkline_with_volume(mut v, "he_spark", hv.0.view_of(), hv.1.view_of(), 56.0, 14.0, trend_positive, p)
+                    v.text("he_days", "${days}d", text_style(mut v, font_ui(10.0, ui.FACE_REGULAR, .Left), p.text_faint))
+                }
+            }
+            _ => {
+                if entry.sparkline.len() >= 2 {
+                    let no_vols: [f64; 0] = []
+                    v.row("he_graph", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                        render_sparkline_with_volume(mut v, "he_spark", entry.sparkline.view_of(), no_vols[0..0], 56.0, 14.0, trend_positive, p)
+                        v.text("he_days", "${days}d", text_style(mut v, font_ui(10.0, ui.FACE_REGULAR, .Left), p.text_faint))
+                    }
+                }
             }
         }
         if entry.change_pct is .Some(pct) {

@@ -368,13 +368,13 @@ test "decode_icon_rgba rejects malformed bytes and decodes cached webp icons whe
     provide { std.sys.SystemEnv, std.sys.SystemFs } {
         let .Some(home) = std.sys.Env.var("HOME") else { return }
         let dir = "$home/.cache/vein/icons"
-        let entries = try { std.sys.Fs.list(dir)? } catch { _ => return }
+        let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
         let ok_count: u64 = 0
         let fail_count: u64 = 0
         for i in 0..entries.len() {
             if entries[i].name.ends_with(".webp") {
                 let path = std.path.join(dir, entries[i].name)
-                let bytes = try { std.sys.Fs.read(path)? } catch { _ => continue }
+                let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => continue }
                 if decode_icon_rgba(bytes.view_of()) is .Some((px, w, h)) && w > 0 && h > 0 && px.len() >= w * h * 4 {
                     ok_count += 1
                 } else {
@@ -393,6 +393,33 @@ test "chrome_allowed_origins_json includes both store and dev extension IDs" {
     assert origins.contains("chrome-extension://njojiklbnfmncafiljlmjdgdamanbmhf/")
     let dedup = chrome_allowed_origins_json(.Some("lcnekehdhkmfnioohbhekggfigppkkej"))
     assert dedup == "[\"chrome-extension://lcnekehdhkmfnioohbhekggfigppkkej/\", \"chrome-extension://njojiklbnfmncafiljlmjdgdamanbmhf/\"]"
+}
+
+priv fn relative_luminance_linear(c: ui.Color) -> f64 {
+    let r = color.Transfer.Linear.decode(c.r.to_f64())
+    let g = color.Transfer.Linear.decode(c.g.to_f64())
+    let b = color.Transfer.Linear.decode(c.b.to_f64())
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+priv fn wcag_contrast_ratio(fg: ui.Color, bg: ui.Color) -> f64 {
+    let l1 = relative_luminance_linear(fg)
+    let l2 = relative_luminance_linear(bg)
+    let hi = if l1 > l2 { l1 } else { l2 }
+    let lo = if l1 > l2 { l2 } else { l1 }
+    (hi + 0.05) / (lo + 0.05)
+}
+
+priv fn wcag_contrast_ratio_srgb(fg_hex: u32, bg_hex: u32) -> f64 {
+    let fg_l = 0.2126 * color.Transfer.Srgb.decode(((fg_hex >> 16) & 255u32).to_f64() / 255.0)
+        + 0.7152 * color.Transfer.Srgb.decode(((fg_hex >> 8) & 255u32).to_f64() / 255.0)
+        + 0.0722 * color.Transfer.Srgb.decode((fg_hex & 255u32).to_f64() / 255.0)
+    let bg_l = 0.2126 * color.Transfer.Srgb.decode(((bg_hex >> 16) & 255u32).to_f64() / 255.0)
+        + 0.7152 * color.Transfer.Srgb.decode(((bg_hex >> 8) & 255u32).to_f64() / 255.0)
+        + 0.0722 * color.Transfer.Srgb.decode((bg_hex & 255u32).to_f64() / 255.0)
+    let hi = if fg_l > bg_l { fg_l } else { bg_l }
+    let lo = if fg_l > bg_l { bg_l } else { fg_l }
+    (hi + 0.05) / (lo + 0.05)
 }
 
 test "vein_bloody_palette satisfies WCAG contrast floors via pkg/color" {
@@ -655,17 +682,17 @@ test "active_listing_preview_index prioritizes hover and falls back to keyboard 
 
     // Hovering a listing shows preview even when keyboard focus is still on the left modifier pane.
     let mh = apply(m.clone(), .HoverPopupListing(.Some(2)))
-    assert active_listing_preview_index(mh.clone(), 4) is .Some(2)
-    assert active_listing_preview_index(mh.clone(), 2) is .None
+    assert active_listing_preview_index(mh, 4) is .Some(2)
+    assert active_listing_preview_index(mh, 2) is .None
 
     // Selecting listing via keyboard/click switches to right pane and shows preview.
-    let ms = apply(m.clone(), .SelectPopupListing(1))
+    let ms = apply(m, .SelectPopupListing(1))
     assert ms.popup_focus_pane == 1u8
-    assert active_listing_preview_index(ms.clone(), 4) is .Some(1)
+    assert active_listing_preview_index(ms, 4) is .Some(1)
 
     // Hover overrides keyboard cursor; leaving hover falls back to keyboard cursor.
-    let msh = apply(ms.clone(), .HoverPopupListing(.Some(3)))
-    assert active_listing_preview_index(msh.clone(), 4) is .Some(3)
+    let msh = apply(ms, .HoverPopupListing(.Some(3)))
+    assert active_listing_preview_index(msh, 4) is .Some(3)
     let msl = apply(msh, .HoverPopupListing(.None))
     assert active_listing_preview_index(msl, 4) is .Some(1)
 
@@ -769,13 +796,14 @@ test "vein-logo.png resolves via data_search_roots and decodes cleanly" {
     }
 }
 
-test "diagnostics ring buffer redacts secrets and caps at 80" {
+test "diagnostics ring buffer redacts secrets safely with UTF-8 and caps at 80" {
     let log = DiagnosticLog.new()
-    log.push("POESESSID=supersecret123; cf_clearance=cfsecret456; ok=true")
+    log.push("Ring Größe POESESSID=supersecret123; cf_clearance=cfsecret456; ok=true — äöü")
     assert log.entries.len() == 1
     assert !log.entries[0].contains("supersecret123")
     assert !log.entries[0].contains("cfsecret456")
     assert log.entries[0].contains("[REDACTED]")
+    assert log.entries[0].contains("Größe")
     for i in 0..95u64 {
         log.push("entry-$i")
     }

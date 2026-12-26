@@ -55,7 +55,7 @@ pub fn build_sorted_mod_rows_with_groups(
     let is_unique = item.rarity is .Some(.Unique)
     let has_advanced_mods = item.has_advanced_mods
     let is_waystone = item.category is .Some(.Waystone)
-    let unsorted: Vec<ModFilterRow> = []
+    let unsorted: Vec<ModFilterRow> = Vec.with_capacity(plan.pseudo_mods.len() + item.modifiers.len())
 
     // Include ALL pseudo mods (not just preselected ones).
     for i in 0..plan.pseudo_mods.len() {
@@ -98,11 +98,15 @@ pub fn build_sorted_mod_rows_with_groups(
     let merged = merge_duplicate_explicit_rows(unsorted, tolerance)
 
     // Stable bucket sort for ranks 0..=8 preserving relative order within each group.
-    let sorted: Vec<ModFilterRow> = []
+    let ranks: Vec<u8> = Vec.with_capacity(merged.len())
+    for i in 0..merged.len() {
+        ranks.push(mod_sort_rank(merged[i]))
+    }
+    let sorted: Vec<ModFilterRow> = Vec.with_capacity(merged.len())
     for rank in 0..9 {
         let target = rank.to_u8()
         for i in 0..merged.len() {
-            if mod_sort_rank(merged[i]) == target {
+            if ranks[i] == target {
                 sorted.push(merged[i].clone())
             }
         }

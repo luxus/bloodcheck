@@ -254,10 +254,7 @@ pub fn EvdevWheelListener.close(mut listener: EvdevWheelListener) needs { LinuxN
 }
 
 priv fn open_mouse_fds() -> Vec<i32> needs { LinuxNative } {
-    let buf: Vec<i32> = Vec.with_capacity(MAX_EVDEV_FDS)
-    for _ in 0..MAX_EVDEV_FDS {
-        buf.push(-1i32)
-    }
+    let buf: Vec<i32> = Vec.filled(MAX_EVDEV_FDS, -1i32)
     let count = LinuxNative.evdev_open_mice(mut buf.items.slice_mut(0, MAX_EVDEV_FDS))
     if count <= 0 {
         return []
@@ -273,10 +270,7 @@ priv fn open_mouse_fds() -> Vec<i32> needs { LinuxNative } {
 }
 
 priv fn open_keyboard_fds() -> Vec<i32> needs { LinuxNative } {
-    let buf: Vec<i32> = Vec.with_capacity(MAX_EVDEV_FDS)
-    for _ in 0..MAX_EVDEV_FDS {
-        buf.push(-1i32)
-    }
+    let buf: Vec<i32> = Vec.filled(MAX_EVDEV_FDS, -1i32)
     let count = LinuxNative.evdev_open_all(mut buf.items.slice_mut(0, MAX_EVDEV_FDS))
     if count <= 0 {
         return []

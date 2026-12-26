@@ -530,6 +530,7 @@ pub fn vein_ui_load_economy_json(handle: u64, data: [u8]) -> bool {
     s.model.item_search.league = league.clone()
     s.model.economy_status = "${snap.entries.len()} items · ${league} · updated every 3d"
     s.model.economy_snapshot = .Some(snap)
+    s.model.economy_rev += 1
     s.last_icon_sig = ""
     sync_dynamic_economy_icons(mut s)
     s.surface.invalidate()
@@ -543,12 +544,12 @@ pub fn vein_ui_read_icon_slots(handle: u64, mut out: [u8]) -> u32 {
     if s.dynamic_icon_slots.is_empty() {
         return 0u32
     }
-    let buf = ""
+    let buf = std.bytes.Bytes.with_capacity(s.dynamic_icon_slots.len() * 128)
     for i in 0..s.dynamic_icon_slots.len() {
         let slot_num = 16u32 + i.to_u32()
-        buf.push("${slot_num}\t${s.dynamic_icon_slots[i]}\n")
+        buf.push_str("${slot_num}\t${s.dynamic_icon_slots[i]}\n")
     }
-    let src = std.bytes.of_str(buf)
+    let src = buf.view_of()
     if src.len() > out.len() {
         return 0u32
     }

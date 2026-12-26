@@ -45,7 +45,7 @@ export interface ParsedItem {
 interface VeinWasmExports {
   memory: WebAssembly.Memory;
   blood_alloc: (size: number, align: number) => number;
-  blood_free: (ptr: number, size: number, align: number) => void;
+  blood_free: (ptr: number, size: number) => void;
   vein_web_cardiac_pulse: (elapsedMs: bigint) => number;
   vein_web_search_pulse: (elapsedMs: bigint) => number;
   vein_web_drips_step: (
@@ -129,15 +129,26 @@ export async function loadVeinWasm(url = "/vein-web.wasm"): Promise<VeinWasmEngi
   }
   const rawBytes = await res.arrayBuffer();
   const compiled = await WebAssembly.compile(rawBytes);
+  if (WebAssembly.Module.imports(compiled).length !== 0) {
+    throw new Error("vein-web.wasm unexpectedly declared host imports");
+  }
   const instance = await WebAssembly.instantiate(compiled, {});
   const api = instance.exports as unknown as VeinWasmExports;
 
-  const dripsPtr = api.blood_alloc(DRIPS_FLOATS * 4, 4);
-  const fissurePtr = api.blood_alloc(FISSURE_FLOATS * 4, 4);
-  const embersPtr = api.blood_alloc(EMBERS_FLOATS * 4, 4);
-  const btnDripPtr = api.blood_alloc(BTN_DRIP_FLOATS * 4, 4);
-  const textInPtr = api.blood_alloc(TEXT_IN_CAP, 1);
-  const textOutPtr = api.blood_alloc(TEXT_OUT_CAP, 1);
+  const allocChecked = (size: number, align: number): number => {
+    const ptr = api.blood_alloc(size, align) >>> 0;
+    if (!ptr || ptr + size > api.memory.buffer.byteLength) {
+      throw new Error(`WASM allocation failed (${size} bytes)`);
+    }
+    return ptr;
+  };
+
+  const dripsPtr = allocChecked(DRIPS_FLOATS * 4, 4);
+  const fissurePtr = allocChecked(FISSURE_FLOATS * 4, 4);
+  const embersPtr = allocChecked(EMBERS_FLOATS * 4, 4);
+  const btnDripPtr = allocChecked(BTN_DRIP_FLOATS * 4, 4);
+  const textInPtr = allocChecked(TEXT_IN_CAP, 1);
+  const textOutPtr = allocChecked(TEXT_OUT_CAP, 1);
 
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
@@ -241,11 +252,20 @@ export async function loadVeinWasm(url = "/vein-web.wasm"): Promise<VeinWasmEngi
     parseItem(clipboard: string): { item: ParsedItem; parseMs: number } {
       const t0 = performance.now();
       const encoded = encoder.encode(clipboard);
-      const len = Math.min(encoded.byteLength, TEXT_IN_CAP);
+      let len = Math.min(encoded.byteLength, TEXT_IN_CAP);
+      if (len < encoded.byteLength) {
+        // Avoid splitting a multi-byte UTF-8 sequence when clamping to TEXT_IN_CAP.
+        while (len > 0 && ((encoded[len] ?? 0) & 0xc0) === 0x80) {
+          len -= 1;
+        }
+      }
       new Uint8Array(api.memory.buffer, textInPtr, len).set(encoded.subarray(0, len));
-      const outLen = api.vein_web_parse_item(textOutPtr, TEXT_OUT_CAP, textInPtr, len);
-      const rawJson = decoder.decode(new Uint8Array(api.memory.buffer, textOutPtr, outLen));
+      const outLen = api.vein_web_parse_item(textOutPtr, TEXT_OUT_CAP, textInPtr, len) >>> 0;
       const parseMs = Math.max(0.01, performance.now() - t0);
+      if (outLen === 0 || outLen > TEXT_OUT_CAP) {
+        throw new Error("WASM parser output buffer overflow or empty result");
+      }
+      const rawJson = decoder.decode(new Uint8Array(api.memory.buffer, textOutPtr, outLen));
       const item = JSON.parse(rawJson) as ParsedItem;
       return { item, parseMs };
     },

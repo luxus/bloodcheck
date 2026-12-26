@@ -56,10 +56,7 @@ pub fn TriggerServer.poll_command(server: TriggerServer) -> Result<Option<Trigge
     if server.fd < 0 {
         return .Err(.IpcSocket("trigger server socket is closed"))
     }
-    let buf: Vec<u8> = Vec.with_capacity(MAX_IPC_LINE_BYTES)
-    for _ in 0..MAX_IPC_LINE_BYTES {
-        buf.push(0u8)
-    }
+    let buf: Vec<u8> = Vec.filled(MAX_IPC_LINE_BYTES, 0u8)
     let rc = LinuxNative.unix_server_poll(server.fd, mut buf.items.slice_mut(0, MAX_IPC_LINE_BYTES))
     if rc == 0 {
         return .Ok(.None)
@@ -96,10 +93,7 @@ pub fn send_trigger(cmd: TriggerCommand) -> Result<str, PlatformError> needs { s
 /// Sends a command to the daemon socket at `path` and returns the trimmed reply.
 pub fn send_trigger_at(path: str, cmd: TriggerCommand) -> Result<str, PlatformError> needs { LinuxNative } {
     let payload = "${cmd.as_wire()}\n"
-    let buf: Vec<u8> = Vec.with_capacity(MAX_IPC_LINE_BYTES)
-    for _ in 0..MAX_IPC_LINE_BYTES {
-        buf.push(0u8)
-    }
+    let buf: Vec<u8> = Vec.filled(MAX_IPC_LINE_BYTES, 0u8)
     let rc: i32 = provide { std.mem.Arena } {
         let cpath = (try std.ffi.CStr.from_str(path)).ok() ?? return .Err(.IpcSocket("invalid socket path"))
         LinuxNative.unix_request(cpath, payload, mut buf.items.slice_mut(0, MAX_IPC_LINE_BYTES), IPC_TIMEOUT_MS)

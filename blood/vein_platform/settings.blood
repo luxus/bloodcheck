@@ -155,7 +155,7 @@ pub fn AppSettings.sanitized(move settings: AppSettings) -> AppSettings {
 
 /// Effective minimum roll multiplier from `stat_fill_mode` and `stat_fill_percent`.
 pub fn AppSettings.effective_min_tolerance(settings: AppSettings) -> f64 {
-    if normalize_stat_fill_mode(settings.stat_fill_mode.clone()) == "exact" {
+    if normalize_stat_fill_mode(settings.stat_fill_mode) == "exact" {
         return 1.0
     }
     clamp_f64(1.0 - clamp_u64(settings.stat_fill_percent.to_u64(), 0, 50).to_f64() / 100.0, 0.5, 1.0)
@@ -297,22 +297,26 @@ pub fn normalize_theme(raw: str) -> str {
     trimmed
 }
 
+priv fn utf8_truncate_bytes(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes {
+        return s.clone()
+    }
+    let b: [u8] = s
+    let end = max_bytes
+    while end > 0 && (b[end] & 0xC0u8) == 0x80u8 {
+        end -= 1
+    }
+    s[0..end].clone()
+}
+
 priv fn sanitize_csv_keywords(raw: str) -> str {
     let cleaned = raw.replace("\r", "").replace("\n", "").replace("\0", "")
-    let trimmed = cleaned.trim()
-    if trimmed.len() > 512 {
-        return trimmed[0..512].clone()
-    }
-    trimmed.clone()
+    utf8_truncate_bytes(cleaned.trim(), 512)
 }
 
 priv fn sanitize_waystone_regex(raw: str) -> str {
     let cleaned = raw.replace("\r", "").replace("\n", "").replace("\0", "")
-    let trimmed = cleaned.trim()
-    if trimmed.len() > 256 {
-        return trimmed[0..256].clone()
-    }
-    trimmed.clone()
+    utf8_truncate_bytes(cleaned.trim(), 256)
 }
 
 priv fn sanitize_optional_hotkey(raw: Option<str>) -> Option<str> {
@@ -335,13 +339,14 @@ priv fn make_unique_macro_id(raw: str, prefix: str, seq: u64, mut used: Vec<str>
     let base = if cleaned.is_empty() { "${prefix}_${seq}" } else { cleaned }
     let candidate = base.clone()
     let suffix = 2u64
+    let base_bytes: [u8] = base
     while used.contains(candidate) {
         let tail = "_${suffix}"
         let keep = if MAX_MACRO_ID_LEN > tail.len() { MAX_MACRO_ID_LEN - tail.len() } else { 0 }
-        let take = if base.len() > keep { keep } else { base.len() }
+        let take = if base_bytes.len() > keep { keep } else { base_bytes.len() }
         let head = ""
         for j in 0..take {
-            let b = base.byte(j)
+            let b = base_bytes[j]
             if b < 128 {
                 head.push_byte(b)
             }
@@ -354,21 +359,20 @@ priv fn make_unique_macro_id(raw: str, prefix: str, seq: u64, mut used: Vec<str>
 }
 
 priv fn sanitize_chat_commands(entries: Vec<ChatCommand>) -> Vec<ChatCommand> {
-    let used: Vec<str> = []
-    let out: Vec<ChatCommand> = []
     let limit = if entries.len() < MAX_MACRO_ENTRIES { entries.len() } else { MAX_MACRO_ENTRIES }
+    let used: Vec<str> = Vec.with_capacity(limit)
+    let out: Vec<ChatCommand> = Vec.with_capacity(limit)
     for i in 0..limit {
         let entry = entries[i]
-        let id = make_unique_macro_id(entry.id.clone(), "cmd", i + 1, mut used)
+        let id = make_unique_macro_id(entry.id, "cmd", i + 1, mut used)
         let command = entry.command.replace("\r", "").replace("\n", "").replace("\0", "")
         let desc_clean = entry.description.replace("\r", "").replace("\n", "").replace("\0", "")
-        let desc_trim = desc_clean.trim()
-        let desc_cap = if desc_trim.len() > 120 { desc_trim[0..120].clone() } else { desc_trim.clone() }
+        let desc_cap = utf8_truncate_bytes(desc_clean.trim(), 120)
         out.push(ChatCommand {
             id: id
             command: command.trim().clone()
             description: desc_cap
-            hotkey: sanitize_optional_hotkey(entry.hotkey.clone())
+            hotkey: sanitize_optional_hotkey(entry.hotkey)
             submit: entry.submit
         })
     }
@@ -376,19 +380,19 @@ priv fn sanitize_chat_commands(entries: Vec<ChatCommand>) -> Vec<ChatCommand> {
 }
 
 priv fn sanitize_regex_hotkeys(entries: Vec<RegexHotkey>) -> Vec<RegexHotkey> {
-    let used: Vec<str> = []
-    let out: Vec<RegexHotkey> = []
     let limit = if entries.len() < MAX_MACRO_ENTRIES { entries.len() } else { MAX_MACRO_ENTRIES }
+    let used: Vec<str> = Vec.with_capacity(limit)
+    let out: Vec<RegexHotkey> = Vec.with_capacity(limit)
     for i in 0..limit {
         let entry = entries[i]
-        let id = make_unique_macro_id(entry.id.clone(), "rx", i + 1, mut used)
+        let id = make_unique_macro_id(entry.id, "rx", i + 1, mut used)
         let label = entry.label.replace("\r", "").replace("\n", "").replace("\0", "")
         let pattern = entry.pattern.replace("\r", "").replace("\n", "").replace("\0", "")
         out.push(RegexHotkey {
             id: id
             label: label.trim().clone()
             pattern: pattern.trim().clone()
-            hotkey: sanitize_optional_hotkey(entry.hotkey.clone())
+            hotkey: sanitize_optional_hotkey(entry.hotkey)
             paste: entry.paste
         })
     }

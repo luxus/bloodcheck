@@ -226,7 +226,7 @@ pub fn WindowsHotkeyListener.set_paused(listener: WindowsHotkeyListener, paused:
 }
 
 /// Configures `WH_MOUSE_LL` `Ctrl+MWheel` stash tab scrolling (suppresses PoE 2 zoom when enabled).
-pub fn WindowsHotkeyListener.set_stash_scroll(listener: WindowsHotkeyListener, enabled: bool, reverse: bool) needs { WindowsNative } {
+priv fn WindowsHotkeyListener.set_stash_scroll(listener: WindowsHotkeyListener, enabled: bool, reverse: bool) needs { WindowsNative } {
     if listener.handle != 0 {
         WindowsNative.hotkey_set_stash_scroll(
             listener.handle,
@@ -286,10 +286,7 @@ pub fn win_open_url(url: str) -> bool needs { WindowsNative } {
 
 /// Returns the executable directory of a live Path of Exile 2 process on Windows, if running.
 pub fn win_poe2_exe_dir() -> Option<str> needs { WindowsNative } {
-    let buf: Vec<u8> = Vec.with_capacity(4096)
-    for _ in 0..4096 {
-        buf.push(0u8)
-    }
+    let buf: Vec<u8> = Vec.filled(4096, 0u8)
     let n = WindowsNative.poe2_exe_dir(mut buf.items.slice_mut(0, 4096))
     if n <= 0 {
         return .None
@@ -300,10 +297,7 @@ pub fn win_poe2_exe_dir() -> Option<str> needs { WindowsNative } {
 
 /// Returns the current executable path on Windows (normalized without `\\?\`).
 pub fn win_exe_path() -> Result<str, PlatformError> needs { WindowsNative } {
-    let buf: Vec<u8> = Vec.with_capacity(4096)
-    for _ in 0..4096 {
-        buf.push(0u8)
-    }
+    let buf: Vec<u8> = Vec.filled(4096, 0u8)
     let n = WindowsNative.exe_path(mut buf.items.slice_mut(0, 4096))
     if n <= 0 {
         return .Err(.WindowsApi("GetModuleFileNameW failed"))
@@ -328,10 +322,7 @@ pub fn win_register_chrome_host(host_name: str, manifest_path: str) -> Result<u6
 /// Sends a trigger command to a running Windows daemon over `WIN_PIPE_NAME`.
 pub fn win_send_trigger(cmd: TriggerCommand) -> Result<str, PlatformError> needs { WindowsNative } {
     let payload = "${cmd.as_wire()}\n"
-    let buf: Vec<u8> = Vec.with_capacity(WIN_MAX_IPC_LINE_BYTES)
-    for _ in 0..WIN_MAX_IPC_LINE_BYTES {
-        buf.push(0u8)
-    }
+    let buf: Vec<u8> = Vec.filled(WIN_MAX_IPC_LINE_BYTES, 0u8)
     let rc: i32 = provide { std.mem.Arena } {
         let cpipe = (try std.ffi.CStr.from_str(WIN_PIPE_NAME)).ok() ?? return .Err(.WindowsApi("invalid pipe name"))
         WindowsNative.pipe_send(cpipe, payload, mut buf.items.slice_mut(0, WIN_MAX_IPC_LINE_BYTES))
@@ -366,10 +357,7 @@ pub fn WindowsTriggerServer.poll_command(server: WindowsTriggerServer) -> Result
     if server.handle == 0 {
         return .Err(.IpcSocket("pipe server is closed"))
     }
-    let buf: Vec<u8> = Vec.with_capacity(WIN_MAX_IPC_LINE_BYTES)
-    for _ in 0..WIN_MAX_IPC_LINE_BYTES {
-        buf.push(0u8)
-    }
+    let buf: Vec<u8> = Vec.filled(WIN_MAX_IPC_LINE_BYTES, 0u8)
     let rc = WindowsNative.pipe_server_poll(server.handle, mut buf.items.slice_mut(0, WIN_MAX_IPC_LINE_BYTES))
     if rc == 0 {
         return .Ok(.None)
@@ -393,6 +381,7 @@ pub fn WindowsTriggerServer.close(mut server: WindowsTriggerServer) needs { Wind
 }
 
 /// Win32 `SendInput` synthetic keyboard injector reusing `build_*_sequence_with_ctrl`.
+@derive(Copy)
 pub struct WindowsInputInjector {}
 
 pub fn WindowsInputInjector.send_copy(

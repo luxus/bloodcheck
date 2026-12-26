@@ -48,7 +48,7 @@ pub fn match_count_group_for_stat(
         if !list_contains_str(g.stat_suffixes.view_of(), suffix) {
             continue
         }
-        let ids: Vec<str> = []
+        let ids: Vec<str> = Vec.with_capacity(g.stat_suffixes.len())
         for k in 0..g.stat_suffixes.len() {
             ids.push("${g.target_prefix}.${g.stat_suffixes[k]}")
         }

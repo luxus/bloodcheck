@@ -122,6 +122,7 @@ pub struct SessionTelemetry {
     priv pending_zone_kind: ZoneKind = .Other
     priv seen_instances: Set<str> = Set.new()
     priv seen_instance_order: Vec<str> = []
+    priv seen_instance_head: u64 = 0
     priv zone_best_secs: Map<str, u64> = Map.new()
 }
 
@@ -236,43 +237,30 @@ pub fn SessionTelemetry.record_priced_drop(mut t: SessionTelemetry, qty: f64, cu
 }
 
 priv fn push_whisper_bounded(mut t: SessionTelemetry, move rec: WhisperRecord) {
-    let next: Vec<WhisperRecord> = [move rec]
-    let keep = if t.whispers.len() >= TELEMETRY_WHISPER_CAP {
-        TELEMETRY_WHISPER_CAP - 1
-    } else {
-        t.whispers.len()
+    let carry = move rec
+    let n = t.whispers.len()
+    for i in 0..n {
+        carry = std.mem.replace(mut t.whispers[i], move carry)
     }
-    for i in 0..keep {
-        let prev = t.whispers[i]
-        next.push(WhisperRecord {
-            from: prev.from.clone()
-            message: prev.message.clone()
-            item_name: prev.item_name.clone()
-            price_qty: prev.price_qty
-            price_currency: prev.price_currency.clone()
-            tab: prev.tab.clone()
-            is_trade: prev.is_trade
-            received_secs: prev.received_secs
-        })
+    if n < TELEMETRY_WHISPER_CAP {
+        t.whispers.push(move carry)
     }
-    t.whispers = move next
 }
 
 priv fn record_seen_instance(mut t: SessionTelemetry, instance_id: str) -> bool {
     if t.seen_instances.contains(instance_id) {
         return false
     }
-    if t.seen_instance_order.len() >= TELEMETRY_INSTANCE_CAP {
-        let oldest = t.seen_instance_order[0].clone()
-        let _ = t.seen_instances.remove(oldest)
-        let trimmed: Vec<str> = []
-        for i in 1..t.seen_instance_order.len() {
-            trimmed.push(t.seen_instance_order[i].clone())
-        }
-        t.seen_instance_order = trimmed
+    if t.seen_instance_order.len() < TELEMETRY_INSTANCE_CAP {
+        t.seen_instance_order.push(instance_id.clone())
+    } else {
+        // O(1) circular eviction instead of shifting and cloning 1023 strings.
+        let slot = t.seen_instance_head % TELEMETRY_INSTANCE_CAP
+        let evicted = std.mem.replace(mut t.seen_instance_order[slot], instance_id.clone())
+        let _ = t.seen_instances.remove(evicted)
+        t.seen_instance_head = (slot + 1) % TELEMETRY_INSTANCE_CAP
     }
     let _ = t.seen_instances.insert(instance_id.clone())
-    t.seen_instance_order.push(instance_id.clone())
     true
 }
 

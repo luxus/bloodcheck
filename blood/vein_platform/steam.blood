@@ -90,7 +90,7 @@ pub fn discover_linux_poe2_exe_dirs() -> Vec<str> needs { std.sys.Fs } {
         } else {
             target
         }
-        if is_poe2_process_name(clean.clone()) {
+        if is_poe2_process_name(clean) {
             let parent = (try std.path.parent(clean)).ok() ?? continue
             if !dirs.contains(parent) {
                 dirs.push(parent)

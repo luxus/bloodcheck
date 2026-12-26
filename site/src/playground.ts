@@ -1049,6 +1049,9 @@ export async function mountPlayground(root: HTMLElement): Promise<() => void> {
     surface.removeEventListener("wheel", onWheel);
     surface.removeEventListener("keydown", onKeyDown);
     window.removeEventListener("resize", onResize);
+    for (const entry of loadedIcons.values()) {
+      entry.img.onload = null;
+    }
     try {
       destroyRenderer?.();
     } catch {}

@@ -708,8 +708,7 @@ pub fn render_awakening_canvas(
 ) {
     let _ = p
     let e = elapsed_ms.to_f32()
-    let total = AWAKENING_DURATION_MS.to_f32()
-    let overall = clamp01_fx(e / total)
+    let overall = awakening_progress(.Awakening { started_ms: 0 }, elapsed_ms)
     let pulse = if reduced_motion { 0.35 } else { cardiac_pulse_intensity(elapsed_ms) }
     let bloom = if reduced_motion { 1.0 } else { ease_crisp(sub_progress(e, 40.0, 1180.0)) }
     let crack_grow = if reduced_motion { 1.0 } else { ease_snap(sub_progress(e, 180.0, 960.0)) }
@@ -912,7 +911,7 @@ pub struct StartupSplashState {
 
 /// Draws the transparent startup splash graphic (`300×340`) with no backing card.
 pub fn draw_startup_splash(s: StartupSplashState, mut v: ui.View<Msg>) {
-    let p = active_palette(s.theme.clone(), s.dark_mode)
+    let p = active_palette(s.theme, s.dark_mode)
     render_startup_splash(s, p, mut v)
 }
 
@@ -1045,13 +1044,13 @@ priv fn draw_splash_drips(
 ) {
     if env <= 0.01 { return }
     let period_ms: f32 = 5600.0
+    let period_u64: u64 = 5600
     let anchor_x = cx + 1.0
     let anchor_y: f32 = 165.8
-    let e_f = elapsed_ms.to_f32()
     let cycle_u = if reduced_motion {
         0.58
     } else {
-        clamp01_fx((e_f - (e_f / period_ms).to_i64().to_f32() * period_ms) / period_ms)
+        clamp01_fx((elapsed_ms % period_u64).to_f32() / period_ms)
     }
 
     // Thin curved wet crimson film hugging the bottom stone edge
@@ -1134,7 +1133,7 @@ pub fn render_startup_splash(s: StartupSplashState, p: Palette, mut v: ui.View<M
     let env = splash_envelope(e_ms, reduced)
     let beat = if reduced { 0.30 } else { cardiac_pulse_intensity(e_ms) }
     let e_f = e_ms.to_f32()
-    let slow_breath = if reduced { 0.35 } else { 0.5 - 0.5 * std.f32.cos((e_f / 3400.0) * TWO_PI) }
+    let slow_breath = if reduced { 0.35 } else { 0.5 - 0.5 * std.f32.cos(((e_ms % 3400u64).to_f32() / 3400.0) * TWO_PI) }
     let smooth_pulse = if reduced { 0.32 } else { beat * 0.6 + slow_breath * 0.4 }
 
     let cx = STARTUP_SPLASH_W * 0.5
@@ -1205,8 +1204,9 @@ pub fn render_startup_splash(s: StartupSplashState, p: Palette, mut v: ui.View<M
             let phs: [f32; 18] = [0.04, 0.19, 0.31, 0.46, 0.58, 0.72, 0.84, 0.11, 0.27, 0.41, 0.53, 0.67, 0.79, 0.91, 0.15, 0.36, 0.62, 0.88]
             for i in 0..18 {
                 let u = if reduced { phs[i] } else {
-                    let raw = e_f / periods[i] + phs[i]
-                    raw - raw.to_i64().to_f32()
+                    let p_u64 = periods[i].to_u64()
+                    let raw = (e_ms % p_u64).to_f32() / periods[i] + phs[i]
+                    if raw >= 1.0 { raw - 1.0 } else { raw }
                 }
                 let ea = env * clamp01_fx(u / 0.15) * (1.0 - sub_progress(u, 0.72, 1.0)) * (0.72 + (i % 3).to_f32() * 0.10)
                 if ea > 0.03 {
@@ -1248,6 +1248,7 @@ pub fn render_startup_splash(s: StartupSplashState, p: Palette, mut v: ui.View<M
 }
 
 /// Parameters for hover-only bloody button effects (grouped to avoid multiple bool flags).
+@derive(Copy)
 pub struct ButtonBloodSpec {
     pub span_w: f32 = 96.0
     pub kind: ShimmerBtnKind = .Primary

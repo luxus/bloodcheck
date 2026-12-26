@@ -21,35 +21,85 @@ pub const PSEUDO_INC_ES_ID: str = "pseudo.pseudo_increased_energy_shield"
 pub const PSEUDO_INC_MS_ID: str = "pseudo.pseudo_increased_movement_speed"
 pub const PSEUDO_USES_REMAINING_ID: str = "pseudo.pseudo_number_of_uses_remaining"
 
+@inline
 pub fn is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+@inline
 pub fn is_ascii_alpha(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+@inline
 pub fn is_ascii_alnum(b: u8) -> bool { is_ascii_alpha(b) || is_ascii_digit(b) }
+@inline
 pub fn is_ascii_ws(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+@inline
+pub fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+pub fn contains_ascii_ci(hay: [u8], needle: [u8]) -> bool {
+    let nlen = needle.len()
+    if nlen == 0 { return true }
+    if nlen > hay.len() { return false }
+    let first = ascii_lower_byte(needle[0])
+    let limit = hay.len() - nlen + 1
+    for i in 0..limit {
+        if ascii_lower_byte(hay[i]) != first { continue }
+        let matched = for j in 1..nlen {
+            if ascii_lower_byte(hay[i + j]) != ascii_lower_byte(needle[j]) {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched { return true }
+    }
+    false
+}
+
+pub fn ascii_eq_ci_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if ascii_lower_byte(a[i]) != ascii_lower_byte(b[i]) {
+            return false
+        }
+    }
+    true
+}
 
 pub fn ascii_lower_str(s: str) -> str {
     let raw: [u8] = s
+    let has_upper = for i in 0..raw.len() {
+        let ch = raw[i]
+        if ch >= 'A' && ch <= 'Z' { break true }
+    } else {
+        false
+    }
+    if !has_upper { return s.clone() }
     let out = std.bytes.Bytes.with_capacity(raw.len())
+    let seg_start: u64 = 0
     for i in 0..raw.len() {
         let ch = raw[i]
         if ch >= 'A' && ch <= 'Z' {
+            if i > seg_start { out.push_bytes(raw[seg_start..i]) }
             out.push_byte(ch + 32)
-        } else {
-            out.push_byte(ch)
+            seg_start = i + 1
         }
     }
+    if seg_start < raw.len() { out.push_bytes(raw[seg_start..raw.len()]) }
     (try out.to_str()).ok() ?? s.clone()
 }
 
 pub fn ascii_eq_ci(a: str, b: str) -> bool {
     let ab: [u8] = a
     let bb: [u8] = b
-    if ab.len() != bb.len() { return false }
-    for i in 0..ab.len() {
-        let x = if ab[i] >= 'A' && ab[i] <= 'Z' { ab[i] + 32 } else { ab[i] }
-        let y = if bb[i] >= 'A' && bb[i] <= 'Z' { bb[i] + 32 } else { bb[i] }
-        if x != y { return false }
+    ascii_eq_ci_bytes(ab, bb)
+}
+
+@inline
+pub fn stat_id_suffix_view(stat_id: str) -> view str {
+    match (try stat_id.find(".")) {
+        .Ok(idx) => stat_id[(idx + 1)..stat_id.len()]
+        .Err(_) => stat_id[0..stat_id.len()]
     }
-    true
 }
 
 pub fn str_slice_owned(s: str, lo: u64, hi: u64) -> str {
@@ -88,8 +138,15 @@ pub fn str_trim_end_ws(s: str) -> str {
 
 pub fn str_replace_all(s: str, needle: str, repl: str) -> str {
     if needle == "" { return s.clone() }
+    let first = match (try s.find(needle)) {
+        .Ok(idx) => idx
+        .Err(_) => return s.clone()
+    }
     let out = std.bytes.Bytes.with_capacity(s.len())
-    let pos: u64 = 0
+    let head: view str = s[0..first]
+    out.push_str(head)
+    out.push_str(repl)
+    let pos = first + needle.len()
     while pos < s.len() {
         let rest: view str = s[pos..s.len()]
         match (try rest.find(needle)) {
@@ -152,9 +209,8 @@ pub fn str_split_lines_trim_crlf(s: str) -> Vec<str> {
     out
 }
 
+@inline
 pub fn f64_abs(x: f64) -> f64 { if x < 0.0 { -x } else { x } }
-
-pub fn f64_round_int(x: f64) -> f64 { std.f64.round(x) }
 
 // Largest IEEE-754 f64 strictly below 2^64 (18446744073709551616.0).
 priv const MAX_SAFE_U64_F64: f64 = 18446744073709549568.0
@@ -314,6 +370,7 @@ pub enum ItemCat {
     Unknown
 }
 
+@inline
 pub fn cat_is_armour_or_shield(c: ItemCat) -> bool {
     match c {
         .BodyArmour | .Helmet | .Gloves | .Boots | .TowerShield | .Targe | .CrestShield | .Buckler | .Focus => true
@@ -321,6 +378,7 @@ pub fn cat_is_armour_or_shield(c: ItemCat) -> bool {
     }
 }
 
+@inline
 pub fn cat_is_shield(c: ItemCat) -> bool {
     match c {
         .TowerShield | .Targe | .CrestShield | .Buckler => true
@@ -328,6 +386,7 @@ pub fn cat_is_shield(c: ItemCat) -> bool {
     }
 }
 
+@inline
 pub fn cat_is_weapon(c: ItemCat) -> bool {
     match c {
         .Bow | .Crossbow | .OneHandedMace | .TwoHandedMace | .Quarterstaff | .Spear | .Flail
@@ -337,6 +396,7 @@ pub fn cat_is_weapon(c: ItemCat) -> bool {
     }
 }
 
+@inline
 pub fn cat_is_jewellery(c: ItemCat) -> bool {
     match c {
         .Amulet | .Ring | .Belt => true
@@ -494,57 +554,6 @@ pub fn cat_from_serde_name(s: str) -> ItemCat {
     }
 }
 
-pub fn cat_from_code(code: i32) -> Option<ItemCat> {
-    match code {
-        0 => .Some(.BodyArmour)
-        1 => .Some(.Helmet)
-        2 => .Some(.Gloves)
-        3 => .Some(.Boots)
-        4 => .Some(.TowerShield)
-        5 => .Some(.Targe)
-        6 => .Some(.CrestShield)
-        7 => .Some(.Buckler)
-        8 => .Some(.Focus)
-        9 => .Some(.Quiver)
-        10 => .Some(.Bow)
-        11 => .Some(.Crossbow)
-        12 => .Some(.OneHandedMace)
-        13 => .Some(.TwoHandedMace)
-        14 => .Some(.Quarterstaff)
-        15 => .Some(.Spear)
-        16 => .Some(.Flail)
-        17 => .Some(.OneHandedSword)
-        18 => .Some(.TwoHandedSword)
-        19 => .Some(.OneHandedAxe)
-        20 => .Some(.TwoHandedAxe)
-        21 => .Some(.Claw)
-        22 => .Some(.Dagger)
-        23 => .Some(.Wand)
-        24 => .Some(.Staff)
-        25 => .Some(.Sceptre)
-        26 => .Some(.Talisman)
-        27 => .Some(.Amulet)
-        28 => .Some(.Ring)
-        29 => .Some(.Belt)
-        30 => .Some(.Jewel)
-        31 => .Some(.Flask)
-        32 => .Some(.Charm)
-        33 => .Some(.Waystone)
-        34 => .Some(.Tablet)
-        35 => .Some(.MapFragment)
-        36 => .Some(.SkillGem)
-        37 => .Some(.SupportGem)
-        38 => .Some(.MetaGem)
-        39 => .Some(.Currency)
-        40 => .Some(.Rune)
-        41 => .Some(.SoulCore)
-        42 => .Some(.Unknown)
-        43 => .Some(.UncutGem)
-        44 => .Some(.Relic)
-        _ => .None
-    }
-}
-
 @derive(Copy, Eq)
 pub enum AffixSlot {
     Prefix
@@ -583,6 +592,7 @@ pub enum ModOrigin {
     Skill
 }
 
+@inline
 pub fn origin_stat_bucket(o: ModOrigin) -> str {
     match o {
         .Implicit => "implicit"
@@ -593,25 +603,6 @@ pub fn origin_stat_bucket(o: ModOrigin) -> str {
         .Pseudo => "pseudo"
         .Skill => "skill"
         .Explicit | .Prefix | .Suffix | .Crafted | .Mutated => "explicit"
-    }
-}
-
-pub fn origin_from_code(code: i32) -> ModOrigin {
-    match code {
-        0 => .Implicit
-        1 => .Explicit
-        2 => .Prefix
-        3 => .Suffix
-        4 => .Enchant
-        5 => .Rune
-        6 => .Fractured
-        7 => .Desecrated
-        8 => .Crafted
-        9 => .Mutated
-        10 => .Corrupted
-        11 => .Pseudo
-        12 => .Skill
-        _ => .Explicit
     }
 }
 
@@ -855,18 +846,22 @@ pub fn item_max_affix_slots(item: ParsedItem) -> Option<(u32, u32)> {
     }
     let .Some((max_pre, max_suf)) = base else { return .None }
     for i in 0..item.modifiers.len() {
-        let lower = ascii_lower_str(item.modifiers[i].text)
-        let v: i32 = if item.modifiers[i].values.len() > 0 {
-            std.f64.round(item.modifiers[i].values[0].value).to_i32()
+        let m = item.modifiers[i]
+        let tb: [u8] = m.text
+        if tb.len() < 23 || !contains_ascii_ci(tb, "allowed") {
+            continue
+        }
+        let v: i32 = if m.values.len() > 0 {
+            std.f64.round(m.values[0].value).to_i32()
         } else {
             0
         }
         if v != 0 {
-            if lower.contains("prefix modifier allowed") || lower.contains("prefix modifiers allowed") {
+            if contains_ascii_ci(tb, "prefix modifier allowed") || contains_ascii_ci(tb, "prefix modifiers allowed") {
                 let adj = max_pre.to_i32() + v
                 max_pre = if adj > 0 { adj.to_u32() } else { 0u32 }
             }
-            if lower.contains("suffix modifier allowed") || lower.contains("suffix modifiers allowed") {
+            if contains_ascii_ci(tb, "suffix modifier allowed") || contains_ascii_ci(tb, "suffix modifiers allowed") {
                 let adj = max_suf.to_i32() + v
                 max_suf = if adj > 0 { adj.to_u32() } else { 0u32 }
             }
@@ -888,6 +883,7 @@ pub fn item_empty_suffix_count(item: ParsedItem) -> Option<u32> {
 }
 
 /// Summary of occupied and open prefix/suffix affix slots on Magic/Rare items.
+@derive(Copy)
 pub struct AffixSlotSummary {
     pub prefixes: u32
     pub suffixes: u32
@@ -911,12 +907,6 @@ pub fn item_affix_summary(item: ParsedItem) -> Option<AffixSlotSummary> {
         empty_prefixes: if max_pre > pre { max_pre - pre } else { 0u32 }
         empty_suffixes: if max_suf > suf { max_suf - suf } else { 0u32 }
     })
-}
-
-pub struct StatEntry {
-    pub id: str
-    pub text: str
-    pub kind: str
 }
 
 pub struct StatMatch {

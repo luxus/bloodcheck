@@ -69,6 +69,10 @@ pub fn draw_text_rgba(
 ) {
     if !(alpha > 0.0) || scale == 0 { return }
     let a_clamped = if alpha > 1.0 { 1.0 } else { alpha }
+    let inv = 1.0 - a_clamped
+    let rf = r.to_f32() * a_clamped
+    let gf = g.to_f32() * a_clamped
+    let bf = b.to_f32() * a_clamped
     let raw: [u8] = text
     for ci in 0..raw.len() {
         let ch = if raw[ci] >= 'a' && raw[ci] <= 'z' { raw[ci] - 32 } else { raw[ci] }
@@ -90,10 +94,9 @@ pub fn draw_text_rgba(
                         let px = px0 + dx.to_i64()
                         if px < 0 || px >= fb_w.to_i64() { continue }
                         let idx = row_off + px.to_u64() * 4
-                        let inv = 1.0 - a_clamped
-                        fb[idx] = (fb[idx].to_f32() * inv + r.to_f32() * a_clamped).to_u8()
-                        fb[idx + 1] = (fb[idx + 1].to_f32() * inv + g.to_f32() * a_clamped).to_u8()
-                        fb[idx + 2] = (fb[idx + 2].to_f32() * inv + b.to_f32() * a_clamped).to_u8()
+                        fb[idx] = (fb[idx].to_f32() * inv + rf).to_u8()
+                        fb[idx + 1] = (fb[idx + 1].to_f32() * inv + gf).to_u8()
+                        fb[idx + 2] = (fb[idx + 2].to_f32() * inv + bf).to_u8()
                         fb[idx + 3] = 255
                     }
                 }

@@ -73,7 +73,10 @@ pub fn window_wait_ms(
         if d > wait { wait = d }
     }
     if max_hits == 0 { return wait }
-    let active: Vec<u64> = []
+    let cap = max_hits.to_u64()
+    // Fast path: cannot exceed cap without at least `cap` recorded timestamps.
+    if timestamps.len() < cap { return wait }
+    let active: Vec<u64> = Vec.with_capacity(timestamps.len())
     for i in 0..timestamps.len() {
         let ts = timestamps[i]
         let elapsed = if now_ms >= ts { now_ms - ts } else { 0 }
@@ -81,7 +84,6 @@ pub fn window_wait_ms(
             active.push(ts)
         }
     }
-    let cap = max_hits.to_u64()
     if active.len() >= cap {
         // Release index (len - cap) so advancing by wait leaves (cap - 1) active hits.
         let release_idx = active.len() - cap
@@ -141,19 +143,19 @@ priv fn insert_policy_capped(
 }
 
 priv fn prune_expired_ms(mut ts: Vec<u64>, window_ms: u64, now_ms: u64) {
-    let kept: Vec<u64> = []
-    let dropped = false
+    let write: u64 = 0
     for i in 0..ts.len() {
         let t = ts[i]
         let elapsed = if now_ms >= t { now_ms - t } else { 0 }
         if elapsed < window_ms {
-            kept.push(t)
-        } else {
-            dropped = true
+            if write != i {
+                ts[write] = t
+            }
+            write += 1
         }
     }
-    if dropped {
-        ts = kept
+    if write < ts.len() {
+        ts.truncate(write)
     }
 }
 
@@ -204,7 +206,7 @@ pub fn RateLimiter.record_request(mut limiter: RateLimiter, policy: str, now_ms:
             b.timestamps_ms = ts
         }
     }
-    insert_policy_capped(mut limiter.policies, policy.clone(), move st, now_ms)
+    insert_policy_capped(mut limiter.policies, policy, move st, now_ms)
 }
 
 pub fn RateLimiter.record_429(mut limiter: RateLimiter, policy: str, retry_after_secs: u64, now_ms: u64) {
@@ -226,7 +228,7 @@ pub fn RateLimiter.record_429(mut limiter: RateLimiter, policy: str, retry_after
     if st.blocked_until_ms > max_until {
         st.blocked_until_ms = max_until
     }
-    insert_policy_capped(mut limiter.policies, policy.clone(), move st, now_ms)
+    insert_policy_capped(mut limiter.policies, policy, move st, now_ms)
 }
 
 pub fn RateLimiter.update_from_headers(
@@ -268,13 +270,13 @@ pub fn RateLimiter.update_from_headers(
         }
         let window_ms = p.spec.window_secs.saturating_mul(1000)
         let ts: Vec<u64> = []
-        let found_existing = false
-        for j in 0..st.buckets.len() {
+        let found_existing = for j in 0..st.buckets.len() {
             if st.buckets[j].spec == p.spec {
                 ts = st.buckets[j].timestamps_ms.clone()
-                found_existing = true
-                break
+                break true
             }
+        } else {
+            false
         }
         if !found_existing && had_pending {
             ts = pending_copy.clone()

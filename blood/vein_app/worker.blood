@@ -54,13 +54,14 @@ pub fn data_search_roots() -> Vec<str> needs { std.sys.Env, std.sys.Process } {
     if std.sys.Env.var("VEIN_DATA") is .Some(d) && !d.trim().is_empty() {
         out.push(d.trim().clone())
     }
-    let exe = try { std.sys.Process.self_path()? } catch { _ => "" }
+    let exe_opt: Option<str> = try { .Some(std.sys.Process.self_path()?) } catch { std.sys.IoError { .. } => .None }
+    let exe = exe_opt ?? ""
     if !exe.is_empty() {
-        if (try std.path.parent(exe.clone())) is .Ok(bin_dir) {
-            out.push(std.path.join(bin_dir.clone(), "data"))
-            if (try std.path.parent(bin_dir.clone())) is .Ok(parent1) {
-                out.push(std.path.join(parent1.clone(), "vein_app/data"))
-                out.push(std.path.join(parent1.clone(), "share/vein/data"))
+        if (try std.path.parent(exe)) is .Ok(bin_dir) {
+            out.push(std.path.join(bin_dir, "data"))
+            if (try std.path.parent(bin_dir)) is .Ok(parent1) {
+                out.push(std.path.join(parent1, "vein_app/data"))
+                out.push(std.path.join(parent1, "share/vein/data"))
                 if (try std.path.parent(parent1)) is .Ok(parent2) {
                     out.push(std.path.join(parent2, "share/vein/data"))
                 }
@@ -80,7 +81,7 @@ pub fn data_search_roots() -> Vec<str> needs { std.sys.Env, std.sys.Process } {
         for i in 0..parts.len() {
             let p = parts[i].trim()
             if !p.is_empty() {
-                out.push(std.path.join(p.clone(), "vein/data"))
+                out.push(std.path.join(p, "vein/data"))
             }
         }
     }
@@ -127,7 +128,7 @@ pub fn refresh_stats_cache_if_stale(
     let .Ok(client) = vein_trade.TradeClient.new(creds.clone()) else { return .None }
     let .Ok(raw_json) = client.fetch_stats_json() else { return .None }
     let .Some((aliases, lb_bytes)) = load_local_aliases_and_polarity() else { return .None }
-    let raw_bytes = std.bytes.of_str(raw_json.clone())
+    let raw_bytes = std.bytes.of_str(raw_json)
     let .Some(db) = vein_core.load_stat_database_with_polarity(raw_bytes.view_of(), aliases.view_of(), lb_bytes.view_of()) else {
         return .None
     }
@@ -170,7 +171,7 @@ pub fn load_item_database() -> Option<vein_core.ItemDatabase> needs { std.sys.Fs
         let bytes = try {
             std.sys.Fs.read_regular_bounded("${roots[i]}/items.ndjson", 8 * 1024 * 1024)?
         } catch {
-            _ => continue
+            std.sys.IoError { .. } => continue
         }
         if vein_core.load_item_database(bytes.view_of()) is .Some(db) {
             return .Some(db)
@@ -199,7 +200,7 @@ pub fn load_smart_rules_for_preset(preset: str) -> (vein_core.SmartRuleSet, str)
         let bytes = try {
             std.sys.Fs.read_regular_bounded("${roots[i]}/$fname", 1024 * 1024)?
         } catch {
-            _ => continue
+            std.sys.IoError { .. } => continue
         }
         if vein_core.load_smart_rules_json(bytes.view_of()) is .Ok(rules) {
             return (rules, fname)
@@ -216,7 +217,7 @@ pub fn load_loot_filter(path_opt: Option<str>) -> (Option<vein_core.LootFilterPr
     let bytes = try {
         std.sys.Fs.read_regular_bounded(trimmed, 4 * 1024 * 1024)?
     } catch {
-        _ => return (.None, "Filter file not found or unreadable")
+        std.sys.IoError { .. } => return (.None, "Filter file not found or unreadable")
     }
     let text = std.text.from_utf8_lossy(bytes.view_of())
     let base_name = (try std.path.file_name(trimmed)).ok() ?? trimmed.clone()
@@ -240,7 +241,7 @@ pub fn load_anointment_database() -> Option<vein_core.AnointmentDb> needs { std.
         let bytes = try {
             std.sys.Fs.read_regular_bounded("${roots[i]}/anointments.json", 1024 * 1024)?
         } catch {
-            _ => continue
+            std.sys.IoError { .. } => continue
         }
         if vein_core.load_anointment_db(bytes.view_of()) is .Some(db) {
             return .Some(db)
@@ -268,8 +269,8 @@ pub fn load_credentials_or_default() -> vein_trade.TradeCredentials needs { std.
 /// Builds a `PreselectOverrides` from `AppSettings`'s CSV keywords (lowercased properly).
 pub fn overrides_from_settings(settings: vein_platform.AppSettings) -> vein_core.PreselectOverrides {
     vein_core.parse_preselect_overrides(
-        settings.always_select_mods.clone(),
-        settings.always_ignore_mods.clone(),
+        settings.always_select_mods,
+        settings.always_ignore_mods,
     )
 }
 
@@ -330,7 +331,7 @@ pub fn build_active_check_with_locale(
     economy_opt: Option<vein_trade.EconomySnapshot>,
     copy_ms: u64,
 ) -> Result<vein_overlay.ActiveCheck, str> {
-    let item = match vein_core.parse_item_with_locale(text, db, item_db, locale_db, settings.game_language.clone()) {
+    let item = match vein_core.parse_item_with_locale(text, db, item_db, locale_db, settings.game_language) {
         .Ok(parsed) => parsed
         .Err(_) => return .Err("Clipboard did not contain a readable PoE 2 item")
     }
@@ -343,21 +344,21 @@ pub fn build_active_check_with_locale(
     }
     let lookup_name = item.name.clone() ?? (item.base_type.clone() ?? "")
     let economy: Option<vein_trade.EconomyEntry> = if economy_opt is .Some(snap) {
-        snap.lookup(lookup_name, item.base_type.clone())
+        snap.lookup(lookup_name, item.base_type)
     } else {
         .None
     }
-    let mode = preselect_mode_from_settings(settings.clone())
-    let overrides = overrides_from_settings(settings.clone())
+    let mode = preselect_mode_from_settings(settings)
+    let overrides = overrides_from_settings(settings)
     let tolerance = settings.effective_min_tolerance()
     .Ok(vein_overlay.ActiveCheck.new_with_layers(
         item,
-        text.clone(),
-        settings.league.clone(),
+        text,
+        settings.league,
         copy_ms,
         tolerance,
-        settings.listing_status.clone(),
-        settings.primary_currency.clone(),
+        settings.listing_status,
+        settings.primary_currency,
         mode,
         overrides,
         economy,
@@ -405,7 +406,7 @@ pub fn execute_trade_search(
     max_fetch: u64,
     preferred_currency: str,
 ) -> (vein_overlay.SearchOutcome, u64) needs { http.Client, std.sys.Clock } {
-    let browser_url = vein_trade.trade2_browser_url_with_query(league.clone(), .None, .Some(request.clone()))
+    let browser_url = vein_trade.trade2_browser_url_with_query(league, .None, .Some(request.clone()))
     let start_ms = std.sys.Clock.now() / 1_000_000
     let client = match vein_trade.TradeClient.new(creds.clone()) {
         .Ok(c) => c
@@ -414,17 +415,17 @@ pub fn execute_trade_search(
             return (trade_error_to_outcome(err, browser_url), elapsed)
         }
     }
-    let result = client.search_and_fetch_with_currency(league.clone(), request.clone(), max_fetch, .Some(preferred_currency.clone()))
+    let result = client.search_and_fetch_with_currency(league, request, max_fetch, .Some(preferred_currency.clone()))
     match result {
         .Ok(res) => {
             let elapsed = (std.sys.Clock.now() / 1_000_000) - start_ms
             (.Results { result: res }, elapsed)
         }
         .Err(err) => {
-            if is_base_type_api_error(err.clone()) && request.query.item_type is .Some(_) && request_has_category(request.clone()) {
+            if is_base_type_api_error(err) && request.query.item_type is .Some(_) && request_has_category(request) {
                 let retry_req = request.clone()
                 retry_req.query.item_type = .None
-                let retry_url = vein_trade.trade2_browser_url_with_query(league.clone(), .None, .Some(retry_req.clone()))
+                let retry_url = vein_trade.trade2_browser_url_with_query(league, .None, .Some(retry_req.clone()))
                 let retry_res = client.search_and_fetch_with_currency(league, retry_req, max_fetch, .Some(preferred_currency.clone()))
                 let elapsed = (std.sys.Clock.now() / 1_000_000) - start_ms
                 return match retry_res {
@@ -492,35 +493,39 @@ priv fn resolve_chrome_sync_binary(override_opt: Option<str>, is_windows: bool) 
     if is_windows {
         let exe_raw = match vein_platform.win_exe_path() {
             .Ok(p) => p
-            .Err(_) => try { std.sys.Process.self_path()? } catch { _ => "" }
+            .Err(_) => {
+                let sp: Option<str> = try { .Some(std.sys.Process.self_path()?) } catch { std.sys.IoError { .. } => .None }
+                sp ?? ""
+            }
         }
         let exe = win_normalize_slashes(vein_platform.normalize_windows_verbatim_path(exe_raw))
         if !exe.is_empty() {
             if win_parent_dir(exe) is .Some(dir) {
                 let sibling = win_join(dir, "vein-chrome-sync.exe")
-                if is_regular_file(sibling.clone()) { return .Ok(sibling) }
+                if is_regular_file(sibling) { return .Ok(sibling) }
             }
         }
         return .Err("vein-chrome-sync.exe not found next to vein.exe")
     }
-    let exe = try { std.sys.Process.self_path()? } catch { _ => "" }
+    let exe_opt: Option<str> = try { .Some(std.sys.Process.self_path()?) } catch { std.sys.IoError { .. } => .None }
+    let exe = exe_opt ?? ""
     if !exe.is_empty() {
         if (try std.path.parent(exe)) is .Ok(dir) {
             let sibling = std.path.join(dir, "vein-chrome-sync")
-            if is_regular_file(sibling.clone()) { return .Ok(sibling) }
+            if is_regular_file(sibling) { return .Ok(sibling) }
         }
     }
     if std.sys.Env.var("HOME") is .Some(home) && !home.trim().is_empty() {
-        let local_bin = std.path.join(home.trim().clone(), ".local/bin/vein-chrome-sync")
-        if is_regular_file(local_bin.clone()) { return .Ok(local_bin) }
+        let local_bin = std.path.join(home.trim(), ".local/bin/vein-chrome-sync")
+        if is_regular_file(local_bin) { return .Ok(local_bin) }
     }
     if std.sys.Env.var("PATH") is .Some(path_env) && !path_env.trim().is_empty() {
         let parts = path_env.split(":")
         for i in 0..parts.len() {
             let dir = parts[i].trim()
             if dir.is_empty() || !dir.starts_with("/") { continue }
-            let cand = std.path.join(dir.clone(), "vein-chrome-sync")
-            if is_regular_file(cand.clone()) { return .Ok(cand) }
+            let cand = std.path.join(dir, "vein-chrome-sync")
+            if is_regular_file(cand) { return .Ok(cand) }
         }
     }
     .Err("vein-chrome-sync binary not found next to vein or on PATH")
@@ -531,7 +536,7 @@ priv fn is_regular_file(path: str) -> bool needs { std.sys.Fs } {
         let st = std.sys.Fs.stat(path)?
         st.kind is .File
     } catch {
-        _ => false
+        std.sys.IoError { .. } => false
     }
 }
 
@@ -540,7 +545,7 @@ priv fn is_existing_dir(path: str) -> bool needs { std.sys.Fs } {
         let st = std.sys.Fs.stat(path)?
         st.kind is .Dir
     } catch {
-        _ => false
+        std.sys.IoError { .. } => false
     }
 }
 
@@ -566,7 +571,7 @@ pub fn install_chrome_host_manifest(extension_id: Option<str>, binary_override: 
             std.sys.write_text(manifest_path, body)?
             true
         } catch {
-            _ => false
+            std.sys.IoError { .. } => false
         }
         if !wrote { return .Err("Could not write NativeMessagingHosts manifest") }
         return match vein_platform.win_register_chrome_host("io.vein.sync", manifest_path) {
@@ -576,12 +581,12 @@ pub fn install_chrome_host_manifest(extension_id: Option<str>, binary_override: 
     }
     let home = std.sys.Env.var("HOME") ?? return .Err("HOME is not set")
     let exe = resolve_chrome_sync_binary(binary_override, false)?
-    let exe_json = json_escape_str(exe.clone())
+    let exe_json = json_escape_str(exe)
     let body = "{\n  \"name\": \"io.vein.sync\",\n  \"description\": \"vein Chrome session sync host\",\n  \"path\": \"${exe_json}\",\n  \"type\": \"stdio\",\n  \"allowed_origins\": ${origins}\n}\n"
     let dirs: Vec<str> = [
-        std.path.join(home.clone(), ".config/google-chrome/NativeMessagingHosts"),
-        std.path.join(home.clone(), ".config/chromium/NativeMessagingHosts"),
-        std.path.join(home.clone(), ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts"),
+        std.path.join(home, ".config/google-chrome/NativeMessagingHosts"),
+        std.path.join(home, ".config/chromium/NativeMessagingHosts"),
+        std.path.join(home, ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts"),
     ]
     let optional_roots: [str; 6] = [
         ".config/google-chrome-beta",
@@ -592,8 +597,8 @@ pub fn install_chrome_host_manifest(extension_id: Option<str>, binary_override: 
         ".config/microsoft-edge-dev",
     ]
     for j in 0..optional_roots.len() {
-        let root = std.path.join(home.clone(), optional_roots[j])
-        if is_existing_dir(root.clone()) {
+        let root = std.path.join(home, optional_roots[j])
+        if is_existing_dir(root) {
             dirs.push(std.path.join(root, "NativeMessagingHosts"))
         }
     }
@@ -605,7 +610,7 @@ pub fn install_chrome_host_manifest(extension_id: Option<str>, binary_override: 
             std.sys.write_text(std.path.join(dir, "io.vein.sync.json"), body)?
             true
         } catch {
-            _ => false
+            std.sys.IoError { .. } => false
         }
         if ok { written += 1 }
     }
@@ -655,7 +660,7 @@ pub fn collect_economy_icon_urls(snap: vein_trade.EconomySnapshot) -> Vec<str> {
             }
         }
     }
-    let sorted = vein_overlay.search_economy_entry_indices(snap.clone(), "", 0)
+    let sorted = vein_overlay.search_economy_entry_indices(snap, "", 0)
     let extra: u64 = 0
     for i in 0..sorted.len() {
         if extra >= 64 { break }
@@ -738,7 +743,7 @@ pub fn run_worker_loop(
             .UpdateRules { rules } => smart_rules = rules
             .CheckText { text, settings, seq } => {
                 if stat_db is .Some(db) {
-                    let loc_db = resolve_locale_db(text, settings.game_language.clone(), mut locale_cache)
+                    let loc_db = resolve_locale_db(text, settings.game_language, mut locale_cache)
                     match build_active_check_with_locale(text, settings, db, item_db, loc_db, anoint_db, smart_rules, loot_filter, economy, 0) {
                         .Ok(check) => { let _ = ev_tx.try_send(.ItemChecked { check, seq }) }
                         .Err(msg) => { let _ = ev_tx.try_send(.Toast { text: msg }) }
@@ -752,7 +757,7 @@ pub fn run_worker_loop(
                 match copy_res {
                     .Ok(out) => {
                         if stat_db is .Some(db) {
-                            let loc_db = resolve_locale_db(out.text, settings.game_language.clone(), mut locale_cache)
+                            let loc_db = resolve_locale_db(out.text, settings.game_language, mut locale_cache)
                             match build_active_check_with_locale(out.text, settings, db, item_db, loc_db, anoint_db, smart_rules, loot_filter, economy, out.elapsed_ms) {
                                 .Ok(check) => { let _ = ev_tx.try_send(.CopiedItemReady { check, seq }) }
                                 .Err(msg) => { let _ = ev_tx.try_send(.CopyFailed { detail: msg }) }
@@ -777,7 +782,7 @@ pub fn run_worker_loop(
                 match copy_res {
                     .Ok(out) => {
                         if stat_db is .Some(db) {
-                            let loc_db = resolve_locale_db(out.text, settings.game_language.clone(), mut locale_cache)
+                            let loc_db = resolve_locale_db(out.text, settings.game_language, mut locale_cache)
                             match build_active_check_with_locale(out.text, settings, db, item_db, loc_db, anoint_db, smart_rules, loot_filter, economy, out.elapsed_ms) {
                                 .Ok(check) => { let _ = ev_tx.try_send(.CopiedItemReady { check, seq }) }
                                 .Err(msg) => { let _ = ev_tx.try_send(.CopyFailed { detail: msg }) }
@@ -804,11 +809,11 @@ pub fn run_worker_loop(
                 let copy_res = do_copy_item(mut uinput_inj, held_modifiers.view_of(), false)
                 let .Ok(out) = copy_res else { continue }
                 let .Some(db) = stat_db else { continue }
-                let loc_db = resolve_locale_db(out.text, settings.game_language.clone(), mut locale_cache)
-                let .Ok(item) = vein_core.parse_item_with_locale(out.text, db, item_db, loc_db, settings.game_language.clone()) else { continue }
+                let loc_db = resolve_locale_db(out.text, settings.game_language, mut locale_cache)
+                let .Ok(item) = vein_core.parse_item_with_locale(out.text, db, item_db, loc_db, settings.game_language) else { continue }
                 let .Some(term) = vein_overlay.extract_find_term(item, anoint_db) else { continue }
                 if std.os.target() is .Windows {
-                    let _ = vein_platform.windows_clipboard_write(term.clone())
+                    let _ = vein_platform.windows_clipboard_write(term)
                     std.time.sleep(std.time.millis(15))
                     let _ = vein_platform.WindowsInputInjector.send_find_sequence(held_modifiers.view_of(), vein_platform.CopyTiming {})
                     if settings.restore_clipboard {
@@ -818,7 +823,7 @@ pub fn run_worker_loop(
                         }
                     }
                 } else {
-                    let _ = vein_platform.linux_clipboard_write(term.clone(), .None)
+                    let _ = vein_platform.linux_clipboard_write(term, .None)
                     if uinput_inj is .None {
                         uinput_inj = vein_platform.UinputInjector.open().ok()
                     }
@@ -853,7 +858,7 @@ pub fn run_worker_loop(
                 let copy_res = do_copy_item(mut uinput_inj, held_modifiers.view_of(), restore_clipboard)
                 let .Ok(out) = copy_res else { continue }
                 if kind == 1u8 {
-                    let url = vein_trade.craft_of_exile_poe2_url(out.text.clone())
+                    let url = vein_trade.craft_of_exile_poe2_url(out.text)
                     let _ = safe_open_external_url(url)
                 } else if stat_db is .Some(db) {
                     let loc_db = resolve_locale_db(out.text, "auto", mut locale_cache)
@@ -872,7 +877,7 @@ pub fn run_worker_loop(
                 let _ = ev_tx.try_send(.LootFilterLoaded { summary, ok, toast })
             }
             .PriceSearch { request, league, max_fetch, currency, seq } => {
-                let (outcome, search_ms) = execute_trade_search(creds.clone(), league, request, max_fetch, currency)
+                let (outcome, search_ms) = execute_trade_search(creds, league, request, max_fetch, currency)
                 let _ = ev_tx.try_send(.SearchCompleted { seq, outcome, search_ms })
             }
             .TravelHideout { listing_id, token, referer } => {

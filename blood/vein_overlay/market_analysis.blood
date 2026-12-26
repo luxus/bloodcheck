@@ -222,13 +222,13 @@ priv fn dominant_currency_tag(listings: [vein_trade.TradeListing]) -> str {
     let counts: Vec<u64> = []
     for i in 0..listings.len() {
         let cur = std.text.ascii_lower_str(listings[i].currency.trim())
-        let found = false
-        for j in 0..names.len() {
+        let found = for j in 0..names.len() {
             if names[j] == cur {
                 counts[j] += 1
-                found = true
-                break
+                break true
             }
+        } else {
+            false
         }
         if !found {
             names.push(cur)
@@ -267,8 +267,8 @@ pub fn analyze_market(
 
     let first_cur = std.text.ascii_lower_str(result.listings[0].currency.trim())
     let mixed = false
-    let ex_vals: Vec<Option<f64>> = []
-    let normalized_all: Vec<f64> = []
+    let ex_vals: Vec<Option<f64>> = Vec.with_capacity(n)
+    let normalized_all: Vec<f64> = Vec.with_capacity(n)
     for i in 0..n {
         let l = result.listings[i]
         let cur = std.text.ascii_lower_str(l.currency.trim())
@@ -313,9 +313,9 @@ pub fn analyze_market(
         && std.f64.is_finite(ref_price)
         && ref_price > 0.0
 
-    let per_listing: Vec<ListingAnalysis> = []
-    let clean_norm_prices: Vec<f64> = []
-    let clean_dom_prices: Vec<f64> = []
+    let per_listing: Vec<ListingAnalysis> = Vec.with_capacity(n)
+    let clean_norm_prices: Vec<f64> = Vec.with_capacity(n)
+    let clean_dom_prices: Vec<f64> = Vec.with_capacity(n)
     let fixer_count: u64 = 0
     let valid_count: u64 = 0
 

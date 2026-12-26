@@ -171,7 +171,7 @@ priv fn render_active_popup(
     }
 
     let expanded = is_results_expanded(check)
-    let pos = vein_platform.normalize_results_position(model.settings.results_position.clone())
+    let pos = vein_platform.normalize_results_position(model.settings.results_position)
     let preview_anchor: PreviewAnchor = if pos == "left" {
         .Left
     } else if pos == "bottom" {
@@ -377,17 +377,16 @@ priv fn render_currency_economy_card(
         }
         v.spacer("econ_sp", .Fill, .Fixed { pt: 1.0 })
         v.row("econ_right", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
-            let hist_opt = model.item_history.get_cloned(entry.name.clone())
-            let prices_view: Vec<f64> = match hist_opt.clone() {
-                .Some((pr, _)) if pr.len() >= 2 => pr
-                _ => entry.sparkline.clone()
-            }
-            let vols_view: Vec<f64> = match hist_opt {
-                .Some((_, vl)) => vl
-                .None => []
-            }
-            if prices_view.len() >= 2 {
-                render_sparkline_with_volume(mut v, "spark", prices_view.view_of(), vols_view.view_of(), 108.0, 22.0, trend_positive, p)
+            match model.item_history.get_view(entry.name) {
+                .Some(hv) if hv.0.len() >= 2 => {
+                    render_sparkline_with_volume(mut v, "spark", hv.0.view_of(), hv.1.view_of(), 108.0, 22.0, trend_positive, p)
+                }
+                _ => {
+                    if entry.sparkline.len() >= 2 {
+                        let no_vols: [f64; 0] = []
+                        render_sparkline_with_volume(mut v, "spark", entry.sparkline.view_of(), no_vols[0..0], 108.0, 22.0, trend_positive, p)
+                    }
+                }
             }
             if entry.change_pct is .Some(pct) {
                 let days = entry.sparkline_days ?? 7u16
@@ -773,13 +772,13 @@ priv fn render_results_panel(
         model.now_unix,
         model.market_rules,
     )
-    let has_any_hideout = false
-    for i in 0..result.listings.len() {
+    let has_any_hideout = for i in 0..result.listings.len() {
         let l = result.listings[i]
         if l.hideout_token is .Some(_) || l.has_buyout {
-            has_any_hideout = true
-            break
+            break true
         }
+    } else {
+        false
     }
 
     // Crimson-trimmed hero valuation well with orb, spread bar, and floor/med/max readout.

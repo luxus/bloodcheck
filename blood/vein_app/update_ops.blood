@@ -80,11 +80,11 @@ pub fn run_download_update(
     notes_url: str,
 ) -> vein_overlay.UpdateStatus needs { std.sys.Env, std.sys.Fs, http.Client } {
     let pubkey = resolve_update_pubkey()
-    let bytes = match vein_trade.download_and_verify_release(asset.clone(), pubkey) {
+    let bytes = match vein_trade.download_and_verify_release(asset, pubkey) {
         .Ok(b) => b
         .Err(err) => return .Error { message: std.text.show(err) }
     }
-    match vein_trade.stage_update_file(version.clone(), asset.name.clone(), bytes.view_of()) {
+    match vein_trade.stage_update_file(version, asset.name, bytes.view_of()) {
         .Ok(staged_path) => .ReadyToRestart {
             version: version.clone()
             staged_path: staged_path

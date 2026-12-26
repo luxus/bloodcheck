@@ -59,7 +59,8 @@ priv fn font_has(dir: str, file: str) -> bool needs { std.sys.Fs } {
 }
 
 priv fn font_dir() -> str needs { std.sys.Process, std.sys.Fs } {
-    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => "" }
+    let exe_opt: Option<str> = try { .Some(std.sys.Process.self_path()?) } catch { std.sys.IoError { .. } => .None }
+    let exe = exe_opt ?? ""
     let bin = font_parent(exe)
     let up = font_parent(bin)
     let up2 = font_parent(up)

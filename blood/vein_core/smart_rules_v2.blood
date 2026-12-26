@@ -4,6 +4,7 @@ namespace vein_core
 // (`ee2_parity.json`) alongside selectable smart scoring (`smart_rules.json`).
 
 /// Declarative market-confidence and price-fixer outlier detection thresholds.
+@derive(Copy)
 pub struct MarketAnalysisRules {
     pub fixer_price_ratio: f64 = 0.55
     pub fixer_extreme_ratio: f64 = 0.40
@@ -228,6 +229,7 @@ pub fn normal_augment_sockets(category: ItemCat, name: Option<str>) -> u32 {
 }
 
 /// Returns the EE2 `maxUsefulItemLevel` cap for a category (`1` means ilvl is excluded).
+@inline
 pub fn ee2_ilvl_cap(category: ItemCat, cfg: view Ee2ItemFilterRules) -> u32 {
     match category {
         .Wand => cfg.ilvl_wand_cap
@@ -256,6 +258,7 @@ pub fn ee2_trial_area_bracket_floor(base_type: str, area_level: u32) -> Option<u
 }
 
 /// Returns whether a weapon category treats pDPS share (>= 67%) as primary (EE2 `isPdpsImportant`).
+@inline
 pub fn is_martial_pdps_category(category: ItemCat) -> bool {
     match category {
         .OneHandedAxe | .TwoHandedAxe | .OneHandedSword | .TwoHandedSword
@@ -266,6 +269,7 @@ pub fn is_martial_pdps_category(category: ItemCat) -> bool {
 }
 
 /// Returns `true` when `category` always searches by exact `base_type` in EE2.
+@inline
 pub fn is_ee2_exact_base_category(category: ItemCat) -> bool {
     match category {
         .Charm | .Relic | .UncutGem | .Currency | .SkillGem | .SupportGem | .MetaGem => true
@@ -301,17 +305,6 @@ pub fn is_rune_exception_unique(item_name: Option<str>, rules: view Ee2ModSelect
         }
     }
     false
-}
-
-/// Rounds a filter bound following EE2's `decimalPlaces(value, dp)` rule.
-pub fn ee2_round_value(value: f64, is_decimal: bool) -> f64 {
-    if !is_decimal || f64_abs(value) >= 10.0 {
-        std.f64.round(value)
-    } else if f64_abs(value) < 2.3 {
-        std.f64.round(value * 100.0) / 100.0
-    } else {
-        std.f64.round(value * 10.0) / 10.0
-    }
 }
 
 /// Compiled EE2-parity ruleset matching `blood/vein_app/data/ee2_parity.json`.

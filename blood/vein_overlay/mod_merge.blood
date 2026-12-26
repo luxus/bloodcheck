@@ -59,53 +59,54 @@ priv fn sum_opt_f64(a: Option<f64>, b: Option<f64>) -> Option<f64> {
 }
 
 priv fn replace_first_number_in_text(raw: str, new_val_text: str) -> str {
-    let n = raw.len()
+    let bytes: [u8] = raw
+    let n = bytes.len()
     let i: u64 = 0
     while i < n {
-        let b = raw.byte(i)
-        let is_signed = (b == 43 || b == 45) && i + 1 < n && raw.byte(i + 1) >= 48 && raw.byte(i + 1) <= 57
+        let b = bytes[i]
+        let is_signed = (b == 43 || b == 45) && i + 1 < n && bytes[i + 1] >= 48 && bytes[i + 1] <= 57
         let is_digit = b >= 48 && b <= 57
         if is_signed || is_digit {
             let start = i
             if is_signed {
                 i += 1
             }
-            while i < n && raw.byte(i) >= 48 && raw.byte(i) <= 57 {
+            while i < n && bytes[i] >= 48 && bytes[i] <= 57 {
                 i += 1
             }
-            if i + 1 < n && raw.byte(i) == 46 && raw.byte(i + 1) >= 48 && raw.byte(i + 1) <= 57 {
+            if i + 1 < n && bytes[i] == 46 && bytes[i + 1] >= 48 && bytes[i + 1] <= 57 {
                 i += 1
-                while i < n && raw.byte(i) >= 48 && raw.byte(i) <= 57 {
+                while i < n && bytes[i] >= 48 && bytes[i] <= 57 {
                     i += 1
                 }
             }
             // Only skip a parenthesized numeric roll range (e.g. "(10-15)"), preserving non-roll "(...)".
-            if i < n && raw.byte(i) == 40 {
+            if i < n && bytes[i] == 40 {
                 let j: u64 = i + 1
                 let all_range = true
-                while j < n && raw.byte(j) != 41 {
-                    if !is_range_paren_byte(raw.byte(j)) {
+                while j < n && bytes[j] != 41 {
+                    if !is_range_paren_byte(bytes[j]) {
                         all_range = false
                         break
                     }
                     j += 1
                 }
-                if all_range && j > i + 1 && j < n && raw.byte(j) == 41 {
+                if all_range && j > i + 1 && j < n && bytes[j] == 41 {
                     i = j + 1
                 }
             }
-            let out = ""
+            let out = std.bytes.Bytes.with_capacity(n + new_val_text.len() + 1)
             if start > 0 {
-                out.push(raw[0..start])
+                out.push_bytes(bytes[0..start])
             }
-            if raw.byte(start) == 43 && !new_val_text.starts_with("-") && !new_val_text.starts_with("+") {
-                out.push("+")
+            if bytes[start] == 43 && !new_val_text.starts_with("-") && !new_val_text.starts_with("+") {
+                out.push_byte('+')
             }
-            out.push(new_val_text)
+            out.push_str(new_val_text)
             if i < n {
-                out.push(raw[i..n])
+                out.push_bytes(bytes[i..n])
             }
-            return out
+            return (try out.to_str()).ok() ?? raw.clone()
         }
         i += 1
     }
@@ -116,8 +117,8 @@ priv fn replace_first_number_in_text(raw: str, new_val_text: str) -> str {
 /// (mirroring GGG server-side stat summation and EE2's `sumStatsByModType`).
 /// Never merges conflicting `Include` and `Exclude` modes.
 pub fn merge_duplicate_explicit_rows(rows: Vec<ModFilterRow>, tolerance: f64) -> Vec<ModFilterRow> {
-    let out: Vec<ModFilterRow> = []
-    let merge_counts: Vec<u64> = []
+    let out: Vec<ModFilterRow> = Vec.with_capacity(rows.len())
+    let merge_counts: Vec<u64> = Vec.with_capacity(rows.len())
     let key_buckets: Map<str, Vec<u64>> = Map.new()
 
     for i in 0..rows.len() {

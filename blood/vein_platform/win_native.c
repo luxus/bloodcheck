@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
+#include <limits.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -13,6 +14,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static volatile LONG g_win_tmp_seq = 0;
 
 static int utf8_to_wide(const char *src, wchar_t *dst, size_t dst_cap) {
     if (!src || !dst || dst_cap == 0) {
@@ -96,7 +99,8 @@ int vein_platform_fs_write_atomic_private(const char *dir_path, const char *file
         return -1;
     }
     wchar_t wtmp[4096];
-    int n = _snwprintf(wtmp, 4096, L"%ls\\.settings.tmp.%lu", wdir, (unsigned long)GetCurrentProcessId());
+    LONG seq = InterlockedIncrement(&g_win_tmp_seq);
+    int n = _snwprintf(wtmp, 4096, L"%ls\\.settings.tmp.%lu.%ld", wdir, (unsigned long)GetCurrentProcessId(), (long)seq);
     if (n <= 0 || n >= 4096) {
         return -1;
     }
@@ -105,7 +109,7 @@ int vein_platform_fs_write_atomic_private(const char *dir_path, const char *file
         GENERIC_WRITE,
         0,
         NULL,
-        CREATE_ALWAYS,
+        CREATE_NEW,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
         NULL
     );
@@ -117,7 +121,7 @@ int vein_platform_fs_write_atomic_private(const char *dir_path, const char *file
         size_t remain = data_len - off;
         DWORD chunk = remain > 0x7fffffffu ? 0x7fffffffu : (DWORD)remain;
         DWORD put = 0;
-        if (!WriteFile(h, data + off, chunk, &put, NULL)) {
+        if (!WriteFile(h, data + off, chunk, &put, NULL) || put == 0) {
             CloseHandle(h);
             DeleteFileW(wtmp);
             return -1;
@@ -161,7 +165,7 @@ int vein_platform_fs_append(const char *path, const uint8_t *data, size_t data_l
     while (off < data_len) {
         DWORD chunk = (data_len - off) > 0x7fffffffu ? 0x7fffffffu : (DWORD)(data_len - off);
         DWORD put = 0;
-        if (!WriteFile(h, data + off, chunk, &put, NULL)) {
+        if (!WriteFile(h, data + off, chunk, &put, NULL) || put == 0) {
             CloseHandle(h);
             return -1;
         }
@@ -463,7 +467,7 @@ int32_t vein_platform_win_pipe_send(
     while (off < req_len) {
         DWORD chunk = (req_len - off) > 0x7fffffffu ? 0x7fffffffu : (DWORD)(req_len - off);
         DWORD put = 0;
-        if (!WriteFile(h, req + off, chunk, &put, NULL)) {
+        if (!WriteFile(h, req + off, chunk, &put, NULL) || put == 0) {
             CloseHandle(h);
             return -1;
         }
@@ -604,6 +608,7 @@ int32_t vein_platform_win_pipe_server_poll(int64_t handle, uint8_t *out_buf, siz
                 rok = GetOverlappedResult(srv->pipe, &rov, &got, FALSE);
             } else {
                 CancelIoEx(srv->pipe, &rov);
+                (void)GetOverlappedResult(srv->pipe, &rov, &got, TRUE);
                 rok = FALSE;
             }
         }
@@ -621,6 +626,7 @@ int32_t vein_platform_win_pipe_server_poll(int64_t handle, uint8_t *out_buf, siz
                     (void)GetOverlappedResult(srv->pipe, &wov, &put, FALSE);
                 } else {
                     CancelIoEx(srv->pipe, &wov);
+                    (void)GetOverlappedResult(srv->pipe, &wov, &put, TRUE);
                 }
             }
             FlushFileBuffers(srv->pipe);
@@ -986,10 +992,12 @@ int64_t vein_platform_win_tray_start(const char *league, const char *tooltip) {
     CloseHandle(t->ready_ev);
     t->ready_ev = NULL;
     if (!t->started) {
-        WaitForSingleObject(t->thread, 5000);
+        DWORD wr = WaitForSingleObject(t->thread, 5000);
         CloseHandle(t->thread);
-        DeleteCriticalSection(&t->cs);
-        free(t);
+        if (wr == WAIT_OBJECT_0) {
+            DeleteCriticalSection(&t->cs);
+            free(t);
+        }
         return 0;
     }
     return (int64_t)(intptr_t)t;
@@ -1027,8 +1035,11 @@ void vein_platform_win_tray_close(int64_t handle) {
         PostMessageW(t->hwnd, WM_CLOSE, 0, 0);
     }
     if (t->thread) {
-        WaitForSingleObject(t->thread, 5000);
+        DWORD wr = WaitForSingleObject(t->thread, 5000);
         CloseHandle(t->thread);
+        if (wr != WAIT_OBJECT_0) {
+            return;
+        }
     }
     DeleteCriticalSection(&t->cs);
     free(t);
@@ -1074,9 +1085,13 @@ static BOOL win_open_clipboard_retry(void) {
 }
 
 int32_t vein_platform_win_clip_write(const uint8_t *data, size_t len) {
-    if (!data && len > 0) return -1;
-    int wlen = len == 0 ? 1 : MultiByteToWideChar(CP_UTF8, 0, (const char *)data, (int)len, NULL, 0) + 1;
-    if (wlen <= 0) return -1;
+    if ((!data && len > 0) || len > (size_t)INT_MAX) return -1;
+    int wlen = 1;
+    if (len > 0) {
+        int needed = MultiByteToWideChar(CP_UTF8, 0, (const char *)data, (int)len, NULL, 0);
+        if (needed <= 0) return -1;
+        wlen = needed + 1;
+    }
     HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (size_t)wlen * sizeof(wchar_t));
     if (!mem) return -1;
     wchar_t *dst = (wchar_t *)GlobalLock(mem);
@@ -1106,7 +1121,7 @@ int32_t vein_platform_win_clip_write(const uint8_t *data, size_t len) {
 }
 
 int32_t vein_platform_win_clip_read(uint8_t *out_buf, size_t out_cap) {
-    if (!out_buf || out_cap == 0) return -1;
+    if (!out_buf || out_cap == 0 || out_cap > (size_t)INT_MAX) return -1;
     if (!win_open_clipboard_retry()) return -1;
     HANDLE h = GetClipboardData(CF_UNICODETEXT);
     if (!h) {
@@ -1121,10 +1136,12 @@ int32_t vein_platform_win_clip_read(uint8_t *out_buf, size_t out_cap) {
     int needed = WideCharToMultiByte(CP_UTF8, 0, src, -1, NULL, 0, NULL, NULL);
     int32_t rc = 0;
     if (needed > 1) {
-        size_t copy_len = (size_t)(needed - 1);
-        if (copy_len > out_cap) copy_len = out_cap;
-        int written = WideCharToMultiByte(CP_UTF8, 0, src, -1, (char *)out_buf, (int)out_cap, NULL, NULL);
-        rc = written > 1 ? (int32_t)(written - 1) : 0;
+        if ((size_t)needed > out_cap) {
+            rc = -1;
+        } else {
+            int written = WideCharToMultiByte(CP_UTF8, 0, src, -1, (char *)out_buf, (int)out_cap, NULL, NULL);
+            rc = written > 1 ? (int32_t)(written - 1) : -1;
+        }
     }
     GlobalUnlock(h);
     CloseClipboard();

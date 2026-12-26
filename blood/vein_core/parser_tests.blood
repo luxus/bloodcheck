@@ -228,7 +228,7 @@ Monsters have 14(10-15)% increased Effectiveness
 --------
 Can be used in a personal Map Device to add modifiers to a Map.
 """
-    let .Ok(adv) = parse_item(adv_text, db.clone()) else { assert false; return }
+    let .Ok(adv) = parse_item(adv_text, db) else { assert false; return }
     assert adv.rarity is .Some(.Magic)
     assert adv.category is .Some(.Tablet)
     assert adv.name is .Some("Challenger's Breach Tablet of the Hand")

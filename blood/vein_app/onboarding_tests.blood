@@ -179,10 +179,32 @@ priv fn sample_pulse_zero_alloc(t_card: u64, t_srch: u64) -> (f32, f32) {
     (cardiac_pulse_intensity(t_card), search_pulse_intensity(t_srch))
 }
 
-test "pulse curves and noise wobble allocate zero heap bytes" {
+@budget(max_heap_allocs: 0)
+priv fn sample_fx_progress_zero_alloc(t: f32, start_ms: u64, now_ms: u64) -> (f32, Option<f32>) {
+    (onboarding_progress_ease(0.0, 1.0, t), refresh_vein_progress(start_ms, now_ms))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sample_scroll_math_zero_alloc(idx: u64) -> (Option<f32>, f32, f32) {
+    let (top, bot) = estimated_row_span(.SearchRow(idx))
+    (compute_scroll_into_view(0.0, 300.0, 2000.0, top, bot, 6.0), top, bot)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sample_palette_zero_alloc(tier: u8, tone: Tone, rarity: Option<vein_core.Rarity>) -> (ui.Color, ui.Color, ui.Color, ToneColors) {
+    let p = vein_bloody_palette()
+    (tier_ink(tier, p), gold_ink(p), p.rarity_color(rarity), p.tone(tone))
+}
+
+test "pulse curves, fx easing, scroll math, and palette lookups allocate zero heap bytes" {
     let (c, s) = sample_pulse_zero_alloc(320u64, 1100u64)
     assert c >= 0.0 && c <= 1.0
     assert s >= 0.0 && s <= 1.0
-    let p_ease = onboarding_progress_ease(0.0, 1.0, 0.5)
+    let (p_ease, rv) = sample_fx_progress_zero_alloc(0.5, 1000u64, 1325u64)
     assert p_ease > 0.5 && p_ease <= 1.0
+    assert rv.is_some()
+    let (scroll_y, top, bot) = sample_scroll_math_zero_alloc(10u64)
+    assert scroll_y.is_some() && bot > top
+    let (ti, gi, rc, tc) = sample_palette_zero_alloc(1u8, .Accent, .Some(.Rare))
+    assert ti.a > 0.0 && gi.a > 0.0 && rc.a > 0.0 && tc.ink.a > 0.0
 }

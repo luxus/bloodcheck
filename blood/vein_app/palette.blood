@@ -252,32 +252,3 @@ pub fn tier_ink(tier: u8, p: Palette) -> ui.Color {
 pub fn gold_ink(p: Palette) -> ui.Color {
     if p.dark { rgb(0xE8C15Au32) } else { rgb(0xA67512u32) }
 }
-
-priv fn relative_luminance_linear(c: ui.Color) -> f64 {
-    let r = color.Transfer.Linear.decode(c.r.to_f64())
-    let g = color.Transfer.Linear.decode(c.g.to_f64())
-    let b = color.Transfer.Linear.decode(c.b.to_f64())
-    0.2126 * r + 0.7152 * g + 0.0722 * b
-}
-
-/// Computes WCAG 2.1 contrast ratio (`1.0`..`21.0`) between two linear `ui.Color` values using `pkg/color`.
-pub fn wcag_contrast_ratio(fg: ui.Color, bg: ui.Color) -> f64 {
-    let l1 = relative_luminance_linear(fg)
-    let l2 = relative_luminance_linear(bg)
-    let hi = if l1 > l2 { l1 } else { l2 }
-    let lo = if l1 > l2 { l2 } else { l1 }
-    (hi + 0.05) / (lo + 0.05)
-}
-
-/// Computes WCAG 2.1 contrast ratio between two sRGB `0xRRGGBB` hex colors via `color.Transfer.Srgb.decode`.
-pub fn wcag_contrast_ratio_srgb(fg_hex: u32, bg_hex: u32) -> f64 {
-    let fg_l = 0.2126 * color.Transfer.Srgb.decode(((fg_hex >> 16) & 255u32).to_f64() / 255.0)
-        + 0.7152 * color.Transfer.Srgb.decode(((fg_hex >> 8) & 255u32).to_f64() / 255.0)
-        + 0.0722 * color.Transfer.Srgb.decode((fg_hex & 255u32).to_f64() / 255.0)
-    let bg_l = 0.2126 * color.Transfer.Srgb.decode(((bg_hex >> 16) & 255u32).to_f64() / 255.0)
-        + 0.7152 * color.Transfer.Srgb.decode(((bg_hex >> 8) & 255u32).to_f64() / 255.0)
-        + 0.0722 * color.Transfer.Srgb.decode((bg_hex & 255u32).to_f64() / 255.0)
-    let hi = if fg_l > bg_l { fg_l } else { bg_l }
-    let lo = if fg_l > bg_l { bg_l } else { fg_l }
-    (hi + 0.05) / (lo + 0.05)
-}

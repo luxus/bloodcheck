@@ -54,10 +54,7 @@ pub struct StatDatabase {
 
 /// Returns `true` when `stat_id`'s `stat_*` suffix is marked `better: -1` in EE2 stats metadata.
 pub fn StatDatabase.is_lower_better(db: StatDatabase, stat_id: str) -> bool {
-    let suffix = match str_split_once(stat_id, ".") {
-        .Some((_, rest)) => rest
-        .None => stat_id.clone()
-    }
+    let suffix: view str = stat_id_suffix_view(stat_id)
     db.lower_better_suffixes.contains(suffix)
 }
 
@@ -160,7 +157,7 @@ priv fn trim_end_punct(s: str) -> (str, str) {
 
 pub fn singularize_template(normalized: str) -> str {
     let toks = split_ws_tokens(normalized)
-    let out: Vec<str> = []
+    let out: Vec<str> = Vec.with_capacity(toks.len())
     for i in 0..toks.len() {
         let tok = toks[i]
         let (trimmed, suffix) = trim_end_punct(tok)
@@ -441,19 +438,19 @@ priv fn parse_optional_range(text: str, start: u64) -> (Option<f64>, Option<f64>
     if start >= raw.len() || raw[start] != '(' {
         return (.None, .None, start)
     }
-    let after_open = str_slice_owned(text, start + 1, raw.len())
+    let after_open: view str = text[(start + 1)..raw.len()]
     let .Ok(close_rel) = (try after_open.find(")")) else {
         return (.None, .None, start)
     }
-    let inner = str_slice_owned(after_open, 0, close_rel)
+    let inner: view str = after_open[0..close_rel]
     let end = start + 1 + close_rel + 1
     // Split on the first '-' after index 0 so signed ranges like (-20--10) and (-10-10) parse cleanly.
     if inner.len() >= 3 {
-        let rest = str_slice_owned(inner, 1, inner.len())
+        let rest: view str = inner[1..inner.len()]
         if (try rest.find("-")) is .Ok(sep_rel) {
             let sep = 1 + sep_rel
-            let lo_s = str_slice_owned(inner, 0, sep)
-            let hi_s = str_slice_owned(inner, sep + 1, inner.len())
+            let lo_s: view str = inner[0..sep]
+            let hi_s: view str = inner[(sep + 1)..inner.len()]
             if parse_f64_quiet(lo_s) is .Some(a) && parse_f64_quiet(hi_s) is .Some(b) {
                 if a <= b {
                     return (.Some(a), .Some(b), end)
@@ -474,6 +471,7 @@ pub fn extract_numbers_and_template(input: str) -> (str, Vec<CapturedNumber>) {
     let bytes: [u8] = cleaned
     let out = std.bytes.Bytes.with_capacity(bytes.len())
     let captured: Vec<CapturedNumber> = []
+    let seg_start: u64 = 0
     let i: u64 = 0
     while i < bytes.len() {
         let b = bytes[i]
@@ -482,6 +480,7 @@ pub fn extract_numbers_and_template(input: str) -> (str, Vec<CapturedNumber>) {
             && is_ascii_digit(bytes[i + 1])
             && (i == 0 || !is_ascii_alnum(bytes[i - 1]))
         if is_ascii_digit(b) || is_signed_start {
+            if i > seg_start { out.push_bytes(bytes[seg_start..i]) }
             let num_start = i
             if is_signed_start { i += 1 }
             while i < bytes.len() && is_ascii_digit(bytes[i]) { i += 1 }
@@ -495,6 +494,7 @@ pub fn extract_numbers_and_template(input: str) -> (str, Vec<CapturedNumber>) {
             let value = parse_f64_quiet(raw_slice) ?? 0.0
             let (lo, hi, next_i) = parse_optional_range(cleaned, i)
             i = next_i
+            seg_start = i
             if lo is .Some(lv) && std.f64.fract(lv) != 0.0 { is_decimal = true }
             if hi is .Some(hv) && std.f64.fract(hv) != 0.0 { is_decimal = true }
             captured.push(CapturedNumber {
@@ -503,10 +503,10 @@ pub fn extract_numbers_and_template(input: str) -> (str, Vec<CapturedNumber>) {
             })
             out.push_byte('#')
         } else {
-            out.push_byte(b)
             i += 1
         }
     }
+    if seg_start < bytes.len() { out.push_bytes(bytes[seg_start..bytes.len()]) }
     ((try out.to_str()).ok() ?? "", captured)
 }
 
@@ -581,10 +581,7 @@ priv fn qualifier_rank(qualifier: StatQualifier, category: Option<ItemCat>, norm
 }
 
 priv fn stat_id_context_rank(stat_id: str, preferred_kind: str, category: Option<ItemCat>) -> u8 {
-    let suffix = match str_split_once(stat_id, ".") {
-        .Some((_, rest)) => rest
-        .None => stat_id.clone()
-    }
+    let suffix: view str = stat_id_suffix_view(stat_id)
     let is_weapon = category is .Some(c) && cat_is_weapon(c)
     let is_shield = category is .Some(c) && cat_is_shield(c)
     let is_body_armour_rune = preferred_kind == "rune" && category is .Some(.BodyArmour)
@@ -653,7 +650,7 @@ pub fn pick_stat_match_from_entries(
     }
     let chosen = entries[best_idx]
     let lower_is_better = !chosen.negate && db_is_lower_better_set(lower_better, chosen.id)
-    let values: Vec<ModValue> = []
+    let values: Vec<ModValue> = Vec.with_capacity(captured.len())
     for i in 0..captured.len() {
         if !mask_has(mask, i) {
             let v = captured[i].mod_value
@@ -717,10 +714,7 @@ priv fn pick_stat_match(
 
 priv fn db_is_lower_better_set(lower_better: Set<str>, stat_id: str) -> bool {
     if lower_better.len() == 0 { return false }
-    let suffix = match str_split_once(stat_id, ".") {
-        .Some((_, rest)) => rest
-        .None => stat_id.clone()
-    }
+    let suffix: view str = stat_id_suffix_view(stat_id)
     lower_better.contains(suffix)
 }
 
@@ -785,6 +779,7 @@ priv fn lookup_template_passes(
 
 priv fn replace_whole_word_ci(input: str, from: str, to: str) -> Option<str> {
     let bytes: [u8] = input
+    let from_bytes: [u8] = from
     let out = std.bytes.Bytes.with_capacity(bytes.len() + 8)
     let changed = false
     let i: u64 = 0
@@ -792,12 +787,12 @@ priv fn replace_whole_word_ci(input: str, from: str, to: str) -> Option<str> {
         if is_ascii_alpha(bytes[i]) {
             let start = i
             while i < bytes.len() && is_ascii_alpha(bytes[i]) { i += 1 }
-            let word = str_slice_owned(input, start, i)
-            if ascii_eq_ci(word, from) {
+            let word: [u8] = bytes[start..i]
+            if ascii_eq_ci_bytes(word, from_bytes) {
                 out.push_str(to)
                 changed = true
             } else {
-                out.push_str(word)
+                out.push_bytes(word)
             }
         } else {
             out.push_byte(bytes[i])

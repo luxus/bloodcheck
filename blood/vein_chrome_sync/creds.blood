@@ -79,7 +79,7 @@ pub fn merge_credentials(
 }
 
 pub fn encode_credentials_json(c: Credentials) -> str {
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(256)
     b.push_str("{\n  \"poesessid\": ")
     match c.poesessid {
         .Some(v) => std.json.push_str_with(mut b, v, std.json.PutStrOptions {})
@@ -154,8 +154,7 @@ pub fn resolve_state_dir() -> Result<str, str> needs { std.sys.Env } {
 }
 
 pub fn load_credentials_private(file_path: str) -> Result<Credentials, str> needs { NativeFs } {
-    let buf: Vec<u8> = Vec.with_capacity(MAX_CREDENTIALS_BYTES)
-    for _ in 0..MAX_CREDENTIALS_BYTES { buf.push(0u8) }
+    let buf: Vec<u8> = Vec.filled(MAX_CREDENTIALS_BYTES, 0u8)
     let rc: i32 = provide { std.mem.Arena } {
         let cpath = (try std.ffi.CStr.from_str(file_path)).ok() ?? return .Err("invalid credentials path")
         NativeFs.read_private(cpath, mut buf.items.slice_mut(0, MAX_CREDENTIALS_BYTES))

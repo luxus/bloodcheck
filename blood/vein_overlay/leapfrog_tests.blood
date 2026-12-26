@@ -186,8 +186,8 @@ test "smart_relax suggests prioritized actions only for 0-2 listings and applies
     check.item_filters.ilvl.mode = .Include
     check.set_tolerance(true, 10u32)
 
-    assert suggest_relax_actions(check.clone(), 5).is_empty()
-    let suggestions = suggest_relax_actions(check.clone(), 1)
+    assert suggest_relax_actions(check, 5).is_empty()
+    let suggestions = suggest_relax_actions(check, 1)
     assert suggestions.len() == 3
     // Priority 1: Any Res/Ele group toggle on the single lightning res mod.
     assert suggestions[0].action is .EnableAnyElement { .. }
@@ -205,7 +205,7 @@ test "smart_relax suggests prioritized actions only for 0-2 listings and applies
 
 test "item_affix_summary and toggle_open_affix_filter handle Magic, Rare, and Rare Jewel" {
     let rare_item = make_test_rare_item(80, 2, 2, [])
-    let .Some(s1) = vein_core.item_affix_summary(rare_item.clone()) else { assert false; return }
+    let .Some(s1) = vein_core.item_affix_summary(rare_item) else { assert false; return }
     assert s1.prefixes == 2 && s1.suffixes == 2 && s1.empty_prefixes == 1 && s1.empty_suffixes == 1
 
     let magic_item = vein_core.ParsedItem {

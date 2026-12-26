@@ -99,11 +99,6 @@ priv fn is_numeric_stat_suffix(suffix: str) -> bool {
     }
 }
 
-pub fn build_aggregate_pseudos(item: ParsedItem, preselect: bool) -> (Vec<PseudoModCandidate>, Vec<bool>) {
-    let defaults = SmartRuleSet.default_rules()
-    build_aggregate_pseudos_with_rules(item, preselect, defaults)
-}
-
 priv fn pseudo_source_mult(rule: view PseudoRuleDef, suffix: str) -> Option<(f64, bool)> {
     for i in 0..rule.sources.len() {
         let s = rule.sources[i]
@@ -117,12 +112,9 @@ priv fn pseudo_source_mult(rule: view PseudoRuleDef, suffix: str) -> Option<(f64
 priv fn mod_stat_suffix_or_classify(m: ParsedModifier, is_armour: bool) -> Option<str> {
     let .Some(stat_id) = m.stat_id else { return .None }
     if stat_id.starts_with("sanctum.") { return .None }
-    let suffix = match str_split_once(stat_id, ".") {
-        .Some((_, rest)) => rest
-        .None => stat_id.clone()
-    }
-    if is_numeric_stat_suffix(suffix) {
-        return .Some(suffix)
+    let suffix_v: view str = stat_id_suffix_view(stat_id)
+    if is_numeric_stat_suffix(suffix_v) {
+        return .Some(suffix_v.to_owned())
     }
     // Non-numeric synthetic stat IDs fall back to text classification.
     match classify_by_text(ascii_lower_str(m.text), is_armour) {
@@ -169,12 +161,13 @@ pub fn build_aggregate_pseudos_with_rules(
     rules: view SmartRuleSet,
 ) -> (Vec<PseudoModCandidate>, Vec<bool>) {
     let is_armour = item.category is .Some(c) && cat_is_armour_or_shield(c)
-    let covered: Vec<bool> = []
-    for _ in 0..item.modifiers.len() { covered.push(false) }
+    let n_mods = item.modifiers.len()
+    let covered: Vec<bool> = Vec.with_capacity(n_mods)
+    for _ in 0..n_mods { covered.push(false) }
 
     // Pre-extract suffix and positive value per modifier once (O(mods)).
-    let mod_suffixes: Vec<Option<str>> = []
-    let mod_vals: Vec<f64> = []
+    let mod_suffixes: Vec<Option<str>> = Vec.with_capacity(n_mods)
+    let mod_vals: Vec<f64> = Vec.with_capacity(n_mods)
     let fire_total = 0.0
     let cold_total = 0.0
     let light_total = 0.0
@@ -265,12 +258,12 @@ pub fn build_aggregate_pseudos_with_rules(
             continue
         }
 
-        let has_required_def = false
-        for si in 0..rule.sources.len() {
+        let has_required_def = for si in 0..rule.sources.len() {
             if rule.sources[si].required {
-                has_required_def = true
-                break
+                break true
             }
+        } else {
+            false
         }
         let saw_required = !has_required_def
         let total = 0.0

@@ -89,7 +89,7 @@ pub fn select_monitor_for_pos(
 
 /// Queues background fetches for up to 60 visible economy search icons not yet loaded or queued.
 pub fn queue_visible_search_icons(
-    model: Model,
+    mut model: Model,
     mut requested: Map<str, bool>,
     bg_tx: std.sync.Sink<BgWorkerCmd>,
 ) {
@@ -97,9 +97,10 @@ pub fn queue_visible_search_icons(
         return
     }
     let .Some(snap) = model.economy_snapshot else { return }
-    let matched = vein_overlay.search_economy_entry_indices(
-        snap.clone(),
-        model.item_search.query.clone(),
+    let matched = model.search_cache.get_or_search(
+        snap,
+        model.economy_rev,
+        model.item_search.query,
         model.item_search.category_index,
     )
     let limit = if matched.len() > 60 { 60u64 } else { matched.len() }
@@ -108,7 +109,7 @@ pub fn queue_visible_search_icons(
         let idx = matched[i]
         if idx < snap.entries.len() {
             if snap.entries[idx].icon_url is .Some(url) {
-                if url.starts_with("https://") && model.icons.get(url.clone()) is .None && requested.get_cloned(url.clone()) is .None {
+                if url.starts_with("https://") && model.icons.get(url) is .None && requested.get_cloned(url) is .None {
                     requested.insert(url.clone(), true)
                     batch.push(url.clone())
                 }
@@ -162,10 +163,10 @@ pub fn register_windows_hotkeys(mut sh: ui.Window, settings: vein_platform.AppSe
     if !(std.os.target() is .Windows) {
         return
     }
-    bind_windows_hotkey(mut sh, 1u32, settings.hotkey_hold.clone())
-    bind_windows_hotkey(mut sh, 2u32, settings.hotkey_locked.clone())
-    bind_windows_hotkey(mut sh, 3u32, settings.hotkey_item_search.clone())
-    bind_windows_hotkey(mut sh, 4u32, settings.hotkey_settings.clone())
+    bind_windows_hotkey(mut sh, 1u32, settings.hotkey_hold)
+    bind_windows_hotkey(mut sh, 2u32, settings.hotkey_locked)
+    bind_windows_hotkey(mut sh, 3u32, settings.hotkey_item_search)
+    bind_windows_hotkey(mut sh, 4u32, settings.hotkey_settings)
     for i in 0..settings.chat_commands.len() {
         bind_windows_hotkey(mut sh, 100u32 + i.to_u32(), settings.chat_commands[i].hotkey.clone())
     }
@@ -180,10 +181,10 @@ pub fn sync_windows_hook_hotkeys(
     settings: vein_platform.AppSettings,
 ) needs { vein_platform.WindowsNative } {
     listener.clear()
-    let _ = listener.add_binding(1u32, settings.hotkey_hold.clone(), vein_platform.WIN_HOTKEY_SCOPE_POE2_OR_SELF)
-    let _ = listener.add_binding(2u32, settings.hotkey_locked.clone(), vein_platform.WIN_HOTKEY_SCOPE_POE2_OR_SELF)
-    let _ = listener.add_binding(3u32, settings.hotkey_item_search.clone(), vein_platform.WIN_HOTKEY_SCOPE_POE2_OR_SELF)
-    let _ = listener.add_binding(4u32, settings.hotkey_settings.clone(), vein_platform.WIN_HOTKEY_SCOPE_GLOBAL)
+    let _ = listener.add_binding(1u32, settings.hotkey_hold, vein_platform.WIN_HOTKEY_SCOPE_POE2_OR_SELF)
+    let _ = listener.add_binding(2u32, settings.hotkey_locked, vein_platform.WIN_HOTKEY_SCOPE_POE2_OR_SELF)
+    let _ = listener.add_binding(3u32, settings.hotkey_item_search, vein_platform.WIN_HOTKEY_SCOPE_POE2_OR_SELF)
+    let _ = listener.add_binding(4u32, settings.hotkey_settings, vein_platform.WIN_HOTKEY_SCOPE_GLOBAL)
     for i in 0..settings.chat_commands.len() {
         let _ = listener.add_binding(100u32 + i.to_u32(), settings.chat_commands[i].hotkey.clone(), vein_platform.WIN_HOTKEY_SCOPE_POE2_ONLY)
     }
@@ -239,7 +240,7 @@ pub fn upload_decoded_icon(
             break
         }
     }
-    let id = match model.icons.get(url.clone()) {
+    let id = match model.icons.get(url) {
         .Some(existing) => existing
         .None => {
             let uploaded = if replace_cur_key is .Some(ck) && !model.icons.has_real(ck) {
@@ -250,7 +251,7 @@ pub fn upload_decoded_icon(
             } else {
                 sh.upload_image(rgba, w, h)
             }
-            model.icons.insert(url.clone(), uploaded)
+            model.icons.insert(url, uploaded)
             uploaded
         }
     }

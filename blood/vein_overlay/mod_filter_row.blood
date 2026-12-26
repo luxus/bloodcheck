@@ -455,7 +455,7 @@ pub fn ModFilterRow.to_mod_filter_spec(row: ModFilterRow) -> Option<ModFilterSpe
         })
     }
     let .Some(id) = row.effective_stat_id() else { return .None }
-    let alt_stat_ids: Vec<str> = []
+    let alt_stat_ids: Vec<str> = Vec.with_capacity(row.alt_stat_ids.len())
     for i in 0..row.alt_stat_ids.len() {
         let norm = normalize_stat_id_for_origin(row, row.alt_stat_ids[i])
         if !norm.is_empty() && norm != id && !alt_stat_ids.contains(norm) {

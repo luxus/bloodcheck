@@ -16,7 +16,7 @@ pub struct ClientLogTailer {
 /// Opens `path` positioned at EOF so existing log history is never replayed.
 /// Follows symlinks that resolve to a regular file.
 pub fn ClientLogTailer.open_at_end(move path: str) -> Result<ClientLogTailer, PlatformError> needs { std.sys.Fs } {
-    let .Some((len, identity)) = stat_regular_file_follow(path.clone())? else {
+    let .Some((len, identity)) = stat_regular_file_follow(path)? else {
         return .Err(.SettingsIo("$path is missing"))
     }
     .Ok(ClientLogTailer { path: path, offset: len, dev_ino: identity, partial: [], bom_checked: len >= 3 })
@@ -30,7 +30,7 @@ pub fn ClientLogTailer.path(tailer: ClientLogTailer) -> str {
 /// Reads newly appended complete lines since the previous poll (up to 256 KB per tick).
 /// Strips a leading UTF-8 BOM at offset 0 and follows symlinks to regular files.
 pub fn ClientLogTailer.poll_lines(mut tailer: ClientLogTailer) -> Result<Vec<str>, PlatformError> needs { std.sys.Fs } {
-    let .Some((len, identity)) = stat_regular_file_follow(tailer.path.clone())? else {
+    let .Some((len, identity)) = stat_regular_file_follow(tailer.path)? else {
         return .Err(.SettingsIo("${tailer.path} disappeared"))
     }
     let rotated = if tailer.dev_ino is .Some(previous) {
@@ -55,42 +55,41 @@ pub fn ClientLogTailer.poll_lines(mut tailer: ClientLogTailer) -> Result<Vec<str
         let rem_budget = MAX_DRAIN_BYTES - drained
         let step_cap = if rem_budget < MAX_POLL_BYTES { rem_budget } else { MAX_POLL_BYTES }
         let amount = if rem_file < step_cap { rem_file } else { step_cap }
-        let chunk = read_chunk(tailer.path.clone(), tailer.offset, amount)?
+        let chunk = read_chunk(tailer.path, tailer.offset, amount)?
         if chunk.is_empty() {
             break
         }
         tailer.offset += chunk.len()
         drained += chunk.len()
 
-        let combined = tailer.partial.clone()
-        combined.push_bytes(chunk)
+        tailer.partial.push_bytes(chunk)
         let start: u64 = 0
-        if !tailer.bom_checked && combined.len() >= 3 {
+        if !tailer.bom_checked && tailer.partial.len() >= 3 {
             tailer.bom_checked = true
-            if combined[0] == 0xEF && combined[1] == 0xBB && combined[2] == 0xBF {
+            if tailer.partial[0] == 0xEF && tailer.partial[1] == 0xBB && tailer.partial[2] == 0xBF {
                 start = 3
             }
         }
-        for idx in start..combined.len() {
-            if combined[idx] == 10 {
-                let slice = combined.view_of()[start..idx]
+        let plen = tailer.partial.len()
+        for idx in start..plen {
+            if tailer.partial[idx] == 10 {
+                let slice = tailer.partial.view_of()[start..idx]
                 lines.push(trim_carriage_return(std.text.from_utf8_lossy(slice)))
                 start = idx + 1
             }
         }
-        if start < combined.len() {
-            let remainder = combined.view_of()[start..]
-            if remainder.len() <= MAX_PARTIAL_BYTES {
-                let kept: Vec<u8> = []
-                for i in 0..remainder.len() {
-                    kept.push(remainder[i])
+        if start < plen {
+            let rem_len = plen - start
+            if rem_len <= MAX_PARTIAL_BYTES {
+                for j in 0..rem_len {
+                    tailer.partial[j] = tailer.partial[start + j]
                 }
-                tailer.partial = kept
+                tailer.partial.truncate(rem_len)
             } else {
-                tailer.partial = []
+                tailer.partial.clear()
             }
         } else {
-            tailer.partial = []
+            tailer.partial.clear()
         }
     }
     .Ok(lines)
@@ -127,11 +126,12 @@ priv fn read_chunk(path: str, offset: u64, amount: u64) -> Result<Vec<u8>, Platf
 }
 
 priv fn trim_carriage_return(raw: str) -> str {
-    let end = raw.len()
-    while end > 0 && raw.byte(end - 1) == 13 {
+    let b: [u8] = raw
+    let end = b.len()
+    while end > 0 && b[end - 1] == 13 {
         end -= 1
     }
-    if end == raw.len() {
+    if end == b.len() {
         return raw.clone()
     }
     raw[0..end].clone()

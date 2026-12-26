@@ -74,25 +74,17 @@ pub const MEDIUM_TAGS: [str; 19] = [
     "Curse",
 ]
 
-priv fn lower_ascii(text: [u8]) -> str {
-    let out = std.bytes.Bytes.with_capacity(text.len())
-    for i in 0..text.len() {
-        let b = text[i]
-        if b >= 'A' && b <= 'Z' { out.push_byte(b + 32) } else { out.push_byte(b) }
-    }
-    (try out.to_str()).ok() ?? ""
-}
-
 /// Returns `0` for no warning, `1..=9` for High rules, or `101..=119` for Medium rules.
 pub fn classify_waystone_code(raw: [u8]) -> i32 {
-    let low = lower_ascii(raw)
     for i in 0..HIGH_NEEDLES.len() {
-        if low.contains(HIGH_NEEDLES[i]) {
+        let needle: [u8] = HIGH_NEEDLES[i]
+        if contains_ascii_ci(raw, needle) {
             return (i + 1).to_i32()
         }
     }
     for i in 0..MEDIUM_NEEDLES.len() {
-        if low.contains(MEDIUM_NEEDLES[i]) {
+        let needle: [u8] = MEDIUM_NEEDLES[i]
+        if contains_ascii_ci(raw, needle) {
             return (i + 101).to_i32()
         }
     }

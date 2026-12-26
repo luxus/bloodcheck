@@ -37,7 +37,7 @@ pub fn ItemFilterToggles.from_item_with_rules(
     rules: vein_core.SmartRuleSet,
     use_exact: bool,
 ) -> ItemFilterToggles {
-    let base = ItemFilterToggles.from_item(item.clone(), tolerance, listing_status)
+    let base = ItemFilterToggles.from_item(item, tolerance, listing_status)
     let fcfg = rules.item_filters
     let cat = item.category ?? .Unknown
     let is_ee2 = rules.preset_mode == "ee2_pseudo" || rules.preset_mode == "ee2_exact"

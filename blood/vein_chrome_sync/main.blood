@@ -1,7 +1,7 @@
 namespace vein_chrome_sync
 
 priv fn json_err(msg: str) -> str {
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(64 + msg.len())
     b.push_str("{\"ok\":false,\"error\":")
     std.json.push_str_with(mut b, msg, std.json.PutStrOptions {})
     b.push_byte('}')

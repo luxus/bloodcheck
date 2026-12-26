@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -19,12 +20,18 @@ static int utf8_to_wide(const char *src, wchar_t *dst, size_t dst_cap) {
 }
 
 static int ensure_private_dir_w(const wchar_t *path) {
-    wchar_t buf[32768];
+    wchar_t buf[4096];
     size_t len = wcslen(path);
-    if (len == 0 || len >= 32768) {
+    if (len == 0 || len >= 4096) {
         return -1;
     }
     memcpy(buf, path, (len + 1) * sizeof(wchar_t));
+    while (len > 1 && (buf[len - 1] == L'\\' || buf[len - 1] == L'/')) {
+        if (len == 3 && buf[1] == L':') {
+            break;
+        }
+        buf[--len] = L'\0';
+    }
     size_t start = 1;
     if (len >= 3 && buf[1] == L':' && (buf[2] == L'\\' || buf[2] == L'/')) {
         start = 3;
@@ -60,7 +67,7 @@ int vein_trade_fs_mkdir_private(const char *path) {
 }
 
 int vein_trade_fs_read_private(const char *path, uint8_t *out_buf, size_t max_len) {
-    if (!path || !out_buf || max_len == 0) {
+    if (!path || !out_buf || max_len == 0 || max_len > (size_t)INT_MAX) {
         return -1;
     }
     wchar_t wpath[4096];
@@ -106,7 +113,11 @@ int vein_trade_fs_read_private(const char *path, uint8_t *out_buf, size_t max_le
     if (total == max_len) {
         uint8_t extra = 0;
         DWORD got = 0;
-        if (ReadFile(h, &extra, 1, &got, NULL) && got > 0) {
+        if (!ReadFile(h, &extra, 1, &got, NULL)) {
+            CloseHandle(h);
+            return -1;
+        }
+        if (got > 0) {
             CloseHandle(h);
             return -2;
         }
@@ -168,7 +179,7 @@ int vein_trade_fs_write_atomic_private(const char *dir_path, const char *file_pa
         size_t remain = data_len - off;
         DWORD chunk = remain > 0x7fffffffu ? 0x7fffffffu : (DWORD)remain;
         DWORD put = 0;
-        if (!WriteFile(h, data + off, chunk, &put, NULL)) {
+        if (!WriteFile(h, data + off, chunk, &put, NULL) || put == 0) {
             CloseHandle(h);
             DeleteFileW(wtmp);
             return -1;
@@ -193,6 +204,7 @@ int vein_trade_fs_write_atomic_private(const char *dir_path, const char *file_pa
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -207,7 +219,11 @@ static int ensure_private_dir(const char *path) {
         return -1;
     }
     memcpy(buf, path, len + 1);
-    for (size_t i = 1; i < len; i++) {
+    while (len > 1 && buf[len - 1] == '/') {
+        buf[--len] = '\0';
+    }
+    size_t start = (buf[0] == '/') ? 1 : 0;
+    for (size_t i = start; i < len; i++) {
         if (buf[i] == '/') {
             buf[i] = '\0';
             if (mkdir(buf, 0700) != 0 && errno != EEXIST) {
@@ -217,6 +233,10 @@ static int ensure_private_dir(const char *path) {
         }
     }
     if (mkdir(buf, 0700) != 0 && errno != EEXIST) {
+        return -1;
+    }
+    struct stat st;
+    if (lstat(buf, &st) != 0 || !S_ISDIR(st.st_mode)) {
         return -1;
     }
     if (chmod(buf, 0700) != 0) {
@@ -233,10 +253,10 @@ int vein_trade_fs_mkdir_private(const char *path) {
 }
 
 int vein_trade_fs_read_private(const char *path, uint8_t *out_buf, size_t max_len) {
-    if (!path || !out_buf || max_len == 0) {
+    if (!path || !out_buf || max_len == 0 || max_len > (size_t)INT_MAX) {
         return -1;
     }
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         if (errno == ENOENT) {
             return 0;
@@ -265,10 +285,20 @@ int vein_trade_fs_read_private(const char *path, uint8_t *out_buf, size_t max_le
     }
     uint8_t extra = 0;
     if (total == max_len) {
-        ssize_t probe = read(fd, &extra, 1);
-        if (probe > 0) {
-            close(fd);
-            return -2;
+        for (;;) {
+            ssize_t probe = read(fd, &extra, 1);
+            if (probe < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                close(fd);
+                return -1;
+            }
+            if (probe > 0) {
+                close(fd);
+                return -2;
+            }
+            break;
         }
     }
     close(fd);
@@ -299,7 +329,7 @@ int vein_trade_fs_write_atomic_private(const char *dir_path, const char *file_pa
         if (written <= 0 || (size_t)written >= sizeof(tmp_path)) {
             return -1;
         }
-        fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (fd >= 0) {
             break;
         }
@@ -321,9 +351,21 @@ int vein_trade_fs_write_atomic_private(const char *dir_path, const char *file_pa
             unlink(tmp_path);
             return -1;
         }
+        if (n == 0) {
+            close(fd);
+            unlink(tmp_path);
+            return -1;
+        }
         off += (size_t)n;
     }
-    if (fsync(fd) != 0 || fchmod(fd, 0600) != 0) {
+    while (fsync(fd) != 0) {
+        if (errno != EINTR) {
+            close(fd);
+            unlink(tmp_path);
+            return -1;
+        }
+    }
+    if (fchmod(fd, 0600) != 0) {
         close(fd);
         unlink(tmp_path);
         return -1;
@@ -335,6 +377,12 @@ int vein_trade_fs_write_atomic_private(const char *dir_path, const char *file_pa
     if (rename(tmp_path, file_path) != 0) {
         unlink(tmp_path);
         return -1;
+    }
+    int dir_fd = open(dir_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir_fd >= 0) {
+        while (fsync(dir_fd) != 0 && errno == EINTR) {
+        }
+        close(dir_fd);
     }
     return 0;
 }

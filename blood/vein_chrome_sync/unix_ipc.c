@@ -6,10 +6,13 @@
 #include <windows.h>
 #include <fcntl.h>
 #include <io.h>
+#include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+
+static volatile LONG g_win_cred_seq = 0;
 
 static int utf8_to_wide(const char *src, wchar_t *dst, size_t dst_cap) {
     if (!src || !dst || dst_cap == 0) {
@@ -57,7 +60,7 @@ int vein_fs_mkdir_private(const char *path) {
 }
 
 int vein_fs_read_private(const char *path, uint8_t *out_buf, size_t max_len) {
-    if (!path || !out_buf || max_len == 0) {
+    if (!path || !out_buf || max_len == 0 || max_len > (size_t)INT_MAX) {
         return -1;
     }
     wchar_t wpath[4096];
@@ -125,7 +128,8 @@ int vein_fs_write_atomic_private(const char *dir_path, const char *file_path, co
         return -1;
     }
     wchar_t wtmp[4096];
-    int n = _snwprintf(wtmp, 4096, L"%ls\\.credentials.tmp.%lu", wdir, (unsigned long)GetCurrentProcessId());
+    LONG seq = InterlockedIncrement(&g_win_cred_seq);
+    int n = _snwprintf(wtmp, 4096, L"%ls\\.credentials.tmp.%lu.%ld", wdir, (unsigned long)GetCurrentProcessId(), (long)seq);
     if (n <= 0 || n >= 4096) {
         return -1;
     }
@@ -134,7 +138,7 @@ int vein_fs_write_atomic_private(const char *dir_path, const char *file_path, co
         GENERIC_WRITE,
         0,
         NULL,
-        CREATE_ALWAYS,
+        CREATE_NEW,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
         NULL
     );
@@ -146,7 +150,7 @@ int vein_fs_write_atomic_private(const char *dir_path, const char *file_path, co
         size_t remain = data_len - off;
         DWORD chunk = remain > 0x7fffffffu ? 0x7fffffffu : (DWORD)remain;
         DWORD put = 0;
-        if (!WriteFile(h, data + off, chunk, &put, NULL)) {
+        if (!WriteFile(h, data + off, chunk, &put, NULL) || put == 0) {
             CloseHandle(h);
             DeleteFileW(wtmp);
             return -1;
@@ -183,7 +187,7 @@ int vein_unix_send(const char *sock_path, const uint8_t *payload, size_t payload
     while (off < payload_len) {
         DWORD chunk = (payload_len - off) > 0x7fffffffu ? 0x7fffffffu : (DWORD)(payload_len - off);
         DWORD put = 0;
-        if (!WriteFile(h, payload + off, chunk, &put, NULL)) {
+        if (!WriteFile(h, payload + off, chunk, &put, NULL) || put == 0) {
             CloseHandle(h);
             return -1;
         }
@@ -208,6 +212,8 @@ void vein_stdio_set_binary(void) {}
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -217,6 +223,12 @@ void vein_stdio_set_binary(void) {}
 #include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+
+static atomic_ulong g_cred_tmp_seq = 0;
 
 static int ensure_private_dir(const char *path) {
     char buf[4096];
@@ -237,6 +249,10 @@ static int ensure_private_dir(const char *path) {
     if (mkdir(buf, 0700) != 0 && errno != EEXIST) {
         return -1;
     }
+    struct stat st;
+    if (lstat(buf, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        return -1;
+    }
     if (chmod(buf, 0700) != 0) {
         return -1;
     }
@@ -251,10 +267,10 @@ int vein_fs_mkdir_private(const char *path) {
 }
 
 int vein_fs_read_private(const char *path, uint8_t *out_buf, size_t max_len) {
-    if (!path || !out_buf || max_len == 0) {
+    if (!path || !out_buf || max_len == 0 || max_len > (size_t)INT_MAX) {
         return -1;
     }
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         if (errno == ENOENT) {
             return 0;
@@ -283,7 +299,10 @@ int vein_fs_read_private(const char *path, uint8_t *out_buf, size_t max_len) {
     }
     uint8_t extra = 0;
     if (total == max_len) {
-        ssize_t probe = read(fd, &extra, 1);
+        ssize_t probe;
+        do {
+            probe = read(fd, &extra, 1);
+        } while (probe < 0 && errno == EINTR);
         if (probe > 0) {
             close(fd);
             return -2;
@@ -301,11 +320,12 @@ int vein_fs_write_atomic_private(const char *dir_path, const char *file_path, co
         return -1;
     }
     char tmp_path[4096];
-    int written = snprintf(tmp_path, sizeof(tmp_path), "%s/.credentials.tmp.%ld", dir_path, (long)getpid());
+    unsigned long seq = atomic_fetch_add(&g_cred_tmp_seq, 1UL) + 1UL;
+    int written = snprintf(tmp_path, sizeof(tmp_path), "%s/.credentials.tmp.%ld.%lu", dir_path, (long)getpid(), seq);
     if (written <= 0 || (size_t)written >= sizeof(tmp_path)) {
         return -1;
     }
-    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) {
         return -1;
     }
@@ -316,6 +336,11 @@ int vein_fs_write_atomic_private(const char *dir_path, const char *file_path, co
             if (errno == EINTR) {
                 continue;
             }
+            close(fd);
+            unlink(tmp_path);
+            return -1;
+        }
+        if (n == 0) {
             close(fd);
             unlink(tmp_path);
             return -1;
@@ -355,11 +380,15 @@ int vein_unix_send(const char *sock_path, const uint8_t *payload, size_t payload
     if (fd < 0) {
         return -1;
     }
+    int fl = fcntl(fd, F_GETFD);
+    if (fl >= 0) {
+        (void)fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
+    }
     struct timeval tv;
     tv.tv_sec = 0;
     tv.tv_usec = 500000;
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         close(fd);
@@ -367,7 +396,7 @@ int vein_unix_send(const char *sock_path, const uint8_t *payload, size_t payload
     }
     size_t off = 0;
     while (off < payload_len) {
-        ssize_t n = send(fd, payload + off, payload_len - off, 0);
+        ssize_t n = send(fd, payload + off, payload_len - off, MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
@@ -375,10 +404,17 @@ int vein_unix_send(const char *sock_path, const uint8_t *payload, size_t payload
             close(fd);
             return -1;
         }
+        if (n == 0) {
+            close(fd);
+            return -1;
+        }
         off += (size_t)n;
     }
     uint8_t reply[256];
-    ssize_t r = recv(fd, reply, sizeof(reply), 0);
+    ssize_t r;
+    do {
+        r = recv(fd, reply, sizeof(reply), 0);
+    } while (r < 0 && errno == EINTR);
     close(fd);
     return r >= 0 ? 0 : -1;
 }

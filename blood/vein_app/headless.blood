@@ -405,7 +405,7 @@ pub fn render_preview_to_png(view: str, path: str, width: f32, height: f32, hide
         }
     }
     if model.economy_snapshot is .Some(snap) {
-        let sorted = vein_overlay.search_economy_entry_indices(snap.clone(), "", 0)
+        let sorted = vein_overlay.search_economy_entry_indices(snap, "", 0)
         for i in 0..sorted.len() {
             let idx = sorted[i]
             if idx < snap.entries.len() {
@@ -455,7 +455,10 @@ pub fn maybe_run_headless_snapshot() -> Option<u8> needs { std.sys.Clock, std.sy
         return .Some(render_preview_to_png(view, out, w, h, true))
     }
     if arg_after("--headless-all") is .Some(dir) {
-        let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => () }
+        if (try std.sys.Fs.make_dir_all(dir)) is .Err(err) {
+            std.sys.Stdio.eprintln("vein: failed to create output dir $dir: ${std.text.show(err)}")
+            return .Some(1u8)
+        }
         let items: Vec<(str, str, bool)> = [
             ("popup", "price.png", false)
             ("search", "search.png", false)

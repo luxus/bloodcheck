@@ -325,16 +325,16 @@ test "log tailer starts at EOF and follows rewrites, rotation, and truncation" {
         let dir = std.test.TempDir.with_prefix("vein-log")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = std.path.join(dir.path(), "Client.txt")
-        std.sys.write_text(path.clone(), "old line 1\nold line 2\n")?
+        std.sys.write_text(path, "old line 1\nold line 2\n")?
         let tailer = ClientLogTailer.open_at_end(path.clone())?
         assert tailer.poll_lines()?.is_empty()
 
-        std.sys.write_text(path.clone(), "old line 1\nold line 2\nfirst new\npartial ")?
+        std.sys.write_text(path, "old line 1\nold line 2\nfirst new\npartial ")?
         let first = tailer.poll_lines()?
         assert first.len() == 3
         assert first[2] == "first new"
 
-        std.sys.write_text(path.clone(), "short\n")?
+        std.sys.write_text(path, "short\n")?
         let second = tailer.poll_lines()?
         assert second.len() == 1
         assert second[0] == "short"
@@ -545,24 +545,24 @@ test "compute_directional_resize_origin expands left, right, bottom, and clamps 
         focused: true
     }
     // Expanding left shifts x by -360.
-    let (lx, ly) = compute_directional_resize_origin(1000.0, 200.0, 560.0, 560.0, 920.0, 560.0, "left", mon.clone())
+    let (lx, ly) = compute_directional_resize_origin(1000.0, 200.0, 560.0, 560.0, 920.0, 560.0, "left", mon)
     assert lx == 640.0 && ly == 200.0
     // Collapsing left shifts x back right by +360.
-    let (lcx, lcy) = compute_directional_resize_origin(640.0, 200.0, 920.0, 560.0, 560.0, 560.0, "left", mon.clone())
+    let (lcx, lcy) = compute_directional_resize_origin(640.0, 200.0, 920.0, 560.0, 560.0, 560.0, "left", mon)
     assert lcx == 1000.0 && lcy == 200.0
     // Expanding left near edge clamps to 8pt margin.
-    let (clx, cly) = compute_directional_resize_origin(100.0, 200.0, 560.0, 560.0, 920.0, 560.0, "left", mon.clone())
+    let (clx, cly) = compute_directional_resize_origin(100.0, 200.0, 560.0, 560.0, 920.0, 560.0, "left", mon)
     assert clx == 8.0 && cly == 200.0
 
     // Expanding right keeps x when there is room.
-    let (rx, ry) = compute_directional_resize_origin(500.0, 200.0, 560.0, 560.0, 920.0, 560.0, "right", mon.clone())
+    let (rx, ry) = compute_directional_resize_origin(500.0, 200.0, 560.0, 560.0, 920.0, 560.0, "right", mon)
     assert rx == 500.0 && ry == 200.0
     // Expanding right near right edge clamps inside monitor.
-    let (crx, cry) = compute_directional_resize_origin(1200.0, 200.0, 560.0, 560.0, 920.0, 560.0, "right", mon.clone())
+    let (crx, cry) = compute_directional_resize_origin(1200.0, 200.0, 560.0, 560.0, 920.0, 560.0, "right", mon)
     assert crx == 992.0 && cry == 200.0
 
     // Expanding bottom keeps x,y when there is room and clamps y at bottom edge.
-    let (bx, by) = compute_directional_resize_origin(500.0, 100.0, 560.0, 560.0, 620.0, 780.0, "bottom", mon.clone())
+    let (bx, by) = compute_directional_resize_origin(500.0, 100.0, 560.0, 560.0, 620.0, 780.0, "bottom", mon)
     assert bx == 500.0 && by == 100.0
     let (cbx, cby) = compute_directional_resize_origin(500.0, 480.0, 560.0, 560.0, 620.0, 780.0, "bottom", mon)
     assert cbx == 500.0 && cby == 292.0
@@ -600,7 +600,7 @@ test "trigger server binds non-blocking socket and polls empty cleanly" {
         let dir = std.test.TempDir.new_in("/tmp", "bc-ipc")?
         defer std.test.TempDir.close_quiet(move dir)
         let sock = std.path.join(dir.path(), "trigger.sock")
-        let server = TriggerServer.bind_at(sock.clone())?
+        let server = TriggerServer.bind_at(sock)?
         defer server.close()
         assert server.path() == sock
         assert server.raw_fd() >= 0
@@ -878,12 +878,12 @@ test "log tailer strips UTF-8 BOM at offset 0 and drains multi-chunk >64KB up to
         let dir = std.test.TempDir.with_prefix("vein-log-bom")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = std.path.join(dir.path(), "Client.txt")
-        std.sys.write_text(path.clone(), "")?
+        std.sys.write_text(path, "")?
         let tailer = ClientLogTailer.open_at_end(path.clone())?
 
         let bom_data: Vec<u8> = [0xEF, 0xBB, 0xBF]
         bom_data.push_bytes("first line\nsecond line\n")
-        std.sys.Fs.write(path.clone(), bom_data)?
+        std.sys.Fs.write(path, bom_data)?
         let lines = tailer.poll_lines()?
         assert lines.len() == 2
         assert lines[0] == "first line"
@@ -895,9 +895,9 @@ test "log tailer strips UTF-8 BOM at offset 0 and drains multi-chunk >64KB up to
             big.push_bytes("012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\n")
         }
         let reset_tailer = ClientLogTailer.open_at_end(path.clone())?
-        std.sys.write_text(path.clone(), "")?
+        std.sys.write_text(path, "")?
         let _ = reset_tailer.poll_lines()?
-        std.sys.Fs.write(path.clone(), big)?
+        std.sys.Fs.write(path, big)?
         let drained = reset_tailer.poll_lines()?
         assert drained.len() == 1000
     }
@@ -909,7 +909,7 @@ test "steam filter_existing_client_txt_by_mtime skips missing files" {
         defer std.test.TempDir.close_quiet(move dir)
         let missing = std.path.join(dir.path(), "missing.txt")
         let exists = std.path.join(dir.path(), "exists.txt")
-        std.sys.write_text(exists.clone(), "ok\n")?
+        std.sys.write_text(exists, "ok\n")?
         let filtered = filter_existing_client_txt_by_mtime([missing, exists.clone()])
         assert filtered.len() == 1
         assert filtered[0] == exists

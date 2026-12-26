@@ -410,10 +410,12 @@ int64_t vein_platform_win_hotkey_start(void) {
     CloseHandle(hk->ready_ev);
     hk->ready_ev = NULL;
     if (!hk->started) {
-        WaitForSingleObject(hk->thread, 5000);
-        CloseHandle(hk->thread);
-        DeleteCriticalSection(&hk->cs);
-        free(hk);
+        DWORD wr = WaitForSingleObject(hk->thread, 5000);
+        if (wr == WAIT_OBJECT_0) {
+            CloseHandle(hk->thread);
+            DeleteCriticalSection(&hk->cs);
+            free(hk);
+        }
         return 0;
     }
     return (int64_t)(intptr_t)hk;
@@ -495,8 +497,11 @@ void vein_platform_win_hotkey_stop(int64_t handle) {
         PostThreadMessageW(hk->thread_id, WM_QUIT, 0, 0);
     }
     if (hk->thread) {
-        WaitForSingleObject(hk->thread, 5000);
+        DWORD wr = WaitForSingleObject(hk->thread, 5000);
         CloseHandle(hk->thread);
+        if (wr != WAIT_OBJECT_0) {
+            return;
+        }
     }
     DeleteCriticalSection(&hk->cs);
     free(hk);

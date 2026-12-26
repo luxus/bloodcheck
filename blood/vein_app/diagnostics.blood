@@ -20,7 +20,7 @@ pub fn DiagnosticLog.push(mut log: DiagnosticLog, raw: str) {
         return
     }
     if log.entries.len() >= DIAG_LOG_CAP {
-        let kept: Vec<str> = []
+        let kept: Vec<str> = Vec.with_capacity(DIAG_LOG_CAP)
         let start = log.entries.len() + 1 - DIAG_LOG_CAP
         for i in start..log.entries.len() {
             kept.push(log.entries[i].clone())
@@ -52,41 +52,53 @@ priv fn is_secret_delim(b: u8) -> bool {
 priv fn redact_key_value(input: str, key: str) -> str {
     let low = vein_core.ascii_lower_str(input)
     let key_low = vein_core.ascii_lower_str(key)
-    let n = input.len()
-    let klen = key_low.len()
-    if klen == 0 || n < klen {
+    let raw: [u8] = input
+    let low_b: [u8] = low
+    let key_b: [u8] = key_low
+    let n = raw.len()
+    let klen = key_b.len()
+    if klen == 0 || n < klen || low_b.len() != n {
         return input.clone()
     }
     let out = std.bytes.Bytes.with_capacity(n)
     let i: u64 = 0
     while i < n {
-        if i + klen <= n && low[i..i + klen] == key_low {
-            out.push_str(input[i..i + klen])
-            i += klen
-            // Skip optional spaces and separator (`=` or `:`)
-            while i < n && (input.byte(i) == ' ' || input.byte(i) == '\t') {
-                out.push_byte(input.byte(i))
-                i += 1
+        if i + klen <= n {
+            let matched = for j in 0..klen {
+                if low_b[i + j] != key_b[j] {
+                    break false
+                }
+            } else {
+                true
             }
-            if i < n && (input.byte(i) == '=' || input.byte(i) == ':') {
-                out.push_byte(input.byte(i))
-                i += 1
-                while i < n && (input.byte(i) == ' ' || input.byte(i) == '\t' || input.byte(i) == '"' || input.byte(i) == '\'') {
-                    out.push_byte(input.byte(i))
+            if matched {
+                out.push_bytes(raw[i..i + klen])
+                i += klen
+                // Skip optional spaces and separator (`=` or `:`)
+                while i < n && (raw[i] == ' ' || raw[i] == '\t') {
+                    out.push_byte(raw[i])
                     i += 1
                 }
-                let val_start = i
-                while i < n && !is_secret_delim(input.byte(i)) {
+                if i < n && (raw[i] == '=' || raw[i] == ':') {
+                    out.push_byte(raw[i])
                     i += 1
-                }
-                if i > val_start {
-                    out.push_str("[REDACTED]")
+                    while i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '"' || raw[i] == '\'') {
+                        out.push_byte(raw[i])
+                        i += 1
+                    }
+                    let val_start = i
+                    while i < n && !is_secret_delim(raw[i]) {
+                        i += 1
+                    }
+                    if i > val_start {
+                        out.push_str("[REDACTED]")
+                    }
+                    continue
                 }
                 continue
             }
-            continue
         }
-        out.push_byte(input.byte(i))
+        out.push_byte(raw[i])
         i += 1
     }
     (try out.to_str()).ok() ?? input.clone()
@@ -96,7 +108,6 @@ priv fn redact_key_value(input: str, key: str) -> str {
 pub fn redact_secrets(raw: str) -> str {
     let s = redact_key_value(raw, "POESESSID")
     let s = redact_key_value(s, "cf_clearance")
-    let s = redact_key_value(s, "poesessid")
     let s = redact_key_value(s, "Authorization")
     let s = redact_key_value(s, "Cookie")
     s
