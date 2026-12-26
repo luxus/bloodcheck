@@ -1,5 +1,15 @@
 namespace vein_platform
 
+/// Canonical core hotkey IDs matching `vein_app`'s existing `1..=4` slots plus Wave 1 tool slots (`5..=7`).
+/// Custom chat commands remain at `100+` and regex hotkeys remain at `200+`.
+pub const HOTKEY_ID_PRICE_CHECK_HOLD: u32 = 1u32
+pub const HOTKEY_ID_PRICE_CHECK_LOCKED: u32 = 2u32
+pub const HOTKEY_ID_ITEM_SEARCH: u32 = 3u32
+pub const HOTKEY_ID_OPEN_SETTINGS: u32 = 4u32
+pub const HOTKEY_ID_WIDGETS_MENU: u32 = 5u32
+pub const HOTKEY_ID_STOPWATCH_TOGGLE: u32 = 6u32
+pub const HOTKEY_ID_STOPWATCH_RESET: u32 = 7u32
+
 /// Platform-neutral physical key identifiers matching canonical shortcut names.
 @derive(Copy, Eq, Hash)
 pub enum HotkeyKey {

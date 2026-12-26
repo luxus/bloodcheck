@@ -1,0 +1,121 @@
+namespace vein_overlay
+
+test "default_poe2_regex_presets covers all 5 categories within 250-byte limit" {
+    let presets = default_poe2_regex_presets()
+    assert presets.len() >= 12
+    let has_ws = false
+    let has_tab = false
+    let has_gear = false
+    let has_ven = false
+    let has_cur = false
+    for i in 0..presets.len() {
+        let p = presets[i]
+        assert !p.id.is_empty()
+        assert !p.label.is_empty()
+        assert !p.pattern.is_empty()
+        assert !p.description.is_empty()
+        assert p.pattern.len() <= MAX_POE2_REGEX_BYTES
+        match p.category {
+            "waystone" => has_ws = true
+            "tablet" => has_tab = true
+            "gear" => has_gear = true
+            "vendor" => has_ven = true
+            "currency" => has_cur = true
+            _ => assert false
+        }
+    }
+    assert has_ws && has_tab && has_gear && has_ven && has_cur
+}
+
+test "build_poe2_stash_regex deduplicates, validates digits, and formats includes/excludes" {
+    assert build_poe2_stash_regex(RegexBuilderState {}) == ""
+
+    let built = build_poe2_stash_regex(RegexBuilderState {
+        category: "waystone"
+        include_terms: ["  Rarity  ", "rarity", "pack size\r\n", "  ", "bad\"quote"]
+        exclude_terms: ["Reflect", "reflect", "no regen"]
+        min_rarity: "80"
+        min_quant: "abc"
+        min_pack: "25"
+        min_ms: "30"
+    })
+    assert built.contains("\"Rarity|pack size|badquote\"")
+    assert built.contains("!\"Reflect|no regen\"")
+    assert built.contains("([8-9]\\d|\\d{3,})%.*rarity")
+    assert !built.contains("quantity")
+    assert built.contains("(2[5-9]|[3-9]\\d|\\d{3,})%.*pack")
+    assert built.contains("([3-9]\\d|\\d{3,})%.*movement speed")
+    assert built.len() <= MAX_POE2_REGEX_BYTES
+
+    let hundred = build_poe2_stash_regex(RegexBuilderState {
+        min_rarity: "100"
+        min_quant: "0"
+        min_pack: "-5"
+        min_ms: "35%"
+    })
+    assert hundred == "\"\\d{3,}%.*rarity\""
+
+    let single_digit = build_poe2_stash_regex(RegexBuilderState { min_ms: "5" })
+    assert single_digit == "\"([5-9]|[1-9]\\d+)%.*movement speed\""
+
+    let mid_hundred = build_poe2_stash_regex(RegexBuilderState { min_rarity: "125" })
+    assert mid_hundred == "\"(1(2[5-9]|[3-9]\\d)|[2-9]\\d\\d|\\d{4,})%.*rarity\""
+}
+
+test "build_poe2_stash_regex caps safely at 250 bytes on UTF-8 boundary and balances quotes" {
+    let long_term = ""
+    for _ in 0..80 {
+        // 4-byte UTF-8 emoji/symbol or 2-byte 'é' (0xC3 0xA9) -> 240+ bytes of multi-byte text
+        long_term.push("éaé")
+    }
+    let built = build_poe2_stash_regex(RegexBuilderState {
+        include_terms: [long_term]
+    })
+    assert built.len() <= MAX_POE2_REGEX_BYTES
+    let vb: Vec<u8> = []
+    vb.push_bytes(built)
+    assert std.text.from_utf8(vb)? == built
+    let b: [u8] = built
+    assert b[b.len() - 1] == 34u8
+    let q: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == 34u8 {
+            q += 1
+        }
+    }
+    assert (q & 1u64) == 0u64
+}
+
+test "regex_builder_term_options returns suggestions for every category" {
+    let (ws_in, ws_ex) = regex_builder_term_options("waystone")
+    assert !ws_in.is_empty() && !ws_ex.is_empty()
+    let (tab_in, tab_ex) = regex_builder_term_options("TABLET")
+    assert !tab_in.is_empty() && !tab_ex.is_empty()
+    let (gear_in, gear_ex) = regex_builder_term_options("gear")
+    assert !gear_in.is_empty() && !gear_ex.is_empty()
+    let (ven_in, ven_ex) = regex_builder_term_options("vendor")
+    assert !ven_in.is_empty() && !ven_ex.is_empty()
+    let (cur_in, cur_ex) = regex_builder_term_options("currency")
+    assert !cur_in.is_empty() && !cur_ex.is_empty()
+    let (fallback_in, fallback_ex) = regex_builder_term_options("unknown")
+    assert fallback_in.len() == ws_in.len() && fallback_ex.len() == ws_ex.len()
+}
+
+test "default_poe2_cheat_sheets returns the 5 expected PoE 2 sheets" {
+    let sheets = default_poe2_cheat_sheets()
+    assert sheets.len() == 5
+    assert sheets[0].id == "crafting"
+    assert sheets[1].id == "sekhemas"
+    assert sheets[2].id == "chaos"
+    assert sheets[3].id == "atlas"
+    assert sheets[4].id == "regex"
+    for i in 0..sheets.len() {
+        assert !sheets[i].title.is_empty()
+        assert !sheets[i].subtitle.is_empty()
+        assert sheets[i].rows.len() >= 5
+        for j in 0..sheets[i].rows.len() {
+            assert !sheets[i].rows[j].key.is_empty()
+            assert !sheets[i].rows[j].value.is_empty()
+        }
+    }
+}

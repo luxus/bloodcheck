@@ -6,6 +6,12 @@ pub const MAX_MACRO_ID_LEN: u64 = 48
 pub const MAX_MACRO_ENTRIES: u64 = 32
 /// Hard cap for `settings.json`.
 pub const MAX_SETTINGS_BYTES: u64 = 64 * 1024
+/// Hard cap for `notes.txt`.
+pub const MAX_NOTES_BYTES: u64 = 32 * 1024
+/// Maximum pinned cheat-sheet image paths in `AppSettings`.
+pub const MAX_PINNED_CHEAT_SHEET_IMAGES: u64 = 8
+/// Maximum byte length for each pinned cheat-sheet image path.
+pub const MAX_PINNED_IMAGE_PATH_BYTES: u64 = 512
 
 /// User-configured in-game chat command bound to an optional global shortcut.
 @derive(std.Json, Eq)
@@ -80,6 +86,13 @@ pub struct AppSettings {
     pub hotkey_find_item: str = "ctrl+alt+f"
     pub hotkey_open_wiki: str = ""
     pub hotkey_open_coe: str = ""
+    pub hotkey_widgets: str = "shift+space"
+    pub hotkey_stopwatch_toggle: str = ""
+    pub hotkey_stopwatch_reset: str = ""
+    pub stopwatch_auto_split: bool = true
+    pub active_cheat_sheet: str = "crafting"
+    pub pinned_cheat_sheet_images: Vec<str> = []
+    pub char_level_override: u32 = 0
     pub waystone_regex: str = ""
     pub compact_listings: bool = false
     pub gamepad_enabled: bool = true
@@ -142,9 +155,15 @@ pub fn AppSettings.sanitized(move settings: AppSettings) -> AppSettings {
         let trimmed = raw.trim()
         settings.loot_filter_path = if trimmed.is_empty() { .None } else { .Some(trimmed.clone()) }
     }
-    settings.hotkey_find_item = std.text.ascii_lower_str(settings.hotkey_find_item.trim())
-    settings.hotkey_open_wiki = std.text.ascii_lower_str(settings.hotkey_open_wiki.trim())
-    settings.hotkey_open_coe = std.text.ascii_lower_str(settings.hotkey_open_coe.trim())
+    settings.hotkey_find_item = sanitize_hotkey_str(settings.hotkey_find_item.clone())
+    settings.hotkey_open_wiki = sanitize_hotkey_str(settings.hotkey_open_wiki.clone())
+    settings.hotkey_open_coe = sanitize_hotkey_str(settings.hotkey_open_coe.clone())
+    settings.hotkey_widgets = sanitize_hotkey_str(settings.hotkey_widgets.clone())
+    settings.hotkey_stopwatch_toggle = sanitize_hotkey_str(settings.hotkey_stopwatch_toggle.clone())
+    settings.hotkey_stopwatch_reset = sanitize_hotkey_str(settings.hotkey_stopwatch_reset.clone())
+    settings.active_cheat_sheet = normalize_cheat_sheet_id(settings.active_cheat_sheet.clone()).clone()
+    settings.pinned_cheat_sheet_images = sanitize_pinned_cheat_sheet_images(settings.pinned_cheat_sheet_images.clone())
+    settings.char_level_override = clamp_u64(settings.char_level_override.to_u64(), 0, 100).to_u32()
     settings.waystone_regex = sanitize_waystone_regex(settings.waystone_regex.clone())
     settings.gamepad_deadzone = normalize_gamepad_deadzone(settings.gamepad_deadzone)
     settings.gamepad_chord = normalize_gamepad_chord(settings.gamepad_chord.clone())
@@ -321,8 +340,46 @@ priv fn sanitize_waystone_regex(raw: str) -> str {
 
 priv fn sanitize_optional_hotkey(raw: Option<str>) -> Option<str> {
     let .Some(value) = raw else { return .None }
-    let trimmed = std.text.ascii_lower_str(value.trim())
+    let trimmed = sanitize_hotkey_str(value)
     if trimmed.is_empty() { .None } else { .Some(trimmed) }
+}
+
+priv fn sanitize_hotkey_str(raw: str) -> str {
+    let cleaned = raw.replace("\r", "").replace("\n", "").replace("\0", "")
+    let lower = std.text.ascii_lower_str(cleaned.trim())
+    utf8_truncate_bytes(lower, 64)
+}
+
+/// Validates a built-in cheat-sheet identifier, falling back to `"crafting"`.
+pub fn normalize_cheat_sheet_id(raw: str) -> str {
+    match std.text.ascii_lower_str(raw.trim()) {
+        "crafting" => "crafting"
+        "sekhemas" => "sekhemas"
+        "chaos" => "chaos"
+        "atlas" => "atlas"
+        "regex" => "regex"
+        _ => "crafting"
+    }
+}
+
+priv fn sanitize_pinned_cheat_sheet_images(entries: Vec<str>) -> Vec<str> {
+    let cap = if entries.len() < MAX_PINNED_CHEAT_SHEET_IMAGES { entries.len() } else { MAX_PINNED_CHEAT_SHEET_IMAGES }
+    let out: Vec<str> = Vec.with_capacity(cap)
+    for i in 0..entries.len() {
+        if out.len() >= MAX_PINNED_CHEAT_SHEET_IMAGES {
+            break
+        }
+        let cleaned = entries[i].replace("\r", "").replace("\n", "").replace("\0", "")
+        let trimmed = cleaned.trim()
+        if trimmed.is_empty() || trimmed.len() > MAX_PINNED_IMAGE_PATH_BYTES {
+            continue
+        }
+        let owned = trimmed.clone()
+        if !out.contains(owned) {
+            out.push(owned)
+        }
+    }
+    out
 }
 
 priv fn make_unique_macro_id(raw: str, prefix: str, seq: u64, mut used: Vec<str>) -> str {
@@ -465,4 +522,66 @@ pub fn SettingsStore.load_default() -> Result<Option<AppSettings>, PlatformError
 pub fn SettingsStore.save_default(move settings: AppSettings) -> Result<(), PlatformError> needs { std.sys.Env, NativeFs } {
     let path = SettingsStore.default_path()?
     SettingsStore.save_to(path, settings)
+}
+
+/// XDG-config-backed scratchpad notes store enforcing `0700` directories and `0600` files.
+@derive(Copy)
+pub struct NotesStore {}
+
+/// Resolves the platform config path for `notes.txt`.
+pub fn NotesStore.path() -> Result<str, PlatformError> needs { std.sys.Env } {
+    .Ok(std.path.join(default_config_dir()?, "notes.txt"))
+}
+
+/// Loads scratchpad notes from `path`; a missing file returns `""`.
+pub fn NotesStore.load_from(path: str) -> Result<str, PlatformError> needs { std.sys.Fs } {
+    let stat = stat_regular_file(path)?
+    if stat is .None {
+        return .Ok("")
+    }
+    let bytes = try {
+        std.sys.Fs.read_regular_bounded_nofollow(path, MAX_NOTES_BYTES + 1)?
+    } catch {
+        std.sys.IoError { .. } => return .Err(.SettingsIo("read $path failed"))
+    }
+    if bytes.len() > MAX_NOTES_BYTES {
+        return .Err(.SettingsIo("notes file exceeded ${MAX_NOTES_BYTES} bytes"))
+    }
+    let text = try {
+        bytes.to_str()?
+    } catch {
+        std.Malformed { .. } => return .Err(.SettingsIo("notes file is not valid UTF-8"))
+    }
+    .Ok(text)
+}
+
+/// Writes scratchpad notes atomically to `path`, capped on a UTF-8 boundary to `MAX_NOTES_BYTES`.
+pub fn NotesStore.save_to(path: str, text: str) -> Result<(), PlatformError> needs { NativeFs } {
+    let dir = try {
+        std.path.parent(path)?
+    } catch {
+        NotFound { .. } => return .Err(.SettingsIo("notes path has no parent"))
+    }
+    let body = utf8_truncate_bytes(text, MAX_NOTES_BYTES)
+    let rc: i32 = provide { std.mem.Arena } {
+        let cdir = (try std.ffi.CStr.from_str(dir)).ok() ?? return .Err(.SettingsIo("invalid config dir"))
+        let cfile = (try std.ffi.CStr.from_str(path)).ok() ?? return .Err(.SettingsIo("invalid notes path"))
+        NativeFs.write_atomic_private(cdir, cfile, body)
+    }
+    if rc != 0 {
+        return .Err(.SettingsIo("write notes atomically failed"))
+    }
+    .Ok(())
+}
+
+/// Loads scratchpad notes from the default XDG config path; returns `""` if missing.
+pub fn NotesStore.load() -> Result<str, PlatformError> needs { std.sys.Env, std.sys.Fs } {
+    let path = NotesStore.path()?
+    NotesStore.load_from(path)
+}
+
+/// Saves scratchpad notes atomically to the default XDG config path.
+pub fn NotesStore.save(text: str) -> Result<(), PlatformError> needs { std.sys.Env, NativeFs } {
+    let path = NotesStore.path()?
+    NotesStore.save_to(path, text)
 }
