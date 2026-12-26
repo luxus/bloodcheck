@@ -44,7 +44,7 @@ static TextRun make_run(float x, float y, float w, float h, uint32_t off, uint32
     t.rect = (blood_f32x4){ x, y, w, h };
     t.byte_off = off;
     t.byte_len = len;
-    t.size_milli = (uint16_t)(size_pt * 16u);
+    t.size_milli = (uint16_t)(size_pt * 64u);
     t.face = face;
     t.rgba[0] = 255u; t.rgba[1] = 255u; t.rgba[2] = 255u; t.rgba[3] = 255u;
     return t;
